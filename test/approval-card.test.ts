@@ -7,7 +7,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import type { Approval, SessionDetail } from '../app/src/protocol';
+import type { Approval, Block, SessionDetail } from '../app/src/protocol';
+import { approvalBlockView } from '../app/src/protocol/qa';
 import { Store } from '../app/src/state/store';
 
 function makeStore(): { store: Store; feed: (name: string, data: unknown) => void } {
@@ -56,6 +57,19 @@ function question(id: string): Approval {
     questionId: 'q1',
   };
 }
+
+test('App 重启后未回答的提问快照仍然画成交互卡', () => {
+  const snapshot = question('q-old');
+  const block: Extract<Block, { kind: 'approval' }> = {
+    kind: 'approval',
+    id: 'ap-q-old',
+    approvalId: 'q-old',
+    snapshot,
+  };
+  const view = approvalBlockView(block, {});
+  assert.equal(view?.mode, 'interactive');
+  assert.equal(view?.mode === 'interactive' ? view.approval.id : '', 'q-old');
+});
 
 test('approval.requested 会往最后一个 assistant 回合插一个 approval block', () => {
   const { store, feed } = makeStore();

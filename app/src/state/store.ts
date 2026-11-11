@@ -3864,10 +3864,26 @@ export class Store {
     if (!this.client || !currentId) return;
     const sessionStatus = this.state.detail?.status;
     if (sessionStatus && sessionStatus !== 'running' && sessionStatus !== 'waiting_approval') {
+      // 轻引擎是进程内引擎：App 被杀后原来的 await 已经没了，问题只剩历史快照。
+      // 不能假装还能 questions.answer；把用户的选择作为一条新消息发回去，让 agent 继续。
+      const snapshot = this.approvalSnapshot(callId);
+      const answer = custom?.trim() || selected.join('、');
+      const subject = snapshot?.summary || snapshot?.title || '刚才的问题';
+      const text = answer
+        ? `关于「${subject}」，我选择：${answer}。请继续。`
+        : `关于「${subject}」，我先跳过，你按自己的判断继续。`;
+      const ok = await this.send(text);
+      if (!ok) return;
+      this.markApprovalResolved(callId, {
+        decision: 'approve',
+        selected,
+        ...(custom ? { custom } : {}),
+        by: 'user',
+        at: Date.now(),
+      });
       const next = { ...this.state.approvals };
       delete next[callId];
       this.patch({ approvals: next });
-      this.setError('这一轮已经结束，选择卡已失效；重新发一条消息继续。');
       return;
     }
     try {

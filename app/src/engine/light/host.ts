@@ -1187,6 +1187,11 @@ export class LightHost {
       actions: ['approve', 'reject'],
     };
     this.attachApprovalSnapshot(session, approval);
+    void this.save(session).catch((error: unknown) => {
+      this.options.onWarn?.(
+        `保存审批快照失败：${error instanceof Error ? error.message : String(error)}`,
+      );
+    });
 
     return new Promise<ApprovalDecision>((resolve) => {
       const timeout = this.options.approvalTimeoutMs ?? APPROVAL_TIMEOUT;
@@ -1246,6 +1251,12 @@ export class LightHost {
       questionId,
     };
     this.attachApprovalSnapshot(session, approval);
+    // 先把提问快照落盘：App 被杀后重进会话还能画出卡片并走恢复回答
+    void this.save(session).catch((error: unknown) => {
+      this.options.onWarn?.(
+        `保存提问快照失败：${error instanceof Error ? error.message : String(error)}`,
+      );
+    });
 
     return new Promise<AskAnswer>((resolve) => {
       const timeout = this.options.questionTimeoutMs ?? QUESTION_TIMEOUT;
