@@ -7,6 +7,7 @@
  *   runtimeVersion 并重新打 APK。
  */
 import { Platform } from 'react-native';
+import Constants from 'expo-constants';
 import * as Updates from 'expo-updates';
 
 export interface UpdateRuntimeInfo {
@@ -64,7 +65,7 @@ export function updateRuntimeInfo(): UpdateRuntimeInfo {
       runtimeVersion: Updates.runtimeVersion ?? null,
       channel: Updates.channel ?? null,
       checkAutomatically: Updates.checkAutomatically ?? null,
-      appVersion: manifest?.extra?.expoClient?.version ?? null,
+      appVersion: manifest?.extra?.expoClient?.version ?? Constants.expoConfig?.version ?? null,
     };
   } catch {
     return unsupported();

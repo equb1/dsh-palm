@@ -324,12 +324,19 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
     if (readOnly) {
       // 轻引擎会话在完整引擎里只读：直接交接过去再发，不让用户卡在提示上
       if (!link && foreignEngine === 'light') {
-        void store.continueCurrentInFull().then((ok) => {
-          if (!ok) return;
-          void store.send(text).then((sent) => {
-            if (sent) setDraft((current) => (current === draft ? '' : current));
-            else setDraft((current) => (current.trim().length > 0 ? current : text));
-          });
+        void store.continueCurrentInFull(text).then((outcome) => {
+          // seed 已进完整引擎：新消息已经在完整会话里，绝不能再 send 一次
+          if (outcome.ok || outcome.stage === 'seed-sent') {
+            setDraft((current) => (current === draft ? '' : current));
+            return;
+          }
+          // 只有 seed 前失败才能安全降级回轻引擎重发；跳过预路由，避免再次触发交接
+          if (outcome.stage === 'before-seed' && state.engineKind === 'light') {
+            void store.send(text, { skipRoute: true }).then((sent) => {
+              if (sent) setDraft((current) => (current === draft ? '' : current));
+              else setDraft((current) => (current.trim().length > 0 ? current : text));
+            });
+          }
         });
         return;
       }
@@ -601,7 +608,7 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
               ? state.caps?.actions.includes('steer')
                 ? '生成中 · 可直接插话'
                 : '生成中 · 等这一轮跑完'
-              : '给锦囊发消息…'
+              : '给 Crabstack 发消息…'
           }
           presets={state.caps?.presets ?? []}
           activePresetId={session.presetId}

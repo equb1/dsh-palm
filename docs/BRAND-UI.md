@@ -9,8 +9,8 @@
   - `BrandIcon`：统一 1.8px 线性图标，26+ 语义（设置、思考、工具、操作、引擎、文件…）。
   - `BrandMark`：原生 SVG 画的“锦囊囊袋 + 抽绳”品牌主视觉，不再用汉字圆盘。
 - `IconButton` 支持 `icon?: BrandIconName`，旧 `glyph` 保留兼容；新调用统一走 BrandIcon。
-- 设置页按 `row.id` 映射图标（`SettingsTile.tsx` 的 `SETTING_ICONS`），全部功能页按卡片 id 映射
-  （`FeaturesScreen.tsx` 的 `FEATURE_ICONS`）。
+- 设置页按 `row.id` 映射图标（`SettingsTile.tsx` 的 `SETTING_ICONS`）。
+  2026-11-11 起「全部功能」页已并入设置五组，`FeaturesScreen` 删除。
 - 语言/颜色仍走 palette：图标只继承 `tone.fg`，不写死颜色；深色/浅色都能用。
 
 ## 2. 首页顶栏

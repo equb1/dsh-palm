@@ -75,11 +75,11 @@ export function HostScreen({ onClose }: { onClose: () => void }): React.ReactEle
               <Text style={styles.v}>{state.caps?.host.engineVersion ?? '—'}</Text>
             </View>
             <View style={styles.kv}>
-              <Text style={styles.k}>当前锦囊</Text>
+              <Text style={styles.k}>当前预设</Text>
               <Text style={styles.v}>{preset?.name ?? '—'}</Text>
             </View>
             <Text style={styles.hint}>
-              锦囊决定 agent 的工作方式。真 dsh 宿主暂不提供工具白名单，别把这里当安全边界。
+              预设决定 agent 的工作方式。真 dsh 宿主暂不提供工具白名单，别把这里当安全边界。
             </Text>
             <View style={styles.actions}>
               <Btn

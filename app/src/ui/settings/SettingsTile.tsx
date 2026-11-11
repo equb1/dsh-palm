@@ -5,9 +5,16 @@ import { motion, radius, space, useTheme, useThemedStyles, type Palette, type Th
 import { BrandIcon, type BrandIconName } from '../components/BrandIcon';
 
 const SETTING_ICONS: Record<string, BrandIconName> = {
+  files: 'folderOpen',
+  workspace: 'grid',
+  terminal: 'terminal',
+  search: 'search',
+  plugins: 'puzzle',
+  'remote-pc-host': 'laptop',
   account: 'user',
   key: 'key',
   providers: 'layers',
+  vault: 'box',
   'light-engine': 'zap',
   'full-engine': 'box',
   theme: 'moon',

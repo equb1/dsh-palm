@@ -167,7 +167,7 @@ export function PluginsScreen(): React.ReactElement {
         <Pressable
           accessibilityRole="button"
           onPress={() => {
-            setImportNotice('已就绪：支持通过轻引擎锦囊或 Proot npm 目录自动发现扩展。');
+            setImportNotice('已就绪：支持通过轻引擎预设或 Proot npm 目录自动发现扩展。');
             setTimeout(() => setImportNotice(null), 3000);
           }}
           style={styles.importBtn}

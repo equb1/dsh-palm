@@ -34,7 +34,7 @@ const HOME_HINTS = [
   '帮我把刚才的会议要点整理成一份周报…',
   '分析一下上传的表格，画张趋势图…',
   '写一段 Python 脚本处理工作区里的文件…',
-  '或者直接从下面选一个锦囊开始',
+  '或者直接从下面选一个预设开始',
 ] as const;
 
 function relTime(ts: number): string {
@@ -356,7 +356,7 @@ export function HomeScreen(): React.ReactElement {
           draft={draft}
           onChangeDraft={setDraft}
           onSend={send}
-          placeholder="给锦囊发消息…"
+          placeholder="给 Crabstack 发消息…"
           presets={presets}
           activePresetId={state.draftPresetId}
           onPickPreset={(id) => store.setDraftPreset(id)}

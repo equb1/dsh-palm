@@ -237,12 +237,35 @@ git status -sb
 
 | 项 | 状态 |
 |---|---|
-| 真机 adb | 当前无设备；原生测试未执行 |
-| release keystore | 本机缺失；只能 debug 或到有 key 的机器 |
-| runtimeVersion | 已设 0.2.6 |
-| OTA 发布 | 需 release 后用现有 expo-updates 通道 |
+| 真机 adb | 已连 `192.168.1.2:45713`；无线 adb 会因息屏/省电掉线，重连即可 |
+| release keystore | 本机 `app/android/keystore/release.jks` + `keystore.properties` 可用；release 签名已验证 |
+| runtimeVersion | 已设 0.2.6；APK 资源 `expo_runtime_version` 已同步为 0.2.6 |
+| OTA 发布 | release 后可走现有 expo-updates production 通道 |
 | `design/` | 未提交；如需入库另开设计仓/LFS |
+| 桌面小组件 pin | ColorOS 启动器未弹系统 pin 面板；设置里已有手动指引 |
+| 快捷方式 pin | 系统要求「创建桌面快捷方式」权限；部分 ROM 会关闭提示，需手动授权 |
 
-## 8. 一句话
+## 8. 2026-11-11 执行记录（原生基线收口）
+
+本轮已在 `feat/native-baseline` 上完成原生基线打包与真机验收：
+
+- **构建**：`scripts/release-android.ps1` 默认改为 `0.2.6 / 26`，构建前自动重建 bridge；
+  产物 `dist/dsh-palm-0.2.6-arm64.apk`，release 签名 SHA-256
+  `50:DE:06:09:C1:F7:81:65:...:62:8C`，`versionCode 26 / versionName 0.2.6`。
+- **修复的原生问题**：
+  1. `expo_runtime_version` 仍是 0.2.4 → 已改 0.2.6（否则 OTA 会按旧 runtime 匹配）。
+  2. `syncDshAccountGrant` 写成了 `service/account/type`，完整引擎不认；已改为 dsh 的
+     `kind: grant` + `payload.token/issuer`，并按缩进原子替换/删除记录。
+  3. Android 16 增加 `ACCESS_LOCAL_NETWORK` 运行时申请；`NEARBY_WIFI_DEVICES` 同时保留。
+  4. LAN 发现过滤 `vgate0/tun/rmnet` 等虚拟网卡，避免把手机自己 192.168.1.2 的桥当电脑；
+     UDP 探测绑定 Wi-Fi Network，并补发本网段广播。
+  5. 原生品牌残留：快捷方式、磁贴、通知渠道、快速搜索标题、分享目标标签统一为 Crabstack。
+- **真机验证通过**：冷启动/轻引擎、完整引擎启动与切换（bridge `/health` 正常）、
+  LAN 扫描发现电脑宿主、SAF 目录绑定/增量镜像、通知权限与前台服务通知、
+  快捷设置磁贴添加、桌宠首页显示。
+- **JS/OTA 已同步修**：Vault ZIP 分享（`shareFile` 未导出）、设置五组 + `viewReturn`、
+  轻 → 完整发消息不重复、版本号显示、品牌文案。这些不再改 native，后续可 OTA。
+
+## 9. 一句话
 
 **先把 0.2.6 原生基线装到真机，把 LAN/账号/bridge/widget/Vault/桌宠全测完；之后设置合并、发送降级、UI 只发 OTA，不再重复打包。**

@@ -6,7 +6,6 @@ import { ConnectScreen } from './src/ui/ConnectScreen';
 import { HomeScreen } from './src/ui/HomeScreen';
 import { LaunchOverlay } from './src/ui/LaunchOverlay';
 import { SettingsScreen } from './src/ui/SettingsScreen';
-import { FeaturesScreen } from './src/ui/FeaturesScreen';
 import { FilesScreen } from './src/ui/FilesScreen';
 import { SearchScreen } from './src/ui/SearchScreen';
 import { WorkspaceScreen } from './src/ui/WorkspaceScreen';
@@ -124,12 +123,7 @@ function AppShell({ state }: { state: DshAppState }): React.ReactElement {
         store.closeSettings();
         return true;
       }
-      // 1b. 全部功能页：返回首页
-      if (state.view === 'features') {
-        store.closeFeatures();
-        return true;
-      }
-      // 1c. 文件页：返回首页
+      // 1b. 文件页：返回设置或首页
       if (state.view === 'files') {
         store.closeFiles();
         return true;
@@ -183,8 +177,6 @@ function AppShell({ state }: { state: DshAppState }): React.ReactElement {
       <SearchScreen />
     ) : state.view === 'files' ? (
       <FilesScreen />
-    ) : state.view === 'features' ? (
-      <FeaturesScreen />
     ) : state.view === 'settings' ? (
       <SettingsScreen />
     ) : state.connectModalOpen || (!hostAvailable && !state.caps) ? (

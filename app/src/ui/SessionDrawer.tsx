@@ -528,12 +528,12 @@ export function SessionDrawer({
           <Text style={styles.panelTitle}>会话</Text>
           <View style={styles.panelHeaderActions}>
             <IconButton
-              icon="grid"
-              label="全部功能"
+              icon="settings"
+              label="设置"
               size={32}
               onPress={() => {
                 onClose();
-                store.openFeatures();
+                void store.openSettings();
               }}
             />
             <IconButton icon="close" label="关闭" onPress={onClose} size={32} />
@@ -906,7 +906,7 @@ export function SessionDrawer({
                   ? '换个关键词试试。'
                   : filter !== 'all'
                     ? '换个筛选，或点「全部」看所有会话。'
-                    : '发第一条消息，或从锦囊里选一个开始。'
+                    : '发第一条消息，或从 Crabstack 里选一个预设开始。'
               }
               style={styles.emptyState}
             />

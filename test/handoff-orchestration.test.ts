@@ -378,4 +378,21 @@ describe('Handoff 编排', () => {
     assert.equal(harness.store.getSnapshot().detail?.id, SOURCE_ID);
     assert.equal(harness.store.getSnapshot().links[0]?.status, 'failed');
   });
+
+  it('continueCurrentInFull：seed 前失败返回 before-seed，可安全降级', async () => {
+    const harness = makeHarness({ switchOk: false });
+    const outcome = await harness.store.continueCurrentInFull('新消息');
+    assert.equal(outcome.ok, false);
+    assert.equal(outcome.stage, 'before-seed');
+    assert.equal(harness.counts.send, 0);
+  });
+
+  it('continueCurrentInFull：新消息随 seed 一次发出，成功返回 linked', async () => {
+    const harness = makeHarness();
+    const outcome = await harness.store.continueCurrentInFull('新消息');
+    assert.equal(outcome.ok, true);
+    assert.equal(outcome.stage, 'linked');
+    assert.equal(harness.counts.send, 1, '新消息只随 seed 发一次');
+    assert.equal(harness.store.getSnapshot().links[0]?.status, 'active');
+  });
 });

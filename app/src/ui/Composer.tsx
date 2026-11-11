@@ -304,7 +304,7 @@ export function Composer({
 
       <PickerSheet
         visible={presetMenuOpen}
-        title="选择对话预设（锦囊）"
+        title="选择对话预设"
         options={presets.map((p) => ({
           id: p.id,
           label: p.name,

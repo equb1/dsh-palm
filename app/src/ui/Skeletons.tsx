@@ -52,7 +52,7 @@ export function EmptySessions(): React.ReactElement {
     <EmptyState
       glyph="🗂"
       title="还没有会话"
-      description="发第一条消息，或从下面的锦囊里选一个开始。"
+      description="发第一条消息，或从下面的预设里选一个开始。"
     />
   );
 }

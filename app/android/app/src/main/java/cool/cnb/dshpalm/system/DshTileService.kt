@@ -16,7 +16,7 @@ class DshTileService : TileService() {
         val status = HostRuntime.status()
         val ready = status.engine == "ready" && status.bridge == "ready"
         tile.state = if (ready) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
-        tile.label = "锦囊"
+        tile.label = "Crabstack"
         if (Build.VERSION.SDK_INT >= 29) {
             tile.subtitle = when {
                 status.engine == "failed" || status.bridge == "failed" -> "引擎出错"

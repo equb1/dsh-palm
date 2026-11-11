@@ -165,18 +165,23 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
     @Volatile private var lanDiscovery: LanDiscovery? = null
 
     /**
-     * Android 13+ 的附近 Wi-Fi 权限；部分 Android 16 ROM 还没有
-     * ACCESS_LOCAL_NETWORK，用 NEARBY_WIFI_DEVICES 覆盖 NSD。
+     * Android 13+ 的附近 Wi-Fi 权限；Android 16 (targetSdk 36) 起还要求
+     * ACCESS_LOCAL_NETWORK，否则 UDP/mDNS 与 C 段探活都会被系统拦掉。
      */
     @ReactMethod
     fun requestLanPermission(promise: Promise) {
         try {
-            if (Build.VERSION.SDK_INT < 33) {
-                promise.resolve(true)
-                return
+            val required = mutableListOf<String>()
+            if (Build.VERSION.SDK_INT >= 33) {
+                required.add("android.permission.NEARBY_WIFI_DEVICES")
             }
-            val permission = "android.permission.NEARBY_WIFI_DEVICES"
-            if (ctx.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) {
+            if (Build.VERSION.SDK_INT >= 36) {
+                required.add("android.permission.ACCESS_LOCAL_NETWORK")
+            }
+            val missing = required.filter {
+                ctx.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
+            }
+            if (missing.isEmpty()) {
                 promise.resolve(true)
                 return
             }
@@ -186,7 +191,7 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
                 return
             }
             pendingLanPermission = promise
-            activity.requestPermissions(arrayOf(permission), LAN_PERM_REQ)
+            activity.requestPermissions(missing.toTypedArray(), LAN_PERM_REQ)
         } catch (_: Throwable) {
             promise.resolve(false)
         }
@@ -269,8 +274,8 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
                     flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
                 }
                 val pinShortcutInfo = ShortcutInfo.Builder(activity, "dsh_fast_session")
-                    .setShortLabel("锦囊")
-                    .setLongLabel("锦囊 - 本地 AI")
+                    .setShortLabel("Crabstack")
+                    .setLongLabel("Crabstack - 本地 AI")
                     .setIcon(Icon.createWithResource(activity, cool.cnb.dshpalm.R.mipmap.ic_launcher))
                     .setIntent(intent)
                     .build()
@@ -325,7 +330,7 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
                 }
                 val component = ComponentName(activity, cool.cnb.dshpalm.system.DshTileService::class.java)
                 val icon = Icon.createWithResource(activity, cool.cnb.dshpalm.R.drawable.ic_dsh_tile)
-                manager.requestAddTileService(component, "锦囊", icon, activity.mainExecutor) { result ->
+                manager.requestAddTileService(component, "Crabstack", icon, activity.mainExecutor) { result ->
                     promise.resolve(
                         result == StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED
                             || result == StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED,
@@ -1150,27 +1155,35 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
                 }
 
                 if (token.isNullOrBlank()) {
-                    // 退出登录：移除 deepseek-account-platform/default 相关段落
-                    val pattern = Regex("(?m)^\\s*deepseek-account-platform/default:[\\s\\S]*?(?=^\\s*\\S+:|\$)")
-                    content = content.replace(pattern, "")
+                    // 退出登录：只移除账号 token 记录，设备记录保留
+                    content = removeYamlRecord(content, ACCOUNT_GRANT_KEY)
                 } else {
-                    val cleanToken = token.trim()
-                    val dev = deviceId?.trim() ?: ""
-                    val recordBlock = "    deepseek-account-platform/default:\n" +
-                            "      service: deepseek-account-platform\n" +
-                            "      account: default\n" +
-                            "      type: token\n" +
-                            "      payload:\n" +
-                            "        token: \"$cleanToken\"\n" +
-                            (if (dev.isNotEmpty()) "        deviceId: \"$dev\"\n" else "")
-
-                    if (content.contains("deepseek-account-platform/default:")) {
-                        val pattern = Regex("(?m)^\\s*deepseek-account-platform/default:[\\s\\S]*?(?=^\\s*\\S+:|\$)")
-                        content = content.replace(pattern, recordBlock.trimStart())
-                    } else if (content.contains("records:")) {
-                        content = content.replaceFirst("records:", "records:\n$recordBlock")
-                    } else {
-                        content += "\nrecords:\n$recordBlock"
+                    // dsh 的凭据结构是 records.<key>.kind=grant + payload；
+                    // 写成 service/account/type 不会被完整引擎识别。
+                    content = upsertYamlRecord(
+                        content,
+                        ACCOUNT_GRANT_KEY,
+                        listOf(
+                            "  $ACCOUNT_GRANT_KEY:",
+                            "    kind: grant",
+                            "    payload:",
+                            "      version: 1",
+                            "      token: ${yamlQuote(token.trim())}",
+                            "      issuer: https://platform.deepseek.com",
+                        ),
+                    )
+                    val dev = deviceId?.trim().orEmpty()
+                    if (dev.isNotEmpty()) {
+                        content = upsertYamlRecord(
+                            content,
+                            ACCOUNT_DEVICE_KEY,
+                            listOf(
+                                "  $ACCOUNT_DEVICE_KEY:",
+                                "    kind: grant",
+                                "    payload:",
+                                "      id: ${yamlQuote(dev)}",
+                            ),
+                        )
                     }
                 }
 
@@ -1195,7 +1208,70 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
         }, "dsh-sync-cred").start()
     }
 
+    /** YAML 双引号转义：token 里可能有 \ 或 "，不能让整份凭据解析失败 */
+    private fun yamlQuote(value: String): String =
+        "\"" + value
+            .replace("\\", "\\\\")
+            .replace("\"", "\\\"")
+            .replace("\r", "")
+            .replace("\n", "\\n") + "\""
+
+    /**
+     * 删除 records 下某个 key 的整段（含所有缩进子行），返回起始行；找不到返回 -1。
+     * 不引 YAML 库：dsh 的凭据文件结构固定，按缩进删段落最稳。
+     */
+    private fun removeYamlRecordLines(lines: MutableList<String>, key: String): Int {
+        val keyPattern = Regex("^\\s*" + Regex.escape(key) + "\\s*:\\s*(\\{\\}\\s*)?$")
+        val start = lines.indexOfFirst { keyPattern.matches(it) }
+        if (start < 0) return -1
+        val indent = lines[start].takeWhile { it == ' ' }.length
+        var end = start + 1
+        while (end < lines.size) {
+            val line = lines[end]
+            if (line.isBlank()) {
+                end++
+                continue
+            }
+            if (line.takeWhile { it == ' ' }.length <= indent) break
+            end++
+        }
+        lines.subList(start, end).clear()
+        return start
+    }
+
+    private fun removeYamlRecord(content: String, key: String): String {
+        val lines = content.replace("\r\n", "\n").replace('\r', '\n').split('\n').toMutableList()
+        removeYamlRecordLines(lines, key)
+        return lines.joinToString("\n").trimEnd() + "\n"
+    }
+
+    /**
+     * 写入/替换 records 下的一个记录段。已有记录原位替换，没有则插到 records: 之后。
+     */
+    private fun upsertYamlRecord(content: String, key: String, block: List<String>): String {
+        val lines = content.replace("\r\n", "\n").replace('\r', '\n').split('\n').toMutableList()
+        val start = removeYamlRecordLines(lines, key)
+        if (start >= 0) {
+            lines.addAll(start, block)
+        } else {
+            val recordsIndex = lines.indexOfFirst { it.trimStart().startsWith("records:") }
+            if (recordsIndex >= 0) {
+                val prefix = lines[recordsIndex].substringBefore("records:")
+                lines[recordsIndex] = prefix + "records:"
+                lines.addAll(recordsIndex + 1, block)
+            } else {
+                if (lines.isNotEmpty() && lines.last().isNotBlank()) lines.add("")
+                lines.add("records:")
+                lines.addAll(block)
+            }
+        }
+        return lines.joinToString("\n").trimEnd() + "\n"
+    }
+
     companion object {
+        private const val ACCOUNT_GRANT_KEY = "deepseek-account-platform/default"
+        private const val ACCOUNT_DEVICE_KEY = "deepseek-account-platform/device"
+
         @Volatile private var pendingLanPermission: Promise? = null
 
         /** MainActivity 转发权限结果；只处理本地网络权限。 */

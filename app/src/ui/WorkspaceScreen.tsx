@@ -98,7 +98,7 @@ export function WorkspaceScreen(): React.ReactElement {
                 </Text>
                 <Text style={styles.meta}>
                   {sessions.length} 个会话
-                  {presets?.length ? ` · ${presets.length} 个锦囊` : ''}
+                  {presets?.length ? ` · ${presets.length} 个预设` : ''}
                 </Text>
                 <View style={styles.actions}>
                   <Btn label="浏览文件" kind="ghost" onPress={() => store.openFiles()} style={{ flex: 1 }} />

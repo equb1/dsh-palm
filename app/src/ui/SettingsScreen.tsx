@@ -46,7 +46,8 @@ type SettingsRoute =
 /**
  * 设置首页。
  *
- * 六组 SettingsTile + 搜索；具体控制都在二级页（账号 / Key / 提供商 / 宿主 / 实验室 / 引擎）。
+ * 五组 SettingsTile + 搜索（工作区 / 扩展 / 账号数据 / 引擎系统 / 外观关于）；
+ * 具体控制都在二级页；工作区子页通过 viewReturn 回到设置首页。
  * 注意：Key 写给宿主，手机不保存——本机模式下宿主就是这台手机。
  */
 export function SettingsScreen(): React.ReactElement {
@@ -62,6 +63,7 @@ export function SettingsScreen(): React.ReactElement {
   const [entryStatus, setEntryStatus] = React.useState<{
     widgetCount: number;
     overlayAllowed: boolean;
+    floatingPetActive?: boolean;
   } | null>(null);
 
   React.useEffect(() => {
@@ -141,7 +143,7 @@ export function SettingsScreen(): React.ReactElement {
   const lightModel = state.defaultModel?.model ?? '未配置';
   const providerCount = state.providers.length;
   const updateInfo = updateRuntimeInfo();
-  const versionLabel = `${updateInfo.appVersion ?? state.caps?.host.engineVersion ?? '—'}${
+  const versionLabel = `${updateInfo.appVersion ?? '—'}${
     updateInfo.supported && updateInfo.enabled
       ? updateInfo.isEmbeddedLaunch
         ? ' · 内置包'
@@ -150,134 +152,62 @@ export function SettingsScreen(): React.ReactElement {
   }`;
   const allGroups: Array<{ key: string; title: string; rows: SettingsRow[] }> = [
     {
-      key: 'ai',
-      title: 'AI',
+      key: 'workspace',
+      title: '工作区',
       rows: [
         {
-          id: 'account',
-          title: 'DeepSeek 账号',
-          value: signedIn
-            ? '已登录'
-            : waiting
-              ? '登录中'
-              : readiness.modelReady
-                ? '已配置模型渠道'
-                : '未登录',
-          icon: '人',
-          tone: 'blue',
-          warn: !signedIn && !readiness.modelReady,
-          onPress: () => setRoute('account'),
+          id: 'files',
+          title: '文件管理',
+          value: '浏览 /workspace',
+          icon: '文',
+          tone: 'violet',
+          onPress: () => store.openFiles(true),
         },
         {
-          id: 'key',
-          title: 'API Key（备选）',
-          value: state.credentials.DEEPSEEK_API_KEY?.configured === true ? '已配置' : '未配置',
-          icon: '钥',
+          id: 'workspace',
+          title: '工作区总览',
+          value: state.workspaces.length > 0 ? `${state.workspaces.length} 个` : '宿主未报告',
+          icon: '区',
           tone: 'blue',
-          onPress: () => setRoute('credentials'),
+          onPress: () => store.openWorkspace(true),
         },
         {
-          id: 'providers',
-          title: '模型提供商',
-          value: `${providerCount} 个`,
-          icon: '模',
-          tone: 'blue',
-          hint: lightModel !== '未配置' ? `当前 ${lightModel}` : undefined,
-          onPress: () => setRoute('providers'),
-        },
-      ],
-    },
-    {
-      key: 'capability',
-      title: '能力',
-      rows: [
-        {
-          id: 'light-engine',
-          title: '轻引擎渠道',
-          value: lightModel,
-          icon: '轻',
+          id: 'terminal',
+          title: '终端控制台',
+          value: '只读命令历史',
+          icon: '终',
           tone: 'green',
-          onPress: () => setRoute('light'),
+          onPress: () => store.openTerminal(true),
         },
         {
-          id: 'full-engine',
-          title: '完整引擎',
-          value: hostAvailable ? hostLabel : '不支持',
-          icon: '全',
-          tone: 'green',
-          warn: host?.engine === 'failed' || host?.bridge === 'failed',
-          onPress: () => setRoute('engine'),
-        },
-      ],
-    },
-    {
-      key: 'appearance',
-      title: '外观',
-      rows: [
-        {
-          id: 'theme',
-          title: '主题',
-          value:
-            state.themeMode === 'system'
-              ? '跟随系统'
-              : state.themeMode === 'dark'
-                ? '深色'
-                : '浅色',
-          icon: '◐',
-          tone: 'violet',
-          onPress: () => setRoute('theme'),
+          id: 'search',
+          title: '会话全局搜索',
+          value: '全文检索',
+          icon: '搜',
+          tone: 'slate',
+          onPress: () => store.openSearch(true),
         },
         {
-          id: 'font',
-          title: '对话字号',
-          value:
-            state.chatFontScale >= 1.3
-              ? '特大'
-              : state.chatFontScale >= 1.15
-                ? '大'
-                : '标准',
-          icon: 'A',
-          tone: 'violet',
-          onPress: () => store.cycleChatFontScale(),
-        },
-        {
-          id: 'collapse',
-          title: '完成后收起过程',
-          value: state.collapseProcess ? '开' : '关',
-          icon: '▾',
-          tone: 'violet',
-          onPress: () => store.setCollapseProcess(!state.collapseProcess),
-        },
-      ],
-    },
-    {
-      key: 'general',
-      title: '通用',
-      rows: [
-        {
-          id: 'notify',
-          title: '通知',
-          value: '系统管理',
-          icon: '铃',
+          id: 'plugins',
+          title: '插件市场',
+          value: '305 个扩展包',
+          icon: '插',
           tone: 'amber',
-          onPress: () => flash('通知权限由系统管理；会话完成/审批提醒已接原生通知。'),
+          onPress: () => store.openPlugins(true),
         },
+      ],
+    },
+    {
+      key: 'extensions',
+      title: '扩展',
+      rows: [
         {
-          id: 'battery',
-          title: '后台保活',
-          value: batteryOk == null ? '未知' : batteryOk ? '已放行' : '受限制',
-          icon: '电',
-          tone: 'amber',
-          warn: batteryOk === false,
-          onPress: () => setRoute('engine'),
-        },
-        {
-          id: 'vault',
-          title: '会话备份与互通',
-          value: 'SAF 增量镜像 · 卸载防丢',
-          icon: '盒',
-          tone: 'green',
-          onPress: () => setRoute('vault'),
+          id: 'remote-pc-host',
+          title: '连接电脑主机',
+          value: '局域网配对',
+          icon: '脑',
+          tone: 'blue',
+          onPress: () => store.openConnectModal(),
         },
         {
           id: 'widget',
@@ -288,7 +218,7 @@ export function SettingsScreen(): React.ReactElement {
           onPress: () => {
             Alert.alert(
               '添加桌面入口',
-              '一加/OPPO/小米等定制 ROM 需先开启权限或手动拖动：\n\n1. 双指捏合手机桌面 -> 点击「插件/小部件」-> 找到「锦囊」直接拖到桌面即可（100%成功）。\n2. 若系统弹窗被拦截，请点击下方「开启权限」允许「创建桌面快捷方式」。',
+              '一加/OPPO/小米等定制 ROM 需先开启权限或手动拖动：\n\n1. 双指捏合手机桌面 -> 点击「插件/小部件」-> 找到「Crabstack」直接拖到桌面即可（100%成功）。\n2. 若系统弹窗被拦截，请点击下方「开启权限」允许「创建桌面快捷方式」。',
               [
                 {
                   text: '添加微件卡片',
@@ -337,8 +267,8 @@ export function SettingsScreen(): React.ReactElement {
               Alert.alert(
                 '快捷设置磁贴',
                 ok
-                  ? '已将「锦囊」添加到顶部快捷设置栏！下拉手机状态栏即可快速打开。'
-                  : '当前系统版本或定制 ROM 需手动开启：下拉手机通知栏 -> 点击右上角「编辑/笔」图标 -> 将「锦囊」磁贴拖动到常用区即可。',
+                  ? '已将「Crabstack」添加到顶部快捷设置栏！下拉手机状态栏即可快速打开。'
+                  : '当前系统版本或定制 ROM 需手动开启：下拉手机通知栏 -> 点击右上角「编辑/笔」图标 -> 将「Crabstack」磁贴拖动到常用区即可。',
                 [{ text: '知道了' }],
               );
             });
@@ -346,25 +276,84 @@ export function SettingsScreen(): React.ReactElement {
         },
         {
           id: 'overlay',
-          title: '悬浮球',
-          value: entryStatus?.overlayAllowed ? '权限已开' : '暂未接入',
+          title: '悬浮球 / 桌宠',
+          value: entryStatus?.floatingPetActive
+            ? '运行中'
+            : entryStatus?.overlayAllowed
+              ? '权限已开'
+              : '未开启',
           icon: '◎',
           tone: 'slate',
-          onPress: () => flash('悬浮球仍在排期；先用桌面小组件/快捷磁贴/通知直达。'),
+          onPress: () => flash('桌宠/悬浮球在首页右下角「伴侣宠物」里开启；需要系统悬浮窗权限。'),
         },
       ],
     },
     {
-      key: 'host',
-      title: '主机',
+      key: 'account-data',
+      title: '账号数据',
       rows: [
         {
-          id: 'remote-pc-host',
-          title: '连接电脑主机',
-          value: '局域网配对 ›',
-          icon: '脑',
+          id: 'account',
+          title: 'DeepSeek 账号',
+          value: signedIn
+            ? '已登录'
+            : waiting
+              ? '登录中'
+              : readiness.modelReady
+                ? '已配置模型渠道'
+                : '未登录',
+          icon: '人',
           tone: 'blue',
-          onPress: () => store.openConnectModal(),
+          warn: !signedIn && !readiness.modelReady,
+          onPress: () => setRoute('account'),
+        },
+        {
+          id: 'key',
+          title: 'API Key（备选）',
+          value: state.credentials.DEEPSEEK_API_KEY?.configured === true ? '已配置' : '未配置',
+          icon: '钥',
+          tone: 'blue',
+          onPress: () => setRoute('credentials'),
+        },
+        {
+          id: 'providers',
+          title: '模型提供商',
+          value: `${providerCount} 个`,
+          icon: '模',
+          tone: 'blue',
+          hint: lightModel !== '未配置' ? `当前 ${lightModel}` : undefined,
+          onPress: () => setRoute('providers'),
+        },
+        {
+          id: 'vault',
+          title: '会话备份与互通',
+          value: 'SAF 增量镜像 · 卸载防丢',
+          icon: '盒',
+          tone: 'green',
+          onPress: () => setRoute('vault'),
+        },
+      ],
+    },
+    {
+      key: 'engine-system',
+      title: '引擎系统',
+      rows: [
+        {
+          id: 'light-engine',
+          title: '轻引擎渠道',
+          value: lightModel,
+          icon: '轻',
+          tone: 'green',
+          onPress: () => setRoute('light'),
+        },
+        {
+          id: 'full-engine',
+          title: '完整引擎',
+          value: hostAvailable ? hostLabel : '不支持',
+          icon: '全',
+          tone: 'green',
+          warn: host?.engine === 'failed' || host?.bridge === 'failed',
+          onPress: () => setRoute('engine'),
         },
         {
           id: 'engine',
@@ -390,12 +379,63 @@ export function SettingsScreen(): React.ReactElement {
           tone: 'slate',
           onPress: () => setRoute('lab'),
         },
+        {
+          id: 'notify',
+          title: '通知',
+          value: '系统管理',
+          icon: '铃',
+          tone: 'amber',
+          onPress: () => flash('通知权限由系统管理；会话完成/审批提醒已接原生通知。'),
+        },
+        {
+          id: 'battery',
+          title: '后台保活',
+          value: batteryOk == null ? '未知' : batteryOk ? '已放行' : '受限制',
+          icon: '电',
+          tone: 'amber',
+          warn: batteryOk === false,
+          onPress: () => setRoute('engine'),
+        },
       ],
     },
     {
-      key: 'about',
-      title: '帮助与关于',
+      key: 'appearance-about',
+      title: '外观关于',
       rows: [
+        {
+          id: 'theme',
+          title: '主题',
+          value:
+            state.themeMode === 'system'
+              ? '跟随系统'
+              : state.themeMode === 'dark'
+                ? '深色'
+                : '浅色',
+          icon: '◐',
+          tone: 'violet',
+          onPress: () => setRoute('theme'),
+        },
+        {
+          id: 'font',
+          title: '对话字号',
+          value:
+            state.chatFontScale >= 1.3
+              ? '特大'
+              : state.chatFontScale >= 1.15
+                ? '大'
+                : '标准',
+          icon: 'A',
+          tone: 'violet',
+          onPress: () => store.cycleChatFontScale(),
+        },
+        {
+          id: 'collapse',
+          title: '完成后收起过程',
+          value: state.collapseProcess ? '开' : '关',
+          icon: '▾',
+          tone: 'violet',
+          onPress: () => store.setCollapseProcess(!state.collapseProcess),
+        },
         {
           id: 'version',
           title: '版本与更新',
@@ -416,6 +456,7 @@ export function SettingsScreen(): React.ReactElement {
       ],
     },
   ];
+
   const q = query.trim().toLowerCase();
   const groups = allGroups
     .map((group) => ({

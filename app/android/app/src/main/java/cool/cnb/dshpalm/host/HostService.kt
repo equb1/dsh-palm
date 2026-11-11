@@ -223,7 +223,7 @@ class HostService : Service() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = getSystemService(NotificationManager::class.java)
         if (manager.getNotificationChannel(CHANNEL_ID) != null) return
-        val channel = NotificationChannel(CHANNEL_ID, "锦囊引擎", NotificationManager.IMPORTANCE_LOW).apply {
+        val channel = NotificationChannel(CHANNEL_ID, "Crabstack 引擎", NotificationManager.IMPORTANCE_LOW).apply {
             description = "引擎和桥的运行状态"
             setShowBadge(false)
         }
@@ -249,7 +249,7 @@ class HostService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         return builder
-            .setContentTitle("锦囊")
+            .setContentTitle("Crabstack")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.stat_sys_download_done)
             .setOngoing(true)

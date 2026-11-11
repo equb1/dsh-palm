@@ -1,7 +1,7 @@
 import { Directory, File, Paths } from 'expo-file-system';
 import * as SecureStore from 'expo-secure-store';
 import { zipSync, unzipSync } from 'fflate';
-import { shareFile } from './host';
+import { shareWorkspaceFileNative } from './host';
 
 const SAF_KEY = 'dsh-palm.vault.saf_uri';
 
@@ -188,7 +188,19 @@ export async function exportZipBackup(): Promise<{ ok: boolean; path?: string; e
     const zipFile = new File(backupDir, `crabstack-backup-${dateStr}.zip`);
     await zipFile.write(new Uint8Array(zipBuffer));
 
-    await shareFile(zipFile.uri, 'application/zip', `会话备份包 ${dateStr}`);
+    // File.contentUri 由 expo-file-system 的 FileProvider 生成；原生分享只收 content://
+    const contentUri = String(zipFile.contentUri ?? '');
+    if (!contentUri.startsWith('content://')) {
+      return { ok: false, path: zipFile.uri, error: '备份包没有可分享的 content:// 地址' };
+    }
+    const shared = await shareWorkspaceFileNative(
+      contentUri,
+      'application/zip',
+      `会话备份包 ${dateStr}`,
+    );
+    if (!shared) {
+      return { ok: false, path: zipFile.uri, error: '系统分享不可用，请检查安装包是否为最新原生基线' };
+    }
     return { ok: true, path: zipFile.uri };
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);

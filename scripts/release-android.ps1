@@ -1,6 +1,6 @@
 param(
-  [string]$VersionName = "0.2.2",
-  [int]$VersionCode = 18
+  [string]$VersionName = "0.2.6",
+  [int]$VersionCode = 26
 )
 
 $ErrorActionPreference = "Stop"
@@ -14,6 +14,15 @@ Remove-Item -Recurse -Force (Join-Path $repo "app/android/app/build/intermediate
 $env:JAVA_HOME = "C:\Program Files\Java\jdk-17"
 $env:DSH_PALM_VERSION_NAME = $VersionName
 $env:DSH_PALM_VERSION_CODE = "$VersionCode"
+
+# 先把最新 bridge 打进 assets，避免 release 包用到旧补丁
+Push-Location $repo
+try {
+  node scripts/build-bridge.mjs
+  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+} finally {
+  Pop-Location
+}
 
 Push-Location (Join-Path $repo "app/android")
 try {

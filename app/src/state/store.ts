@@ -237,8 +237,10 @@ export interface AppState {
   busy: boolean;
   /** 首页输入框当前选中的锦囊 */
   draftPresetId: string | null;
-  /** 当前页面：主界面 / 设置 / 全部功能 / 文件 / 搜索 / 工作区 / 终端 / 插件 */
-  view: 'main' | 'settings' | 'features' | 'files' | 'search' | 'workspace' | 'terminal' | 'plugins';
+  /** 当前页面：主界面 / 设置 / 文件 / 搜索 / 工作区 / 终端 / 插件 */
+  view: 'main' | 'settings' | 'files' | 'search' | 'workspace' | 'terminal' | 'plugins';
+  /** 从设置进入工作区子页时记录返回目标；null = 回主界面 */
+  viewReturn: 'main' | 'settings' | null;
   /** 模型凭据状态（ref -> 是否已配置） */
   credentials: Record<string, { configured: boolean; writable: boolean }>;
   /** 宿主可用的模型 */
@@ -403,6 +405,13 @@ export interface HandoffDeps {
   now?(): number;
 }
 
+/** 交接结果：只有 before-seed 的失败可以安全降级回轻引擎重发 */
+export interface HandoffOutcome {
+  ok: boolean;
+  stage: 'before-seed' | 'seed-sent' | 'linked';
+  error?: string;
+}
+
 /** 一次交接的输入；预路由和能力门共用 */
 export interface BeginHandoffInput {
   logicalId: string;
@@ -474,6 +483,7 @@ export class Store {
     busy: false,
     draftPresetId: hostAvailable ? 'standard' : null,
     view: 'main',
+    viewReturn: null,
     credentials: {},
     models: [],
     defaultModel: undefined,
@@ -519,6 +529,8 @@ export class Store {
   private readonly handoffDeps: HandoffDeps;
   /** 同一时刻只允许一次交接；并发调用复用同一个 promise（避免重复 create） */
   private handoffInFlight: Promise<boolean> | null = null;
+  /** beginHandoff 内部阶段，供 continueCurrentInFull 判断能否安全降级 */
+  private lastHandoffStage: HandoffOutcome['stage'] = 'before-seed';
   /** 轻引擎侧的原始 detail，交接后 mergeDetail 要用 */
   private readonly baseDetails = new Map<string, SessionDetail>();
 
@@ -880,7 +892,8 @@ export class Store {
   }
 
   openConnectModal(): void {
-    this.patch({ connectModalOpen: true });
+    // 连接页永远是主界面上的弹层；从设置/子页进入时先收掉当前页
+    this.patch({ connectModalOpen: true, view: 'main', viewReturn: null });
   }
 
   closeConnectModal(): void {
@@ -1869,22 +1882,51 @@ export class Store {
    * - 已在轻引擎：走正常的 light → full 交接（建完整会话、发 seed）；
    * - 已在完整引擎（只读副本）：不再切换引擎，只用缓存正文补建完整会话。
    */
-  async continueCurrentInFull(): Promise<boolean> {
+  async continueCurrentInFull(text?: string, files?: FileRef[]): Promise<HandoffOutcome> {
+    const outcome = (ok: boolean, stage: HandoffOutcome['stage']): HandoffOutcome => ({
+      ok,
+      stage,
+      ...(ok ? {} : this.state.error ? { error: this.state.error } : {}),
+    });
     const logicalId = this.state.currentId;
-    if (!logicalId) return this.switchEngine('full');
+    if (!logicalId) {
+      const ok = await this.switchEngine('full');
+      this.lastHandoffStage = ok ? 'linked' : 'before-seed';
+      return outcome(ok, this.lastHandoffStage);
+    }
     const link = this.linkForSession(logicalId);
     if (link?.status === 'active' && link.activeSide === 'full') {
-      return this.state.engine.mode === 'full' ? true : this.switchEngine('full');
+      if (this.state.engine.mode !== 'full') {
+        const ok = await this.switchEngine('full');
+        this.lastHandoffStage = ok ? 'linked' : 'before-seed';
+        return outcome(ok, this.lastHandoffStage);
+      }
+      return outcome(true, 'linked');
     }
-    if (!this.state.detail) return this.switchEngine('full');
-    return this.beginHandoff({
+    if (!this.state.detail) {
+      const ok = await this.switchEngine('full');
+      this.lastHandoffStage = ok ? 'linked' : 'before-seed';
+      return outcome(ok, this.lastHandoffStage);
+    }
+    const detail = this.state.detail;
+    const newText = text?.trim();
+    const stagedFiles =
+      files ?? this.state.pendingAttachments.filter((item) => item.status === 'ready').map(toFileRef);
+    const ok = await this.beginHandoff({
       logicalId,
       reason: 'manual_switch',
-      userText: lastUserTextFromDetail(this.state.detail),
-      ...(lastAssistantTextFromDetail(this.state.detail)
-        ? { assistantText: lastAssistantTextFromDetail(this.state.detail) }
+      userText: newText || lastUserTextFromDetail(detail),
+      ...(lastAssistantTextFromDetail(detail)
+        ? { assistantText: lastAssistantTextFromDetail(detail) }
         : {}),
+      ...(stagedFiles.length > 0 ? { files: stagedFiles } : {}),
+      ...(newText ? { title: newText.length > 18 ? `${newText.slice(0, 18)}…` : newText } : {}),
     });
+    // seed 已落地（或 link 已激活）时，新消息已经带进完整引擎，附件也不能再发第二次
+    if (ok || this.lastHandoffStage !== 'before-seed') {
+      this.patch({ pendingAttachments: [] });
+    }
+    return outcome(ok, this.lastHandoffStage);
   }
 
   async openSession(id: string): Promise<void> {
@@ -1892,6 +1934,8 @@ export class Store {
     this.noteUserActivity();
     this.flushDeltas();
     this.pendingDelta.clear();
+    // 从设置子页/搜索/通知进来时，聊天必须落在主界面
+    this.patch({ view: 'main', viewReturn: null });
 
     const previousId = this.state.currentId;
     const previousDetail = this.state.detail;
@@ -2082,62 +2126,74 @@ export class Store {
   }
 
   async openSettings(): Promise<void> {
-    this.patch({ view: 'settings', settingsRoute: null, settingsDirectEntry: false, error: null });
+    this.patch({
+      view: 'settings',
+      viewReturn: null,
+      settingsRoute: null,
+      settingsDirectEntry: false,
+      error: null,
+    });
     await this.refreshCredentials();
   }
 
-  /** U6：全部功能页（卡片网格） */
-  openFeatures(): void {
-    this.patch({ view: 'features', error: null });
+  /** 工作区/搜索/终端/插件统一入口：fromSettings=true 时返回设置首页 */
+  private openSubView(
+    view: 'files' | 'search' | 'workspace' | 'terminal' | 'plugins',
+    fromSettings = false,
+  ): void {
+    this.patch({ view, viewReturn: fromSettings ? 'settings' : null, error: null });
   }
 
-  closeFeatures(): void {
-    this.patch({ view: 'main' });
+  private closeSubView(): void {
+    this.patch({
+      view: this.state.viewReturn === 'settings' ? 'settings' : 'main',
+      viewReturn: null,
+    });
   }
 
   /** U8：工作区文件浏览（轻引擎和完整引擎） */
-  openFiles(): void {
-    this.patch({ view: 'files', error: null });
+  openFiles(fromSettings = false): void {
+    this.openSubView('files', fromSettings);
   }
 
   closeFiles(): void {
-    this.patch({ view: 'main' });
+    this.closeSubView();
   }
 
   /** E3 / 整页搜索：全文搜索会话 */
-  openSearch(): void {
-    this.patch({ view: 'search', error: null });
+  openSearch(fromSettings = false): void {
+    this.openSubView('search', fromSettings);
   }
 
   closeSearch(): void {
-    this.patch({ view: 'main' });
+    this.closeSubView();
   }
 
   /** U8：工作区页（轻引擎只有单工作区，先做只读概览 + 文件入口） */
-  openWorkspace(): void {
-    this.patch({ view: 'workspace', error: null });
+  openWorkspace(fromSettings = false): void {
+    this.openSubView('workspace', fromSettings);
   }
 
   closeWorkspace(): void {
-    this.patch({ view: 'main' });
+    this.closeSubView();
   }
 
   /** U8 只读终端 */
-  openTerminal(): void {
-    this.patch({ view: 'terminal', error: null });
+  openTerminal(fromSettings = false): void {
+    this.openSubView('terminal', fromSettings);
   }
 
   closeTerminal(): void {
-    this.patch({ view: 'main' });
+    this.closeSubView();
   }
 
   /** M2.3：插件兼容矩阵（内置快照，离线可看） */
-  openPlugins(): void {
-    this.patch({ view: 'plugins', error: null });
+  openPlugins(fromSettings = false): void {
+    this.openSubView('plugins', fromSettings);
   }
 
   closePlugins(): void {
-    this.patch({ view: 'main' });
+    this.closeSubView();
   }
 
   async runShell(command: string): Promise<{
@@ -2902,7 +2958,10 @@ export class Store {
    */
   async beginHandoff(input: BeginHandoffInput): Promise<boolean> {
     const existing = this.linkForSession(input.logicalId);
-    if (existing?.status === 'active' && existing.activeSide === 'full') return true;
+    if (existing?.status === 'active' && existing.activeSide === 'full') {
+      this.lastHandoffStage = 'linked';
+      return true;
+    }
     if (this.handoffInFlight) return this.handoffInFlight;
     const run = this.beginHandoffInner(input).finally(() => {
       if (this.handoffInFlight === run) this.handoffInFlight = null;
@@ -2912,6 +2971,7 @@ export class Store {
   }
 
   private async beginHandoffInner(input: BeginHandoffInput): Promise<boolean> {
+    this.lastHandoffStage = 'before-seed';
     const logicalId = input.logicalId;
     const sourceId = this.state.currentId;
     const sourceDetail = this.state.detail;
@@ -3080,6 +3140,8 @@ export class Store {
         }
         if (!seeded) throw sendError;
       }
+      // 从这里开始即使后续 rename/快照失败，seed 也已经进了完整会话，不能回轻引擎重发
+      this.lastHandoffStage = 'seed-sent';
 
       let fullDetail: SessionDetail | null = null;
       try {
@@ -3096,6 +3158,7 @@ export class Store {
         updatedAt: this.now(),
       };
       this.setLink(activeLink);
+      this.lastHandoffStage = 'linked';
       const merged = mergeDetail(activeLink, sourceDetail, fullDetail);
       const running = merged?.status === 'running' || merged?.status === 'waiting_approval';
       this.patch({
@@ -3637,6 +3700,7 @@ export class Store {
   openSettingsPage(route: 'account' | 'providers' | 'light' | 'vault'): void {
     this.patch({
       view: 'settings',
+      viewReturn: null,
       settingsRoute: route,
       settingsDirectEntry: true,
       lightSetupOpen: route === 'light',
@@ -3650,9 +3714,15 @@ export class Store {
 
   closeSettingsPage(): void {
     if (this.state.settingsDirectEntry) {
-      this.patch({ view: 'main', settingsRoute: null, settingsDirectEntry: false, lightSetupOpen: false });
+      this.patch({
+        view: 'main',
+        viewReturn: null,
+        settingsRoute: null,
+        settingsDirectEntry: false,
+        lightSetupOpen: false,
+      });
     } else {
-      this.patch({ settingsRoute: null, lightSetupOpen: false });
+      this.patch({ viewReturn: null, settingsRoute: null, lightSetupOpen: false });
     }
   }
 

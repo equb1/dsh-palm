@@ -46,7 +46,7 @@ export function ShareTurnSheet({
   const cardRef = React.useRef<React.ComponentRef<typeof View>>(null);
   const qrRef = React.useRef<React.ComponentRef<typeof View>>(null);
 
-  const fullText = `【问】${userText || '（无标题）'}\n\n【答】${assistantText}\n\n—— 由「锦囊 (DSH Palm)」· ${modelName || 'AI 助手'} 生成`;
+  const fullText = `【问】${userText || '（无标题）'}\n\n【答】${assistantText}\n\n—— 由「Crabstack (DSH Palm)」· ${modelName || 'AI 助手'} 生成`;
 
   // 生成真实标准的二维码点阵矩阵
   const qrMatrix = React.useMemo(() => {
@@ -147,7 +147,7 @@ export function ShareTurnSheet({
                 <View style={styles.cardHeader}>
                   <View style={styles.brandRow}>
                     <BrandMark size={22} color={palette.blue} />
-                    <Text style={styles.brandName}>锦囊</Text>
+                    <Text style={styles.brandName}>Crabstack</Text>
                   </View>
                   <Text style={styles.cardDate}>
                     {new Date().toLocaleDateString('zh-CN')}
@@ -170,7 +170,7 @@ export function ShareTurnSheet({
 
                 <View style={styles.cardFooter}>
                   <View style={styles.footerLeft}>
-                    <Text style={styles.watermarkTitle}>DSH Palm · 锦囊</Text>
+                    <Text style={styles.watermarkTitle}>DSH Palm · Crabstack</Text>
                     <Text style={styles.watermarkSub}>
                       模型：{modelName || 'DeepSeek'}
                     </Text>
@@ -184,7 +184,7 @@ export function ShareTurnSheet({
               <View ref={qrRef} collapsable={false} style={styles.qrContainer}>
                 <View style={styles.qrHeader}>
                   <BrandMark size={20} color={palette.blue} />
-                  <Text style={styles.qrTitle}>DSH Palm · 锦囊分享</Text>
+                  <Text style={styles.qrTitle}>DSH Palm · Crabstack 分享</Text>
                 </View>
                 <View style={styles.qrBox}>
                   {/* 标准 ISO/IEC 18004 二维码 SVG 渲染 */}
@@ -213,7 +213,7 @@ export function ShareTurnSheet({
                 </View>
                 <Text style={styles.qrHint}>扫码查看此段问答完整内容</Text>
                 <Text style={styles.qrSubHint} numberOfLines={2}>
-                  {userText || sessionTitle || '锦囊问答'}
+                  {userText || sessionTitle || 'Crabstack 问答'}
                 </Text>
               </View>
             )}

@@ -2,7 +2,7 @@ package cool.cnb.dshpalm.host
 
 import android.content.Context
 import android.net.ConnectivityManager
-import android.net.LinkProperties
+import android.net.NetworkCapabilities
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
@@ -46,6 +46,7 @@ class LanDiscovery(private val ctx: Context) {
     private var resolving = false
     private var finished = false
     private var finishScheduled = false
+    private var generation = 0
     private var multicastLock: WifiManager.MulticastLock? = null
     private val probePool = Executors.newFixedThreadPool(64)
     private var udpSocket: DatagramSocket? = null
@@ -55,6 +56,7 @@ class LanDiscovery(private val ctx: Context) {
         this.promise = promise
         finished = false
         finishScheduled = false
+        val runId = ++generation
 
         // 1. 获取 MulticastLock 允许硬件接收组播
         runCatching {
@@ -66,7 +68,7 @@ class LanDiscovery(private val ctx: Context) {
         }
 
         // 2. 启动 UDP 48788 主动广播探测（秒级响应）
-        startUdpProbe()
+        startUdpProbe(runId)
 
         // 3. 启动 mDNS 发现
         val manager = ctx.getSystemService(Context.NSD_SERVICE) as? NsdManager
@@ -94,9 +96,11 @@ class LanDiscovery(private val ctx: Context) {
         }
 
         // 4. 启动物理局域网 C 段并发探活
-        startSubnetProbe()
+        startSubnetProbe(runId)
 
-        main.postDelayed({ finish() }, timeoutMs)
+        main.postDelayed({
+            if (!finished && runId == generation) finish()
+        }, timeoutMs)
     }
 
     fun stop(promise: Promise? = null) {
@@ -104,27 +108,51 @@ class LanDiscovery(private val ctx: Context) {
         promise?.resolve(true)
     }
 
-    private fun startUdpProbe() {
+    private fun startUdpProbe(runId: Int) {
         probePool.execute {
             try {
                 val socket = DatagramSocket()
                 socket.broadcast = true
                 socket.soTimeout = 2500
+                // 有 VPN/代理时默认路由可能不走 Wi-Fi；把 UDP 明确绑到 Wi-Fi 网络
+                runCatching {
+                    val cm = ctx.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                    val wifi = cm?.allNetworks?.firstOrNull { network ->
+                        cm.getNetworkCapabilities(network)
+                            ?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+                    }
+                    wifi?.bindSocket(socket)
+                }
                 udpSocket = socket
 
                 val pingMsg = "dsh-palm-ping".toByteArray(Charsets.UTF_8)
-                // 广播到 255.255.255.255 以及组播组 239.255.77.88
-                runCatching {
-                    val p1 = DatagramPacket(pingMsg, pingMsg.size, InetAddress.getByName("255.255.255.255"), DISCOVERY_UDP_PORT)
-                    socket.send(p1)
+                val targets = mutableListOf<InetAddress>()
+                runCatching { targets.add(InetAddress.getByName("255.255.255.255")) }
+                runCatching { targets.add(InetAddress.getByName(DISCOVERY_MULTICAST_GROUP)) }
+                // 有些路由器/ROM 不放行 255.255.255.255，补发本网段广播
+                val local = getLocalIpv4Address()
+                val parts = local?.split(".")
+                if (parts?.size == 4) {
+                    runCatching { targets.add(InetAddress.getByName("${parts[0]}.${parts[1]}.${parts[2]}.255")) }
                 }
-                runCatching {
-                    val p2 = DatagramPacket(pingMsg, pingMsg.size, InetAddress.getByName(DISCOVERY_MULTICAST_GROUP), DISCOVERY_UDP_PORT)
-                    socket.send(p2)
+
+                // UDP 会丢包：连续发 3 轮，再进入接收
+                repeat(3) {
+                    if (finished || runId != generation) return@execute
+                    for (target in targets) {
+                        runCatching {
+                            socket.send(DatagramPacket(pingMsg, pingMsg.size, target, DISCOVERY_UDP_PORT))
+                        }
+                    }
+                    try {
+                        Thread.sleep(250)
+                    } catch (_: InterruptedException) {
+                        return@execute
+                    }
                 }
 
                 val buf = ByteArray(2048)
-                while (!finished) {
+                while (!finished && runId == generation) {
                     val packet = DatagramPacket(buf, buf.size)
                     try {
                         socket.receive(packet)
@@ -141,7 +169,7 @@ class LanDiscovery(private val ctx: Context) {
                         val fp = json.optString("fp", "")
                         if (remoteHost.isNotEmpty() && port > 0) {
                             main.post {
-                                if (!finished) {
+                                if (!finished && runId == generation) {
                                     addFoundHost(
                                         id = if (hostId.isNotEmpty()) hostId else "$remoteHost:$port",
                                         name = name,
@@ -161,7 +189,7 @@ class LanDiscovery(private val ctx: Context) {
         }
     }
 
-    private fun startSubnetProbe() {
+    private fun startSubnetProbe(runId: Int) {
         probePool.execute {
             val localIpv4 = getLocalIpv4Address() ?: return@execute
             val parts = localIpv4.split(".")
@@ -177,18 +205,18 @@ class LanDiscovery(private val ctx: Context) {
             }
 
             for (targetIp in targets) {
-                if (finished) break
+                if (finished || runId != generation) break
                 if (targetIp == localIpv4) continue
                 for (port in PROBE_PORTS) {
                     probePool.execute {
-                        if (finished) return@execute
+                        if (finished || runId != generation) return@execute
                         try {
                             val socket = Socket()
                             socket.connect(InetSocketAddress(targetIp, port), 400)
                             socket.close()
                             if (!isRealBridge(targetIp, port)) return@execute
                             main.post {
-                                if (!finished) {
+                                if (!finished && runId == generation) {
                                     addFoundHost(
                                         id = "$targetIp:$port",
                                         name = "电脑宿主 ($targetIp:$port)",
@@ -230,6 +258,7 @@ class LanDiscovery(private val ctx: Context) {
     }
 
     private fun getLocalIpv4Address(): String? {
+        // 1. Wi-Fi 的 IP 最可靠；部分 ROM 的 connectionInfo 需要位置权限，失败再走网卡
         val wifi = ctx.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
         val wifiIp = wifi?.connectionInfo?.ipAddress ?: 0
         if (wifiIp != 0) {
@@ -243,27 +272,47 @@ class LanDiscovery(private val ctx: Context) {
             if (isPrivateIpv4(ip) && !ip.startsWith("198.18.")) return ip
         }
 
+        // 2. 网卡名优先 wlan/eth；VPN（vgate0/tun/clash）、蜂窝（rmnet/ccmni）全部跳过，
+        //    否则会把手机自己 192.168.1.2 的桥当成“电脑宿主”，UDP 也会走错网卡。
+        val preferred = mutableListOf<String>()
+        val fallback = mutableListOf<String>()
         try {
             val interfaces = NetworkInterface.getNetworkInterfaces()
             while (interfaces.hasMoreElements()) {
                 val iface = interfaces.nextElement()
-                val name = iface.name.lowercase()
                 if (iface.isLoopback || !iface.isUp) continue
-                if (name.startsWith("tun") || name.startsWith("tap") || name.startsWith("clash") || name.startsWith("utun")) continue
+                val name = iface.name.lowercase()
+                if (isVirtualIface(name)) continue
                 val addrs = iface.inetAddresses
                 while (addrs.hasMoreElements()) {
                     val addr = addrs.nextElement()
-                    if (addr is Inet4Address && !addr.isLoopbackAddress) {
-                        val hostAddr = addr.hostAddress ?: continue
-                        if (isPrivateIpv4(hostAddr) && !hostAddr.startsWith("198.18.")) {
-                            return hostAddr
-                        }
+                    if (addr !is Inet4Address || addr.isLoopbackAddress) continue
+                    val hostAddr = addr.hostAddress ?: continue
+                    if (!isPrivateIpv4(hostAddr) || hostAddr.startsWith("198.18.")) continue
+                    if (name.startsWith("wlan") || name.startsWith("eth") || name.startsWith("wifi") || name.startsWith("en")) {
+                        preferred.add(hostAddr)
+                    } else {
+                        fallback.add(hostAddr)
                     }
                 }
             }
         } catch (_: Throwable) {}
-        return null
+        return preferred.firstOrNull() ?: fallback.firstOrNull()
     }
+
+    private fun isVirtualIface(name: String): Boolean =
+        name.startsWith("tun") ||
+            name.startsWith("tap") ||
+            name.startsWith("clash") ||
+            name.startsWith("utun") ||
+            name.startsWith("vgate") ||
+            name.startsWith("vpn") ||
+            name.startsWith("ppp") ||
+            name.startsWith("rmnet") ||
+            name.startsWith("ccmni") ||
+            name.startsWith("pdp") ||
+            name.startsWith("dummy") ||
+            name.startsWith("ipsec")
 
     private fun isPrivateIpv4(ip: String): Boolean {
         val p = ip.split(".").mapNotNull { it.toIntOrNull() }
@@ -293,8 +342,9 @@ class LanDiscovery(private val ctx: Context) {
     private fun scheduleEarlyFinish() {
         if (finishScheduled || finished) return
         finishScheduled = true
+        val runId = generation
         main.postDelayed({
-            if (!finished) finish()
+            if (!finished && runId == generation) finish()
         }, 1200)
     }
 
@@ -366,6 +416,7 @@ class LanDiscovery(private val ctx: Context) {
 
     private fun stopInternal() {
         finished = true
+        generation++
         releaseLocks()
         runCatching { listener?.let { nsd?.stopServiceDiscovery(it) } }
         listener = null

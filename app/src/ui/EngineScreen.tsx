@@ -218,7 +218,7 @@ export function EngineScreen({ onClose }: { onClose: () => void }): React.ReactE
               </Text>
             </View>
             <Text style={styles.hint}>
-              受限制时系统可能在息屏后杀掉宿主；把锦囊加入「电池优化白名单」可减少断连。
+              受限制时系统可能在息屏后杀掉宿主；把 Crabstack 加入「电池优化白名单」可减少断连。
             </Text>
             <Btn label="打开保活设置" kind="ghost" onPress={() => void openHostBatterySettings()} />
           </View>

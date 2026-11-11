@@ -212,7 +212,7 @@ export class LightHost {
       host: {
         id: LIGHT_HOST_ID,
         kind: 'phone',
-        name: options.hostName ?? '锦囊轻引擎',
+        name: options.hostName ?? 'Crabstack 轻引擎',
         platform: 'hermes',
         engineVersion: '0.1.0-light',
       },

@@ -183,7 +183,7 @@ export function TableModal({
         </ScrollView>
 
         <View style={styles.footer}>
-          <Text style={styles.footerBrand}>锦囊 · 数据洞察与表格</Text>
+          <Text style={styles.footerBrand}>Crabstack · 数据洞察与表格</Text>
         </View>
       </View>
     </Modal>

@@ -38,7 +38,10 @@ class MainActivity : ReactActivity() {
   ) {
     super.onRequestPermissionsResult(requestCode, permissions, grantResults)
     if (requestCode == 4713) {
-      HostModule.onLanPermissionResult(grantResults.firstOrNull() == android.content.pm.PackageManager.PERMISSION_GRANTED)
+      HostModule.onLanPermissionResult(
+        grantResults.isNotEmpty() &&
+          grantResults.all { it == android.content.pm.PackageManager.PERMISSION_GRANTED }
+      )
     }
   }
 
