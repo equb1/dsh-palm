@@ -12,7 +12,6 @@ import {
   openAppSettings,
   requestAddTile,
   requestPinShortcut,
-  requestPinWidget,
   systemEntryStatus,
 } from '../lib/host';
 import { modelReadiness } from '../lib/readiness';
@@ -208,53 +207,6 @@ export function SettingsScreen(): React.ReactElement {
           icon: '脑',
           tone: 'blue',
           onPress: () => store.openConnectModal(),
-        },
-        {
-          id: 'widget',
-          title: '桌面卡片与小组件',
-          value: entryStatus?.widgetCount ? '已添加' : '添加',
-          icon: '▦',
-          tone: 'amber',
-          onPress: () => {
-            Alert.alert(
-              '添加桌面入口',
-              '一加/OPPO/小米等定制 ROM 需先开启权限或手动拖动：\n\n1. 双指捏合手机桌面 -> 点击「插件/小部件」-> 找到「Crabstack」直接拖到桌面即可（100%成功）。\n2. 若系统弹窗被拦截，请点击下方「开启权限」允许「创建桌面快捷方式」。',
-              [
-                {
-                  text: '添加微件卡片',
-                  onPress: () => {
-                    void requestPinWidget().then((ok) => {
-                      if (!ok) {
-                        Alert.alert('提示', '系统未放行请求。请在桌面「双指捏合」->「插件」中手动添加，或点击开启权限。', [
-                          { text: '开启权限', onPress: () => void openAppSettings() },
-                          { text: '知道了' },
-                        ]);
-                      }
-                      void systemEntryStatus().then(setEntryStatus).catch(() => undefined);
-                    });
-                  },
-                },
-                {
-                  text: '添加桌面图标',
-                  onPress: () => {
-                    void requestPinShortcut().then((ok) => {
-                      if (!ok) {
-                        Alert.alert('提示', '未能添加快捷图标。请检查是否已在系统设置中允许「创建桌面快捷方式」权限。', [
-                          { text: '去设置权限', onPress: () => void openAppSettings() },
-                          { text: '取消' },
-                        ]);
-                      }
-                    });
-                  },
-                },
-                {
-                  text: '去设置权限',
-                  onPress: () => void openAppSettings(),
-                },
-                { text: '取消', style: 'cancel' },
-              ],
-            );
-          },
         },
         {
           id: 'tile',

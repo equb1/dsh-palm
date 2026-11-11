@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   Alert,
+  AppState,
   FlatList,
   Keyboard,
   Pressable,
@@ -56,6 +57,7 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
   const scrollScheduled = React.useRef(false);
   const scrollFrame = React.useRef<number | null>(null);
   const keyboardScrollTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const settleScrollTimers = React.useRef<ReturnType<typeof setTimeout>[]>([]);
   const viewportHeight = React.useRef(0);
   const contentHeight = React.useRef(0);
   const distanceFromAnswers = React.useRef(0);
@@ -203,6 +205,40 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
       listRef.current?.scrollToOffset({ offset, animated });
     });
   }, []);
+
+  const scheduleSettleScroll = React.useCallback(
+    (delays: number[], animated = false): void => {
+      for (const timer of settleScrollTimers.current) clearTimeout(timer);
+      settleScrollTimers.current = delays.map((ms) =>
+        setTimeout(() => scrollToLatest(animated), ms),
+      );
+    },
+    [scrollToLatest],
+  );
+
+  React.useEffect(() => {
+    return () => {
+      for (const timer of settleScrollTimers.current) clearTimeout(timer);
+      settleScrollTimers.current = [];
+    };
+  }, []);
+
+  // 重新打开会话时，内容可能一次性铺开；多等几帧再贴底，避免最后一行被裁掉
+  React.useEffect(() => {
+    following.current = true;
+    distanceFromAnswers.current = 0;
+    setShowJump(false);
+    scheduleSettleScroll([0, 160, 420]);
+  }, [session.id, scheduleSettleScroll]);
+
+  // App 从后台回来时，如果原本就在追底，再贴一次
+  React.useEffect(() => {
+    const sub = AppState.addEventListener('change', (next) => {
+      if (next !== 'active') return;
+      scheduleSettleScroll([80, 320], true);
+    });
+    return () => sub.remove();
+  }, [scheduleSettleScroll]);
 
   React.useEffect(() => {
     const onShow = (): void => {
@@ -740,7 +776,11 @@ const createStyles = ({ palette: c }: Theme) =>
 
   listWrap: { flex: 1 },
   list: { flex: 1 },
-  listContent: { paddingHorizontal: space.lg, paddingTop: space.md, paddingBottom: space.xxl },
+  listContent: {
+    paddingHorizontal: space.lg,
+    paddingTop: space.md,
+    paddingBottom: space.xxl + space.md,
+  },
   turnSeparator: { height: 14 },
   jumpWrap: { position: 'absolute', right: space.lg, bottom: space.lg },
 

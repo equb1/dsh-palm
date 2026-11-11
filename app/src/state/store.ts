@@ -665,15 +665,20 @@ export class Store {
         case 'connect-proot':
           await this.connectLocal();
           break;
-        case 'stop-host':
-          // 只有用户在设置页显式手动停止（或低内存强制回收）时才停 host；
-          // 从完整模式切回轻模式时，让 Proot 在后台热驻留（Hot Standby），下次切回完整模式无需再漫长加载
-          if (this.state.engine.tier === 'always' || this.engineDeps.hostAvailable) {
+        case 'stop-host': {
+          // 默认不把 Proot 长期热驻留：切回轻引擎且没有活跃回合时停掉，
+          // 否则 node/dsh + 桥会一直占几百 MB。用户把预热档位设成「常备」才保留。
+          const active =
+            this.state.busy ||
+            this.state.detail?.status === 'running' ||
+            this.state.detail?.status === 'waiting_approval';
+          if (this.state.engine.tier === 'always' || active) {
             // 保持热驻留，不杀 Proot
           } else {
             await this.stopHostEffect();
           }
           break;
+        }
         case 'report':
           break;
       }
@@ -4217,15 +4222,20 @@ export class Store {
         case 'connect-proot':
           await this.connectLocal();
           break;
-        case 'stop-host':
-          // 只有用户在设置页显式手动停止（或低内存强制回收）时才停 host；
-          // 从完整模式切回轻模式时，让 Proot 在后台热驻留（Hot Standby），下次切回完整模式无需再漫长加载
-          if (this.state.engine.tier === 'always' || this.engineDeps.hostAvailable) {
+        case 'stop-host': {
+          // 默认不把 Proot 长期热驻留：切回轻引擎且没有活跃回合时停掉，
+          // 否则 node/dsh + 桥会一直占几百 MB。用户把预热档位设成「常备」才保留。
+          const active =
+            this.state.busy ||
+            this.state.detail?.status === 'running' ||
+            this.state.detail?.status === 'waiting_approval';
+          if (this.state.engine.tier === 'always' || active) {
             // 保持热驻留，不杀 Proot
           } else {
             await this.stopHostEffect();
           }
           break;
+        }
         case 'report':
           break;
       }
