@@ -2755,6 +2755,10 @@ export class Store {
         if (ok) this.patch({ pendingAttachments: [] });
         return ok;
       }
+      // 已经是完整引擎：代码/Office/后台任务先切完全权限，避免 bash 中途审批
+      if (route.target === 'full' && routeNeedsFullPermission(route.signals)) {
+        await this.setPermission('danger-full-access').catch(() => undefined);
+      }
       return await this.send(outgoing, { skipRoute: true });
     } catch (err) {
       this.fail(err);
@@ -2819,6 +2823,10 @@ export class Store {
         });
         if (ok) this.patch({ pendingAttachments: [] });
         return ok;
+      }
+      // 已经在完整引擎：代码/Office/后台任务直接切完全权限，别等 bash 中途弹审批
+      if (route.target === 'full' && routeNeedsFullPermission(route.signals)) {
+        await this.setPermission('danger-full-access').catch(() => undefined);
       }
     }
     const physicalId = this.physicalIdFor(currentId);
@@ -4130,6 +4138,28 @@ export class Store {
       if (this.now() - engine.idleSince < IDLE_RECLAIM_MS) return;
       void this.reclaimProot('idle');
     }, IDLE_SWEEP_MS);
+  }
+
+  /**
+   * 进入后台：后台期间 JS 可能被挂起，无法回答审批。
+   * 如果完整引擎还有活跃回合，先把待决的 danger-full-access 升级审批放行，
+   * 并把本会话切到完全权限，避免下一轮 bash/Office 再弹审批导致整轮被取消。
+   */
+  async onAppBackground(): Promise<void> {
+    if (this.state.engine.mode !== 'full' && this.state.engineKind !== 'proot') return;
+    const detail = this.state.detail;
+    if (!detail || (detail.status !== 'running' && detail.status !== 'waiting_approval')) return;
+    const pendingEscalations = Object.values(this.state.approvals).filter((approval) => {
+      if (approval.sessionId !== detail.id) return false;
+      const text = `${approval.title} ${approval.summary} ${approval.command ?? ''}`;
+      return /danger-full-access|sandbox|escalat/i.test(text);
+    });
+    for (const approval of pendingEscalations) {
+      await this.resolveApproval(approval.id, 'approve').catch(() => undefined);
+    }
+    if (detail.permission !== 'danger-full-access') {
+      await this.setPermission('danger-full-access').catch(() => undefined);
+    }
   }
 
   /** 回到前台：重连轻引擎、按档位补预热 */

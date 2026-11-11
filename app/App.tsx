@@ -58,6 +58,9 @@ function AppShell({ state }: { state: DshAppState }): React.ReactElement {
         void store.consumeShare();
         void store.checkNotificationNavigation();
         void store.onAppForeground().catch(() => undefined);
+      } else if (next === 'background') {
+        // 后台期间无法点审批：完整引擎的活跃回合先自动放行 danger-full-access
+        void store.onAppBackground().catch(() => undefined);
       }
     });
     return () => sub.remove();
