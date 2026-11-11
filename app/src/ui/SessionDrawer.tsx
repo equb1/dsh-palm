@@ -185,6 +185,11 @@ export function SessionDrawer({
   }, [visible, mounted]);
 
   React.useEffect(() => {
+    // 抽屉关掉时顺手收起长按菜单，下次打开不会残留
+    if (!visible) setMenuFor(null);
+  }, [visible]);
+
+  React.useEffect(() => {
     if (visible) setMounted(true);
     if (progress) return; // Home 统一驱动；本地不再起第二个动画
     const animation = Animated.spring(anim, {
@@ -524,6 +529,14 @@ export function SessionDrawer({
           },
         ]}
       >
+        {/* 长按菜单是行内展开的：点抽屉里任何非菜单区域都先收起它 */}
+        <Pressable
+          accessible={false}
+          onPress={() => {
+            if (menuFor) setMenuFor(null);
+          }}
+          style={{ flex: 1 }}
+        >
         <View style={styles.panelHeader}>
           <Text style={styles.panelTitle}>会话</Text>
           <View style={styles.panelHeaderActions}>
@@ -608,7 +621,10 @@ export function SessionDrawer({
             placeholder="搜索会话"
             placeholderTextColor={palette.textFaint}
             accessibilityLabel="搜索会话"
-            onFocus={() => setSearchFocused(true)}
+            onFocus={() => {
+              setSearchFocused(true);
+              setMenuFor(null);
+            }}
             onBlur={() => setSearchFocused(false)}
           />
           <Pressable
@@ -629,7 +645,10 @@ export function SessionDrawer({
             accessibilityRole="button"
             accessibilityLabel="手机会话"
             accessibilityState={{ selected: scope === 'phone' }}
-            onPress={() => setScope('phone')}
+            onPress={() => {
+              setMenuFor(null);
+              setScope('phone');
+            }}
             style={[styles.filterPill, scope === 'phone' && styles.filterPillActive]}
           >
             <Text style={[styles.filterText, scope === 'phone' && styles.filterTextActive]}>
@@ -640,7 +659,10 @@ export function SessionDrawer({
             accessibilityRole="button"
             accessibilityLabel="电脑会话"
             accessibilityState={{ selected: scope === 'computer' }}
-            onPress={() => setScope('computer')}
+            onPress={() => {
+              setMenuFor(null);
+              setScope('computer');
+            }}
             style={[styles.filterPill, scope === 'computer' && styles.filterPillActive]}
           >
             <Text style={[styles.filterText, scope === 'computer' && styles.filterTextActive]}>
@@ -658,7 +680,10 @@ export function SessionDrawer({
                 accessibilityRole="button"
                 accessibilityLabel={`筛选：${item.label}`}
                 accessibilityState={{ selected: active }}
-                onPress={() => setFilter(item.id)}
+                onPress={() => {
+                  setMenuFor(null);
+                  setFilter(item.id);
+                }}
                 style={[styles.filterPill, active && styles.filterPillActive]}
               >
                 <Text style={[styles.filterText, active && styles.filterTextActive]}>
@@ -679,7 +704,10 @@ export function SessionDrawer({
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="全部文件夹"
-              onPress={() => setFolderFilter(null)}
+              onPress={() => {
+                setMenuFor(null);
+                setFolderFilter(null);
+              }}
               style={[styles.filterPill, folderFilter === null && styles.filterPillActive]}
             >
               <Text style={[styles.filterText, folderFilter === null && styles.filterTextActive]}>
@@ -693,7 +721,10 @@ export function SessionDrawer({
                   key={name}
                   accessibilityRole="button"
                   accessibilityLabel={`文件夹 ${name}`}
-                  onPress={() => setFolderFilter(active ? null : name)}
+                  onPress={() => {
+                    setMenuFor(null);
+                    setFolderFilter(active ? null : name);
+                  }}
                   style={[styles.filterPill, active && styles.filterPillActive]}
                 >
                   <Text style={[styles.filterText, active && styles.filterTextActive]}>
@@ -760,7 +791,10 @@ export function SessionDrawer({
           accessibilityRole="button"
           accessibilityLabel={workspaceOpen ? '收起工作区' : '展开工作区'}
           accessibilityState={{ expanded: workspaceOpen }}
-          onPress={() => setWorkspaceOpen((value) => !value)}
+          onPress={() => {
+            setMenuFor(null);
+            setWorkspaceOpen((value) => !value);
+          }}
           style={({ pressed }) => [styles.workspaceEntry, pressed && styles.workspaceEntryPressed]}
         >
           <Text style={styles.workspaceGlyph}>▢</Text>
@@ -876,7 +910,10 @@ export function SessionDrawer({
           accessibilityRole="switch"
           accessibilityLabel="自动选择引擎"
           accessibilityState={{ checked: state.autoRoute }}
-          onPress={() => store.setAutoRoute(!state.autoRoute)}
+          onPress={() => {
+            setMenuFor(null);
+            store.setAutoRoute(!state.autoRoute);
+          }}
           style={({ pressed }) => [styles.autoRouteRow, pressed && styles.accountPressed]}
         >
           <View style={{ flex: 1 }}>
@@ -890,7 +927,12 @@ export function SessionDrawer({
           </View>
         </Pressable>
 
-        <ScrollView style={styles.listScroll} contentContainerStyle={styles.list} keyboardShouldPersistTaps="handled">
+        <ScrollView
+          style={styles.listScroll}
+          contentContainerStyle={styles.list}
+          keyboardShouldPersistTaps="handled"
+          onScrollBeginDrag={() => setMenuFor(null)}
+        >
           {groups.length === 0 ? (
             <EmptyState
               glyph="🗂"
@@ -934,6 +976,7 @@ export function SessionDrawer({
             <Text style={styles.accountSub}>{accountSub}</Text>
           </View>
           <Text style={styles.accountGear}>⚙</Text>
+        </Pressable>
         </Pressable>
       </Animated.View>
     </View>
