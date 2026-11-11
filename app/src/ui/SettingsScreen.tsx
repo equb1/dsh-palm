@@ -12,6 +12,7 @@ import {
   openAppSettings,
   requestAddTile,
   requestPinShortcut,
+  requestPinWidget,
   systemEntryStatus,
 } from '../lib/host';
 import { modelReadiness } from '../lib/readiness';
@@ -207,6 +208,37 @@ export function SettingsScreen(): React.ReactElement {
           icon: '脑',
           tone: 'blue',
           onPress: () => store.openConnectModal(),
+        },
+        {
+          id: 'widget',
+          title: '桌面搜索栏',
+          value: entryStatus?.widgetCount ? '已添加' : '添加',
+          icon: '▦',
+          tone: 'amber',
+          onPress: () => {
+            Alert.alert(
+              '添加桌面搜索栏',
+              '一加/OPPO/小米等定制 ROM 可能不支持一键添加：\n\n1. 点「一键添加」，系统会弹出确认框；\n2. 如果没有弹窗，双指捏合桌面 →「插件/小部件」→ 找到「Crabstack 搜索」拖到桌面。',
+              [
+                {
+                  text: '一键添加',
+                  onPress: () => {
+                    void requestPinWidget().then((ok) => {
+                      Alert.alert(
+                        ok ? '已请求添加' : '需要手动添加',
+                        ok
+                          ? '如果桌面没有弹出确认框，请双指捏合桌面 →「插件/小部件」→ 找到「Crabstack 搜索」拖到桌面。'
+                          : '系统没有放行一键添加。请双指捏合桌面 →「插件/小部件」→ 找到「Crabstack 搜索」拖到桌面。',
+                        [{ text: '知道了' }],
+                      );
+                      void systemEntryStatus().then(setEntryStatus).catch(() => undefined);
+                    });
+                  },
+                },
+                { text: '取消', style: 'cancel' },
+              ],
+            );
+          },
         },
         {
           id: 'tile',

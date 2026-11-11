@@ -940,6 +940,39 @@ export class Store {
     this.patch({ inAppBrowserUrl: null });
   }
 
+  /**
+   * 会话详情缓存做 LRU 上限：会话开得多了，Map 无限增长会一直吃 JS 堆。
+   * 当前会话永远保留；其余最多 6 条（base 4 条）。
+   */
+  private rememberDetail(id: string, detail: SessionDetail): void {
+    this.detailCache.set(id, detail);
+    for (const key of this.detailCache.keys()) {
+      if (this.detailCache.size <= 6) break;
+      if (key === this.state.currentId) continue;
+      this.detailCache.delete(key);
+    }
+  }
+
+  private rememberBaseDetail(id: string, detail: SessionDetail): void {
+    this.baseDetails.set(id, detail);
+    for (const key of this.baseDetails.keys()) {
+      if (this.baseDetails.size <= 4) break;
+      if (key === this.state.currentId) continue;
+      this.baseDetails.delete(key);
+    }
+  }
+
+  /** App 进后台时只留当前会话详情，回来再按需拉取 */
+  trimCaches(): void {
+    const current = this.state.currentId;
+    for (const key of [...this.detailCache.keys()]) {
+      if (key !== current) this.detailCache.delete(key);
+    }
+    for (const key of [...this.baseDetails.keys()]) {
+      if (key !== current) this.baseDetails.delete(key);
+    }
+  }
+
   private persistUiCache(): void {
     try {
       const payload = JSON.stringify({
@@ -2021,10 +2054,10 @@ export class Store {
 
     // 如果之前有打开的会话且不是当前要打开的，保存旧详情到缓存
     if (previousDetail && previousId && previousId !== logicalId) {
-      this.detailCache.set(previousId, previousDetail);
+      this.rememberDetail(previousId, previousDetail);
       const prevLink = this.linkForSession(previousId);
       if (!prevLink || prevLink.activeSide === 'light') {
-        this.baseDetails.set(previousId, previousDetail);
+        this.rememberBaseDetail(previousId, previousDetail);
       }
     }
 
@@ -2114,7 +2147,7 @@ export class Store {
           if (seq !== undefined && this.openSessionSeq !== seq) return;
           const merged = mergeDetail(link, base, session);
           this.patch({ detail: merged ?? session, currentId: logicalId, busy: false });
-          if (merged) this.detailCache.set(logicalId, merged);
+          if (merged) this.rememberDetail(logicalId, merged);
           if (link.fullSessionId) {
             const { approvals } = await this.client!.request('approvals.list', {
               sessionId: link.fullSessionId,
@@ -2180,10 +2213,10 @@ export class Store {
     this.pendingDelta.clear();
     const { detail, currentId } = this.state;
     if (detail && currentId) {
-      this.detailCache.set(currentId, detail);
+      this.rememberDetail(currentId, detail);
       const link = this.linkForSession(currentId);
       // 只有轻引擎侧的 detail 才值得作为 merge 基底；完整侧不要反向覆盖
-      if (!link || link.activeSide === 'light') this.baseDetails.set(currentId, detail);
+      if (!link || link.activeSide === 'light') this.rememberBaseDetail(currentId, detail);
     }
     this.patch({ detail: null, currentId: null, detailLoading: false, detailReadOnlyEngine: null });
   }
@@ -3144,7 +3177,7 @@ export class Store {
       return false;
     }
     this.noteUserActivity();
-    this.baseDetails.set(logicalId, sourceDetail);
+    this.rememberBaseDetail(logicalId, sourceDetail);
 
     let handoff: HandoffV1;
     try {
@@ -3367,8 +3400,8 @@ export class Store {
         detailReadOnlyEngine: null,
       });
       if (merged) {
-        this.detailCache.set(logicalId, merged);
-        this.baseDetails.set(logicalId, sourceDetail);
+        this.rememberDetail(logicalId, merged);
+        this.rememberBaseDetail(logicalId, sourceDetail);
       }
       if (input.blockId) this.markCapabilityHandedOff(input.blockId, handoff.handoffId);
       // 用户已经选择继续完整引擎：清掉「留在轻引擎」的 pin，避免下一条又走反向交接报错
@@ -3406,8 +3439,8 @@ export class Store {
         /* switchEngine 自己会把错误写进 state */
       }
     }
-    this.baseDetails.set(sourceId, sourceDetail);
-    this.detailCache.set(sourceId, sourceDetail);
+    this.rememberBaseDetail(sourceId, sourceDetail);
+    this.rememberDetail(sourceId, sourceDetail);
     if (this.state.engine.mode === 'full') {
       // 回轻失败：至少别让下一条消息发到错误的物理会话
       this.patch({ currentId: null, detail: sourceDetail, busy: false, error: message });
@@ -4431,6 +4464,8 @@ export class Store {
    * 并把本会话切到完全权限，避免下一轮 bash/Office 再弹审批导致整轮被取消。
    */
   async onAppBackground(): Promise<void> {
+    // 进后台先释放其他会话的详情缓存；当前会话保留
+    this.trimCaches();
     // 默认不做任何权限提升：后台审批保持 pending，回来再点。
     // 只有用户显式打开「自动批准命令」时才放行。
     if (!this.state.autoApproveCommands) return;

@@ -12,6 +12,7 @@ import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
+import cool.cnb.dshpalm.system.DshWidgetProvider
 
 /**
  * 前台服务：把引擎和桥挂在一个常驻通知下面。
@@ -57,6 +58,7 @@ class HostService : Service() {
     private val statusListener: (HostRuntime.Status) -> Unit = { s ->
         val text = statusText(s)
         updateNotification(text)
+        runCatching { DshWidgetProvider.refresh(this, text) }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null

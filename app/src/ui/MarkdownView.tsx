@@ -1074,7 +1074,26 @@ function MarkdownViewImpl({
   const syntax = React.useMemo(() => syntaxStyles(theme.palette), [theme.palette]);
   const activeStreaming = Boolean(streaming || isStreaming);
 
-  const blocks = React.useMemo(() => parseMarkdownBlocks(text), [text]);
+  // 流式时每个 token 都重解析整段 Markdown 会把 JS 线程占满，表现就是一顿一顿的。
+  // 限制到约 30fps 重新解析；流结束立即用最终全文。
+  const [renderText, setRenderText] = React.useState(text);
+  const lastParseAt = React.useRef(0);
+  React.useEffect(() => {
+    if (!activeStreaming) {
+      lastParseAt.current = 0;
+      setRenderText(text);
+      return;
+    }
+    const now = Date.now();
+    const wait = Math.max(0, 33 - (now - lastParseAt.current));
+    const timer = setTimeout(() => {
+      lastParseAt.current = Date.now();
+      setRenderText(text);
+    }, wait);
+    return () => clearTimeout(timer);
+  }, [text, activeStreaming]);
+
+  const blocks = React.useMemo(() => parseMarkdownBlocks(renderText), [renderText]);
   const sections = React.useMemo(
     () => groupBlocksForContinuousSelection(blocks, activeStreaming),
     [blocks, activeStreaming],
