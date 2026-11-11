@@ -156,6 +156,7 @@ class HostService : Service() {
                 RuntimeInstaller.ensurePatch(applicationContext) { line -> HostRuntime.note(line) }
                 RuntimeInstaller.ensureShims(applicationContext) { line -> HostRuntime.note(line) }
                 RuntimeInstaller.ensurePython(applicationContext) { line -> HostRuntime.note(line) }
+                patchAskUserTimeout(applicationContext)
                 true
             },
             env = mapOf(
@@ -176,6 +177,36 @@ class HostService : Service() {
         // START_NOT_STICKY：系统回收后不要自己把 proot 拉起来。
         // 轻引擎默认之后，完整引擎必须是用户显式触发的。
         return START_NOT_STICKY
+    }
+
+    /**
+     * 手机端不能在 15 秒内回答 ask_user_question：用户可能正在锁屏/切后台，
+     * 回来时问题已经超时，只剩一条 "tool call was interrupted" 的错误。
+     * dsh 的 timed 模式超时值写在 profile 里，启动前把它改长；同时把 persona
+     * 里"不要超过 20（推荐 15）"的约束改掉，否则模型仍会传一个很短的 timeout。
+     */
+    private fun patchAskUserTimeout(context: Context) {
+        val profiles = java.io.File(context.filesDir, "home/.dsh/profiles")
+        if (!profiles.exists()) return
+        var changed = 0
+        profiles.walkTopDown()
+            .filter { it.isFile && (it.extension == "yml" || it.extension == "yaml") }
+            .forEach { file ->
+                val text = runCatching { file.readText() }.getOrNull() ?: return@forEach
+                if (!text.contains("dsh-tool-ask-user")) return@forEach
+                var next = text.replace(
+                    Regex("(mode:\\s*timed\\s*\\r?\\n\\s*timeout:\\s*)\\d+"),
+                ) { match -> match.groupValues[1] + "86400" }
+                next = next.replace(
+                    Regex("不要超过\\s*20\\s*[（(]推荐\\s*15[）)]"),
+                    "推荐 86400（保持到用户回来）",
+                )
+                next = next.replace("推荐 15", "推荐 86400")
+                if (next != text) {
+                    runCatching { file.writeText(next) }.onSuccess { changed += 1 }
+                }
+            }
+        if (changed > 0) HostRuntime.note("[host] ask-user timeout → 86400（$changed 个 profile）")
     }
 
     /**

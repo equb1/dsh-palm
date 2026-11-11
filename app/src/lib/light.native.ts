@@ -68,6 +68,7 @@ export async function createLightHost(setup: LightEngineSetup): Promise<LightHos
       ...(normalized.authToken ? { authToken: normalized.authToken } : {}),
       model: normalized.model,
       ...(normalized.providerName ? { providerName: normalized.providerName } : {}),
+      ...(normalized.reasoningEffort ? { reasoningEffort: normalized.reasoningEffort } : {}),
     },
     ...(image ? { image } : {}),
     hostName: 'Crabstack 轻引擎（本机）',

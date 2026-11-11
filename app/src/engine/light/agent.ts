@@ -237,7 +237,13 @@ export class Agent {
     const maxSteps = this.deps.maxSteps ?? MAX_STEPS;
     // 会话里选过模型就用它（轻引擎只有一个渠道，这里只换模型名）
     const modelConfig: LightModelConfig = session.model?.model
-      ? { ...this.deps.model, model: session.model.model }
+      ? {
+          ...this.deps.model,
+          model: session.model.model,
+          ...(session.model.reasoningEffort
+            ? { reasoningEffort: session.model.reasoningEffort }
+            : {}),
+        }
       : this.deps.model;
     let usage: RunOutcome['usage'];
     const visionCache = new Map<string, string>();

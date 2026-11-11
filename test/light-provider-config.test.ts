@@ -9,6 +9,7 @@ import { describe, it } from 'node:test';
 
 import {
   applyProviderSave,
+  normalizeSetup,
   withFreshAccountToken,
   type LightEngineSetup,
 } from '../app/src/engine/light/config';
@@ -33,6 +34,12 @@ function save(overrides: Partial<Parameters<typeof applyProviderSave>[1]> = {}) 
 }
 
 describe('light · providers.save', () => {
+  it('normalizeSetup 保留 reasoningEffort，重启后思考档位不丢', () => {
+    const next = normalizeSetup({ ...account, reasoningEffort: ' low ' });
+    assert.equal(next.reasoningEffort, 'low');
+    assert.equal(normalizeSetup({ ...account, reasoningEffort: '  ' }).reasoningEffort, undefined);
+  });
+
   it('账号模式留空 Key、同域名保存：模型和账号 token 都保留', () => {
     const next = save();
     assert.equal(next.baseURL, 'https://api.deepseek.com/v1');

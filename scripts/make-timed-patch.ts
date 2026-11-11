@@ -13,7 +13,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 
 const input = process.argv[2];
 const output = process.argv[3];
-const timeout = Number(process.argv[4] ?? '60');
+const timeout = Number(process.argv[4] ?? '86400');
 if (!input || !output) {
   console.error('用法: node --import tsx scripts/make-timed-patch.ts <dump.yml> <out.yml> [timeout秒]');
   process.exit(1);
@@ -66,7 +66,7 @@ for (const target of TARGETS) {
       const indent = persona[1]!;
       out.push(indent + 'prefix: >-');
       out.push(indent + '  You are a coding agent powered by the {{model}} model.');
-      out.push(indent + '  调用 ask_user_question 工具时，timeout 参数必须传一个正整数，且不要超过 20（推荐 15），不要传 -1；');
+      out.push(indent + '  调用 ask_user_question 工具时，timeout 参数必须传一个正整数，推荐 86400（保持到用户回来），不要传 -1；');
       out.push(indent + '  -1 表示无限等待，会让手机端的用户无法作答。');
       continue;
     }

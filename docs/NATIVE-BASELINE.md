@@ -271,7 +271,7 @@ git status -sb
 
 - **构建**：`scripts/release-android.ps1` 默认 `0.2.7 / 27`；产物
   `dist/dsh-palm-0.2.7-arm64.apk`，SHA-256
-  `889e34a48b3098656cd10ba0c1712fe98823b3527955a070b98dc2d62675d8c5`。
+  `2ab62be807c29b85ff4bb335da020f1abed56c647a4d351fc85f124bf7ba2b44`。
 - **原生**：`HostRuntime` 在活跃回合期间不停 proot，并持有 `PARTIAL_WAKE_LOCK`；
   `shouldStopOnTrim` 只在没有活跃回合时才按内存等级回收。
 - **后台审批**：撤销“进后台自动切完全权限”。新增显式「自动批准命令」设置（默认关），
@@ -282,6 +282,11 @@ git status -sb
   模型 `provider + model + reasoningEffort` 整体持久化并在双向交接中保留。
 - **会话列表**：同一完整会话被多次反向交接时，只显示最新轻侧 link，旧 link 只用于隐藏旧副本。
 - **阅读区**：键盘弹出后延迟再贴底一次，底部 padding 增大，避免最后一行被 Composer 挡住。
+- **轻引擎思考**：轻引擎选中的模型 / reasoningEffort 写回 SecureStore，重启后不再回退到
+  `deepseek-chat`；请求会透传 `reasoning_effort`，切回完整时也能保留 Low/High。
+- **提问卡片**：`ask_user_question` 的 timed 超时从 15 改成 86400，并在启动时自动修补
+  已有 profile；桥重启后会从会话记录恢复未回答的提问卡片，不再直接变成
+  “tool call was interrupted”。
 
 ## 9. 一句话
 

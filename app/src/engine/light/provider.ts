@@ -139,6 +139,8 @@ export async function streamChat(
   }
   if (typeof options.temperature === 'number') body.temperature = options.temperature;
   if (typeof options.maxTokens === 'number') body.max_tokens = options.maxTokens;
+  // 只有用户在轻引擎里明确选过档位才发，避免第三方渠道因未知字段 400
+  if (config.reasoningEffort) body.reasoning_effort = config.reasoningEffort;
   if (options.includeUsage !== false) body.stream_options = { include_usage: true };
 
   let text = '';

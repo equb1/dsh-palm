@@ -28,6 +28,7 @@ import {
   type HandoffBlockedCall,
   type HandoffReplay,
   type Method,
+  type ModelChoice,
   type ModelOption,
   type PermissionOption,
   type Preset,
@@ -584,10 +585,12 @@ export class LightHost {
         reasoningEffort?: string;
       }) => {
         const session = this.requireSession(sessionId);
-        // 轻引擎本身不消费 effort，但把它留在会话里，交接回完整引擎时不会掉档。
+        // effort 留在会话里：交接回完整引擎时不会掉档；轻引擎请求也会透传。
         session.model = { provider, model, ...(reasoningEffort ? { reasoningEffort } : {}) };
         if (model) this.options.model.model = model;
         if (provider) this.options.model.providerName = provider;
+        if (reasoningEffort) this.options.model.reasoningEffort = reasoningEffort;
+        else delete this.options.model.reasoningEffort;
         await this.save(session);
         return { session: this.detail(session) };
       },
@@ -765,7 +768,16 @@ export class LightHost {
             },
           ];
         }
-        return { models, default: { provider: this.providerId(), model: currentId } };
+        return {
+          models,
+          default: {
+            provider: this.providerId(),
+            model: currentId,
+            ...(this.options.model.reasoningEffort
+              ? { reasoningEffort: this.options.model.reasoningEffort }
+              : {}),
+          },
+        };
       },
       'permissions.list': async () => ({ options: PERMISSIONS, default: 'workspace-write' }),
       'presets.list': async () => ({ presets: PRESETS }),
@@ -1367,8 +1379,14 @@ export class LightHost {
     return models;
   }
 
-  private modelChoice(): { provider: string; model: string } {
-    return { provider: this.providerId(), model: this.options.model.model };
+  private modelChoice(): ModelChoice {
+    return {
+      provider: this.providerId(),
+      model: this.options.model.model,
+      ...(this.options.model.reasoningEffort
+        ? { reasoningEffort: this.options.model.reasoningEffort }
+        : {}),
+    };
   }
 
   /** 当前会话实际用的模型是否声明视觉；未知模型按不支持处理 */

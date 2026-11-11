@@ -19,6 +19,8 @@ export interface LightModelConfig {
   model: string;
   /** 展示名，例如 DeepSeek */
   providerName?: string;
+  /** 思考档位；有值时作为 reasoning_effort 透传给服务端 */
+  reasoningEffort?: string;
   /** 模型是否会输出 reasoning_content（deepseek-reasoner / 部分开源模型） */
   reasoning?: boolean;
   /** 是否支持图片视觉；不填按模型名自动判断（见 vision.ts） */

@@ -2994,6 +2994,33 @@ export class Store {
   /* ------------------------ Handoff v1 ------------------------ */
 
   /**
+   * 把轻引擎里选中的模型/档位写回轻引擎配置，重启后仍然生效。
+   * 之前只改了当前会话，SecureStore 里的 model 还是 deepseek-chat，
+   * 重启后思考就没了。
+   */
+  private async persistLightModel(
+    provider: string,
+    model: string,
+    reasoningEffort?: string,
+  ): Promise<void> {
+    try {
+      const setup = this.lightSetup ?? (await loadLightConfig());
+      if (!setup) return;
+      const next: LightEngineSetup = {
+        ...setup,
+        model,
+        ...(setup.providerName ? {} : { providerName: provider }),
+      };
+      if (reasoningEffort) next.reasoningEffort = reasoningEffort;
+      else delete next.reasoningEffort;
+      this.lightSetup = next;
+      await saveLightConfig(next);
+    } catch {
+      /* 写配置失败不影响当前会话 */
+    }
+  }
+
+  /**
    * 反向交接时尽量把完整侧的 provider/model/effort 也带到轻会话上。
    * 轻引擎的模型目录里没有这个模型就保持它自己的默认，不硬改。
    */
@@ -3014,6 +3041,7 @@ export class Store {
         model: option.id,
         ...(source.reasoningEffort ? { reasoningEffort: source.reasoningEffort } : {}),
       });
+      await this.persistLightModel(option.provider, option.id, source.reasoningEffort);
     } catch {
       /* 轻引擎没有这个模型 / 不支持 setModel：保持轻引擎默认 */
     }
@@ -3543,11 +3571,22 @@ export class Store {
       const { models, default: fallback } = await this.client.request('models.list', {});
       // 缓存里可能是旧宿主的模型 id（例如 flash）；不在列表里就回退到宿主默认。
       // provider/model/effort 是一个整体：回退时尽量保留用户设过的 effort。
-      // 完整引擎优先看 fullModelPreference，避免切引擎时被轻引擎的 chat 占位覆盖。
+      // 完整引擎优先看 fullModelPreference；轻引擎以宿主自己报告的 default 为准，
+      // 否则会把完整侧的 V4.1-Flash 显示在 chat 轻会话上。
+      const hostDefault = fallback
+        ? {
+            ...fallback,
+            ...(this.state.engineKind === 'light' &&
+            this.lightSetup?.model === fallback.model &&
+            this.lightSetup.reasoningEffort
+              ? { reasoningEffort: this.lightSetup.reasoningEffort }
+              : {}),
+          }
+        : undefined;
       const current =
         this.state.engineKind === 'proot'
           ? this.state.fullModelPreference ?? this.state.defaultModel
-          : this.state.defaultModel;
+          : hostDefault;
       const currentOption = current
         ? models.find((m) => m.provider === current.provider && m.id === current.model)
         : undefined;
@@ -3699,6 +3738,10 @@ export class Store {
       });
       // 用户手动选的模型/effort 也记为下一次新会话的默认值，否则切完整/新建会掉回 High。
       // 完整引擎的选择另存一份 fullModelPreference，切到轻引擎时不会被模型列表回退覆盖。
+      // 轻引擎还要写回 SecureStore，否则重启后又回到 deepseek-chat。
+      if (this.state.engineKind === 'light') {
+        await this.persistLightModel(provider, model, reasoningEffort);
+      }
       const choice = { provider, model, ...(reasoningEffort ? { reasoningEffort } : {}) };
       this.patch({
         detail: this.mergePhysicalDetail(session),

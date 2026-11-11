@@ -9,7 +9,7 @@
         config:
           prefix: >-
             You are a coding agent powered by the {{model}} model.
-            调用 ask_user_question 工具时，timeout 参数必须传一个正整数，且不要超过 20（推荐 15），不要传 -1；
+            调用 ask_user_question 工具时，timeout 参数必须传一个正整数，推荐 86400（保持到用户回来），不要传 -1；
             -1 表示无限等待，会让手机端的用户无法作答。
       - id: agent-instructions
         name: '@deepseek-ai/dsh-agent-instructions'
@@ -150,7 +150,7 @@
         name: '@deepseek-ai/dsh-tool-ask-user'
         config:
           mode: timed
-          timeout: 15
+          timeout: 86400
       - id: tool-todo
         name: '@deepseek-ai/dsh-tool-todo'
         config:
@@ -178,7 +178,7 @@
         config:
           prefix: >-
             You are a coding agent powered by the {{model}} model.
-            调用 ask_user_question 工具时，timeout 参数必须传一个正整数，且不要超过 20（推荐 15），不要传 -1；
+            调用 ask_user_question 工具时，timeout 参数必须传一个正整数，推荐 86400（保持到用户回来），不要传 -1；
             -1 表示无限等待，会让手机端的用户无法作答。
       - id: agent-instructions
         name: '@deepseek-ai/dsh-agent-instructions'
@@ -321,7 +321,7 @@
         name: '@deepseek-ai/dsh-tool-ask-user'
         config:
           mode: timed
-          timeout: 15
+          timeout: 86400
       - id: tool-todo
         name: '@deepseek-ai/dsh-tool-todo'
         config:
@@ -353,7 +353,7 @@
         config:
           prefix: >-
             You are a coding agent powered by the {{model}} model.
-            调用 ask_user_question 工具时，timeout 参数必须传一个正整数，且不要超过 20（推荐 15），不要传 -1；
+            调用 ask_user_question 工具时，timeout 参数必须传一个正整数，推荐 86400（保持到用户回来），不要传 -1；
             -1 表示无限等待，会让手机端的用户无法作答。
       - id: agent-instructions
         name: '@deepseek-ai/dsh-agent-instructions'
@@ -490,7 +490,7 @@
         name: '@deepseek-ai/dsh-tool-ask-user'
         config:
           mode: timed
-          timeout: 15
+          timeout: 86400
       - id: tool-todo
         name: '@deepseek-ai/dsh-tool-todo'
         config:

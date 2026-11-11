@@ -1524,8 +1524,9 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
         };
       }
 
-      // 不再从历史日志重建 pending：pending 只认 live pendingEvents / Host open projection
-      // seedPendingQuestions(sessionId, records);
+      // 桥重启后 live pendingQuestions 会清空；从会话记录里补回"提了问但还没有
+      // tool/result"的卡片。answered 集合会跳过已经答过/已超时的调用，不会重复弹。
+      seedPendingQuestions(sessionId, records);
 
       // 有未决审批/提问时，detail 也要是等待态，并把卡片块补进回合
       const pending = [

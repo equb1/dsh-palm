@@ -10,7 +10,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 
 const input = process.argv[2];
 const output = process.argv[3];
-const timeout = Number(process.argv[4] ?? '120');
+const timeout = Number(process.argv[4] ?? '86400');
 if (!input || !output) {
   console.error('用法: node --import tsx scripts/enable-timed-ask.ts <dump.yml> <out.yml> [timeout秒]');
   process.exit(1);
