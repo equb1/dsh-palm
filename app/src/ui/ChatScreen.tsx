@@ -335,6 +335,8 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
       return;
     }
     if (!hasText && !hasAttachments) return;
+    // 发送后收起键盘：用户已经点发送，输入框不该继续占着屏幕
+    Keyboard.dismiss();
     const text = draft.trim();
     if (readOnly) {
       // 轻引擎会话在完整引擎里只读：直接交接过去再发，不让用户卡在提示上

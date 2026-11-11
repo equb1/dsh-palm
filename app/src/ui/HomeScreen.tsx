@@ -2,6 +2,7 @@ import React from 'react';
 import {
   Animated,
   BackHandler,
+  Keyboard,
   PanResponder,
   Pressable,
   ScrollView,
@@ -250,6 +251,7 @@ export function HomeScreen(): React.ReactElement {
 
   const send = (): void => {
     if (!hasText && state.pendingAttachments.length === 0) return;
+    Keyboard.dismiss();
     const text = draft.trim();
     // 发送成功才清空草稿：引擎没连上/切完整引擎失败时，用户这句话不能丢
     void store.startWith(text).then((ok) => {
