@@ -1,9 +1,9 @@
 {
   "version": "0.2.7",
   "file": "dsh-palm-0.2.7-arm64.apk",
-  "size": 264085804,
-  "sha256": "a5d890ca890b784867eb7ec82691c6fee78dafd82569430fd6cd6f3b578b3715",
-  "builtAt": "2026-11-11T16:24:23.871Z",
+  "size": 264085976,
+  "sha256": "9ad7e83b6eafc4d2812758644990bfcc9682c29cc7648661573177ac1f729961",
+  "builtAt": "2026-11-11T16:43:14.099Z",
   "assetUrl": "https://github.com/equb1/dsh-palm/releases/latest/download/dsh-palm-0.2.7-arm64.apk",
   "releaseUrl": "https://github.com/equb1/dsh-palm/releases/latest"
 }

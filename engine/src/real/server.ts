@@ -393,6 +393,11 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
           questionIds: list.map((item) => String(item.id ?? '')),
           approval,
         });
+        const waitCallId = String(
+          (request.wait as Record<string, unknown> | undefined)?.callId ?? '',
+        );
+        if (waitCallId) questionWaitCallIds.set(eventId, waitCallId);
+        claimQuestionWait(agentId, waitCallId);
         broadcast('approval.requested', { approval });
         return;
       }
@@ -441,6 +446,11 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
     if (!pending) return false;
     await client.submitEventResult({ clientId: eventClientId, eventId: pending.eventId, outcome });
     pendingEvents.delete(approvalId);
+    const waitCallId = questionWaitCallIds.get(approvalId);
+    if (waitCallId) {
+      questionWaitCallIds.delete(approvalId);
+      releaseQuestionWait(waitCallId);
+    }
     broadcast('approval.resolved', {
       sessionId: pending.sessionId,
       approvalId,
@@ -840,6 +850,35 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
   const pendingQuestions = new Map<string, Approval>();
   /** 每个待回答问题的 attachWait 流，回答后要关掉 */
   const waitStreams = new Map<string, () => void>();
+  /** waterfall eventId → ask_user_question 的 wait callId */
+  const questionWaitCallIds = new Map<string, string>();
+
+  /**
+   * 手机端用户可能锁屏/切后台很久。dsh 的 timed 提问到点会变成 continued，
+   * 卡片就消失了；用 userQuestions/attachWait 把等待流挂住，超时也不会丢。
+   * 这是 dsh-go 的做法，桥进程活着就一直挂着。
+   */
+  function claimQuestionWait(sessionId: string, callId: string): void {
+    if (!callId || waitStreams.has(callId)) return;
+    try {
+      waitStreams.set(callId, client.attachWait(sessionId, callId));
+    } catch {
+      /* 问题已经 continued/结束：不挂也不影响当前卡片 */
+    }
+  }
+
+  function releaseQuestionWait(...callIds: string[]): void {
+    for (const callId of callIds) {
+      const close = waitStreams.get(callId);
+      if (!close) continue;
+      waitStreams.delete(callId);
+      try {
+        close();
+      } catch {
+        /* ignore */
+      }
+    }
+  }
 
   /**
    * 把 ask_user_question 的工具调用翻成一张"请选择"卡片。
@@ -1384,7 +1423,9 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
     for (const [callId, argsJson] of asked) {
       if (answered.has(callId) || pendingQuestions.has(callId)) continue;
       const approval = questionFromToolCall(sessionId, callId, argsJson);
-      if (approval) pendingQuestions.set(callId, approval);
+      if (!approval) continue;
+      pendingQuestions.set(callId, approval);
+      claimQuestionWait(sessionId, callId);
     }
   }
 
@@ -2078,6 +2119,10 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
     // 只有那张卡片已经不在了（比如过了很久才点）才退回 userQuestions/answer 补答。
     'questions.answer': async ({ sessionId, callId, answers }) => {
       pendingQuestions.delete(callId);
+      for (const [eventId, waitId] of questionWaitCallIds) {
+        if (eventId === callId || waitId === callId) questionWaitCallIds.delete(eventId);
+      }
+      releaseQuestionWait(callId);
       // 一次提问可能带多个问题：缺的那些补一个空回答，否则引擎会 BAD_ANSWER 拒掉整批
       let eventId = callId;
       let pending = pendingEvents.get(callId);
