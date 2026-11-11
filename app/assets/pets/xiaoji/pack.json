@@ -105,20 +105,26 @@
       "loop": false
     },
     "juggling": {
-      "sheet": "working.png",
+      "sheet": "juggling.png",
       "frameW": 512,
       "frameH": 512,
-      "cols": 1,
-      "frames": [{ "i": 0, "ms": 1600 }],
-      "loop": false
+      "cols": 2,
+      "frames": [
+        { "i": 0, "ms": 420 },
+        { "i": 1, "ms": 420 }
+      ],
+      "loop": true
     },
     "sweeping": {
-      "sheet": "working.png",
+      "sheet": "sweeping.png",
       "frameW": 512,
       "frameH": 512,
-      "cols": 1,
-      "frames": [{ "i": 0, "ms": 1600 }],
-      "loop": false
+      "cols": 2,
+      "frames": [
+        { "i": 0, "ms": 520 },
+        { "i": 1, "ms": 520 }
+      ],
+      "loop": true
     },
     "waking": {
       "sheet": "idle.png",

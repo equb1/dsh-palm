@@ -965,6 +965,38 @@ export function upsertConversationLink(
   return copy;
 }
 
+/**
+ * 同一个完整会话可能被多次「在轻引擎继续」，每次都会建一条新 link。
+ * 列表/事件只认最新那条：优先仍在轻侧的 link，其次 updatedAt 更大的。
+ * 旧 link 保留在 state.links 里，用来把旧的轻会话继续隐藏掉。
+ */
+export function preferredLinks(links: ConversationLink[]): ConversationLink[] {
+  const groups = new Map<string, ConversationLink[]>();
+  const singles: ConversationLink[] = [];
+  for (const link of links) {
+    if (!link.fullSessionId) {
+      singles.push(link);
+      continue;
+    }
+    const group = groups.get(link.fullSessionId);
+    if (group) group.push(link);
+    else groups.set(link.fullSessionId, [link]);
+  }
+  const result = [...singles];
+  for (const group of groups.values()) {
+    if (group.length === 1) {
+      result.push(group[0]!);
+      continue;
+    }
+    const preferred = group.slice().sort((a, b) => {
+      if (a.activeSide !== b.activeSide) return a.activeSide === 'light' ? -1 : 1;
+      return b.updatedAt - a.updatedAt;
+    })[0]!;
+    result.push(preferred);
+  }
+  return result;
+}
+
 /** 清空两边的 seed 用户消息；full 快照里如果还有别的轮次也保留。 */
 export function stripSeedTurns(turns: Turn[], seedMarker: string, seedTurnId?: string): Turn[] {
   return turns.filter((turn) => {

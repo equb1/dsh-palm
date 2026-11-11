@@ -36,7 +36,7 @@
 | bridge 更新 | `engine/src/*` → `scripts/build-bridge.mjs` → `assets/patch/dsh-palm-bridge.cjs` | 原生资源 |
 | 4x1 桌面搜索栏尺寸/文案 | `dsh_widget_info.xml`、`dsh_widget.xml`、`DshWidgetProvider.kt` | native |
 | Vault（SAF/ZIP） | `vaultSync*`、`VaultScreen.tsx`、Settings/Store | JS（依赖已有 expo-file-system） |
-| 版本/运行时 | `app.json` `0.2.6` / `runtimeVersion 0.2.6` | native config |
+| 版本/运行时 | `app.json` `0.2.7` / `runtimeVersion 0.2.7` | native config |
 | Release 脚本 | `scripts/release-android.sh`、`package.json` `build:android` | 构建 |
 | Gradle 临时目录修复 | `gradle.properties` 去掉 `D:/...` | 构建 |
 | 首页设置按钮、Features 新分组、SessionDrawer badge、Composer/Account 调整 | `app/src/ui/*`、`store.ts` | JS，但随基线一起测 |
@@ -110,23 +110,24 @@ app/android/keystore/release.jks
 有 keystore 的机器上：
 
 ```bash
-bash scripts/release-android.sh 0.2.6 26
+bash scripts/release-android.sh 0.2.7 27
 ```
 
 脚本会：
 
 1. 重建 bridge；
 2. Gradle `assembleRelease`；
-3. 归档 `dist/dsh-palm-0.2.6-arm64.apk`；
+3. 归档 `dist/dsh-palm-0.2.7-arm64.apk`；
 4. 更新 release meta。
 
 ### 版本链
 
-- `app.json`: `0.2.6` / `runtimeVersion 0.2.6`
-- release script 默认: `0.2.6 / 26`
+- `app.json`: `0.2.7` / `runtimeVersion 0.2.7`
+- release script 默认: `0.2.7 / 27`
 - OTA channel: `production`（现有 `expo-updates`）
 
-> 这次有 native 变化，runtimeVersion 必须 bump；旧 0.2.4 客户端不会收到 0.2.6 的 JS 更新。
+> 0.2.7 有 native 变化（后台活跃回合保活 / wake lock），runtimeVersion 必须 bump；
+> 旧 0.2.6 客户端不会收到 0.2.7 的 JS 更新。
 
 ## 4. 原生测试清单（装好基线包后逐项过）
 
@@ -239,7 +240,7 @@ git status -sb
 |---|---|
 | 真机 adb | 已连 `192.168.1.2:45713`；无线 adb 会因息屏/省电掉线，重连即可 |
 | release keystore | 本机 `app/android/keystore/release.jks` + `keystore.properties` 可用；release 签名已验证 |
-| runtimeVersion | 已设 0.2.6；APK 资源 `expo_runtime_version` 已同步为 0.2.6 |
+| runtimeVersion | 已设 0.2.7；APK 资源 `expo_runtime_version` 已同步为 0.2.7 |
 | OTA 发布 | release 后可走现有 expo-updates production 通道 |
 | `design/` | 未提交；如需入库另开设计仓/LFS |
 | 桌面小组件 pin | ColorOS 启动器未弹系统 pin 面板；设置里已有手动指引 |
@@ -266,6 +267,22 @@ git status -sb
 - **JS/OTA 已同步修**：Vault ZIP 分享（`shareFile` 未导出）、设置五组 + `viewReturn`、
   轻 → 完整发消息不重复、版本号显示、品牌文案。这些不再改 native，后续可 OTA。
 
+## 8.1 2026-11-11 第二轮（0.2.7 / 27）
+
+- **构建**：`scripts/release-android.ps1` 默认 `0.2.7 / 27`；产物
+  `dist/dsh-palm-0.2.7-arm64.apk`，SHA-256
+  `8089866e3de7a3b18717c55b40700d2bfbc7c12a6edcd012ea8ed31b66034d0d`。
+- **原生**：`HostRuntime` 在活跃回合期间不停 proot，并持有 `PARTIAL_WAKE_LOCK`；
+  `shouldStopOnTrim` 只在没有活跃回合时才按内存等级回收。
+- **后台审批**：撤销“进后台自动切完全权限”。新增显式「自动批准命令」设置（默认关），
+  后台审批默认保持 pending，用户回来再处理。
+- **桌宠**：任务数按 canonical session id 去重，`state.detail` 只在列表没有时补一次；
+  小寄补 `juggling.png` / `sweeping.png` 两帧动作图（任务卡片 / 扫帚+灰尘）。
+- **交接**：完整 → 轻支持「在轻引擎继续（复制上下文）」或「仅切回轻引擎」；
+  模型 `provider + model + reasoningEffort` 整体持久化并在双向交接中保留。
+- **会话列表**：同一完整会话被多次反向交接时，只显示最新轻侧 link，旧 link 只用于隐藏旧副本。
+- **阅读区**：键盘弹出后延迟再贴底一次，底部 padding 增大，避免最后一行被 Composer 挡住。
+
 ## 9. 一句话
 
-**先把 0.2.6 原生基线装到真机，把 LAN/账号/bridge/widget/Vault/桌宠全测完；之后设置合并、发送降级、UI 只发 OTA，不再重复打包。**
+**0.2.7 原生基线已装到真机；后续 UI/逻辑改动优先走 OTA，只有 Kotlin/资源/权限/runtimeVersion 变化才重新打包。**

@@ -66,6 +66,7 @@ import {
 } from '../lib/attachments/intake';
 import { classify, hashPrefix } from '../lib/attachments/classify';
 import {
+  dedupeLinkedRows,
   mergeSessionRows,
   sourceToEngine,
   type SessionRow,
@@ -86,6 +87,7 @@ import {
   mapPresetForTarget,
   mergeDetail,
   physicalIdFor,
+  preferredLinks,
   turnDetailToHistory,
   upsertConversationLink,
   type ConversationLink,
@@ -247,6 +249,8 @@ export interface AppState {
   models: ModelOption[];
   /** 宿主的默认模型（会话没选过时用它） */
   defaultModel?: ModelChoice;
+  /** 用户最近一次在完整引擎里选的 provider/model/effort；轻引擎刷新模型时不覆盖 */
+  fullModelPreference?: ModelChoice;
   /** 模型选择面板是否打开 */
   modelSheetOpen: boolean;
   /** 宿主支持的权限预设 */
@@ -320,6 +324,8 @@ export interface AppState {
   sessionFolders: Record<string, string>;
   /** 全局自动路由（默认 true），持久化在 ui-cache */
   autoRoute: boolean;
+  /** 显式允许完整引擎自动批准命令（默认关，仅本机 proot） */
+  autoApproveCommands: boolean;
   /** 完成的回合默认收起思考/工具过程（外观设置，持久化在 UI cache） */
   collapseProcess: boolean;
   /** U7 对话字号倍率：1 / 1.15 / 1.3（持久化在 UI cache） */
@@ -487,6 +493,7 @@ export class Store {
     credentials: {},
     models: [],
     defaultModel: undefined,
+    fullModelPreference: undefined,
     permissions: [],
     defaultPermission: undefined,
     deviceKey: null,
@@ -519,6 +526,7 @@ export class Store {
     sessionPins: {},
     sessionFolders: {},
     autoRoute: true,
+    autoApproveCommands: false,
     collapseProcess: true,
     chatFontScale: 1,
     themeMode: 'system',
@@ -798,7 +806,8 @@ export class Store {
 
   private linkByFullSession(fullId: string | null | undefined): ConversationLink | undefined {
     if (!fullId) return undefined;
-    return this.state.links.find((link) => link.fullSessionId === fullId);
+    // 同一完整会话被多次反向交接时，只认最新那条 link（优先轻侧）
+    return preferredLinks(this.state.links).find((link) => link.fullSessionId === fullId);
   }
 
   private logicalIdOf(physicalId: string | null | undefined): string | undefined {
@@ -828,6 +837,12 @@ export class Store {
   /** 全局自动路由开关（默认 true） */
   setAutoRoute(enabled: boolean): void {
     this.patch({ autoRoute: enabled });
+    this.persistUiCache();
+  }
+
+  /** 显式开关：完整引擎自动批准命令。默认关，避免悄悄把 workspace-write 升成 full-access。 */
+  setAutoApproveCommands(enabled: boolean): void {
+    this.patch({ autoApproveCommands: enabled });
     this.persistUiCache();
   }
 
@@ -923,11 +938,13 @@ export class Store {
         draftPresetId: this.state.draftPresetId,
         draftWorkspaceId: this.state.draftWorkspaceId,
         defaultModel: this.state.defaultModel,
+        fullModelPreference: this.state.fullModelPreference,
         prewarmTier: this.state.prewarmTier,
         links: this.state.links.slice(0, 40),
         sessionPins: this.state.sessionPins,
         sessionFolders: this.state.sessionFolders,
         autoRoute: this.state.autoRoute,
+        autoApproveCommands: this.state.autoApproveCommands,
         collapseProcess: this.state.collapseProcess,
         chatFontScale: this.state.chatFontScale,
         themeMode: this.state.themeMode,
@@ -955,11 +972,13 @@ export class Store {
           draftPresetId?: string | null;
           draftWorkspaceId?: string | null;
           defaultModel?: ModelChoice;
+          fullModelPreference?: ModelChoice;
           prewarmTier?: PrewarmTier;
           links?: ConversationLink[];
           sessionPins?: Record<string, 'light' | 'full'>;
           sessionFolders?: Record<string, string>;
           autoRoute?: boolean;
+          autoApproveCommands?: boolean;
           collapseProcess?: boolean;
           chatFontScale?: number;
           themeMode?: ThemeMode;
@@ -1010,6 +1029,9 @@ export class Store {
         if (typeof parsed.autoRoute === 'boolean') {
           nextPatch.autoRoute = parsed.autoRoute;
         }
+        if (typeof parsed.autoApproveCommands === 'boolean') {
+          nextPatch.autoApproveCommands = parsed.autoApproveCommands;
+        }
         if (typeof parsed.collapseProcess === 'boolean') {
           nextPatch.collapseProcess = parsed.collapseProcess;
         }
@@ -1034,6 +1056,9 @@ export class Store {
         }
         if (parsed.defaultModel && !this.state.defaultModel) {
           nextPatch.defaultModel = parsed.defaultModel;
+        }
+        if (parsed.fullModelPreference && !this.state.fullModelPreference) {
+          nextPatch.fullModelPreference = parsed.fullModelPreference;
         }
         if (parsed.prewarmTier === 'trigger' || parsed.prewarmTier === 'smart' || parsed.prewarmTier === 'always') {
           nextPatch.prewarmTier = parsed.prewarmTier;
@@ -1386,10 +1411,18 @@ export class Store {
     try {
       const { sessions: incoming } = await this.client.request('sessions.list', {});
       const links = this.state.engineKind === 'remote' ? [] : this.state.links;
+      const displayLinks = this.state.engineKind === 'remote' ? [] : preferredLinks(this.state.links);
+      // 被新 link 取代的旧 link：它指向的旧轻会话也不要在列表里单独出现
+      const hiddenLightIds = new Set(
+        links
+          .filter((link) => !displayLinks.includes(link))
+          .map((link) => link.lightSessionId),
+      );
       const visible: SessionSummary[] = [];
       const seen = new Set<string>();
       for (const session of incoming) {
-        const link = this.linkByFullSession(session.id);
+        if (hiddenLightIds.has(session.id)) continue;
+        const link = displayLinks.find((item) => item.fullSessionId === session.id);
         if (link) {
           // 完整物理会话 → 逻辑条目：标题/预设用轻引擎侧，状态/preview 用完整侧
           if (seen.has(link.id)) {
@@ -1426,7 +1459,7 @@ export class Store {
         seen.add(session.id);
       }
       // 完整引擎的 sessions.list 只有 proot 会话：把轻引擎逻辑条目留在列表里
-      for (const link of links) {
+      for (const link of displayLinks) {
         if (seen.has(link.id)) continue;
         const previous = this.state.sessions.find((item) => item.id === link.id);
         if (previous) {
@@ -1480,7 +1513,10 @@ export class Store {
     const cached = (Object.keys(this.state.sessionCache) as SessionSource[])
       .filter((source) => source !== current)
       .map((source) => ({ source, sessions: this.state.sessionCache[source] }));
-    return mergeSessionRows(this.state.sessions, current, cached);
+    return dedupeLinkedRows(
+      mergeSessionRows(this.state.sessions, current, cached),
+      this.state.links,
+    );
   }
 
   async disconnectAndSwitchToLight(): Promise<void> {
@@ -1786,6 +1822,7 @@ export class Store {
         seedMarker: handoff.seedMarker,
         ...(handoff.replay ? { replay: handoff.replay } : {}),
       });
+      await this.applyLightSessionModel(imported.id, detail.model);
       // 直接把新会话推到前台：copy 语义，不建 ConversationLink（电脑侧不做只读绑定）
       const { session: lightDetail } = await this.requestLight('sessions.get', {
         sessionId: imported.id,
@@ -1843,6 +1880,7 @@ export class Store {
         seedMarker: handoff.seedMarker,
         ...(handoff.replay ? { replay: handoff.replay } : {}),
       });
+      await this.applyLightSessionModel(imported.id, fullDetail.model);
       const { session: lightDetail } = await this.requestLight('sessions.get', {
         sessionId: imported.id,
       });
@@ -1873,6 +1911,19 @@ export class Store {
       this.fail(error);
       return false;
     }
+  }
+
+  /**
+   * 从轻引擎界面发起「在轻引擎继续」：
+   * 完整会话当前在轻引擎里只读，先临时切到完整引擎拿到真实 detail，
+   * 再走 continueFullInLight 导入轻引擎并切回来。
+   */
+  async continueFullInLightFromLight(fullSessionId: string): Promise<boolean> {
+    if (this.state.engine.mode !== 'full') {
+      const ok = await this.switchEngine('full');
+      if (!ok) return false;
+    }
+    return this.continueFullInLight(fullSessionId);
   }
 
   /**
@@ -2750,13 +2801,17 @@ export class Store {
           userText: outgoing,
           ...(route.missing ? { missing: route.missing } : {}),
           files: this.state.pendingAttachments.filter((item) => item.status === 'ready').map(toFileRef),
-          escalate: routeNeedsFullPermission(route.signals),
+          escalate: this.state.autoApproveCommands && routeNeedsFullPermission(route.signals),
         });
         if (ok) this.patch({ pendingAttachments: [] });
         return ok;
       }
-      // 已经是完整引擎：代码/Office/后台任务先切完全权限，避免 bash 中途审批
-      if (route.target === 'full' && routeNeedsFullPermission(route.signals)) {
+      // 已经是完整引擎：只有显式打开「自动批准命令」才提前切完全权限
+      if (
+        this.state.autoApproveCommands &&
+        route.target === 'full' &&
+        routeNeedsFullPermission(route.signals)
+      ) {
         await this.setPermission('danger-full-access').catch(() => undefined);
       }
       return await this.send(outgoing, { skipRoute: true });
@@ -2819,13 +2874,18 @@ export class Store {
           userText: outgoing,
           ...(route.missing ? { missing: route.missing } : {}),
           files: stagedList.filter((item) => item.status === 'ready').map(toFileRef),
-          escalate: routeNeedsFullPermission(route.signals),
+          escalate: this.state.autoApproveCommands && routeNeedsFullPermission(route.signals),
         });
         if (ok) this.patch({ pendingAttachments: [] });
         return ok;
       }
-      // 已经在完整引擎：代码/Office/后台任务直接切完全权限，别等 bash 中途弹审批
-      if (route.target === 'full' && routeNeedsFullPermission(route.signals)) {
+      // 已经在完整引擎：只有显式打开「自动批准命令」才提前切完全权限；
+      // 默认保持 workspace-write，需要时由用户点审批。
+      if (
+        this.state.autoApproveCommands &&
+        route.target === 'full' &&
+        routeNeedsFullPermission(route.signals)
+      ) {
         await this.setPermission('danger-full-access').catch(() => undefined);
       }
     }
@@ -2933,6 +2993,32 @@ export class Store {
 
   /* ------------------------ Handoff v1 ------------------------ */
 
+  /**
+   * 反向交接时尽量把完整侧的 provider/model/effort 也带到轻会话上。
+   * 轻引擎的模型目录里没有这个模型就保持它自己的默认，不硬改。
+   */
+  private async applyLightSessionModel(
+    sessionId: string,
+    source: ModelChoice | undefined,
+  ): Promise<void> {
+    if (!source) return;
+    try {
+      const { models } = await this.requestLight('models.list', {});
+      const option = models.find(
+        (item) => item.provider === source.provider && item.id === source.model,
+      );
+      if (!option) return;
+      await this.requestLight('sessions.setModel', {
+        sessionId,
+        provider: option.provider,
+        model: option.id,
+        ...(source.reasoningEffort ? { reasoningEffort: source.reasoningEffort } : {}),
+      });
+    } catch {
+      /* 轻引擎没有这个模型 / 不支持 setModel：保持轻引擎默认 */
+    }
+  }
+
   private requestLight<M extends Method>(method: M, params: RequestParams[M]): Promise<RequestResults[M]> {
     const injected = this.handoffDeps.requestLight;
     if (injected) return injected(method, params);
@@ -2987,6 +3073,9 @@ export class Store {
       this.setError('交接失败：当前会话不在轻引擎里');
       return false;
     }
+    // 切到完整引擎后 refreshModels 可能把 defaultModel 回退成 chat；
+    // 先记下用户最近一次完整侧选择，交接时用它，别被轻引擎占位模型覆盖。
+    const rememberedModel = this.state.fullModelPreference ?? this.state.defaultModel;
     const alreadyFull = this.state.engine.mode === 'full';
     if (!alreadyFull) {
       const guard = canSwitch(this.state.engine, 'full');
@@ -3022,11 +3111,29 @@ export class Store {
         this.setError(`交接包生成失败：${humanizeError(error)}`);
         return false;
       }
+      // 模型选择要整体交接：provider + model + reasoningEffort。
+      // 目标是完整引擎，优先用完整侧偏好（fullModelPreference），
+      // 轻会话的 chat 占位模型不能把 Low 覆盖成 High。
+      const remembered = rememberedModel;
+      const sessionModel = sourceDetail.model;
+      const modelSource = remembered ?? sessionModel;
+      const handoffModel = modelSource
+        ? {
+            ...modelSource,
+            ...(!modelSource.reasoningEffort &&
+            sessionModel?.reasoningEffort &&
+            sessionModel.provider === modelSource.provider &&
+            sessionModel.model === modelSource.model
+              ? { reasoningEffort: sessionModel.reasoningEffort }
+              : {}),
+          }
+        : undefined;
       handoff = buildHandoff({
         conversationId: logicalId,
         reason: input.reason,
         from: { engine: 'light', sessionId: sourceDetail.id },
         presetId: sourceDetail.presetId,
+        ...(handoffModel ? { model: { source: handoffModel } } : {}),
         permission: { source: sourceDetail.permission ?? 'workspace-write' },
         history: turnDetailToHistory(sourceDetail.turns),
         turns: sourceDetail.turns,
@@ -3056,23 +3163,48 @@ export class Store {
         throw new Error('完整引擎还没有可用模型：先在「设置 → DeepSeek 账号 / 模型提供商」登录或配置 Key，再切过来');
       }
 
-      const sourceModel = handoff.model.source;
-      const matched = sourceModel
-        ? models.models.find(
-            (option) => option.provider === sourceModel.provider && option.id === sourceModel.model,
-          )
-        : undefined;
+      const sessionModel = handoff.model.source;
+      // 轻引擎的 model 经常只是占位（chat）；完整引擎的偏好单独存一份，
+      // 不被轻引擎的 models.list 回退覆盖。这里用切换前捕获的快照，避免竞态。
+      const remembered = rememberedModel;
+      const matchModel = (choice: ModelChoice | undefined): ModelOption | undefined =>
+        choice
+          ? models.models.find(
+              (option) => option.provider === choice.provider && option.id === choice.model,
+            )
+          : undefined;
+      // 轻会话的 model 可能只是轻引擎的占位（例如 chat），完整引擎没有它。
+      // 这时优先用用户最近一次在完整引擎里选的模型/effort，别直接掉回宿主默认 High。
+      const sessionMatch = matchModel(sessionModel);
+      const rememberedMatch = matchModel(remembered);
+      const matched = sessionMatch ?? rememberedMatch;
+      const chosenSource = sessionMatch ? sessionModel : rememberedMatch ? remembered : sessionModel;
       const fallbackOption = models.default
         ? models.models.find(
             (option) =>
               option.provider === models.default?.provider && option.id === models.default?.model,
           ) ?? models.models[0]
         : models.models[0];
-      const targetModel: ModelChoice | undefined = matched
-        ? { provider: matched.provider, model: matched.id }
-        : fallbackOption
-          ? { provider: fallbackOption.provider, model: fallbackOption.id }
-          : undefined;
+      // provider + model + reasoningEffort 是一个完整选择：交接不能把 effort 丢掉，
+      // 否则用户设的 low 会在切完整后退回宿主默认的 high。
+      const sourceEffort = chosenSource?.reasoningEffort;
+      const effortFor = (option: ModelOption | undefined): string | undefined => {
+        if (!option) return undefined;
+        if (sourceEffort && option.efforts?.some((entry) => entry.id === sourceEffort)) {
+          return sourceEffort;
+        }
+        return option.defaultEffort;
+      };
+      const targetOption = matched ?? fallbackOption;
+      const targetEffort = effortFor(targetOption);
+      const targetModel: ModelChoice | undefined = targetOption
+        ? {
+            provider: targetOption.provider,
+            model: targetOption.id,
+            ...(targetEffort ? { reasoningEffort: targetEffort } : {}),
+          }
+        : undefined;
+      if (targetModel) this.patch({ fullModelPreference: targetModel });
       const targetPresetIds = this.state.caps?.presets.map((preset) => preset.id) ?? [];
       const presetForTarget = mapPresetForTarget(handoff.presetId, targetPresetIds);
       const targetPermission = input.escalate
@@ -3092,7 +3224,7 @@ export class Store {
           ...(targetModel ? { target: targetModel } : {}),
           matched: Boolean(matched),
           ...(!matched && targetModel
-            ? { notice: `模型已切换为 ${targetModel.model}（完整引擎没有 ${sourceModel?.model ?? '原模型'}）` }
+            ? { notice: `模型已切换为 ${targetModel.model}（完整引擎没有 ${chosenSource?.model ?? '原模型'}）` }
             : {}),
         },
       };
@@ -3130,6 +3262,9 @@ export class Store {
           sessionId: fullSessionId,
           provider: targetModel.provider,
           model: targetModel.model,
+          ...(targetModel.reasoningEffort
+            ? { reasoningEffort: targetModel.reasoningEffort }
+            : {}),
         });
       }
 
@@ -3406,11 +3541,53 @@ export class Store {
     if (!this.client) return;
     try {
       const { models, default: fallback } = await this.client.request('models.list', {});
-      // 缓存里可能是旧宿主的模型 id（例如 flash）；不在列表里就回退到宿主默认
-      const current = this.state.defaultModel;
-      const valid =
-        current && models.some((m) => m.provider === current.provider && m.id === current.model);
-      this.patch({ models, ...(valid ? {} : { defaultModel: fallback }) });
+      // 缓存里可能是旧宿主的模型 id（例如 flash）；不在列表里就回退到宿主默认。
+      // provider/model/effort 是一个整体：回退时尽量保留用户设过的 effort。
+      // 完整引擎优先看 fullModelPreference，避免切引擎时被轻引擎的 chat 占位覆盖。
+      const current =
+        this.state.engineKind === 'proot'
+          ? this.state.fullModelPreference ?? this.state.defaultModel
+          : this.state.defaultModel;
+      const currentOption = current
+        ? models.find((m) => m.provider === current.provider && m.id === current.model)
+        : undefined;
+      if (current && currentOption) {
+        const effort = current.reasoningEffort;
+        const supported = !effort || !currentOption.efforts?.length
+          ? effort
+          : currentOption.efforts.some((entry) => entry.id === effort)
+            ? effort
+            : currentOption.defaultEffort;
+        const validated: ModelChoice = {
+          provider: current.provider,
+          model: current.model,
+          ...(supported ? { reasoningEffort: supported } : {}),
+        };
+        this.patch({
+          models,
+          defaultModel: validated,
+          ...(this.state.engineKind === 'proot' ? { fullModelPreference: validated } : {}),
+        });
+        return;
+      }
+      const fallbackOption = fallback
+        ? models.find((m) => m.provider === fallback.provider && m.id === fallback.model)
+        : undefined;
+      const keepEffort = current?.reasoningEffort;
+      const fallbackEffort =
+        keepEffort && fallbackOption?.efforts?.some((entry) => entry.id === keepEffort)
+          ? keepEffort
+          : fallbackOption?.defaultEffort;
+      const fallbackChoice = fallback
+        ? { ...fallback, ...(fallbackEffort ? { reasoningEffort: fallbackEffort } : {}) }
+        : fallback;
+      this.patch({
+        models,
+        defaultModel: fallbackChoice,
+        ...(this.state.engineKind === 'proot' && fallbackChoice
+          ? { fullModelPreference: fallbackChoice }
+          : {}),
+      });
     } catch {
       /* 宿主没实现就当没有模型可选 */
     }
@@ -3520,7 +3697,16 @@ export class Store {
         model,
         ...(reasoningEffort ? { reasoningEffort } : {}),
       });
-      this.patch({ detail: this.mergePhysicalDetail(session), modelSheetOpen: false });
+      // 用户手动选的模型/effort 也记为下一次新会话的默认值，否则切完整/新建会掉回 High。
+      // 完整引擎的选择另存一份 fullModelPreference，切到轻引擎时不会被模型列表回退覆盖。
+      const choice = { provider, model, ...(reasoningEffort ? { reasoningEffort } : {}) };
+      this.patch({
+        detail: this.mergePhysicalDetail(session),
+        defaultModel: choice,
+        ...(this.state.engineKind === 'proot' ? { fullModelPreference: choice } : {}),
+        modelSheetOpen: false,
+      });
+      this.persistUiCache();
     } catch (err) {
       this.fail(err);
     }
@@ -4146,6 +4332,9 @@ export class Store {
    * 并把本会话切到完全权限，避免下一轮 bash/Office 再弹审批导致整轮被取消。
    */
   async onAppBackground(): Promise<void> {
+    // 默认不做任何权限提升：后台审批保持 pending，回来再点。
+    // 只有用户显式打开「自动批准命令」时才放行。
+    if (!this.state.autoApproveCommands) return;
     if (this.state.engine.mode !== 'full' && this.state.engineKind !== 'proot') return;
     const detail = this.state.detail;
     if (!detail || (detail.status !== 'running' && detail.status !== 'waiting_approval')) return;

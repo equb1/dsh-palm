@@ -396,6 +396,15 @@ export function SettingsScreen(): React.ReactElement {
           warn: batteryOk === false,
           onPress: () => setRoute('engine'),
         },
+        {
+          id: 'auto-approve',
+          title: '自动批准命令',
+          value: state.autoApproveCommands ? '开' : '关',
+          icon: '盾',
+          tone: 'amber',
+          hint: '默认关；只影响本机完整引擎',
+          onPress: () => store.setAutoApproveCommands(!state.autoApproveCommands),
+        },
       ],
     },
     {

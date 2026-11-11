@@ -22,6 +22,7 @@ const SETTING_ICONS: Record<string, BrandIconName> = {
   collapse: 'collapse',
   notify: 'bell',
   battery: 'battery',
+  'auto-approve': 'shield',
   widget: 'grid',
   tile: 'panel',
   overlay: 'circleDot',

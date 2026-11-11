@@ -20,6 +20,37 @@ export function sourceToEngine(source: SessionSource): 'light' | 'full' {
   return source === 'phone-light' ? 'light' : 'full';
 }
 
+export interface SessionLinkRef {
+  id: string;
+  lightSessionId: string;
+  fullSessionId?: string;
+}
+
+/**
+ * 同一个逻辑会话可能同时出现在手机轻/完整两份缓存里（link 的 id 相同，
+ * 或一份是完整物理 id、另一份是逻辑 id）。这里按完整会话归并，只留排序后
+ * 最靠前的那一行；电脑来源保持独立，不和手机 link 合并。
+ */
+export function dedupeLinkedRows(rows: SessionRow[], links: SessionLinkRef[]): SessionRow[] {
+  const seen = new Set<string>();
+  const result: SessionRow[] = [];
+  for (const row of rows) {
+    if (row.source === 'computer') {
+      result.push(row);
+      continue;
+    }
+    const link = links.find(
+      (item) =>
+        item.id === row.id || item.lightSessionId === row.id || item.fullSessionId === row.id,
+    );
+    const key = link?.fullSessionId ? `full:${link.fullSessionId}` : `${row.source}:${row.id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(row);
+  }
+  return result;
+}
+
 export function mergeSessionRows(
   current: SessionSummary[],
   currentSource: SessionSource,

@@ -128,29 +128,54 @@ export function CompanionPet(): React.ReactElement | null {
     smRef.current?.setPack(getPetPack(role));
   }, [role]);
 
-  // 根据当前 App 状态计算伴侣状态并推入状态机
-  const runningSessions = state.sessions.filter((s) => s.status === 'running');
-  const waitingSessions = state.sessions.filter((s) => s.status === 'waiting_approval');
-  const activeCount = runningSessions.length + waitingSessions.length;
-
-  const currentRunning = state.detail?.status === 'running';
-  const currentWaiting = state.detail?.status === 'waiting_approval';
+  // 根据当前 App 状态计算伴侣状态并推入状态机。
+  // 注意：state.sessions 里已经包含当前会话，不能再把 detail 加一次；
+  // 逻辑会话和物理会话也要按 link.id 去重，否则 1 个任务会显示成 2 个。
+  const canonicalSessionId = (id: string): string => {
+    const link = state.links.find(
+      (item) => item.id === id || item.lightSessionId === id || item.fullSessionId === id,
+    );
+    return link?.id ?? id;
+  };
+  const runningIds = new Set<string>();
+  const waitingIds = new Set<string>();
+  const runningRows: typeof state.sessions = [];
+  const waitingRows: typeof state.sessions = [];
+  const addRow = (
+    item: (typeof state.sessions)[number],
+    status: 'running' | 'waiting_approval',
+  ): void => {
+    const id = canonicalSessionId(item.id);
+    const ids = status === 'running' ? runningIds : waitingIds;
+    if (ids.has(id)) return;
+    ids.add(id);
+    (status === 'running' ? runningRows : waitingRows).push(item);
+  };
+  for (const item of state.sessions) {
+    if (item.status === 'running') addRow(item, 'running');
+    if (item.status === 'waiting_approval') addRow(item, 'waiting_approval');
+  }
+  if (state.detail) {
+    if (state.detail.status === 'running') addRow(state.detail, 'running');
+    if (state.detail.status === 'waiting_approval') addRow(state.detail, 'waiting_approval');
+  }
+  const runningCount = runningRows.length;
+  const waitingCount = waitingRows.length;
+  const activeCount = runningCount + waitingCount;
 
   React.useEffect(() => {
     const latestTurn = state.detail?.turns?.slice(-1)[0];
     const isThinking = latestTurn?.blocks?.some((b) => b.kind === 'thinking');
     smRef.current?.updateContext({
-      runningCount: runningSessions.length + (currentRunning ? 1 : 0),
-      waitingApprovalCount: waitingSessions.length + (currentWaiting ? 1 : 0),
+      runningCount,
+      waitingApprovalCount: waitingCount,
       hasError: Boolean(state.error),
       thinking: isThinking,
       latestTurnTitle: state.detail?.title,
     });
   }, [
-    runningSessions.length,
-    waitingSessions.length,
-    currentRunning,
-    currentWaiting,
+    runningCount,
+    waitingCount,
     state.error,
     state.detail?.title,
     state.detail?.turns,
@@ -359,10 +384,10 @@ export function CompanionPet(): React.ReactElement | null {
             {/* 多任务并行汇报列表 */}
             <ScrollView style={styles.taskList} showsVerticalScrollIndicator={false}>
               <Text style={styles.sectionTitle}>正在执行或待确认的任务</Text>
-              {runningSessions.length === 0 && waitingSessions.length === 0 ? (
+              {runningRows.length === 0 && waitingRows.length === 0 ? (
                 <Text style={styles.emptyTasks}>暂无后台正在执行的并行任务</Text>
               ) : (
-                [...waitingSessions, ...runningSessions].map((s) => (
+                [...waitingRows, ...runningRows].map((s) => (
                   <Pressable
                     key={s.id}
                     onPress={() => {

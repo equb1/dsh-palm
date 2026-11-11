@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  Alert,
   FlatList,
   Keyboard,
   Pressable,
@@ -54,6 +55,7 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
   const following = React.useRef(true);
   const scrollScheduled = React.useRef(false);
   const scrollFrame = React.useRef<number | null>(null);
+  const keyboardScrollTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const viewportHeight = React.useRef(0);
   const contentHeight = React.useRef(0);
   const distanceFromAnswers = React.useRef(0);
@@ -203,12 +205,25 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
   }, []);
 
   React.useEffect(() => {
-    const onShow = (): void => scrollToLatest(true);
+    const onShow = (): void => {
+      scrollToLatest(true);
+      // Android adjustResize 的布局有时晚于 keyboardDidShow：等一帧再强制贴底，
+      // 避免最后一行被 Composer 挡住一半。
+      if (keyboardScrollTimer.current) clearTimeout(keyboardScrollTimer.current);
+      keyboardScrollTimer.current = setTimeout(() => {
+        keyboardScrollTimer.current = null;
+        scrollToLatest(true);
+      }, 180);
+    };
     const willShowSub = Keyboard.addListener('keyboardWillShow', onShow);
     const didShowSub = Keyboard.addListener('keyboardDidShow', onShow);
     return () => {
       willShowSub.remove();
       didShowSub.remove();
+      if (keyboardScrollTimer.current) {
+        clearTimeout(keyboardScrollTimer.current);
+        keyboardScrollTimer.current = null;
+      }
       if (scrollFrame.current !== null) cancelAnimationFrame(scrollFrame.current);
     };
   }, [scrollToLatest]);
@@ -465,12 +480,33 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
             onPress={
               engineSwitch.ok
                 ? () => {
+                    // 完整 → 轻：让用户选「只切引擎」还是「复制上下文到轻引擎继续」，
+                    // 不再只把完整会话变成只读。
+                    if (state.engine.mode === 'full') {
+                      const fullId = link?.fullSessionId ?? session.id;
+                      Alert.alert(
+                        '切回轻引擎',
+                        '当前是完整引擎会话。可以只切回轻引擎（这条会话之后只读），或把上下文复制到轻引擎继续。',
+                        [
+                          {
+                            text: '在轻引擎继续（复制上下文）',
+                            onPress: () => void store.continueFullInLight(fullId),
+                          },
+                          {
+                            text: '仅切回轻引擎',
+                            onPress: () => void store.switchEngine('light'),
+                          },
+                          { text: '取消', style: 'cancel' },
+                        ],
+                      );
+                      return;
+                    }
                     // 轻引擎里切完整：把当前会话交接过去继续用完整功能；
                     // 没有会话时才做普通引擎切换。
                     if (state.engine.mode === 'light' && state.currentId) {
                       void store.continueCurrentInFull();
                     } else {
-                      void store.switchEngine(state.engine.mode === 'light' ? 'full' : 'light');
+                      void store.switchEngine('full');
                     }
                   }
                 : undefined
@@ -500,7 +536,7 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="用轻引擎继续这个会话"
-                onPress={() => void store.continueFullInLight(link.id)}
+                onPress={() => void store.continueFullInLightFromLight(link.fullSessionId ?? link.id)}
                 style={({ pressed }) => [styles.readOnlyAction, pressed && { opacity: 0.7 }]}
               >
                 <Text style={styles.readOnlyActionText}>用轻引擎继续这个会话（复制上下文）›</Text>
@@ -702,7 +738,7 @@ const createStyles = ({ palette: c }: Theme) =>
 
   listWrap: { flex: 1 },
   list: { flex: 1 },
-  listContent: { paddingHorizontal: space.lg, paddingTop: space.md, paddingBottom: space.lg },
+  listContent: { paddingHorizontal: space.lg, paddingTop: space.md, paddingBottom: space.xxl },
   turnSeparator: { height: 14 },
   jumpWrap: { position: 'absolute', right: space.lg, bottom: space.lg },
 

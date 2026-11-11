@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { mergeSessionRows } from '../app/src/state/sessionList';
+import { dedupeLinkedRows, mergeSessionRows } from '../app/src/state/sessionList';
 import type { SessionSummary } from '../app/src/protocol';
 
 function session(id: string, updatedAt: number, title = id): SessionSummary {
@@ -58,5 +58,30 @@ describe('sessions · 三来源合并', () => {
   it('其他来源没缓存时只返回当前列表', () => {
     const rows = mergeSessionRows([session('a', 1)], 'phone-proot', []);
     assert.deepEqual(rows.map((row) => [row.id, row.source]), [['a', 'phone-proot']]);
+  });
+
+  it('dedupeLinkedRows：同一完整会话的轻/完整缓存只留一行，电脑来源独立', () => {
+    const rows = mergeSessionRows(
+      [session('s_light', 100)],
+      'phone-light',
+      [
+        { source: 'phone-proot', sessions: [session('s_full', 200)] },
+        { source: 'computer', sessions: [session('s_light', 300)] },
+      ],
+    );
+    const deduped = dedupeLinkedRows(rows, [
+      {
+        id: 's_light',
+        lightSessionId: 's_light',
+        fullSessionId: 's_full',
+      },
+    ]);
+    assert.deepEqual(
+      deduped.map((row) => [row.id, row.source]),
+      [
+        ['s_light', 'computer'],
+        ['s_full', 'phone-proot'],
+      ],
+    );
   });
 });

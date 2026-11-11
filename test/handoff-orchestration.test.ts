@@ -152,6 +152,7 @@ interface FakeOptions {
 function makeHarness(options: FakeOptions = {}) {
   const counts = { create: 0, send: 0, get: 0, rename: 0, permission: 0, model: 0 };
   let handoff: HandoffV1 | null = null;
+  let capturedModel: Record<string, unknown> | null = null;
   const fullRequests: string[] = [];
 
   const requestLight = (async (method: string) => {
@@ -181,7 +182,7 @@ function makeHarness(options: FakeOptions = {}) {
     return handoff;
   }) as unknown as HandoffDeps['requestLight'];
 
-  const requestFull = (async (method: string) => {
+  const requestFull = (async (method: string, params?: Record<string, unknown>) => {
     fullRequests.push(method);
     const current = handoff;
     if (!current) throw new Error('handoff 还没生成');
@@ -190,7 +191,19 @@ function makeHarness(options: FakeOptions = {}) {
         return options.modelsEmpty
           ? { models: [] }
           : {
-              models: [{ provider: 'deepseek', providerName: 'DeepSeek', id: 'deepseek-chat', name: 'chat' }],
+              models: [
+                {
+                  provider: 'deepseek',
+                  providerName: 'DeepSeek',
+                  id: 'deepseek-chat',
+                  name: 'chat',
+                  efforts: [
+                    { id: 'low', name: 'Low' },
+                    { id: 'high', name: 'High' },
+                  ],
+                  defaultEffort: 'high',
+                },
+              ],
               default: { provider: 'deepseek', model: 'deepseek-chat' },
             };
       case 'sessions.create': {
@@ -208,6 +221,7 @@ function makeHarness(options: FakeOptions = {}) {
         return { session: fullDetail(current, '') };
       case 'sessions.setModel':
         counts.model += 1;
+        capturedModel = params ?? null;
         return { session: fullDetail(current, '') };
       case 'sessions.send':
         counts.send += 1;
@@ -270,7 +284,14 @@ function makeHarness(options: FakeOptions = {}) {
     blockId: 'cap_call',
     escalate: true,
   };
-  return { store, counts, fullRequests, input, marker: () => handoff?.seedMarker ?? '' };
+  return {
+    store,
+    counts,
+    fullRequests,
+    input,
+    marker: () => handoff?.seedMarker ?? '',
+    modelRequest: () => capturedModel,
+  };
 }
 
 describe('Handoff 编排', () => {
@@ -325,6 +346,25 @@ describe('Handoff 编排', () => {
     assert.match(JSON.stringify(snapshot.detail?.turns), /完整引擎继续跑完了/);
     assert.equal(snapshot.detail?.turns.some((turn) => turn.id === 'seed-turn'), false);
     assert.equal(snapshot.busy, false);
+  });
+
+  it('轻会话占位模型不会覆盖完整侧 Low 偏好', async () => {
+    const harness = makeHarness();
+    (harness.store as unknown as { patch: (next: unknown) => void }).patch({
+      defaultModel: { provider: 'light', model: 'chat' },
+      fullModelPreference: {
+        provider: 'deepseek',
+        model: 'deepseek-chat',
+        reasoningEffort: 'low',
+      },
+    });
+    assert.equal(await harness.store.beginHandoff(harness.input), true);
+    assert.deepEqual(harness.modelRequest(), {
+      sessionId: FULL_ID,
+      provider: 'deepseek',
+      model: 'deepseek-chat',
+      reasoningEffort: 'low',
+    });
   });
 
   it('seed send 报错但 marker 已在完整引擎：认定成功，不重发', async () => {

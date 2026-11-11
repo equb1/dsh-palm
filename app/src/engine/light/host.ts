@@ -576,13 +576,16 @@ export class LightHost {
         sessionId,
         provider,
         model,
+        reasoningEffort,
       }: {
         sessionId: string;
         provider: string;
         model: string;
+        reasoningEffort?: string;
       }) => {
         const session = this.requireSession(sessionId);
-        session.model = { provider, model };
+        // 轻引擎本身不消费 effort，但把它留在会话里，交接回完整引擎时不会掉档。
+        session.model = { provider, model, ...(reasoningEffort ? { reasoningEffort } : {}) };
         if (model) this.options.model.model = model;
         if (provider) this.options.model.providerName = provider;
         await this.save(session);

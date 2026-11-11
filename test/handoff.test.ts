@@ -17,6 +17,7 @@ import {
   mergeDetail,
   parseHandoffReplay,
   physicalIdFor,
+  preferredLinks,
   replayToHistory,
   replayToTurns,
   seedMarkerFor,
@@ -632,5 +633,34 @@ describe('Handoff · 纯函数', () => {
     assert.equal(logicalIdFor(current, 's_full_1'), CONVERSATION);
     assert.equal(logicalIdFor(current, CONVERSATION), CONVERSATION);
     assert.equal(logicalIdFor(current, 'other'), undefined);
+  });
+
+  it('preferredLinks：同一完整会话只认最新轻侧 link，旧 link 保留给隐藏用', () => {
+    const oldLink = {
+      ...link(),
+      id: 's_old_light',
+      lightSessionId: 's_old_light',
+      activeSide: 'full' as const,
+      updatedAt: 5,
+    };
+    const newLink = {
+      ...link(),
+      id: 's_new_light',
+      lightSessionId: 's_new_light',
+      activeSide: 'light' as const,
+      updatedAt: 1,
+    };
+    const other = {
+      ...link(),
+      id: 's_other',
+      lightSessionId: 's_other',
+      fullSessionId: 's_full_2',
+      updatedAt: 2,
+    };
+    const result = preferredLinks([oldLink, newLink, other]);
+    assert.deepEqual(
+      result.map((item) => item.id).sort(),
+      ['s_new_light', 's_other'],
+    );
   });
 });
