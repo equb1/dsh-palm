@@ -218,6 +218,16 @@ const LOCAL_DEFAULT_CAPS: Capabilities = {
   actions: ['create_session', 'steer', 'stop', 'approve', 'reject'],
 };
 
+/** 轻/完整目录的模型 id 可能一个叫 flash、一个叫 deepseek-v4.1-flash */
+function modelFamily(id: string): string {
+  const value = id.trim().toLowerCase();
+  if (value.includes('flash')) return 'flash';
+  if (value.includes('reasoner')) return 'reasoner';
+  if (value.includes('pro')) return 'pro';
+  if (value.includes('chat')) return 'chat';
+  return value;
+}
+
 export interface AppState {
   /** 每次变化自增；getSnapshot 靠它换引用来触发重渲染 */
   version: number;
@@ -1247,9 +1257,20 @@ export class Store {
    * 连本机的轻引擎：引擎和 UI 在同一个 JS 进程里，传输层换成进程内调用，
    * 但 store 以上（含所有界面）看到的仍是一模一样的协议。
    */
+  /** 轻引擎沿用完整侧同款模型时，把 Low/High 也带过去，否则 flash 不会进入思考模式 */
+  private lightSetupWithFullEffort(setup: LightEngineSetup): LightEngineSetup {
+    const full = this.state.fullModelPreference;
+    if (!full?.reasoningEffort || setup.reasoningEffort) return setup;
+    if (modelFamily(setup.model) !== modelFamily(full.model)) return setup;
+    const isDeepSeek = /deepseek/i.test(setup.baseURL) || /deepseek/i.test(setup.providerName ?? '');
+    if (!isDeepSeek) return setup;
+    return { ...setup, reasoningEffort: full.reasoningEffort };
+  }
+
   async connectLight(setup: LightEngineSetup): Promise<void> {
     const keepModalOpen = this.state.connectModalOpen;
     const previousKind = this.state.engineKind;
+    setup = this.lightSetupWithFullEffort(setup);
     this.patch({ conn: 'connecting', ...(keepModalOpen ? {} : { error: null }) });
     this.lightSetup = setup;
     this.emitEngine({ type: 'LIGHT_CONNECTING' });
@@ -3031,9 +3052,10 @@ export class Store {
     if (!source) return;
     try {
       const { models } = await this.requestLight('models.list', {});
-      const option = models.find(
-        (item) => item.provider === source.provider && item.id === source.model,
-      );
+      const option =
+        models.find(
+          (item) => item.provider === source.provider && item.id === source.model,
+        ) ?? models.find((item) => modelFamily(item.id) === modelFamily(source.model));
       if (!option) return;
       await this.requestLight('sessions.setModel', {
         sessionId,
@@ -3722,9 +3744,17 @@ export class Store {
   async setModel(provider: string, model: string, reasoningEffort?: string): Promise<void> {
     const { currentId } = this.state;
     if (!this.client) return;
+    // 轻引擎选到完整侧同款模型时，沿用完整侧的 Low/High；否则 flash 不会进思考模式
+    const effectiveEffort =
+      reasoningEffort ??
+      (this.state.engineKind === 'light' &&
+      this.state.fullModelPreference &&
+      modelFamily(this.state.fullModelPreference.model) === modelFamily(model)
+        ? this.state.fullModelPreference.reasoningEffort
+        : undefined);
     if (!currentId) {
       this.patch({
-        defaultModel: { provider, model, ...(reasoningEffort ? { reasoningEffort } : {}) },
+        defaultModel: { provider, model, ...(effectiveEffort ? { reasoningEffort: effectiveEffort } : {}) },
         modelSheetOpen: false,
       });
       return;
@@ -3734,15 +3764,15 @@ export class Store {
         sessionId: this.physicalIdFor(currentId),
         provider,
         model,
-        ...(reasoningEffort ? { reasoningEffort } : {}),
+        ...(effectiveEffort ? { reasoningEffort: effectiveEffort } : {}),
       });
       // 用户手动选的模型/effort 也记为下一次新会话的默认值，否则切完整/新建会掉回 High。
       // 完整引擎的选择另存一份 fullModelPreference，切到轻引擎时不会被模型列表回退覆盖。
       // 轻引擎还要写回 SecureStore，否则重启后又回到 deepseek-chat。
       if (this.state.engineKind === 'light') {
-        await this.persistLightModel(provider, model, reasoningEffort);
+        await this.persistLightModel(provider, model, effectiveEffort);
       }
-      const choice = { provider, model, ...(reasoningEffort ? { reasoningEffort } : {}) };
+      const choice = { provider, model, ...(effectiveEffort ? { reasoningEffort: effectiveEffort } : {}) };
       this.patch({
         detail: this.mergePhysicalDetail(session),
         defaultModel: choice,
