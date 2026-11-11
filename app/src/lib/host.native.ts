@@ -64,6 +64,7 @@ interface HostNativeModule {
   getFloatingPetStatus?(): Promise<{ isShowing: boolean; allowed: boolean; role: string; state: string } | null>;
   captureAndShareView?(reactTag: number, title: string | null): Promise<boolean>;
   captureAndSaveView?(reactTag: number, title: string | null): Promise<string>;
+  syncDshAccountGrant?(token: string | null, deviceId: string | null): Promise<boolean>;
 }
 
 const native: HostNativeModule | null =
@@ -339,5 +340,18 @@ export async function getInitialNotificationSession(): Promise<string | null> {
     return await native.getInitialNotificationSession();
   } catch {
     return null;
+  }
+}
+
+/** 同步写账号凭据到 .credentials.yaml 并设 0600 */
+export async function syncDshAccountGrant(
+  token: string | null,
+  deviceId: string | null = null,
+): Promise<boolean> {
+  if (!native?.syncDshAccountGrant) return false;
+  try {
+    return await native.syncDshAccountGrant(token, deviceId);
+  } catch {
+    return false;
   }
 }

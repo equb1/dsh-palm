@@ -15,7 +15,7 @@ import type { SessionSummary, Workspace } from '../protocol';
 import type { SessionRow, SessionSource } from '../state/sessionList';
 import { store, useStore } from './useStore';
 import { IconButton } from './parts';
-import { EmptyState, BrandIcon } from './components';
+import { EmptyState, BrandIcon, type BrandIconName } from './components';
 import { loadAccountPhone } from '../lib/accountPhone';
 import { modelReadiness } from '../lib/readiness';
 import type { ConversationLink } from '../lib/handoff';
@@ -58,38 +58,28 @@ function maskPhone(raw: string): string {
   return raw;
 }
 
-/** 逻辑会话当前在哪一侧：轻 / 完整。第二个物理会话在列表里不出现。 */
-function SideTag({ link }: { link?: ConversationLink }): React.ReactElement | null {
-  const { palette } = useTheme();
-  const styles = useThemedStyles(createStyles);
-  if (!link) return null;
-  const full = link.activeSide === 'full';
-  return (
-    <View
-      style={[
-        styles.tag,
-        { backgroundColor: full ? palette.blueSoft : palette.glassStrong },
-      ]}
-    >
-      <Text style={[styles.tagText, { color: full ? palette.blue : palette.textFaint }]}>
-        {full ? '完整' : '轻'}
-      </Text>
-    </View>
-  );
-}
-
-/** 会话来源标签：电脑 / 手机轻 / 手机完整 */
-function EngineTag({ source }: { source: SessionSource }): React.ReactElement {
+/** 统一会话来源与引擎徽标：电脑 / 完整 / 轻（单一高质感胶囊，无 Emoji 冲突） */
+function SessionEngineBadge({
+  source,
+  link,
+}: {
+  source: SessionSource;
+  link?: ConversationLink;
+}): React.ReactElement {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
   const isComputer = source === 'computer';
-  const isProot = source === 'phone-proot';
-  const bg = isComputer ? palette.blueSoft : isProot ? palette.glassStrong : palette.glass;
-  const fg = isComputer ? palette.blue : isProot ? palette.textDim : palette.textFaint;
-  const label = isComputer ? '💻 电脑' : isProot ? '📱 完整' : '📱 轻';
+  const isFull = isComputer ? false : (link?.activeSide === 'full' || source === 'phone-proot');
+
+  const bg = isComputer ? palette.blueSoft : isFull ? palette.violetSoft : palette.glassStrong;
+  const fg = isComputer ? palette.blue : isFull ? palette.violet : palette.textDim;
+  const icon: BrandIconName = isComputer ? 'laptop' : isFull ? 'box' : 'zap';
+  const label = isComputer ? '电脑' : isFull ? '完整' : '轻';
+
   return (
-    <View style={[styles.tag, { backgroundColor: bg }]}>
-      <Text style={[styles.tagText, { color: fg, fontWeight: isComputer ? '600' : '400' }]}>
+    <View style={[styles.tag, { backgroundColor: bg, flexDirection: 'row', alignItems: 'center', gap: 3 }]}>
+      <BrandIcon name={icon} size={10} color={fg} />
+      <Text style={[styles.tagText, { color: fg, fontWeight: isComputer || isFull ? '600' : '400' }]}>
         {label}
       </Text>
     </View>
@@ -393,8 +383,7 @@ export function SessionDrawer({
             <Text style={styles.rowPreview} numberOfLines={1}>
               {s.preview || preset?.name || ''}
             </Text>
-            <EngineTag source={s.source} />
-            <SideTag link={link} />
+            <SessionEngineBadge source={s.source} link={link} />
             <StatusTag s={s} />
             {state.sessionFolders[s.id] ? (
               <View style={styles.folderTag}>

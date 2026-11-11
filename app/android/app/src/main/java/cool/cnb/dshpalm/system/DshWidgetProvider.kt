@@ -44,7 +44,7 @@ class DshWidgetProvider : AppWidgetProvider() {
 
         private fun views(context: Context, text: String): RemoteViews =
             RemoteViews(context.packageName, R.layout.dsh_widget).apply {
-                setTextViewText(R.id.widget_title, "问问锦囊… 搜索或输入问题")
+                setTextViewText(R.id.widget_title, "问问 Crabstack… 搜索或输入问题")
                 setTextViewText(R.id.widget_status, text)
                 setOnClickPendingIntent(R.id.widget_root, openQuickSearch(context))
                 setOnClickPendingIntent(R.id.widget_search_box, openQuickSearch(context))

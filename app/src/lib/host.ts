@@ -203,3 +203,18 @@ export async function writeHostUiCache(json: string): Promise<boolean> {
 export async function getInitialNotificationSession(): Promise<string | null> {
   return null;
 }
+
+export async function shareFile(
+  _contentUri: string,
+  _mime: string | null = null,
+  _title: string | null = null,
+): Promise<boolean> {
+  return false;
+}
+
+export async function syncDshAccountGrant(
+  _token: string | null,
+  _deviceId: string | null = null,
+): Promise<boolean> {
+  return false;
+}

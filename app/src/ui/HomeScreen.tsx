@@ -318,6 +318,7 @@ export function HomeScreen(): React.ReactElement {
               {booting ? modeLabel : `${modeLabel}模式`}
             </Text>
           </Pressable>
+          <IconButton icon="settings" label="设置" onPress={() => void store.openSettings()} />
         </View>
       </View>
 

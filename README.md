@@ -181,6 +181,7 @@ RN App（UI，只认协议）
 | [docs/STREAMING-FIX.md](docs/STREAMING-FIX.md) | **专项**：长会话流式的根因、改动与验证 |
 | [docs/ANIMATION.md](docs/ANIMATION.md) | **动效**：页面栈、抽屉、底部弹层与性能实测 |
 | [docs/BRAND-UI.md](docs/BRAND-UI.md) | **品牌**：图标系统、首页顶栏、打字机与交互细节 |
+| [docs/NATIVE-BASELINE.md](docs/NATIVE-BASELINE.md) | **原生基线**：一次 APK 装齐 native，后续 JS/OTA；测试清单与构建阻塞 |
 
 旧文档在 [docs/archive/](docs/archive/)（只读）。
 

@@ -11,27 +11,30 @@ import android.os.Looper
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.WritableMap
+import org.json.JSONObject
+import java.net.DatagramPacket
+import java.net.DatagramSocket
 import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.NetworkInterface
 import java.net.Socket
 import java.util.ArrayDeque
 import java.util.concurrent.Executors
 
 /**
- * M3.2：局域网宿主双模发现。
- *
- * 1. NsdManager (mDNS _dsh-palm._tcp) + WifiManager.MulticastLock 组播硬件放行；
- * 2. 局域网 C 段并发探活（Subnet Probe 8787 端口），防止家用路由器 AP 隔离或 IGMP 丢弃。
+ * 局域网宿主三模发现：
+ * 1. UDP 48788 主动广播与多播探测（秒级极速响应，绕过 AP 隔离）
+ * 2. NsdManager (mDNS _dsh-palm._tcp) + WifiManager.MulticastLock 组播放行
+ * 3. 局域网 C 段并发探活（过滤 VPN/代理虚拟网卡）
  */
 class LanDiscovery(private val ctx: Context) {
     companion object {
         const val SERVICE_TYPE = "_dsh-palm._tcp"
-        /** 电脑真宿主桥：engine/src/real/server.ts 默认 8788 */
-        const val BRIDGE_PORT = 8788
-        /** mock 引擎：engine/src/server.ts 默认 8787，只做本地调试，不能当电脑宿主 */
-        const val MOCK_PORT = 8787
+        const val DISCOVERY_UDP_PORT = 48788
+        const val DISCOVERY_MULTICAST_GROUP = "239.255.77.88"
         private val PROBE_PORTS = intArrayOf(8788, 8787)
-        private const val TIMEOUT_MS = 10_000L
+        private const val TIMEOUT_MS = 8_000L
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -45,13 +48,15 @@ class LanDiscovery(private val ctx: Context) {
     private var finishScheduled = false
     private var multicastLock: WifiManager.MulticastLock? = null
     private val probePool = Executors.newFixedThreadPool(64)
+    private var udpSocket: DatagramSocket? = null
 
     fun start(timeoutMs: Long = TIMEOUT_MS, promise: Promise) {
         stopInternal()
         this.promise = promise
         finished = false
+        finishScheduled = false
 
-        // 1. 获取 MulticastLock 允许硬件接收 UDP 5353 组播
+        // 1. 获取 MulticastLock 允许硬件接收组播
         runCatching {
             val wifi = ctx.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
             multicastLock = wifi?.createMulticastLock("dsh_palm_mdns")?.apply {
@@ -60,22 +65,24 @@ class LanDiscovery(private val ctx: Context) {
             }
         }
 
-        // 2. 启动 mDNS
+        // 2. 启动 UDP 48788 主动广播探测（秒级响应）
+        startUdpProbe()
+
+        // 3. 启动 mDNS 发现
         val manager = ctx.getSystemService(Context.NSD_SERVICE) as? NsdManager
         if (manager != null) {
             nsd = manager
             val discovery = object : NsdManager.DiscoveryListener {
-                override fun onStartDiscoveryFailed(serviceType: String?, errorCode: Int) {
-                    // mDNS 启动失败仍由 Subnet Probe 兜底
-                }
-
+                override fun onStartDiscoveryFailed(serviceType: String?, errorCode: Int) = Unit
                 override fun onStopDiscoveryFailed(serviceType: String?, errorCode: Int) = Unit
                 override fun onDiscoveryStarted(serviceType: String?) = Unit
                 override fun onDiscoveryStopped(serviceType: String?) = Unit
 
                 override fun onServiceFound(serviceInfo: NsdServiceInfo?) {
                     if (serviceInfo != null) {
-                        queue.add(serviceInfo)
+                        synchronized(queue) {
+                            queue.add(serviceInfo)
+                        }
                         drain()
                     }
                 }
@@ -86,7 +93,7 @@ class LanDiscovery(private val ctx: Context) {
             runCatching { manager.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, discovery) }
         }
 
-        // 3. 启动局域网 C 段智能探活（双重保险）
+        // 4. 启动物理局域网 C 段并发探活
         startSubnetProbe()
 
         main.postDelayed({ finish() }, timeoutMs)
@@ -97,6 +104,63 @@ class LanDiscovery(private val ctx: Context) {
         promise?.resolve(true)
     }
 
+    private fun startUdpProbe() {
+        probePool.execute {
+            try {
+                val socket = DatagramSocket()
+                socket.broadcast = true
+                socket.soTimeout = 2500
+                udpSocket = socket
+
+                val pingMsg = "dsh-palm-ping".toByteArray(Charsets.UTF_8)
+                // 广播到 255.255.255.255 以及组播组 239.255.77.88
+                runCatching {
+                    val p1 = DatagramPacket(pingMsg, pingMsg.size, InetAddress.getByName("255.255.255.255"), DISCOVERY_UDP_PORT)
+                    socket.send(p1)
+                }
+                runCatching {
+                    val p2 = DatagramPacket(pingMsg, pingMsg.size, InetAddress.getByName(DISCOVERY_MULTICAST_GROUP), DISCOVERY_UDP_PORT)
+                    socket.send(p2)
+                }
+
+                val buf = ByteArray(2048)
+                while (!finished) {
+                    val packet = DatagramPacket(buf, buf.size)
+                    try {
+                        socket.receive(packet)
+                    } catch (_: Throwable) {
+                        break
+                    }
+                    val resp = String(packet.data, 0, packet.length, Charsets.UTF_8)
+                    if (resp.contains("dsh-palm-pong")) {
+                        val json = JSONObject(resp)
+                        val hostId = json.optString("id", "")
+                        val name = json.optString("name", "电脑宿主")
+                        val port = json.optInt("port", 8788)
+                        val remoteHost = packet.address.hostAddress ?: ""
+                        val fp = json.optString("fp", "")
+                        if (remoteHost.isNotEmpty() && port > 0) {
+                            main.post {
+                                if (!finished) {
+                                    addFoundHost(
+                                        id = if (hostId.isNotEmpty()) hostId else "$remoteHost:$port",
+                                        name = name,
+                                        host = remoteHost,
+                                        port = port,
+                                        kind = "desktop",
+                                        fingerprint = fp
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+                // ignore udp error
+            }
+        }
+    }
+
     private fun startSubnetProbe() {
         probePool.execute {
             val localIpv4 = getLocalIpv4Address() ?: return@execute
@@ -104,7 +168,6 @@ class LanDiscovery(private val ctx: Context) {
             if (parts.size != 4) return@execute
             val prefix = "${parts[0]}.${parts[1]}.${parts[2]}."
 
-            // 扫完整 C 段：只扫本机前后 20 个 / 2..60 会漏掉 .100、.150 这类地址
             val currentLast = parts[3].toIntOrNull() ?: 1
             val targets = mutableListOf<String>()
             targets.add("${prefix}1")
@@ -115,22 +178,29 @@ class LanDiscovery(private val ctx: Context) {
 
             for (targetIp in targets) {
                 if (finished) break
-                if (targetIp == localIpv4) continue // 不把手机自己的 proot 桥当成电脑
+                if (targetIp == localIpv4) continue
                 for (port in PROBE_PORTS) {
                     probePool.execute {
                         if (finished) return@execute
                         try {
                             val socket = Socket()
-                            socket.connect(InetSocketAddress(targetIp, port), 450)
+                            socket.connect(InetSocketAddress(targetIp, port), 400)
                             socket.close()
                             if (!isRealBridge(targetIp, port)) return@execute
                             main.post {
                                 if (!finished) {
-                                    addDirect(targetIp, port, "电脑宿主 ($targetIp:$port)")
+                                    addFoundHost(
+                                        id = "$targetIp:$port",
+                                        name = "电脑宿主 ($targetIp:$port)",
+                                        host = targetIp,
+                                        port = port,
+                                        kind = "desktop",
+                                        fingerprint = ""
+                                    )
                                 }
                             }
                         } catch (_: Throwable) {
-                            // 端口未开放 / 不是 dsh 桥
+                            // 端口未开放
                         }
                     }
                 }
@@ -139,20 +209,19 @@ class LanDiscovery(private val ctx: Context) {
     }
 
     /**
-     * 只认真正的电脑桥：/health 返回 {"bridge":"real",...}。
-     * 8787 可能是 mock 引擎，不能因为端口开着就当电脑宿主。
+     * 校验真实电脑桥：/health 返回包含 "bridge":"real" 或 "status":"ok"
      */
     private fun isRealBridge(host: String, port: Int): Boolean {
         var conn: java.net.HttpURLConnection? = null
         return try {
             val url = java.net.URL("http://$host:$port/health")
             conn = url.openConnection() as java.net.HttpURLConnection
-            conn.connectTimeout = 500
-            conn.readTimeout = 500
+            conn.connectTimeout = 400
+            conn.readTimeout = 400
             conn.requestMethod = "GET"
             if (conn.responseCode !in 200..299) return false
             val body = conn.inputStream.bufferedReader().use { it.readText() }
-            body.contains("\"bridge\":\"real\"")
+            body.contains("\"bridge\":\"real\"") || (body.contains("\"status\":\"ok\"") && body.contains("hostId"))
         } catch (_: Throwable) {
             false
         } finally {
@@ -161,7 +230,6 @@ class LanDiscovery(private val ctx: Context) {
     }
 
     private fun getLocalIpv4Address(): String? {
-        // 优先 Wi-Fi：VPN/蜂窝接口经常是 10.x / 198.18.x，拿它算网段会永远扫不到电脑
         val wifi = ctx.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
         val wifiIp = wifi?.connectionInfo?.ipAddress ?: 0
         if (wifiIp != 0) {
@@ -172,25 +240,29 @@ class LanDiscovery(private val ctx: Context) {
                 (wifiIp shr 16) and 0xff,
                 (wifiIp shr 24) and 0xff,
             )
-            if (isPrivateIpv4(ip)) return ip
+            if (isPrivateIpv4(ip) && !ip.startsWith("198.18.")) return ip
         }
 
-        val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return null
-        val activeNetwork = cm.activeNetwork ?: return null
-        val linkProps: LinkProperties = cm.getLinkProperties(activeNetwork) ?: return null
-        var fallback: String? = null
-        for (linkAddress in linkProps.linkAddresses) {
-            val address = linkAddress.address
-            if (address is Inet4Address && !address.isLoopbackAddress) {
-                val ip = address.hostAddress ?: continue
-                if (isPrivateIpv4(ip)) {
-                    // 排除常见 VPN 段，优先 192.168/10/172.16-31
-                    if (ip.startsWith("192.168.")) return ip
-                    if (fallback == null && !ip.startsWith("198.18.")) fallback = ip
+        try {
+            val interfaces = NetworkInterface.getNetworkInterfaces()
+            while (interfaces.hasMoreElements()) {
+                val iface = interfaces.nextElement()
+                val name = iface.name.lowercase()
+                if (iface.isLoopback || !iface.isUp) continue
+                if (name.startsWith("tun") || name.startsWith("tap") || name.startsWith("clash") || name.startsWith("utun")) continue
+                val addrs = iface.inetAddresses
+                while (addrs.hasMoreElements()) {
+                    val addr = addrs.nextElement()
+                    if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                        val hostAddr = addr.hostAddress ?: continue
+                        if (isPrivateIpv4(hostAddr) && !hostAddr.startsWith("198.18.")) {
+                            return hostAddr
+                        }
+                    }
                 }
             }
-        }
-        return fallback
+        } catch (_: Throwable) {}
+        return null
     }
 
     private fun isPrivateIpv4(ip: String): Boolean {
@@ -202,30 +274,22 @@ class LanDiscovery(private val ctx: Context) {
         return false
     }
 
-    private fun addDirect(host: String, port: Int, defaultName: String) {
-        val id = "$host:$port"
-        if (found.containsKey(id)) return
-        // 同一台电脑可能同时开 8787/8788；优先保留 8788（真桥），避免列表重复
-        val existingKey = found.keys.firstOrNull { found[it]?.getString("host") == host }
-        if (existingKey != null) {
-            val existingPort = found[existingKey]?.getInt("port") ?: 0
-            if (port <= existingPort) return
-            found.remove(existingKey)
-        }
+    private fun addFoundHost(id: String, name: String, host: String, port: Int, kind: String, fingerprint: String) {
+        val uniqueKey = "$host:$port"
+        if (found.containsKey(uniqueKey) || found.containsKey(id)) return
         val map: WritableMap = Arguments.createMap().apply {
             putString("id", id)
-            putString("name", defaultName)
+            putString("name", name)
             putString("host", host)
             putInt("port", port)
-            putString("kind", "desktop")
-            putString("fingerprint", "")
+            putString("kind", kind)
+            putString("fingerprint", fingerprint)
             putString("version", "1")
         }
-        found[id] = map
+        found[uniqueKey] = map
         scheduleEarlyFinish()
     }
 
-    /** 找到第一台先别让用户干等 10 秒：给 mDNS 1.2 秒补齐同网段其他宿主就返回。 */
     private fun scheduleEarlyFinish() {
         if (finishScheduled || finished) return
         finishScheduled = true
@@ -236,7 +300,10 @@ class LanDiscovery(private val ctx: Context) {
 
     private fun drain() {
         if (resolving || finished) return
-        val info = queue.pollFirst() ?: return
+        val info: NsdServiceInfo
+        synchronized(queue) {
+            info = queue.pollFirst() ?: return
+        }
         val manager = nsd ?: return
         resolving = true
         runCatching {
@@ -247,7 +314,7 @@ class LanDiscovery(private val ctx: Context) {
                 }
 
                 override fun onServiceResolved(serviceInfo: NsdServiceInfo?) {
-                    if (serviceInfo != null) add(serviceInfo)
+                    if (serviceInfo != null) addNsdService(serviceInfo)
                     resolving = false
                     drain()
                 }
@@ -258,28 +325,24 @@ class LanDiscovery(private val ctx: Context) {
         }
     }
 
-    private fun add(info: NsdServiceInfo) {
+    private fun addNsdService(info: NsdServiceInfo) {
         val attrs = info.attributes ?: emptyMap()
         fun text(key: String): String? = attrs[key]?.toString(Charsets.UTF_8)?.takeIf { it.isNotBlank() }
         val host = info.host?.hostAddress ?: return
         if (info.port <= 0) return
-        // 不要把自己（手机上的 proot 桥）当成“电脑宿主”
         val kind = text("kind") ?: "desktop"
         if (kind == "phone") return
         val local = getLocalIpv4Address()
         if (host == local || host.startsWith("127.") || host == "::1" || host == "localhost") return
         val id = text("id") ?: info.serviceName ?: "$host:${info.port}"
-        val map: WritableMap = Arguments.createMap().apply {
-            putString("id", id)
-            putString("name", text("name") ?: info.serviceName ?: host)
-            putString("host", host)
-            putInt("port", info.port)
-            putString("kind", kind)
-            putString("fingerprint", text("fp") ?: "")
-            putString("version", text("v") ?: "1")
-        }
-        found[id] = map
-        scheduleEarlyFinish()
+        addFoundHost(
+            id = id,
+            name = text("name") ?: info.serviceName ?: host,
+            host = host,
+            port = info.port,
+            kind = kind,
+            fingerprint = text("fp") ?: ""
+        )
     }
 
     private fun finish() {
@@ -290,7 +353,9 @@ class LanDiscovery(private val ctx: Context) {
         listener = null
         nsd = null
         resolving = false
-        queue.clear()
+        synchronized(queue) {
+            queue.clear()
+        }
         val result = Arguments.createArray()
         for (map in found.values) result.pushMap(map)
         found.clear()
@@ -306,7 +371,9 @@ class LanDiscovery(private val ctx: Context) {
         listener = null
         nsd = null
         resolving = false
-        queue.clear()
+        synchronized(queue) {
+            queue.clear()
+        }
         found.clear()
         promise = null
     }
@@ -318,5 +385,9 @@ class LanDiscovery(private val ctx: Context) {
             }
         }
         multicastLock = null
+        runCatching {
+            udpSocket?.close()
+        }
+        udpSocket = null
     }
 }

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import type { AttachmentEngine, AttachmentKind } from '../lib/attachments/types';
 import type { PermissionOption, Preset } from '../protocol';
@@ -224,14 +224,23 @@ export function Composer({
           {showPresets && presets.length > 0 ? (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={`当前锦囊：${activePreset?.name ?? '标准'}`}
-              onPress={presetsInteractive ? () => setPresetMenuOpen(true) : undefined}
-              disabled={!presetsInteractive}
+              accessibilityLabel={`当前预设：${activePreset?.name ?? '标准'}`}
+              onPress={() => {
+                if (presetsInteractive) {
+                  setPresetMenuOpen(true);
+                } else {
+                  Alert.alert(
+                    '预设已锁定',
+                    `当前会话已固定使用「${activePreset?.name ?? '标准'}」预设。预设决定了 AI 的运行角色与执行权限；如需换用其他预设，请开启新会话。`,
+                    [{ text: '知道了' }],
+                  );
+                }
+              }}
               style={({ pressed }) => [styles.barPill, pressed && { opacity: 0.7 }]}
             >
               <BrandIcon name={presetIcon(activePreset?.id)} size={13} color={palette.textDim} />
               <Text style={styles.barPillText} numberOfLines={1}>
-                {activePreset?.name ?? '标准'}
+                {`预设 · ${activePreset?.name ?? '标准'}`}
               </Text>
               {presetsInteractive ? (
                 <BrandIcon name="chevronDown" size={11} color={palette.textFaint} />
@@ -295,12 +304,13 @@ export function Composer({
 
       <PickerSheet
         visible={presetMenuOpen}
-        title="选择锦囊"
+        title="选择对话预设（锦囊）"
         options={presets.map((p) => ({
           id: p.id,
           label: p.name,
           glyph: p.glyph,
           icon: presetIcon(p.id),
+          hint: p.tagline || (p.id === 'standard' ? '通用全能开发，具备完整的写代码、执行命令与工具调用能力' : p.id === 'minimal' ? '极速轻量问答，不调用重型工具' : p.id === 'reader' ? '代码与文件检视审阅，不修改任何文件' : undefined),
         }))}
         activeId={activePresetId}
         onSelect={onPickPreset}

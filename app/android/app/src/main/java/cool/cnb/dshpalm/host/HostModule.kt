@@ -1126,6 +1126,75 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
         }
     }
 
+    /**
+     * 将账号凭据原子同步写入 <filesDir>/home/.dsh/.credentials.yaml 并强制赋予 0600 权限，
+     * 解决轻引擎与完整模式凭据不同步的问题（proot 内 dsh 强校验 assertOwnerOnly）。
+     */
+    @ReactMethod
+    fun syncDshAccountGrant(token: String?, deviceId: String?, promise: Promise) {
+        Thread({
+            try {
+                val dshDir = File(ctx.filesDir, "home/.dsh")
+                if (!dshDir.exists()) {
+                    dshDir.mkdirs()
+                }
+                try {
+                    android.system.Os.chmod(dshDir.absolutePath, 448 /* 0700 */)
+                } catch (_: Throwable) {}
+
+                val credFile = File(dshDir, ".credentials.yaml")
+                var content = if (credFile.exists()) {
+                    credFile.readText(Charsets.UTF_8)
+                } else {
+                    "version: 1\nrecords: {}\n"
+                }
+
+                if (token.isNullOrBlank()) {
+                    // 退出登录：移除 deepseek-account-platform/default 相关段落
+                    val pattern = Regex("(?m)^\\s*deepseek-account-platform/default:[\\s\\S]*?(?=^\\s*\\S+:|\$)")
+                    content = content.replace(pattern, "")
+                } else {
+                    val cleanToken = token.trim()
+                    val dev = deviceId?.trim() ?: ""
+                    val recordBlock = "    deepseek-account-platform/default:\n" +
+                            "      service: deepseek-account-platform\n" +
+                            "      account: default\n" +
+                            "      type: token\n" +
+                            "      payload:\n" +
+                            "        token: \"$cleanToken\"\n" +
+                            (if (dev.isNotEmpty()) "        deviceId: \"$dev\"\n" else "")
+
+                    if (content.contains("deepseek-account-platform/default:")) {
+                        val pattern = Regex("(?m)^\\s*deepseek-account-platform/default:[\\s\\S]*?(?=^\\s*\\S+:|\$)")
+                        content = content.replace(pattern, recordBlock.trimStart())
+                    } else if (content.contains("records:")) {
+                        content = content.replaceFirst("records:", "records:\n$recordBlock")
+                    } else {
+                        content += "\nrecords:\n$recordBlock"
+                    }
+                }
+
+                val tmpFile = File(dshDir, ".credentials.yaml.tmp")
+                tmpFile.writeText(content, Charsets.UTF_8)
+                try {
+                    android.system.Os.chmod(tmpFile.absolutePath, 384 /* 0600 */)
+                } catch (_: Throwable) {}
+
+                if (!tmpFile.renameTo(credFile)) {
+                    credFile.delete()
+                    tmpFile.renameTo(credFile)
+                }
+                try {
+                    android.system.Os.chmod(credFile.absolutePath, 384 /* 0600 */)
+                } catch (_: Throwable) {}
+
+                promise.resolve(true)
+            } catch (t: Throwable) {
+                promise.reject("sync_credentials_failed", t.message ?: "同步凭据失败", t)
+            }
+        }, "dsh-sync-cred").start()
+    }
+
     companion object {
         @Volatile private var pendingLanPermission: Promise? = null
 

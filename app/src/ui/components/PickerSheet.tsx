@@ -9,6 +9,7 @@ export interface PickerOption {
   label: string;
   glyph?: string;
   icon?: BrandIconName;
+  hint?: string;
 }
 
 export interface PickerSheetProps {
@@ -63,9 +64,16 @@ export function PickerSheet({
                 ) : option.glyph ? (
                   <Text style={styles.glyph}>{option.glyph}</Text>
                 ) : null}
-                <Text style={[styles.label, active && styles.labelActive]} numberOfLines={1}>
-                  {option.label}
-                </Text>
+                <View style={{ flex: 1, gap: 2 }}>
+                  <Text style={[styles.label, active && styles.labelActive]} numberOfLines={1}>
+                    {option.label}
+                  </Text>
+                  {option.hint ? (
+                    <Text style={{ fontSize: 11, color: palette.textFaint }} numberOfLines={1}>
+                      {option.hint}
+                    </Text>
+                  ) : null}
+                </View>
                 {active ? <BrandIcon name="check" size={16} color={palette.blue} strokeWidth={2.2} /> : null}
               </Pressable>
             );

@@ -299,8 +299,10 @@ export interface AppState {
   prewarmTier: PrewarmTier;
   /** 轻引擎配置页是否打开（HomeScreen 的「配置轻引擎」入口） */
   lightSetupOpen: boolean;
-  /** 设置页直接落到的二级页（账号 / 模型提供商 / 轻引擎）；null = 设置首页 */
-  settingsRoute: 'account' | 'providers' | 'light' | null;
+  /** 设置页直接落到的二级页（账号 / 模型提供商 / 轻引擎 / 保管库）；null = 设置首页 */
+  settingsRoute: 'account' | 'providers' | 'light' | 'vault' | null;
+  /** 是否从首页/抽屉直达二级设置页；为 true 时返回直接退回首页而非设置主页 */
+  settingsDirectEntry: boolean;
   /** 当前详情是另一个引擎的只读副本；null = 可发送 */
   detailReadOnlyEngine: 'light' | 'full' | null;
   /** 新会话要用的工作区（抽屉里选择） */
@@ -500,6 +502,7 @@ export class Store {
     prewarmTier: initialEngineState.tier,
     lightSetupOpen: false,
     settingsRoute: null,
+    settingsDirectEntry: false,
     detailReadOnlyEngine: null,
     draftWorkspaceId: null,
     links: [],
@@ -2079,7 +2082,7 @@ export class Store {
   }
 
   async openSettings(): Promise<void> {
-    this.patch({ view: 'settings', error: null });
+    this.patch({ view: 'settings', settingsRoute: null, settingsDirectEntry: false, error: null });
     await this.refreshCredentials();
   }
 
@@ -2368,16 +2371,44 @@ export class Store {
 
   /* ------------------------ 账号登录 ------------------------ */
 
-  /** 读一次账号状态；老宿主没有这个方法时不打扰用户 */
+  /** 读一次账号状态；保证双引擎（轻/完整）登录态同步一致 */
   async refreshAccount(): Promise<void> {
-    if (!this.client) return;
-    try {
-      const { account } = await this.client.request('account.state', {});
-      // 轮询期间状态没变就别触发重渲染
-      if (JSON.stringify(account) === JSON.stringify(this.state.account)) return;
-      this.applyAccount(account);
-    } catch {
-      if (this.state.account !== null) this.patch({ account: null });
+    const localToken = await loadAccountToken();
+    if (this.client) {
+      try {
+        const { account } = await this.client.request('account.state', {});
+        if (account && account.status === 'credential-stored') {
+          if (JSON.stringify(account) !== JSON.stringify(this.state.account)) {
+            this.applyAccount(account);
+          }
+          return;
+        }
+      } catch {
+        // 宿主暂不支持或报错时，回退到本地凭据
+      }
+    }
+    // 本地已持有登录凭据，保持 credential-stored 状态
+    if (localToken && localToken.trim().length > 0) {
+      if (this.state.account?.status !== 'credential-stored') {
+        this.patch({
+          account: {
+            status: 'credential-stored',
+            attempt: null,
+            links: {
+              usageUrl: 'https://platform.deepseek.com/usage',
+              topUpUrl: 'https://platform.deepseek.com/top_up',
+            },
+          },
+        });
+        void this.refreshModels();
+        void this.refreshCredentials();
+      }
+    } else {
+      if (this.state.account !== null && this.state.account.status !== 'signed-out') {
+        this.patch({
+          account: { status: 'signed-out', attempt: null, links: { usageUrl: '', topUpUrl: '' } },
+        });
+      }
     }
   }
 
@@ -2394,15 +2425,13 @@ export class Store {
   /**
    * 开始浏览器登录。
    *
-   * 回调地址由宿主决定（本机模式下就是引擎自己的 loopback），
-   * 这里只负责把宿主给的 authorizeUrl 交给内置浏览器。
+   * 手机本机（轻引擎 / 完整模式）统一走内置 WebView PKCE 登录，
+   * 登录成功后原子双写 SecureStore 和 .credentials.yaml (0600)，双引擎完全互通。
+   * 连接远程电脑宿主时，走远程宿主的 account.signIn。
    */
   async startAccountSignIn(): Promise<void> {
-    // 轻引擎（或还没连引擎）：直接在 App 内走 DeepSeek PKCE 登录，不需要 proot。
-    // 平台接口和 dsh 宿主是同一套，回调由内置 WebView 拦截。
-    // 只有完整引擎 / 远程宿主才走宿主的浏览器 OAuth（token 要落到宿主上）。
-    const hostFlow = this.state.engineKind === 'proot' || this.state.engineKind === 'remote';
-    if (!hostFlow) {
+    const remoteHostFlow = this.state.engineKind === 'remote';
+    if (!remoteHostFlow) {
       this.patch({ error: null, accountAuth: null });
       try {
         const attempt: DeepseekAuthAttempt = await startDeepseekAuth();
@@ -2412,14 +2441,14 @@ export class Store {
       }
       return;
     }
-    // 完整引擎：走宿主的浏览器 OAuth（授权页同样在内置浏览器里打开）
+    // 远程电脑宿主：走宿主的浏览器 OAuth
     if (!(await this.waitForClient())) {
-      this.setError('完整引擎还没连接就绪，请稍后再点一次登录。');
+      this.setError('电脑宿主还没连接就绪，请稍后再试。');
       return;
     }
     const client = this.client;
     if (!client) {
-      this.setError('完整引擎连接已断开，请重试。');
+      this.setError('电脑宿主连接已断开，请重试。');
       return;
     }
     this.pendingSignIn = true;
@@ -2436,7 +2465,7 @@ export class Store {
   }
 
   /**
-   * 内置 WebView 的授权回调：用 code 换 token（轻引擎登录）。
+   * 内置 WebView 的授权回调：用 code 换 token（双引擎共用）。
    * 由 AccountAuthModal 在拦截到 redirectUri 时调用。
    */
   async completeAccountAuth(callbackUrl: string): Promise<void> {
@@ -2455,6 +2484,7 @@ export class Store {
     }
     try {
       const { token } = await exchangeDeepseekCode(attempt, parsed.code);
+      // 原子保存：同时写入 SecureStore 与 .credentials.yaml (0600)
       await saveAccountToken(token);
       this.patch({
         accountAuth: null,
@@ -2469,7 +2499,9 @@ export class Store {
       });
       void this.refreshModels();
       void this.refreshCredentials();
-      if (this.state.conn !== 'connected') await this.connectLightEffect();
+      if (this.state.engineKind === 'light') {
+        await this.connectLightEffect();
+      }
     } catch (err) {
       this.patch({ accountAuth: null });
       this.fail(err);
@@ -3600,14 +3632,28 @@ export class Store {
 
   /**
    * 首页/抽屉的“去配置”入口：打开设置并直接落在账号 / 模型提供商页。
-   * 不再把用户扔进 M1 实验室。
+   * 标记 settingsDirectEntry 为 true，返回时直接退回首页。
    */
-  openSettingsPage(route: 'account' | 'providers' | 'light'): void {
-    this.patch({ view: 'settings', settingsRoute: route, lightSetupOpen: route === 'light', error: null });
+  openSettingsPage(route: 'account' | 'providers' | 'light' | 'vault'): void {
+    this.patch({
+      view: 'settings',
+      settingsRoute: route,
+      settingsDirectEntry: true,
+      lightSetupOpen: route === 'light',
+      error: null,
+    });
+  }
+
+  openVault(): void {
+    this.openSettingsPage('vault');
   }
 
   closeSettingsPage(): void {
-    this.patch({ settingsRoute: null, lightSetupOpen: false });
+    if (this.state.settingsDirectEntry) {
+      this.patch({ view: 'main', settingsRoute: null, settingsDirectEntry: false, lightSetupOpen: false });
+    } else {
+      this.patch({ settingsRoute: null, lightSetupOpen: false });
+    }
   }
 
   /** HomeScreen 的「配置轻引擎」入口：打开轻引擎渠道页（不再叫 M1 实验室） */

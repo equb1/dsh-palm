@@ -1,0 +1,248 @@
+# 原生基线：先把需要 APK 的能力一次装进去
+
+> 状态：2026-11-11。  
+> 分支：`feat/native-baseline`（从 `main` 当前工作区收口）。  
+> 目标：**一次打包，把所有需要原生的能力都测完；以后设置/发送/UI 等纯 JS 改动只走 OTA。**
+
+## 0. 为什么要先做原生基线
+
+当前工作区里混着两类改动：
+
+1. **必须进 APK 的**：Kotlin、Android 资源、bridge、widget、图标/名称、runtimeVersion；
+2. **可以走 OTA 的**：`app/src` 里的 JS/TS、设置分组、发送逻辑、文案、主题。
+
+如果先把 JS 发 OTA、原生没跟上，就会出现：
+
+- JS 调用了新 native 方法，旧 APK 没有 → 功能静默失败；
+- widget 改了 XML，但旧 APK 没有 → 桌面还是旧样式；
+- runtimeVersion 没变，新 JS 发给了旧原生 → 不可预期。
+
+所以顺序必须是：
+
+```text
+原生基线 APK（本文件）
+  → 真机把原生能力全测一遍
+  → 之后再发 JS/OTA（设置合并、发送降级、UI）
+```
+
+## 1. 原生基线包含什么
+
+本分支工作区已包含：
+
+| 能力 | 位置 | 类型 |
+|---|---|---|
+| 账号凭据同步到 `.credentials.yaml` | `HostModule.kt` `syncDshAccountGrant` | native |
+| LAN 发现 / 扫码 / 连接 | `LanDiscovery.kt`、`ConnectScreen.tsx`、`engine/src/real/{detector,discovery,qr}.ts` | native + JS |
+| bridge 更新 | `engine/src/*` → `scripts/build-bridge.mjs` → `assets/patch/dsh-palm-bridge.cjs` | 原生资源 |
+| 4x1 桌面搜索栏尺寸/文案 | `dsh_widget_info.xml`、`dsh_widget.xml`、`DshWidgetProvider.kt` | native |
+| Vault（SAF/ZIP） | `vaultSync*`、`VaultScreen.tsx`、Settings/Store | JS（依赖已有 expo-file-system） |
+| 版本/运行时 | `app.json` `0.2.6` / `runtimeVersion 0.2.6` | native config |
+| Release 脚本 | `scripts/release-android.sh`、`package.json` `build:android` | 构建 |
+| Gradle 临时目录修复 | `gradle.properties` 去掉 `D:/...` | 构建 |
+| 首页设置按钮、Features 新分组、SessionDrawer badge、Composer/Account 调整 | `app/src/ui/*`、`store.ts` | JS，但随基线一起测 |
+
+> `design/` 是设计源（约 11MB），**不提交 app 仓**；生产图标已在 `app/assets` 和 `res/mipmap-*`。
+
+## 2. APK 与 OTA 的边界
+
+### 只能新 APK
+
+- Kotlin / Java / native modules；
+- `app/android/**` 资源（widget、图标、splash、strings）；
+- `engine/src/**` 和 `assets/patch/dsh-palm-bridge.cjs`；
+- `app.json` 的 `version` / `runtimeVersion` / `icon` / `name`；
+- 权限、Service、悬浮窗、通知渠道；
+- App 桌面图标、Launcher 名称。
+
+### 基线 APK 装好之后可 OTA
+
+- 设置与 Features 合并的 UI；
+- 设置分组、搜索、返回栈；
+- 首页/抽屉/SessionDrawer/Composer 布局；
+- 轻 → 完整发消息的交接/降级 JS；
+- Vault 页面 UI；
+- 文案、主题、字号、空状态；
+- JS 引用的 `app/assets/pets` 等资源。
+
+### 仍然不能 OTA
+
+- 新增 native 方法/权限/Service；
+- widget 的 XML/layout/Provider；
+- App 图标/名称；
+- `runtimeVersion`。
+
+## 3. 构建与当前阻塞
+
+### 已做
+
+```bash
+node scripts/build-bridge.mjs
+npm --prefix app run typecheck
+npm run verify   # 345 pass / 0 fail
+```
+
+### Debug（原生联调）
+
+```bash
+cd app/android
+JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home" \
+ANDROID_HOME="$HOME/Library/Android/sdk" \
+sh gradlew :app:assembleDebug
+```
+
+Debug 包用于原生测试，但：
+
+- 如果设备上已有 **release 签名**的 `cool.cnb.dshpalm`，debug 不能覆盖；
+- 需要卸载 release（会清数据），或在有 release keystore 的机器上打 release；
+- 当前设备 `adb devices` 为空，未做安装验收。
+
+### Release（正式包）
+
+本机没有：
+
+```text
+app/android/keystore.properties
+app/android/keystore/release.jks
+```
+
+直接 `assembleRelease` 会退回 debug 签名，**不能发布**。
+
+有 keystore 的机器上：
+
+```bash
+bash scripts/release-android.sh 0.2.6 26
+```
+
+脚本会：
+
+1. 重建 bridge；
+2. Gradle `assembleRelease`；
+3. 归档 `dist/dsh-palm-0.2.6-arm64.apk`；
+4. 更新 release meta。
+
+### 版本链
+
+- `app.json`: `0.2.6` / `runtimeVersion 0.2.6`
+- release script 默认: `0.2.6 / 26`
+- OTA channel: `production`（现有 `expo-updates`）
+
+> 这次有 native 变化，runtimeVersion 必须 bump；旧 0.2.4 客户端不会收到 0.2.6 的 JS 更新。
+
+## 4. 原生测试清单（装好基线包后逐项过）
+
+### 4.1 启动与 bridge
+
+- [ ] 冷启动能进首页；
+- [ ] 轻引擎 ready；
+- [ ] 切完整模式，bridge `/health` 正常；
+- [ ] `[light]` / `[bridge]` 日志无异常；
+- [ ] 杀进程重启，bridge 能恢复。
+
+### 4.2 账号与凭据
+
+- [ ] App 内 DeepSeek 登录（PKCE）成功；
+- [ ] 登录后 `.credentials.yaml` 有 `deepseek-account-platform/default`；
+- [ ] 轻引擎用账号 token 发消息（无需 API Key）；
+- [ ] 切完整模式，完整引擎能列模型、发消息；
+- [ ] 退出登录后凭据清理正常。
+
+### 4.3 LAN / 连接（本次 native 改动）
+
+- [ ] 同 Wi-Fi 发现电脑宿主；
+- [ ] 扫码配对/手填地址；
+- [ ] 连接后会话列表、发消息正常；
+- [ ] 断网/拒绝连接有可读错误；
+- [ ] 不影响本机轻/完整模式。
+
+### 4.4 Widget（本次 native 改动）
+
+- [ ] 桌面添加 4x1 搜索栏，默认不是 1x1；
+- [ ] 点击打开快速搜索；
+- [ ] `+` 新建会话；
+- [ ] 文案是 `Crabstack`，不再是“锦囊”；
+- [ ] Android 8–11 与 12+ 都测试；
+- [ ] 从设置点“桌面搜索栏”直接弹系统添加面板；
+- [ ] 拒绝/不支持时有手动指引。
+
+### 4.5 Vault / 文件
+
+- [ ] SAF 目录绑定；
+- [ ] 增量镜像；
+- [ ] ZIP 导出/导入；
+- [ ] 卸载重装后能恢复（按设计范围）；
+- [ ] 轻/完整会话目录都能读到。
+
+### 4.6 系统入口
+
+- [ ] 通知权限/完成提醒；
+- [ ] 快捷设置磁贴；
+- [ ] 桌面快捷方式；
+- [ ] 悬浮球/桌宠（main 已有 CompanionPet）；
+- [ ] 电池优化白名单。
+
+### 4.7 桌宠（main 已有，确认没被基线破坏）
+
+- [ ] 小寄 idle/working/error 切换；
+- [ ] 悬浮桌宠权限；
+- [ ] 退出/重进位置恢复；
+- [ ] 不遮挡 Composer/键盘。
+
+## 5. 基线之后再做（全部优先走 OTA）
+
+后续不要再轻易改 native；按下面顺序做 JS：
+
+### 5.1 `refactor/settings-hub`
+
+- 删除 `view:'features'`、`FeaturesScreen`；
+- 设置改 5 组（工作区、扩展、账号数据、引擎系统、外观关于）；
+- 增加 `viewReturn`，从设置进 files/search/terminal/workspace/plugins 返回设置；
+- 更新 `SessionDrawer`、`App.tsx`、`device-regression`、`BRAND-UI`；
+- 全部是 JS，走 OTA。
+
+### 5.2 `fix/light-to-full-send`
+
+- `continueCurrentInFull(text, files)` 接收新消息；
+- `HandoffOutcome` 分阶段（before seed / seed sent / linked）；
+- 只有 seed 前失败才降级回轻引擎，避免重复；
+- 纯 JS，走 OTA。
+
+### 5.3 Widget 的 JS 文案/设置行
+
+- 设置里的“桌面搜索栏”文案、点击逻辑是 JS，可 OTA；
+- widget 的 XML/layout/Provider 文案已经进基线，不能再 OTA 改。
+
+### 5.4 Release / OTA 发布
+
+- native 基线 release 后，JS 更新走 `expo-updates` production；
+- 只有 native 变化才 bump runtimeVersion + 新 APK。
+
+## 6. 当前工作区提交范围
+
+本分支提交包含：
+
+- 29 个已改/新增文件（vault、LAN、账号、UI、widget、release、bridge）；
+- `docs/NATIVE-BASELINE.md`（本文件）；
+- 不包含 `design/`（11MB 设计源，保持本地）。
+
+提交后：
+
+```bash
+git log --oneline -1
+git status -sb
+```
+
+后续从该分支出 release/debug，不要从 `main` HEAD 重新开始，否则会丢工作区改动。
+
+## 7. 未决/阻塞
+
+| 项 | 状态 |
+|---|---|
+| 真机 adb | 当前无设备；原生测试未执行 |
+| release keystore | 本机缺失；只能 debug 或到有 key 的机器 |
+| runtimeVersion | 已设 0.2.6 |
+| OTA 发布 | 需 release 后用现有 expo-updates 通道 |
+| `design/` | 未提交；如需入库另开设计仓/LFS |
+
+## 8. 一句话
+
+**先把 0.2.6 原生基线装到真机，把 LAN/账号/bridge/widget/Vault/桌宠全测完；之后设置合并、发送降级、UI 只发 OTA，不再重复打包。**

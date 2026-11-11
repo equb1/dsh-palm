@@ -82,7 +82,7 @@ async function postJson<T>(path: string, body: unknown): Promise<T> {
       method: 'POST',
       headers: clientHeaders(),
       body: JSON.stringify(body),
-      signal: controller.signal,
+      signal: controller.signal as never,
     });
   } catch (error) {
     const aborted = error instanceof Error && error.name === 'AbortError';

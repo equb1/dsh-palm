@@ -20,6 +20,7 @@ import { updateRuntimeInfo } from '../lib/updates';
 import { EngineScreen } from './EngineScreen';
 import { LightEngineScreen } from './LightEngineScreen';
 import { AccountScreen } from './settings/AccountScreen';
+import { VaultScreen } from './settings/VaultScreen';
 import { CredentialsScreen } from './settings/CredentialsScreen';
 import { HostScreen } from './settings/HostScreen';
 import { LabScreen } from './settings/LabScreen';
@@ -38,6 +39,7 @@ type SettingsRoute =
   | 'lab'
   | 'engine'
   | 'light'
+  | 'vault'
   | 'theme'
   | 'updates';
 
@@ -270,6 +272,14 @@ export function SettingsScreen(): React.ReactElement {
           onPress: () => setRoute('engine'),
         },
         {
+          id: 'vault',
+          title: '会话备份与互通',
+          value: 'SAF 增量镜像 · 卸载防丢',
+          icon: '盒',
+          tone: 'green',
+          onPress: () => setRoute('vault'),
+        },
+        {
           id: 'widget',
           title: '桌面卡片与小组件',
           value: entryStatus?.widgetCount ? '已添加' : '添加',
@@ -441,6 +451,8 @@ export function SettingsScreen(): React.ReactElement {
     subScreen = <HostScreen onClose={closeSub} />;
   } else if (subKey === 'lab') {
     subScreen = <LabScreen onClose={closeSub} />;
+  } else if (subKey === 'vault') {
+    subScreen = <VaultScreen onClose={closeSub} />;
   } else if (subKey === 'updates') {
     subScreen = <UpdateScreen onClose={closeSub} />;
   }
