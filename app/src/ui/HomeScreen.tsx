@@ -297,15 +297,6 @@ export function HomeScreen(): React.ReactElement {
         <View style={styles.rightActions}>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="连接电脑主机"
-            onPress={() => store.openConnectModal()}
-            style={({ pressed }) => [styles.hostQuickBtn, pressed && { opacity: 0.75 }]}
-          >
-            <BrandIcon name="laptop" size={14} color={palette.textDim} />
-            <Text style={styles.hostQuickText}>电脑</Text>
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
             accessibilityLabel={`运行模式：${modeLabel}`}
             onPress={() => setModeSheetOpen(true)}
             style={({ pressed }) => [styles.modePill, pressed && { opacity: 0.75 }]}
@@ -511,23 +502,6 @@ const createStyles = ({ palette: c }: Theme) =>
       alignItems: 'center',
       gap: 6,
       flexShrink: 0,
-    },
-    hostQuickBtn: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 4,
-      height: 32,
-      paddingHorizontal: 8,
-      borderRadius: radius.pill,
-      backgroundColor: c.glassStrong,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: c.border,
-      flexShrink: 0,
-    },
-    hostQuickText: {
-      fontSize: 11.5,
-      fontWeight: '500',
-      color: c.textDim,
     },
     modePill: {
       flexDirection: 'row',

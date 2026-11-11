@@ -271,7 +271,7 @@ git status -sb
 
 - **构建**：`scripts/release-android.ps1` 默认 `0.2.7 / 27`；产物
   `dist/dsh-palm-0.2.7-arm64.apk`，SHA-256
-  `101cc4c133a3396ae6c68af6a0bffc0e5065d0b28624f1dbed67220c7b8c6c4d`。
+  `ef99ea4ff5de2a0ef481ae153cbb247e6c05e376ab25555c99133b8372177b77`。
 - **原生**：`HostRuntime` 在活跃回合期间不停 proot，并持有 `PARTIAL_WAKE_LOCK`；
   `shouldStopOnTrim` 只在没有活跃回合时才按内存等级回收。
 - **后台审批**：撤销“进后台自动切完全权限”。新增显式「自动批准命令」设置（默认关），
