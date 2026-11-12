@@ -8,25 +8,37 @@
 
 | 项 | 结果 |
 |---|---|
-| 真机安装 | `versionName=0.2.8`，`versionCode=28`，APK 217.76 MB |
-| 升级后 data | 23.19 MB（完整 runtime 未解压） |
-| 升级后 cache | 11.69 MB |
-| 启动 | 冷启动成功，无 node/proot 子进程 |
-| App PSS | 约 179 MB（升级后轻引擎实测） |
+| 真机安装 | `versionName=0.2.8`，`versionCode=28`，新 release 签名（SHA-256 `5D:07:32:30…`），APK 216.1 MB |
+| 完整引擎首解压 | **通过**：rootfs 0s / payload 7s / Python 0s；日志 `token=`、`已连上真 dsh`、`bridge ready` |
+| 完整引擎进程 | proot + node 各两组（引擎/桥），node RSS 约 372MB + 99MB |
+| UI | 顶栏显示「完整模式」；无模型时提示登录/配置，引擎本身已连上 |
+| 升级后 data | 958.52 MB（完整 runtime 已解压；含 Python/Office 层） |
+| App PSS | 约 154.7 MB（完整模式下实测，含 UI/轻引擎；不含 proot 子进程） |
 | 自动化 | `npm run verify` 426 tests / 426 pass / 0 fail（2026-11-12 本机） |
 | 长流回放 | `npm run stream:replay -- 100000` 约 144ms |
-| 构建 | 本机 `assembleRelease`（debug 签名）通过，216MB，APK 内 payload sha256 与新裁剪一致；**正式签名需 keystore，尚未上传** |
+| 构建 | 本机 release 签名 APK 成功；APK 内 payload sha256 `d8058301…`；**尚未上传 GitHub Release** |
 
-> 注意：升级时旧 runtime 被 `RuntimeInstaller.cleanupStale()` 回收，所以当前 data 只有 23MB；
-> **完整引擎第一次使用会重新解压裁剪版 runtime**，预计 15–25 秒，这一步尚未完成真机 smoke。
-> 2026-11-12 本机已用新 payload 做 release 模式构建（debug 签名）验证 Metro/Kotlin/资产打包；
-> 正式 release 仍需在有 release keystore 的机器上重打并上传。
+> 2026-11-12：因换新 release keystore，旧 0.2.8（release 签名 `50:DE:06…`）无法覆盖安装；
+> 经用户确认后卸载重装，旧 data/会话/凭据未保留。新安装为全新数据，完整引擎首解压 smoke 已通过。
+> Python/Office 的运行时 smoke 还需要登录/配模型后用工具跑一次（见第 1 项验收步骤 5）。
 
 ---
 
-## 1. P0：完整引擎裁剪版首次 smoke（阻塞发布）
+## 1. P0：完整引擎裁剪版首次 smoke（已通过，发布阻塞解除）
 
-**2026-11-12 更新（本机静态修复，真机 smoke 仍待）**：
+**2026-11-12 真机结果（PLR110，新 release 签名 APK）**：
+
+- 首次点「完整模式」后：`rootfs.bin` 3413 条目 0s、`payload.bin` 98124 条目 7s、
+  `python.bin` 3960 条目 0s；`pruneRuntime` 释放 6MB；
+- 引擎 `dsh web` 启动后打印 `token=…`，桥连接成功：`已连上真 dsh：0 个会话，4 个宿主预设`；
+- `ps -A` 出现两对 proot+node（引擎 + 桥）；
+- 顶栏切到「完整模式」，data 958.52MB，PSS 154.7MB；
+- **没有出现 `MODULE_NOT_FOUND` / `运行时缺关键文件`**，0.2.8 的启动失败已确认修复。
+
+**还差**：登录 DeepSeek 账号/配置模型后，跑一次 Python/Office smoke（`python3` + docx/xlsx/pptx），
+以及真机发一条普通消息确认完整引擎有回答。
+
+**历史记录（本机静态修复）**：
 
 - **已定位启动失败根因**：0.2.8 第一次裁剪按目录名删 `doc/test/spec/...`，把
   `opt/dsh/node_modules/yaml/dist/doc`（YAML 运行时模块）删了。`dsh-settings` 等启动时
@@ -44,9 +56,7 @@
   - payload 已在本机重新裁剪：113.7MB（32707 条目），
     sha256 `d8058301c0885a343ca6ee9652bfd77861f0c6988db383a574f683c7cad75802`，
     本地 `runtime:verify` 三个资产全绿。
-- **还没做**：用新 payload 重打 APK、真机重解压 smoke（用户已明确“真机调试稍后”）。
-  真机验证时优先看 `logs/engine.log` 里是否出现 `token=`、`bridge ready`，以及
-  `RuntimeInstaller` 的「运行时缺关键文件」是否出现（出现会直接给出路径）。
+- ~~用新 payload 重打 APK、真机重解压 smoke~~：2026-11-12 已完成（见上）。
 
 **当初为什么没完成**：切完整模式时无线 adb 反复掉线（设备未重启，但连接断开），没能确认
 裁剪后的 `payload.bin` 能正常解压、dsh 能启动、Python/Office 能用。
@@ -220,8 +230,9 @@
   （sha256 `d8058301…`），`npm run runtime:verify` 通过；
 - [ ] `scripts/setup-android.sh` 的 payload hash **暂时保留旧值**：远端 runtime-v1 release
   还没上传新 payload，先改 hash 会让新环境 setup 失败；脚本里已写上新 hash 和上传后替换说明；
-- [ ] `dist/dsh-palm-0.2.8-arm64.apk` 尚未上传 GitHub Release（本机还没有 0.2.8 APK，
-  需用新 payload 重打）；
+- [x] 本机已用新 payload 重打并签名：`dist/dsh-palm-0.2.8-arm64.apk`
+  （216.1MB，sha256 `b0cf4a6a…`，新 release 签名 `5D:07:32:30…`），已安装到 PLR110；
+- [ ] 该 APK 尚未上传 GitHub Release；旧 release 签名（`50:DE:06…`）无法覆盖，需在发布说明里写清；
 - [ ] `site/assets/release.json` 由构建脚本生成，但 APK 实际未上传；
 - [x] README 首次启动说明已改成“首次切到完整引擎时解压”（中英双份）；
 - [x] `docs/PITFALLS.md` 已补 C7（裁剪误删 yaml/dist/doc）、`docs/STORAGE.md` 已补事故记录与自检；
@@ -234,10 +245,11 @@
 
 ## 8. 推荐下一步顺序
 
-1. **用新 payload 重打 APK + 完整引擎首解压 smoke**（第 1 项）——发布前唯一阻塞项；
-2. 真机 UI 回归（第 6 项，含轻出身自动回轻、插话长回答、命令面板键盘）；
-3. Lite APK/runtime pack（第 3 项）；
-4. 发布/文档收尾（第 7 项：上传 payload/APK、同步 setup hash、commit）。
+1. ~~用新 payload 重打 APK + 完整引擎首解压 smoke~~：**已完成**（2026-11-12）；
+2. 登录/配模型后补 Python/Office + 普通消息 smoke（第 1 项剩余）；
+3. 真机 UI 回归（第 6 项，含轻出身自动回轻、插话长回答、命令面板键盘）；
+4. Lite APK/runtime pack（第 3 项）；
+5. 发布/文档收尾（第 7 项：上传 payload/APK、同步 setup hash、写清新签名/不可覆盖升级）。
 
 > 2026-11-12 已完成：完整模式启动失败根因修复、运行时自检、轻出身自动回轻、
 > 插话闭环、命令面板主体、文档回写。真机验收按用户要求推迟。
