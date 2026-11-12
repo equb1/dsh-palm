@@ -5686,16 +5686,35 @@ export class Store {
             hadPendingSteer = hasPendingSteers(turns);
             turns = stripUnconfirmedSteers(turns);
           }
-          const turnIndex = findRunTurnIndex(turns, runId);
-          const target = turnIndex >= 0 ? turns[turnIndex] : undefined;
-          if (target) {
-            const needsStatus = target.status !== finalStatus;
-            const needsDuration = durationMs !== null && !target.meta?.durationMs;
-            if (needsStatus || needsDuration) {
-              turns = turns.slice();
-              turns[turnIndex] = {
+          // 插话可能把同一个 run 的 assistant 切成多段（工具段 + 文字段），
+          // 它们 runId 相同、中间夹着 user turn。只收口最后一段会让前面的
+          // 工具段永远停在 streaming（界面一直「正在准备下一步」）。
+          // 所以按 runId 把所有 assistant 段一起收口，duration 只记在最后一段。
+          const indexes: number[] = [];
+          if (runId) {
+            for (let i = 0; i < turns.length; i += 1) {
+              const candidate = turns[i]!;
+              if (candidate.role === 'assistant' && candidate.runId === runId) indexes.push(i);
+            }
+          }
+          if (indexes.length === 0) {
+            const fallback = findRunTurnIndex(turns, runId);
+            if (fallback >= 0) indexes.push(fallback);
+          }
+          if (indexes.length > 0) {
+            const lastIndex = indexes[indexes.length - 1]!;
+            let changed = false;
+            const next = turns.slice();
+            for (const index of indexes) {
+              const target = next[index]!;
+              const needsStatus = target.status !== finalStatus;
+              const needsDuration =
+                index === lastIndex && durationMs !== null && !target.meta?.durationMs;
+              if (!needsStatus && !needsDuration) continue;
+              changed = true;
+              next[index] = {
                 ...target,
-                status: finalStatus,
+                status: needsStatus ? finalStatus : target.status,
                 meta: {
                   ...target.meta,
                   ...(needsDuration && durationMs !== null
@@ -5704,6 +5723,7 @@ export class Store {
                 },
               };
             }
+            if (changed) turns = next;
           }
           nextDetail = {
             ...anyDetail,

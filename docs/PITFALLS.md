@@ -200,10 +200,31 @@
   `/usr/local/bin/xdg-user-dir: 8: Syntax error: word unexpected (expecting "in")`。
 - 原因：`python.bin` 里也带了一份 Windows 打的 `usr/local/bin/xdg-user-dir`（CRLF）；
   `HostService` 先 `ensureShims` 再 `ensurePython`，Python 层解压时把 LF shim 覆盖成 CRLF，
-  dash 把 `` 当成 `in` 前的非法 token。
+  dash 把 `
+` 当成 `in` 前的非法 token。
 - 处理：prepare 顺序改为 `ensurePython` → `ensurePatch` → `ensureShims`，让 LF shim 最后写；
   已经起过一回的机器下一次 `ensurePython` 命中 marker 会跳过，`ensureShims` 自动修复。
 - 验证：完整引擎发消息不再报 xdg-user-dir；`sh -n` 检查 layer 里的脚本应无 CRLF。
+
+### C9. 插话把同一个 DSH turn 切成多段（2026-11-12）
+
+- 现象：完整引擎长任务中插话，回复正常出现，但界面上同一段回答出现两份，
+  或工具段一直显示「正在准备下一步…已等待 N 秒」，`run.finished` 后还不收口。
+- 原因：DSH 的 `session/prompt mode=steer` 把消息投递到 next-step；同一个 `turn:<n>`
+  会被切成「steer 前工具段 + steer 后文字段」两段 assistant/message。桥的快照给两段都用了
+  `canonicalTurnId(runId)`（同 id），客户端又只按 runId 收口最后一段，于是：
+  1. 两段同 id（列表 key/合并语义混乱）；
+  2. 前一段永远停在 streaming → 心跳不收口；
+  3. 实时流把文字写进前一段，快照又追加一份 → 视觉重复。
+- 处理：
+  - 桥 `project.ts` 给同 run 的 assistant 段加 `:sN` 后缀，保证 turn id 唯一；
+  - 桥 `turn/end` 把所有同 runId 的 assistant 段一起收口；
+  - 客户端 `run.finished` 也按 runId 把所有 assistant 段收口，duration 只记最后一段。
+- 注意：**不要用 `session/cancel` 模拟“中断当前 step”**。真机验证 cancel 后模型会把
+  整轮（含刚跑过的 bash）重做一遍，比 next-step 更差；完整引擎的插话语义就是
+  next-step，UI 文案已改成「当前步骤结束后会带着你的话继续」。
+- 验证：真机 sleep 15 中插话，最终只有一份文字、工具段心跳停止；`sessions.get`
+  两段 assistant 的 id 分别为 `turn-turn:1` / `turn-turn:1:s2`，状态均 done。
 
 ## D. 网络与账号
 

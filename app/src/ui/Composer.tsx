@@ -81,6 +81,7 @@ export function Composer({
   onPickPermission,
   canStop = true,
   canSteer = true,
+  steerMode = 'interrupt',
   attachments = [],
   attaching = false,
   onAttach,
@@ -105,6 +106,8 @@ export function Composer({
   onPickPermission?: (value: string) => void;
   canStop?: boolean;
   canSteer?: boolean;
+  /** 插话语义：轻引擎会中断当前 step；完整引擎是 next-step（DSH 语义） */
+  steerMode?: 'interrupt' | 'next-step';
   attachments?: ComposerAttachment[];
   /** 原生收件进行中（大文件复制时禁用发送） */
   attaching?: boolean;
@@ -289,7 +292,9 @@ export function Composer({
         {running ? (
           <Text style={styles.steerHint}>
             {canSteer
-              ? '插话：发送会中断当前步骤，带着你的话继续'
+              ? steerMode === 'next-step'
+                ? '插话：当前步骤结束后会带着你的话继续'
+                : '插话：发送会中断当前步骤，带着你的话继续'
               : '生成中：本轮结束后再发'}
           </Text>
         ) : null}

@@ -48,7 +48,7 @@
 - 轻出身自动回轻（OpenItem 2）真机验证：轻模式首页发一条会路由到完整的 bash/python 任务，
   完整桥出现会话 `Use bash to run py…`（1 轮 2 步），回答 `python3 printed 2` 回到轻会话，
   顶栏回到「轻」——light→full→appendImport→回轻整条链路通过；
-- 最终安装的 APK：sha256 `acbfb4f2…`（216.1MB，含 WAKE_LOCK / prepare 顺序 / 全角斜杠修复）。
+- 最终安装的 APK：sha256 `9e7530ab…`（216.1MB，含 WAKE_LOCK / prepare 顺序 / 全角斜杠修复）。
 
 **历史记录（本机静态修复）**：
 
@@ -203,12 +203,15 @@
 
 - 完整引擎 `bash sleep 25` 运行中发送 `88888`：消息成功进入会话，`sessions.get` 最终只有一条
   user `88888`，正文/工具结果正确；乐观气泡的「插话」标签在宿主权威 user turn 到达后被替换（正常）。
-- **发现两个遗留问题**（未修，记录在下面）：
-  1. 完整引擎的 `sessions.steer` 没有中断正在执行的 `sleep 25` 步骤，工具跑完 25s 后才处理插话；
-     与轻引擎 `run.abortKind='steer'` 的语义不一致，需要完整桥在 steer 时先取消当前 step 或确认
-     DSH 的 steer 是否只在 step 边界生效；
-  2. UI 在插话后出现同一段回答的 **流式段 + 完成段两份**，且「正在继续生成…」心跳没有及时收口；
-     但桥的 `sessions.get` 只有一份正文，属于客户端 live/final 合并问题，需单独复现修。
+- **已修**：
+  1. 桥的 `project.ts` 给同一 run 的 assistant 段加 `:sN` 后缀，`turn/end` 和客户端
+     `run.finished` 都按 runId 收口**所有** assistant 段——插话后不再出现重复文字，
+     工具段心跳也会停止；
+  2. 完整引擎的 steer 确认是 DSH 的 next-step 语义（不会中断正在执行的工具）；
+     试过用 `session/cancel` 模拟中断，模型会把整轮包括已跑的 bash 重做一遍，反而更差，
+     已回退；UI 文案改成「当前步骤结束后会带着你的话继续」，不再承诺中断。
+- **仍然不是“中断当前 step”**：完整引擎跑 `sleep 15` 时插话，工具仍跑满；这是 DSH 语义，
+  真机最后会得到完整结果 + 插话回答，消息不丢。
 
 **还没做**：真机轻引擎长回答中插话；完整引擎插话的中断语义与上面的 UI 去重。
 
@@ -258,7 +261,7 @@
 - [ ] `scripts/setup-android.sh` 的 payload hash **暂时保留旧值**：远端 runtime-v1 release
   还没上传新 payload，先改 hash 会让新环境 setup 失败；脚本里已写上新 hash 和上传后替换说明；
 - [x] 本机已用新 payload 重打并签名：`dist/dsh-palm-0.2.8-arm64.apk`
-  （216.1MB，sha256 `acbfb4f2…`，新 release 签名 `5D:07:32:30…`），已安装到 PLR110；
+  （216.1MB，sha256 `9e7530ab…`，新 release 签名 `5D:07:32:30…`），已安装到 PLR110；
 - [ ] 该 APK 尚未上传 GitHub Release；旧 release 签名（`50:DE:06…`）无法覆盖，需在发布说明里写清；
 - [ ] `site/assets/release.json` 由构建脚本生成，但 APK 实际未上传；
 - [x] README 首次启动说明已改成“首次切到完整引擎时解压”（中英双份）；

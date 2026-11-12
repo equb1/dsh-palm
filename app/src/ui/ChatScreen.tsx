@@ -976,6 +976,7 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
           running={running}
           canStop={state.caps?.actions.includes('stop') ?? false}
           canSteer={state.caps?.actions.includes('steer') ?? false}
+          steerMode={state.engineKind === 'light' ? 'interrupt' : 'next-step'}
           onCommand={executeCommand}
           placeholder={
             planMode

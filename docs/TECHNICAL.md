@@ -775,6 +775,12 @@ send(running=true)
 都视为还有下一轮；steer 失败排队成功后当前轮 `run.finished` 不自动回轻，
 排队轮自己的 `run.finished` 才收口并 append 回轻。
 
+完整引擎的 `mode=steer` 是 DSH 的 **next-step** 语义：它不会中断正在执行的工具，
+只在当前 step 结束后带着插话继续。同一个 DSH turn 会被切成多段 assistant/message，
+所以桥 `project.ts` 给后续段加 `:sN` turn id，`turn/end` 与客户端 `run.finished`
+都按 runId 收口所有段；否则会出现两段同 id、文字重复、心跳不收口。不要用
+`session/cancel` 模拟中断——真机会把整轮工具重做。
+
 ### 15.2 命令面板
 
 - 首页没有会话上下文，`/` 一律拦截（`homeCommandMessage`），并提示先开会话；

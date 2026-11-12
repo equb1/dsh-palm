@@ -611,3 +611,18 @@ describe('插话与自动回轻的边界', () => {
     assert.equal(userMessages(harness.detail()).length, 1, '最终历史只保留一条用户消息');
   });
 });
+
+describe('插话 · run.finished 收口', () => {
+  it('同一个 run 被切成多段时，所有 assistant 段一起结束，不留下 streaming 心跳', () => {
+    const h = makeHarness();
+    h.emit('block.appended', { turn: authoritativeUser('u_steer', '88888') });
+    h.emit('block.appended', { turn: assistantTurn('a_after_steer') });
+    h.emit('run.finished', { runId: 'r1', reason: 'done' });
+
+    const detail = h.detail();
+    const assistants = detail.turns.filter((turn) => turn.role === 'assistant');
+    assert.ok(assistants.length >= 2);
+    assert.ok(assistants.every((turn) => turn.status !== 'streaming'), '不能留下 streaming');
+    assert.equal(detail.status, 'idle');
+  });
+});

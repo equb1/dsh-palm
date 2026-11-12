@@ -1738,6 +1738,9 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
       const fileList = files ?? [];
       const promptText = promptWithProotFiles(cleanText, fileList);
       broadcastUserTurn(sessionId, userDisplayText(cleanText, text, attList.length + fileList.length));
+      // DSH 的 `mode=steer` 是投递到 next-step：它不会中断正在执行的工具，
+      // 但也不会丢消息。不要在这里先 cancel——真机验证 cancel 会让模型把
+      // 整轮（包括已经跑过的 bash）重做一遍，反而更差。
       const parts: Array<Record<string, unknown>> = [
         { type: 'text', text: promptText.length > 0 ? promptText : '请查看并处理我上传的附件。' },
       ];

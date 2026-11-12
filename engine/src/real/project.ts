@@ -473,13 +473,23 @@ export function projectRecords(records: RealRecord[], options: ProjectOptions = 
 
   const toolIndex = new Map<string, Extract<Block, { kind: 'tool' }>>();
   const seenAssistant = new Set<string>();
+  /**
+   * 一个 DSH turn 可能被 steer 切成多段 assistant/message（工具段 + 文字段），
+   * 但 canonicalTurnId 只按 runId 生成，直接复用会让两个 Turn 同 id。
+   * 这里按 runId 给每段加 :sN 后缀，保证快照里 turn id 唯一。
+   */
+  const assistantSegments = new Map<string, number>();
 
   const newTurn = (role: 'user' | 'assistant', createdAt: number, id?: string, runId?: string): Turn => {
+    let turnId = id ?? `${role}-${turns.length + 1}`;
+    if (role === 'assistant' && runId) {
+      const base = canonicalTurnId(runId);
+      const segment = (assistantSegments.get(base) ?? 0) + 1;
+      assistantSegments.set(base, segment);
+      turnId = segment === 1 ? base : `${base}:s${segment}`;
+    }
     const turn: Turn = {
-      id:
-        role === 'assistant' && runId
-          ? canonicalTurnId(runId)
-          : id ?? `${role}-${turns.length + 1}`,
+      id: turnId,
       ...(runId ? { runId } : {}),
       role,
       createdAt,
@@ -661,33 +671,30 @@ export function projectRecords(records: RealRecord[], options: ProjectOptions = 
         const errMsg = str(reason.message) || str(failure.message);
 
         const runId = canonicalRunId(d.turn, current?.runId);
-        let target: Turn | undefined;
+        // 插话可能把同一个 run 切成多段 assistant；turn/end 要把所有段一起收口，
+        // 否则快照里前面的工具段永远是 streaming，界面会一直显示心跳。
+        const targets: Turn[] = [];
         if (runId) {
-          for (let i = turns.length - 1; i >= 0; i -= 1) {
-            const turn = turns[i]!;
-            if (turn.role === 'assistant' && turn.runId === runId) {
-              target = turn;
-              break;
-            }
+          for (const turn of turns) {
+            if (turn.role === 'assistant' && turn.runId === runId) targets.push(turn);
           }
         }
-        if (!target && current?.role === 'assistant') {
-          target = current;
-        }
-        if (!target && status === 'error') {
+        if (targets.length === 0 && current?.role === 'assistant') targets.push(current);
+        if (targets.length === 0 && status === 'error') {
           const last = turns[turns.length - 1];
           const repeated = last?.role === 'assistant' && last.status === 'error';
-          if (!repeated) target = newTurn('assistant', time, undefined, runId);
+          if (!repeated) targets.push(newTurn('assistant', time, undefined, runId));
         }
-        if (target) {
+        for (let i = 0; i < targets.length; i += 1) {
+          const target = targets[i]!;
           target.status = status;
           if (status === 'error' && errMsg && target.blocks.length === 0) {
-            target.blocks.push({ kind: 'text', id: `err-${turns.length}`, text: `错误：${errMsg}` });
+            target.blocks.push({ kind: 'text', id: `err-${turns.length}-${i}`, text: `错误：${errMsg}` });
           }
           target.meta = { steps: target.blocks.length };
           addUsage(target, usageFrom(d.usage));
         }
-        if (target === current) {
+        if (current && targets.includes(current)) {
           current = null;
           currentTurnNo = -1;
         }
