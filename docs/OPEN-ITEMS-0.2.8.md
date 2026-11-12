@@ -199,7 +199,18 @@
 - 测试：`test/steer-loop.test.ts` 12 条 + `test/commands.test.ts` 扩展；
   `npm run verify` 426/426 通过。
 
-**还没做**：真机轻/完整各跑一次“长回答中插话”，确认权威回合替换后的滚动/焦点体验。
+**2026-11-12 真机结果**：
+
+- 完整引擎 `bash sleep 25` 运行中发送 `88888`：消息成功进入会话，`sessions.get` 最终只有一条
+  user `88888`，正文/工具结果正确；乐观气泡的「插话」标签在宿主权威 user turn 到达后被替换（正常）。
+- **发现两个遗留问题**（未修，记录在下面）：
+  1. 完整引擎的 `sessions.steer` 没有中断正在执行的 `sleep 25` 步骤，工具跑完 25s 后才处理插话；
+     与轻引擎 `run.abortKind='steer'` 的语义不一致，需要完整桥在 steer 时先取消当前 step 或确认
+     DSH 的 steer 是否只在 step 边界生效；
+  2. UI 在插话后出现同一段回答的 **流式段 + 完成段两份**，且「正在继续生成…」心跳没有及时收口；
+     但桥的 `sessions.get` 只有一份正文，属于客户端 live/final 合并问题，需单独复现修。
+
+**还没做**：真机轻引擎长回答中插话；完整引擎插话的中断语义与上面的 UI 去重。
 
 ## 5. P1：命令面板补全
 
@@ -213,9 +224,13 @@
 - `/export`：可选「分享 Markdown」或「导出 ZIP 包（transcript.md + metadata.json + session.json）」，
   ZIP 用 `fflate` 写 document/exports 后走原生分享；web/Expo Go 自动回退文本；
 - 键盘：面板打开时回车执行第一个可执行项，跳过 `/skill`；未知命令/禁用项有明确提示；
+- **2026-11-12 真机结果**：命令面板能打开（中文输入法全角 `／` 也能开，已修 `normalizeCommandSlash`）；
+  `/plan` 完整引擎切到 `read-only` 并显示只读横幅，退出恢复 `workspace-write`；
+  `/compact` 完整引擎显示「自动压缩」提示而非报错；首页发 `／plan` 被拦截并提示只在会话页使用；
+  `/export` 弹出「分享 Markdown / 导出 ZIP」选择；
 - 仍缺：接 DSH 原生 plan mode（当前是 prompt + read-only 双层约束，不是宿主原生计划模式）；
-  `/skill` 仍按约定禁用；命令面板 UI 的真机键盘/滚动回归；
-- 测试：`test/commands.test.ts`、`test/command-actions.test.ts`。
+  `/skill` 仍按约定禁用；`/export` ZIP 的原生分享结果还需要在系统分享面板里确认一次；
+- 测试：`test/commands.test.ts`、`test/command-actions.test.ts`；新增全角斜杠回归。
 
 ## 6. P0：真机 UI 回归清单
 

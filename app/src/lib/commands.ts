@@ -89,6 +89,16 @@ export function firstExecutableCommand(commands: CommandDef[]): CommandDef | und
 
 export const UNKNOWN_COMMAND_HINT = '未知命令。输入 / 查看可用命令。';
 
+/** 中文输入法常把半角 / 打成全角 ／；命令面板两种都认 */
+export function normalizeCommandSlash(text: string): string {
+  return text.replace(/／/g, '/');
+}
+
+/** 草稿是不是“命令意图”（含全角斜杠）；首页拦截和会话页分流共用 */
+export function looksLikeCommand(text: string): boolean {
+  return normalizeCommandSlash(text).trimStart().startsWith('/');
+}
+
 /**
  * 首页没有会话上下文，命令一律不执行。
  * HomeScreen 和测试共用这一条文案，避免两边各写一份。
@@ -97,7 +107,7 @@ export const HOME_COMMAND_HINT = '命令只能在会话页使用：先新建或�
 
 /** 首页草稿是不是命令；是则返回给用户看的原因 */
 export function homeCommandMessage(draft: string): string | null {
-  return draft.trimStart().startsWith('/') ? HOME_COMMAND_HINT : null;
+  return looksLikeCommand(draft) ? HOME_COMMAND_HINT : null;
 }
 
 export interface ParsedCommand {
@@ -108,7 +118,7 @@ export interface ParsedCommand {
 
 /** 只认整段以 /name 开头；`/` 后允许中文/字母/数字/-/_ */
 export function parseSlashCommand(text: string): ParsedCommand | null {
-  const match = /^\s*\/([a-zA-Z][\w-]*)(?:\s+([\s\S]*))?$/u.exec(text);
+  const match = /^\s*\/([a-zA-Z][\w-]*)(?:\s+([\s\S]*))?$/u.exec(normalizeCommandSlash(text));
   if (!match) return null;
   const name = (match[1] ?? '').toLowerCase();
   const command = COMMANDS.find((item) => item.name === name || item.id === name);
@@ -118,7 +128,8 @@ export function parseSlashCommand(text: string): ParsedCommand | null {
 
 /** 输入框是否应该打开命令面板：以 / 开头且还没换行 */
 export function commandQueryForDraft(draft: string): string | null {
-  if (!draft.startsWith('/')) return null;
-  if (draft.includes('\n')) return null;
-  return draft.slice(1);
+  const normalized = normalizeCommandSlash(draft);
+  if (!normalized.startsWith('/')) return null;
+  if (normalized.includes('\n')) return null;
+  return normalized.slice(1);
 }

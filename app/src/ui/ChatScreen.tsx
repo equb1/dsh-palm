@@ -25,7 +25,7 @@ import { Composer } from './Composer';
 import { SmoothKeyboardAvoid } from './SmoothKeyboardAvoid';
 import { ModelSheet } from './ModelSheet';
 import { GeneratedFilesSheet } from './GeneratedFilesSheet';
-import { parseSlashCommand, UNKNOWN_COMMAND_HINT, type CommandDef } from '../lib/commands';
+import { looksLikeCommand, parseSlashCommand, UNKNOWN_COMMAND_HINT, type CommandDef } from '../lib/commands';
 import { PLAN_UNENFORCED_LABEL, resolvePlanModePermissionForEngine } from '../lib/planMode';
 import { buildTranscriptMarkdown, exportTranscriptZip } from '../lib/transcriptExport';
 import {
@@ -542,7 +542,7 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
 
   const send = (): void => {
     const raw = draft.trim();
-    if (raw.startsWith('/')) {
+    if (looksLikeCommand(raw)) {
       const parsed = parseSlashCommand(raw);
       if (!parsed) {
         store.setError(UNKNOWN_COMMAND_HINT);

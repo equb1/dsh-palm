@@ -7,6 +7,7 @@ import {
   UNKNOWN_COMMAND_HINT,
   commandQueryForDraft,
   firstExecutableCommand,
+  looksLikeCommand,
   homeCommandMessage,
   matchCommands,
   parseSlashCommand,
@@ -39,6 +40,14 @@ describe('斜杠命令', () => {
       matchCommands('model').map((command) => command.id),
       ['model'],
     );
+  });
+
+  it('全角 ／ 也打开面板/解析命令（中文输入法常见）', () => {
+    assert.equal(commandQueryForDraft('／co'), 'co');
+    assert.equal(parseSlashCommand('／plan')?.command.id, 'plan');
+    assert.equal(parseSlashCommand('／plan 做周报')?.args, '做周报');
+    assert.equal(homeCommandMessage('／plan'), HOME_COMMAND_HINT);
+    assert.equal(looksLikeCommand('／co'), true);
   });
 
   it('输入 /co 只命中 compact（面板过滤回归）', () => {
