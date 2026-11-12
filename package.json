@@ -13,6 +13,7 @@
     "device:regression": "node --import tsx scripts/device-regression.ts",
     "release:preflight": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release-preflight.ps1",
     "release:android": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release-android.ps1",
+    "release:upload": "node scripts/upload-release.mjs",
     "build:android": "bash scripts/release-android.sh",
     "typecheck": "tsc --noEmit",
     "verify": "npm run typecheck && npm test",

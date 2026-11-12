@@ -24,6 +24,7 @@ import {
   missingFiles,
   requiredWouldBeDropped,
 } from './lib/prune-rules.mjs';
+import { listTarEntries } from './lib/tar-entries.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const write = process.argv.includes('--write');
@@ -121,13 +122,7 @@ if (write) {
   execFileSync('tar', ['-czf', tar, '-C', stage, '.'], { stdio: 'inherit' });
 
   // 打包后从 tar 里再列一次：确认关键文件真的还在（防止打包路径/权限问题）
-  const listing = execFileSync('tar', ['-tzf', tar], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
-  const entries = new Set(
-    listing
-      .split('\n')
-      .map((line) => line.replace(/^\.\//, '').replace(/\/$/, ''))
-      .filter(Boolean),
-  );
+  const entries = listTarEntries(tar);
   const missingInTar = REQUIRED_PAYLOAD_FILES.filter((rel) => !entries.has(rel));
   if (missingInTar.length > 0) {
     console.error(`✗ 打包后的 payload 仍缺必需文件：${missingInTar.join(', ')}`);

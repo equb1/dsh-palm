@@ -165,11 +165,24 @@ adb shell am start -W -n cool.cnb.dshpalm/.MainActivity
   忽略，EAS 默认不会带上（需要 `.easignore` 显式反排除，约 180MB），且 EAS 需要上传 keystore
   或使用 EAS 托管的新密钥。当前继续用本地 `scripts/release-android.sh`（Gradle + Expo autolinking）。
 
-### 8.1 发布前仍需做
+### 8.1 发布步骤（2026-11-12 晚已备好材料）
 
-1. 把 `app/android/app/src/main/assets/payload.bin`（113.7MB，sha256 `d8058301…`）上传到
-   GitHub Release `runtime-v1`；
-2. 上传后同步 `scripts/setup-android.sh` 的 `fetch payload.bin` hash（当前还是旧值）；
-3. 上传 `dist/dsh-palm-0.2.8-arm64.apk`（sha256 `9e7530ab…`）并更新 `site/assets/release.json`；
-4. 发布说明写清 **新 release key 不可覆盖旧 `50:DE:06…` 包**，必要时给旧用户卸载指引；
-5. 详细操作/构建/无线 adb 命令见 [HANDOFF-2026-11-12.md](HANDOFF-2026-11-12.md)。
+完整可复制命令见 [RELEASE-RUNBOOK-0.2.8.md](RELEASE-RUNBOOK-0.2.8.md)，release body 见
+[RELEASE-NOTES-0.2.8.md](RELEASE-NOTES-0.2.8.md)。要点：
+
+1. 在 Mac 上跑 `node scripts/upload-release.mjs status --expect-apk … --expect-payload …`，
+   确认本地 APK 是 `9e7530ab…`、payload 是 `d8058301…`、签名是 `5D:07:32:30…`；
+2. `node scripts/upload-release.mjs payload --replace` 替换 `runtime-v1` 的旧 payload；
+3. `node scripts/upload-release.mjs sync-setup` 写回 `scripts/setup-android.sh` 的 hash；
+4. `node scripts/upload-release.mjs apk --target …`：先建 draft release，上传并校验 digest
+   后自动发布；脚本会检查 APK 签名证书，传错签名直接失败；
+5. `node scripts/write-release-meta.mjs 0.2.8 dist/…` 更新 `site/assets/release.json`；
+6. 发布说明已写清 **新 release key 不可覆盖旧 `50:DE:06…` 包**，旧用户需卸载重装。
+
+> 注意：GitHub 上没有 `feat/native-baseline` 分支（截至 2026-11-12），release tag
+> 需要一个存在的目标：先 `git push github feat/native-baseline`（只发版本），或把分支
+> 合进 `main` 再发（落地页 Pages 也只从 `main` 部署）。不要不合并就用 `main` 发，
+> 否则 tag 指到 0.2.2 的代码。
+>
+> 旧版流程里的 `scripts/upload-release.ps1` 仍保留，但新脚本跨平台、支持 draft 和
+> digest 校验，Mac 上优先用 `scripts/upload-release.mjs`。

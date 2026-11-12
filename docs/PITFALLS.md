@@ -74,6 +74,23 @@
   看 `adb logcat -s ReactNativeJS`，确认后再删。
 - 验证：`[share-debug] intake -> {"text":…}` 出现、界面同步变化。
 
+### A10. Windows 的 `tar -tzf` 输出 CRLF，运行时自检全部假失败（2026-11-12）
+
+- 现象：在 Windows 上跑 `npm run runtime:verify`，三个资产都报缺文件
+  （`usr/bin/sh`、`usr/bin/python3`、`opt/node/bin/node`…），但 `tar -tzf` 明明能列出来；
+  `npm run runtime:prune -- --write` 更坑：先删了 stage，打包后才报“打包后的 payload 仍缺必需文件”，
+  asset 没更新、stage 已经被删。
+- 原因：Windows 的 `tar` 是 bsdtar，写 stdout 走文本模式，每行结尾是 CRLF；
+  两个脚本都 `output.split('\n')`，条目变成 `usr/bin/sh\r`，和 `REQUIRED_*` 里的路径不相等。
+  macOS/Linux 的 tar 是 LF，所以只在 Windows 暴露。
+- 处理：新增 `scripts/lib/tar-entries.mjs`（`normalizeTarEntry` / `listTarEntries`），
+  解析时去掉行尾 CR、前导 `./`、目录尾 `/`；`verify-runtime.mjs` 和 `prune-payload.mjs`
+  都改用它，不再各写一份 normalize。`test/runtime-tar.test.ts` 钉住 CRLF 与真实 tar 包两种输入。
+- 验证：修完在 Windows 上 `runtime:verify` 的 rootfs/python 变绿，payload 只报真正的两项
+  （缺 `yaml/dist/doc/Document.js`、缺 node-pty linux-arm64）——说明这些不是 CRLF 误报。
+- 附注：`tar -xOzf` 读文件内容不受这个影响；Python 层 `xdg-user-dir` 的 CRLF 是真 CRLF，
+  不要因为“Windows 会翻译换行”就把那条警告删掉。
+
 ## B. rootfs / proot
 
 ### B1. 全新安装选中了 smoke 引擎命令

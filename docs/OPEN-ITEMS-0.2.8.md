@@ -266,6 +266,11 @@
   （216.1MB，sha256 `9e7530ab…`，新 release 签名 `5D:07:32:30…`），已安装到 PLR110；
 - [ ] 该 APK 尚未上传 GitHub Release；旧 release 签名（`50:DE:06…`）无法覆盖，需在发布说明里写清；
 - [ ] `site/assets/release.json` 由构建脚本生成，但 APK 实际未上传；
+- [x] 发布材料已备好（2026-11-12 晚，Windows）：[RELEASE-NOTES-0.2.8.md](RELEASE-NOTES-0.2.8.md)、
+  [RELEASE-RUNBOOK-0.2.8.md](RELEASE-RUNBOOK-0.2.8.md)、
+  [upload-release.mjs](../scripts/upload-release.mjs)（status/payload/sync-setup/apk，
+  上传后校验远端 digest，APK 校验新签名证书）；Windows 工作区只有旧包和坏 payload，
+  正式上传要在 Mac 上按 runbook 执行；
 - [x] README 首次启动说明已改成“首次切到完整引擎时解压”（中英双份）；
 - [x] `docs/PITFALLS.md` 已补 C7（裁剪误删 yaml/dist/doc）、`docs/STORAGE.md` 已补事故记录与自检；
 - [x] `docs/AI-TASKS.md`、`docs/TECHNICAL.md` 的 0.2.8 回写；
@@ -280,7 +285,8 @@
 
 1. **发布**：上传 113.7MB payload 到 `runtime-v1` → 同步 `scripts/setup-android.sh` 的 hash →
    上传 `dist/dsh-palm-0.2.8-arm64.apk`（sha256 `9e7530ab…`）→ 更新 `site/assets/release.json`；
-   发布说明写清新签名不可覆盖旧 `50:DE:06…` 包；
+   发布说明写清新签名不可覆盖旧 `50:DE:06…` 包。**照 [RELEASE-RUNBOOK-0.2.8.md](RELEASE-RUNBOOK-0.2.8.md)
+   在 Mac 上执行**（Windows 工作区没有 `9e7530ab…` APK 和 `d8058301…` payload）；
 2. **真机 UI 回归**（第 6 项）：长流/思考/滚动/jank、生成文件、会话行、命令面板键盘、
    `/export` ZIP 系统分享、轻引擎插话、杀进程后 `pendingReturn` 重试；
 3. Lite APK/runtime pack（第 3 项）；

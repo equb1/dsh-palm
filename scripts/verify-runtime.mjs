@@ -25,6 +25,7 @@ import {
   missingFiles,
   requiredWouldBeDropped,
 } from './lib/prune-rules.mjs';
+import { listTarEntries as listTar } from './lib/tar-entries.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const json = process.argv.includes('--json');
@@ -32,18 +33,6 @@ const json = process.argv.includes('--json');
 function argValue(name) {
   const index = process.argv.indexOf(name);
   return index >= 0 ? process.argv[index + 1] : undefined;
-}
-
-function normalize(entry) {
-  return entry.replace(/^\.\//, '').replace(/\/$/, '');
-}
-
-function listTar(archive) {
-  const output = execFileSync('tar', ['-tzf', archive], {
-    encoding: 'utf8',
-    maxBuffer: 256 * 1024 * 1024,
-  });
-  return new Set(output.split('\n').map(normalize).filter(Boolean));
 }
 
 function humanSize(bytes) {

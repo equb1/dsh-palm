@@ -761,12 +761,14 @@ JS：`adb logcat -s ReactNativeJS`；端口：桥 8788 / dsh 8787。
 
 ### 8.2 还没做（今晚继续）
 
-- **发布**：上传 113.7MB payload（sha256 `d8058301…`）到 `runtime-v1`，同步 setup hash；
-  上传 `dist/dsh-palm-0.2.8-arm64.apk`（sha256 `9e7530ab…`）；更新 site release meta；
+- **发布（材料已备好，2026-11-12 晚）**：按 [RELEASE-RUNBOOK-0.2.8.md](RELEASE-RUNBOOK-0.2.8.md)
+  在 Mac 执行：`node scripts/upload-release.mjs payload --replace` → `sync-setup` → `apk`；
+  再跑 `write-release-meta` 更新 site release meta。Windows 工作区只有旧包（`ECD13F…`）
+  和坏 payload（`4ADF…`），不能在这里发；
 - 真机 UI 回归（第 6 项）：长流/jank、生成文件、会话行、命令面板键盘、
   `/export` ZIP 系统分享、轻引擎插话、`pendingReturn` 重启重试；
 - Lite APK + runtime pack（第 3 项）；
 - `/plan` 接 DSH 原生 plan mode、`/skill` 后置；
 - 新 release 签名（`5D:07:32:30…`）不可覆盖旧 `50:DE:06…` 包，发布说明必须写清。
 
-> 操作清单见 `docs/HANDOFF-2026-11-12.md`。
+> 操作清单见 `docs/HANDOFF-2026-11-12.md`；发布步骤见 `docs/RELEASE-RUNBOOK-0.2.8.md`。
