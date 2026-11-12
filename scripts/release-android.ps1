@@ -20,6 +20,19 @@ Push-Location $repo
 try {
   node scripts/build-bridge.mjs
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  # 运行时资产自检：payload 裁剪误删过 yaml/dist/doc，完整模式会直接起不来
+  $payload = Join-Path $repo "app/android/app/src/main/assets/payload.bin"
+  if (Test-Path $payload) {
+    node scripts/verify-runtime.mjs
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  } else {
+    Write-Host "提示：没有 payload.bin，按 Lite 构建处理（完整引擎不可用）"
+  }
+  if (Test-Path (Join-Path $repo "runtime/build/stage")) {
+    node scripts/prune-payload.mjs --check
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  }
 } finally {
   Pop-Location
 }

@@ -12,7 +12,7 @@ import {
 } from 'react-native';
 
 import type { SessionSummary, Workspace } from '../protocol';
-import type { SessionRow, SessionSource } from '../state/sessionList';
+import { engineTagForLink, type SessionRow, type SessionSource } from '../state/sessionList';
 import { store, useStore } from './useStore';
 import { IconButton } from './parts';
 import { EmptyState, BrandIcon, type BrandIconName } from './components';
@@ -69,12 +69,31 @@ function SessionEngineBadge({
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
   const isComputer = source === 'computer';
-  const isFull = isComputer ? false : (link?.activeSide === 'full' || source === 'phone-proot');
+  // 轻出身临时跑完整 → 「完整·临时」；自动回轻失败 → 「完整·待回轻」；回轻后恢复「轻」。
+  const tag = isComputer ? null : engineTagForLink(link);
+  const isFull = isComputer
+    ? false
+    : tag
+      ? tag.side === 'full'
+      : link?.activeSide === 'full' || source === 'phone-proot';
+  const pendingReturn = tag?.pendingReturn === true;
 
-  const bg = isComputer ? palette.blueSoft : isFull ? palette.violetSoft : palette.glassStrong;
-  const fg = isComputer ? palette.blue : isFull ? palette.violet : palette.textDim;
+  const bg = isComputer
+    ? palette.blueSoft
+    : pendingReturn
+      ? palette.warnSoft
+      : isFull
+        ? palette.violetSoft
+        : palette.glassStrong;
+  const fg = isComputer
+    ? palette.blue
+    : pendingReturn
+      ? palette.warn
+      : isFull
+        ? palette.violet
+        : palette.textDim;
   const icon: BrandIconName = isComputer ? 'laptop' : isFull ? 'box' : 'zap';
-  const label = isComputer ? '电脑' : isFull ? '完整' : '轻';
+  const label = isComputer ? '电脑' : (tag?.label ?? (isFull ? '完整' : '轻'));
 
   return (
     <View style={[styles.tag, { backgroundColor: bg, flexDirection: 'row', alignItems: 'center', gap: 3 }]}>

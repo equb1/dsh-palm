@@ -46,7 +46,7 @@ object HostRuntime {
     private val TOKEN_RE = Regex("token=([A-Za-z0-9_\\\\-]+)")
     private val PAIR_RE = Regex("配对码\\s+(\\d{6})")
     private const val LOG_LIMIT = 500
-    private const val READY_TIMEOUT_MS = 40_000L
+    private const val READY_TIMEOUT_MS = 60_000L
 
     /**
      * onTrimMemory 的两个档位（和 ComponentCallbacks2 里的常量同值）。
@@ -375,15 +375,19 @@ object HostRuntime {
 
     private fun runEngine(engineCmd: String, bridgeCmd: String, prepare: (() -> Boolean)?) {
         if (prepare != null) {
+            var prepareError: String? = null
             val installed = try {
                 prepare()
             } catch (t: Throwable) {
+                prepareError = t.message ?: t.toString()
                 log("[runtime] 准备异常: ${android.util.Log.getStackTraceString(t)}")
                 false
             }
             if (!installed) {
                 engine = "failed"
-                lastError = "运行时镜像没装好"
+                // 优先显示 prepare 抛出的具体原因（缺哪个文件/存储不足），
+                // 别让用户只看到含糊的「运行时镜像没装好」。
+                lastError = prepareError ?: "运行时镜像没装好"
                 phase = "运行时安装失败"
                 publish()
                 return

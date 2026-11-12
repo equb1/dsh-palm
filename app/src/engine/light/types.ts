@@ -147,6 +147,8 @@ export interface StoredSession {
   handoffId?: string;
   /** 交接 seed 的 marker，便于诊断/兼容旧客户端 */
   handoffSeedMarker?: string;
+  /** 自动回轻已追加过的 appendId（幂等；只留最近若干个） */
+  importedAppendIds?: string[];
   /** E2：运行中收到的下一条消息，等当前 run 结束自动开始 */
   queued?: string[];
 }

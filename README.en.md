@@ -84,7 +84,7 @@
 </p>
 
 <p align="center">
-  <sub>Currently focused on <b>Android arm64</b>, primarily verified on Android 16 hardware. The first launch unpacks rootfs / Python in roughly 15–25 seconds; later launches are immediate.</sub>
+  <sub>Currently focused on <b>Android arm64</b>, primarily verified on Android 16 hardware. Cold start connects only to the light engine; the rootfs / payload / Python layers are unpacked on the first switch to the full engine (15–25 seconds), then later launches are immediate.</sub>
 </p>
 
 <br>
@@ -146,7 +146,7 @@ Jinang combines a chat interface, an on-device runtime and remote connections in
 3. Keep everyday chat on the light engine; switch to the full engine from the top bar when you need Python, pptx or background jobs.
 
 - Requires **Android arm64**; iOS is not supported yet.
-- The first launch unpacks rootfs / Python in roughly 15–25 seconds; later launches are immediate.
+- The first switch to the full engine unpacks rootfs / payload / Python in roughly 15–25 seconds; the light engine alone never unpacks them.
 - The full engine starts on demand and is reclaimed when idle. Check the session permission before running scripts.
 - An early test build signed with a different key cannot be updated in place; uninstalling clears chats, the runtime and settings.
 
@@ -267,7 +267,7 @@ The full engine runs behind an Android foreground service. Some battery savers s
 <summary><b>What phone do I need?</b></summary>
 <br>
 
-The current build targets Android arm64 and is primarily verified on Android 16 hardware. The first launch unpacks rootfs / Python, so leave enough free space and wait 15–25 seconds. The light engine does not need root or Termux.
+The current build targets Android arm64 and is primarily verified on Android 16 hardware. The first use of the full engine unpacks rootfs / payload / Python, so leave enough free space and wait 15–25 seconds. The light engine alone does not unpack them and does not need root or Termux.
 
 </details>
 

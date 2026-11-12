@@ -84,7 +84,7 @@
 </p>
 
 <p align="center">
-  <sub>当前聚焦 <b>Android arm64</b>，主要在 Android 16 真机验证。首次启动会解压 rootfs / Python 层，约 15–25 秒；之后打开即用。</sub>
+  <sub>当前聚焦 <b>Android arm64</b>，主要在 Android 16 真机验证。冷启动只连轻引擎；首次切到完整引擎时才解压 rootfs / payload / Python 层，约 15–25 秒，之后打开即用。</sub>
 </p>
 
 <br>
@@ -146,7 +146,7 @@
 3. 日常问答留在轻引擎；需要 Python、pptx 或后台任务时，从顶栏切到完整引擎。
 
 - 需要 **Android arm64**；iOS 尚未支持。
-- 首次启动解压 rootfs / Python 层约 15–25 秒；之后打开即用。
+- 首次切到完整引擎时解压 rootfs / payload / Python 层约 15–25 秒；只用轻引擎不会解压。
 - 完整引擎按需启动，空闲回收；跑脚本前先确认会话权限。
 - 签名不同的旧测试包不能直接覆盖安装；卸载会清空会话、运行环境和设置。
 
@@ -266,7 +266,7 @@ npm --prefix app run web
 <summary><b>对手机有什么要求？</b></summary>
 <br>
 
-当前构建面向 Android arm64，主要在 Android 16 真机验证。首次启动需要解压 rootfs / Python 层，预留足够空间并耐心等待 15–25 秒。轻引擎不需要 root 或 Termux。
+当前构建面向 Android arm64，主要在 Android 16 真机验证。首次使用完整引擎时需要解压 rootfs / payload / Python 层，预留足够空间并耐心等待 15–25 秒；只使用轻引擎不会解压。轻引擎不需要 root 或 Termux。
 
 </details>
 

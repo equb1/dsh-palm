@@ -714,14 +714,38 @@ function TurnViewImpl({
       .map((b) => (b.kind === 'text' ? b.text : ''))
       .join('')
       .trim();
+    // 运行中插话的本地乐观回合：插话中 → 已排队（steer 失败回退 sessions.send）
+    const steerTag =
+      turn.meta?.pending === true && turn.meta.steer === true
+        ? turn.meta.queued === true
+          ? '已排队'
+          : '插话'
+        : null;
     return (
       <View style={styles.userRow}>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={`用户消息：${text}，点击回填到输入框`}
+          accessibilityLabel={`${steerTag ? `${steerTag}，` : ''}用户消息：${text}，点击回填到输入框`}
           onPress={onPressUserTurn ? () => onPressUserTurn(turn, text) : undefined}
           style={({ pressed }) => [styles.userBubble, pressed && styles.userBubblePressed]}
         >
+          {steerTag ? (
+            <View
+              style={[
+                styles.userTag,
+                steerTag === '已排队' ? styles.userTagQueued : styles.userTagSteer,
+              ]}
+            >
+              <Text
+                style={[
+                  styles.userTagText,
+                  steerTag === '已排队' ? styles.userTagTextQueued : styles.userTagTextSteer,
+                ]}
+              >
+                {steerTag}
+              </Text>
+            </View>
+          ) : null}
           <Text
             style={[
               styles.userText,
@@ -765,6 +789,18 @@ const createStyles = ({ palette: c }: Theme) =>
   userBubblePressed: {
     opacity: 0.75,
   },
+  userTag: {
+    alignSelf: 'flex-start',
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: radius.pill,
+    marginBottom: 5,
+  },
+  userTagSteer: { backgroundColor: c.blueSoft },
+  userTagQueued: { backgroundColor: c.warnSoft },
+  userTagText: { fontSize: 10, lineHeight: 14, fontWeight: '600' },
+  userTagTextSteer: { color: c.blue },
+  userTagTextQueued: { color: c.warn },
   userText: { color: c.text, fontSize: 14, lineHeight: 22 },
 
   assistant: { gap: 8 },

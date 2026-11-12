@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION_NAME="${1:-0.2.6}"
-VERSION_CODE="${2:-26}"
+VERSION_NAME="${1:-0.2.8}"
+VERSION_CODE="${2:-28}"
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
@@ -35,6 +35,16 @@ echo "ANDROID_HOME: $ANDROID_HOME"
 
 # 1. 确保最新 bridge 已经打好
 node "$ROOT/scripts/build-bridge.mjs"
+
+# 1.5 运行时资产自检：payload 裁剪误删过 yaml/dist/doc，完整模式会直接起不来
+if [ -f "$ROOT/app/android/app/src/main/assets/payload.bin" ]; then
+  node "$ROOT/scripts/verify-runtime.mjs"
+else
+  echo "提示：没有 payload.bin，按 Lite 构建处理（完整引擎不可用）"
+fi
+if [ -d "$ROOT/runtime/build/stage" ]; then
+  node "$ROOT/scripts/prune-payload.mjs" --check
+fi
 
 # 2. 执行 Gradle 构建
 cd "$ROOT/app/android"

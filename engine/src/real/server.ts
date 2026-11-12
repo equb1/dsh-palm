@@ -1690,6 +1690,14 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
       });
     },
 
+    'sessions.appendImport': async () => {
+      // 自动回轻的落地端是轻引擎；完整引擎只持有正文，不做原生导入。
+      throw Object.assign(new Error('完整引擎不支持原地追加导入'), {
+        code: 'unsupported' satisfies ProtocolError['code'],
+        hint: '自动回轻由轻引擎的 sessions.appendImport 完成；完整引擎只提供 sessions.get 快照',
+      });
+    },
+
     'sessions.compact': async () => {
       throw Object.assign(new Error('完整引擎不支持手动压缩'), {
         code: 'unsupported' satisfies ProtocolError['code'],

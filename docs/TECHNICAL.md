@@ -655,3 +655,133 @@ docs/                   本目录（archive/ 为旧文档）
 - 详细规范见 [docs/PET-SPECIFICATION.md](PET-SPECIFICATION.md)；
 - 遵循 `app/assets/pets/<id>/pack.json` 资产规范：逐帧精灵表、`PetStateMachine` 任务负载阶梯（`tiers: working / juggling / sweeping`）、60 秒无任务自动入睡、边缘物理吸附（`EdgeSnap`）、触觉震动反馈与任务气泡。
 
+
+## 13. 0.2.8 运行时裁剪与完整引擎启动自检（2026-11-12）
+
+### 13.1 背景
+
+完整引擎启动链路是：
+
+```text
+HostService.onStartCommand
+  → RuntimeInstaller.install()      解压 rootfs.bin + payload.bin
+  → ensureExecutable / Layout / Patch / Shims / Python
+  → pruneRuntime()
+  → host.error 为空 → HostRuntime 起 proot + node → 抓 token= → 起桥 → /health
+```
+
+0.2.8 把 `payload.bin` 从 158.6MB 裁到 106.8MB 后，完整模式起不来。根因不在 Android 代码：
+裁剪脚本按目录名删 `doc/test/spec/...`，误删了 `opt/dsh/node_modules/yaml/dist/doc`
+（YAML 包的运行时模块）。`dsh-settings` 等插件启动即 `import { parse } from "yaml"`，
+而 `yaml/dist/index.js` 里是 `require('./doc/Document.js')`，于是 `MODULE_NOT_FOUND`，
+node 进程在打印 `token=` 之前就退出；`HostRuntime` 只能报「引擎没在 N 秒内打印 token」。
+
+### 13.2 现在的约束
+
+- `scripts/lib/prune-rules.mjs` 是裁剪规则的唯一实现：
+  - 目录名命中测试/文档名时，先保护「包根」（目录内有 `package.json`）和
+    「被存活 JS 相对引用」的目录，再决定是否删；
+  - 原生 `*.node` 只删非目标平台（win32/darwin/linux-x64/musl）；
+    `linux-arm64`、`linux_arm64`、`android-arm64`、`glibc` 段永远保留；
+  - `.d.ts/.d.mts/.d.cts` 用后缀匹配（`path.extname` 只会返回 `.ts`）。
+- `RuntimeInstaller.install()` 写 `.installed` marker 之前，必须通过
+  `verifyRuntime()`：`bin/sh`、`opt/node/bin/node`、`dsh/lib/bin.js`、
+  `dsh-app-boot/lib/index.js`、`yaml/dist/index.js`、`yaml/dist/doc/Document.js`。
+  缺任何一个直接返回 false，`HostService` 把具体缺文件路径抛给 `HostRuntime`，
+  UI 显示的是可操作错误而不是超时。
+- `MainApplication.cleanupStale()` 与 `HostService` 的 prepare 序列共用
+  `RuntimeInstaller.withLock`：升级启动时清理旧 rootfs 不能和重新解压并发。
+- `RuntimeInstaller.VERSION` 是缓存键；payload 或裁剪规则变化必须 bump，
+  否则手机上的旧 rootfs 不会重装。当前为 `…-pruned2`。
+- `pruneRuntime()` 每个版本只跑一次（`.pruned-<VERSION>` marker），
+  且不再删 `pip/_vendor`（pip 自己依赖它）。
+
+### 13.3 发布前检查
+
+```bash
+npm run runtime:prune:check   # 规则自检：必需文件不会被误删
+npm run runtime:prune -- --write
+npm run runtime:verify        # 校验 payload/rootfs/python 三个资产
+npm run typecheck && npm test
+```
+
+真机 smoke 的判定点：`logs/engine.log` 出现 `token=`、`[bridge] ... /health`、
+`Cmd` 无 `MODULE_NOT_FOUND`；`ps -A | grep node` 有引擎和桥两个进程。
+
+## 14. 轻出身租约与自动回轻（0.2.8）
+
+### 14.1 为什么需要租约
+
+一条轻引擎会话临时用完整引擎跑一轮（能力门/预路由/用户手动切）后，用户期望回到轻引擎，
+而不是永远停在完整标签上。完整引擎原生会话则相反：它没有轻侧正文，不能自动回轻。
+
+所以 `ConversationLink` 有 `origin: 'light' | 'full'`：
+
+| 场景 | origin | 自动回轻 |
+|---|---|---|
+| 轻会话 → 完整交接 | `light` | 跑完一轮且无审批/后台任务时回 |
+| 完整会话 → 轻引擎继续（复制上下文） | `full` | 永不自动回 |
+| 旧缓存（无 origin） | `handoffDirection` / `lightSessionId` 推断 | 同上 |
+
+### 14.2 状态
+
+```text
+beginHandoff        link.origin=light, lease.state=starting
+run.started         lease.state=running（并取消在途自动回轻）
+approval.requested  lease.state=waiting_approval
+run.finished(成功)  lease.state=returning
+  → sessions.get(full)
+  → light.sessions.appendImport(appendId=ap_hash(fullSessionId|runId))
+  → switchEngine('light')（keepFullWarm=true，不杀 proot）
+  → activeSide='light'、清 lease、currentId 不变
+失败                pendingReturn={fullSessionId, appendId, runId, error, attempts}
+                    lease.state=returning；retryPendingReturn 复用同一 appendId
+```
+
+`appendImport` 是唯一写入口：它在**原轻会话**上原地追加 turns/history，按
+seedMarker/seedTurnId 过滤交接 seed 和 approval policy 提示，按
+`imp_<hash(fullSessionId)>_` 前缀给导入回合做命名空间，按 `appendId` +
+回合 id 双重去重。轻引擎 host 在切到完整后不关闭（`closeEngines({keepLightHost:true})`），
+所以 append 不需要重新起轻引擎；冷启动直接进完整模式时由 `ensureLightHostReady()` 懒建。
+
+### 14.3 边界
+
+- 审批未完成、后台任务还在跑、detail 仍 running：不回，等下一个 turn 边界；
+- 手动切引擎/新回合：`cancelAutoReturn` 作废 attemptId；已 append 的内容按回合 id 去重；
+- append 成功但切回失败：轻侧已有正文，link 仍是 full；`pendingReturn` 探针会先确认
+  `alreadyImported` 再收口，不重复追加；
+- full 出身永远不自动回；「完整 → 轻」仍走 `continueFullInLight` 复制上下文。
+
+## 15. 插话与命令面板（0.2.8）
+
+### 15.1 插话的本地乐观回合
+
+`sessions.steer` 在宿主侧落地后才会广播权威 user turn，但 bridge 可能在 response
+之前就广播。所以客户端必须在**发请求之前**插入一条本地 user 回合：
+
+```text
+send(running=true)
+  → appendOptimisticSteer()  meta={pending:true, steer:true}
+  → sessions.steer
+      成功：等 block.appended 的权威 user turn，按文本+邻近位置原位替换
+      失败：sessions.send 排队一次 → meta.queued=true
+            失败：移除乐观回合，正文还给 Composer
+```
+
+替换规则在 `app/src/lib/steer.ts`（纯函数）：只匹配 pending+steer、文本空白折叠后
+完全相等、同文本 FIFO、不同文本互不吞掉；权威回合已在时间线时只删乐观回合。
+
+自动回轻的边界：`hasLiveWork()` 把 pending/queued 气泡、`queuedNextRounds`
+都视为还有下一轮；steer 失败排队成功后当前轮 `run.finished` 不自动回轻，
+排队轮自己的 `run.finished` 才收口并 append 回轻。
+
+### 15.2 命令面板
+
+- 首页没有会话上下文，`/` 一律拦截（`homeCommandMessage`），并提示先开会话；
+- 完整引擎 `/plan` 没有 DSH 原生 plan mode：进入时切 `read-only`（`planMode.ts`
+  识别 `read-only/readonly/只读` 等别名），退出恢复进入前权限；没有只读权限时
+  明确提示“仅 prompt 约束”；
+- `/compact` 轻引擎走 `sessions.compact`；完整引擎由 DSH 自动压缩，只给 notice；
+- `/export` 用 `transcriptExport.ts` 的纯函数生成 Markdown/metadata/session JSON，
+  原生端 `transcriptExport.native.ts` 用 fflate 打 ZIP 并分享；
+- 面板打开时回车执行第一个可执行项（跳过 disabled 的 `/skill`）。

@@ -28,6 +28,7 @@ import { ModelSheet } from './ModelSheet';
 import { Composer } from './Composer';
 import { SmoothKeyboardAvoid } from './SmoothKeyboardAvoid';
 import { modelReadiness } from '../lib/readiness';
+import { homeCommandMessage } from '../lib/commands';
 import { motion, radius, space, topInset, useTheme, useThemedStyles, type Palette, type Theme } from './theme';
 import { DRAWER_WIDTH, drawerProgress, shouldOpenDrawer } from './drawerGeometry';
 
@@ -253,6 +254,13 @@ export function HomeScreen(): React.ReactElement {
     if (!hasText && state.pendingAttachments.length === 0) return;
     Keyboard.dismiss();
     const text = draft.trim();
+    // 命令面板只在会话页执行（/plan、/compact、/export 都需要一个具体会话）。
+    // 首页明确拦住并指路，不要把它当普通消息发给模型。
+    const commandBlocked = homeCommandMessage(text);
+    if (commandBlocked) {
+      store.setError(commandBlocked);
+      return;
+    }
     // 发送成功才清空草稿：引擎没连上/切完整引擎失败时，用户这句话不能丢
     void store.startWith(text).then((ok) => {
       if (ok) setDraft((current) => (current === draft ? '' : current));

@@ -44,11 +44,17 @@ import { Agent, userTurnFromText, type RunOutcome, type RunSink } from './agent'
 import { withApprovalResolution } from '../../protocol/qa';
 import { SessionRepo, newRunId, newSessionId } from './sessionRepo';
 import {
+  appendImportNamespace,
   buildHandoff,
+  ensureAppendUserTurn,
+  filterAppendHistory,
+  filterAppendTurns,
   handoffIdFromSeed,
   parseHandoffReplay,
+  prefixAppendTurns,
   replayToHistory,
   replayToTurns,
+  turnsToHistoryMessages,
 } from '../../lib/handoff';
 import { toolsForPermission } from './tools';
 import {
@@ -410,6 +416,83 @@ export class LightHost {
         this.appendUserMessage(session, body);
         await this.repo.save(session);
         return { session: this.summary(session) };
+      },
+      /**
+       * 自动回轻：把完整侧新增的回合原地追加回这条轻会话。
+       *
+       * 不新建会话、不改 model/title/preset/createdAt/pinned/archived/permission，
+       * 也不截断已有 turns/history。appendId 幂等 + 导入回合 id 前缀去重，
+       * 重试或重叠批次都不会重复追加。
+       */
+      'sessions.appendImport': async ({
+        sessionId,
+        turns,
+        history,
+        appendId,
+        runId,
+        seedMarker,
+        seedTurnId,
+        fullSessionId,
+        userText,
+      }: RequestParams['sessions.appendImport']) => {
+        const session = this.requireSession(sessionId);
+        const key = appendId?.trim() || runId?.trim() || '';
+        if (!key) {
+          throw new EngineProtocolError({
+            code: 'bad_request',
+            message: 'appendImport 缺少 appendId/runId，无法保证幂等',
+          });
+        }
+        if (this.runs.has(sessionId)) {
+          throw new EngineProtocolError({
+            code: 'bad_request',
+            message: '这个会话正在运行，等这一轮结束再追加',
+          });
+        }
+        const imported = session.importedAppendIds ?? [];
+        // 幂等命中不直接短路：重试可能带着"上次之后又跑出来的回合"，
+        // 旧回合按 id 去重、新回合照常追加，仍然不会重复。
+        const alreadyImported = imported.includes(key);
+        const marker = seedMarker?.trim() || session.handoffSeedMarker;
+        const sourceTurns = Array.isArray(turns) ? turns : [];
+        const filterOptions = {
+          ...(marker ? { seedMarker: marker } : {}),
+          ...(seedTurnId ? { seedTurnId } : {}),
+        };
+        const namespace = appendImportNamespace(fullSessionId, key);
+        const completed = ensureAppendUserTurn(
+          prefixAppendTurns(filterAppendTurns(sourceTurns, filterOptions), namespace),
+          { ...(userText ? { userText } : {}), now: this.now(), idPrefix: namespace },
+        );
+        const existing = new Set(session.turns.map((turn) => turn.id));
+        const fresh = completed.filter((turn) => !existing.has(turn.id));
+        const hasPayload = sourceTurns.length > 0 || (history?.length ?? 0) > 0;
+        // history-only 没有回合 id 可去重：同一 appendId 重试时不再追加第二遍。
+        const appendedHistory =
+          sourceTurns.length > 0
+            ? turnsToHistoryMessages(fresh)
+            : alreadyImported
+              ? []
+              : filterAppendHistory(history, filterOptions);
+        if (fresh.length > 0 || appendedHistory.length > 0) {
+          if (fresh.length > 0) session.turns = [...session.turns, ...fresh];
+          session.history = [...session.history, ...appendedHistory];
+          if (!alreadyImported) {
+            session.importedAppendIds = [...imported, key].slice(-40);
+          }
+          await this.save(session);
+        } else if (hasPayload && !alreadyImported) {
+          // 回合都已在（例如同一批内容换了幂等键）：只记幂等键，不重复写正文。
+          session.importedAppendIds = [...imported, key].slice(-40);
+          await this.repo.save(session);
+        }
+        return {
+          session: this.detail(session),
+          appendId: key,
+          appended: fresh.length > 0 || appendedHistory.length > 0,
+          appendedTurns: fresh.length,
+          alreadyImported,
+        };
       },
       'sessions.send': async ({
         sessionId,

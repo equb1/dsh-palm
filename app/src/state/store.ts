@@ -75,10 +75,13 @@ import {
 import type { ThemeMode } from '../ui/theme/palette';
 import type { AttachmentEngine, AttachmentKind, IntakeSource } from '../lib/attachments/types';
 import {
+  appendImportIdFor,
   buildHandoff,
   buildReverseSeedText,
   buildSeedText,
+  conversationOriginOf,
   detailHasSeedMarker,
+  filterAppendTurns,
   findSeedTurnId,
   isConversationReadOnly,
   lastAssistantTextFromDetail,
@@ -86,11 +89,17 @@ import {
   logicalIdFor,
   mapPresetForTarget,
   mergeDetail,
+  normalizeConversationLink,
   physicalIdFor,
   preferredLinks,
+  stripSeedTurns,
   turnDetailToHistory,
   upsertConversationLink,
+  type ConversationLease,
+  type ConversationLeaseState,
   type ConversationLink,
+  type ConversationOrigin,
+  type PendingReturn,
 } from '../lib/handoff';
 import type {
   AccountState,
@@ -127,6 +136,14 @@ import {
   normalizeTurns,
   sameBlock,
 } from '../protocol/turns';
+import {
+  hasPendingSteers,
+  markPendingSteerQueued,
+  removePendingSteer,
+  replacePendingSteerTurn,
+  stripPendingSteers,
+  stripUnconfirmedSteers,
+} from '../lib/steer';
 
 /**
  * 待发附件：原生收件落盘后的路径引用 + 分类结果。
@@ -446,7 +463,9 @@ export interface BeginHandoffInput {
 
 /** 列表/会话事件说这一轮已经结束，但 detail 里还挂着 streaming 时，把它收口 */
 function finalizeDetailTurn(detail: SessionDetail, at?: number): SessionDetail {
-  let turns = detail.turns;
+  // 宿主已经说空闲：没等到权威 user turn 的乐观插话不能被缓存进下一轮；
+  // 已排队的下一轮保留，等它自己的 run.started / 权威 user turn 收口。
+  let turns = stripUnconfirmedSteers(detail.turns);
   for (let i = turns.length - 1; i >= 0; i--) {
     const t = turns[i]!;
     if (t.role !== 'assistant') continue;
@@ -476,6 +495,17 @@ export class Store {
   private deltaScheduled = false;
   /** 客户端兜底计时：宿主没带 durationMs 时，run.started 到 run.finished 的耗时 */
   private runStartedAt: number | null = null;
+  /** 当前会话在跑的 run；插话后的新 run 先到时，旧 run 的 finished 不能把界面收成 idle */
+  private activeRun: { sessionId: string; runId?: string } | null = null;
+  /** 本地乐观插话序号：同一毫秒发两条也要有唯一 id */
+  private steerSeq = 0;
+  /**
+   * steer 失败 → sessions.send 排队成功的逻辑会话。
+   * 标记期间不允许自动回轻：排队消息会在完整引擎里跑，轻侧还看不到。
+   */
+  private queuedNextRounds = new Set<string>();
+  /** 排队后观察到的下一轮 runId；这一轮 run.finished 后才解除排队保护 */
+  private queuedRunIds = new Map<string, string>();
   /** 退出会话时留住 detail，重进时把 live 回合并回去，避免 history + live 两份 */
   private detailCache = new Map<string, SessionDetail>();
   /** 会话打开序列号，防止快速切换会话时后发的 sessions.get 被先发的覆盖 */
@@ -602,6 +632,14 @@ export class Store {
   private suppressAutoOpen = false;
   /** 用过一次完整引擎后默认热备 proot，避免每次临时切换都重新冷启动 */
   private keepFullWarm = false;
+  /** 在途的自动回轻：逻辑会话 id → attemptId（手动切引擎/新回合开始时作废） */
+  private autoReturnInFlight = new Map<string, string>();
+  /** 自动回轻的互斥锁：同一会话同时只跑一个 attempt（取消不等它结束，但不能再起一个） */
+  private autoReturnActive = new Set<string>();
+  /** 交接还没收口时到达的 run.finished：等 beginHandoff 结束后再自动回轻 */
+  private deferredAutoReturn = new Map<string, string>();
+  /** 自动回轻自己发起的 switchEngine：不要把它当成"用户手动切走"取消掉 */
+  private autoReturnSwitching = false;
   /** 最近一次轻引擎配置；没配置时是 null，界面给「配置轻引擎」入口 */
   private lightSetup: LightEngineSetup | null = null;
 
@@ -1067,10 +1105,13 @@ export class Store {
           };
         }
         if (Array.isArray(parsed.links) && this.state.links.length === 0) {
-          nextPatch.links = parsed.links.filter(
-            (link): link is ConversationLink =>
-              Boolean(link && typeof link.id === 'string' && typeof link.lightSessionId === 'string'),
-          );
+          nextPatch.links = parsed.links
+            .filter(
+              (link): link is ConversationLink =>
+                Boolean(link && typeof link.id === 'string' && typeof link.lightSessionId === 'string'),
+            )
+            // 旧缓存没有 origin：按 handoffDirection/lightSessionId 推断，并校验 lease/pendingReturn
+            .map((link) => normalizeConversationLink(link));
         }
         if (parsed.sessionPins && typeof parsed.sessionPins === 'object') {
           nextPatch.sessionPins = parsed.sessionPins;
@@ -1243,7 +1284,8 @@ export class Store {
       // 回退时才会重新连轻引擎（见 PROOT_FAILED → connectLightFallback）。
       this.emitEngine({ type: 'LIGHT_CONNECTING' });
       swapped = true;
-      this.closeEngines();
+      // 轻引擎 host 留着不关：自动回轻要先在**原轻会话**上 appendImport 再切回去。
+      this.closeEngines({ keepLightHost: true });
       const attached = await this.attach(client, 'proot', 'proot', caps);
       this.suppressAutoOpen = false;
       if (!attached) throw new Error(this.state.error ?? '完整引擎握手失败');
@@ -1360,9 +1402,17 @@ export class Store {
     }
   }
 
-  private closeEngines(): void {
+  /**
+   * 关掉当前链路。
+   *
+   * `keepLightHost`：切到完整引擎时轻引擎 host 不 close，继续作为「自动回轻」
+   * 的原地追加目标（`sessions.appendImport` 走它）；切回轻引擎时 connectLight
+   * 会用它自己的新 host 替换并关掉旧的。
+   */
+  private closeEngines(options: { keepLightHost?: boolean } = {}): void {
     this.client?.close();
     this.client = null;
+    if (options.keepLightHost) return;
     this.lightHost?.close();
     this.lightHost = null;
   }
@@ -1382,6 +1432,8 @@ export class Store {
 
     client.onStateChange((conn, connDetail) => {
       this.patch({ conn, connDetail });
+      // 链路已断：不会再有权威 user turn 到达，乐观插话先清掉
+      if (conn === 'closed') this.clearPendingSteers();
     });
 
     client.onAny((event) => this.applyEvent(event.event, event.data));
@@ -1445,6 +1497,11 @@ export class Store {
         this.persistUiCache();
         this.emitEngine({ type: 'PROOT_CONNECTED' });
       } else this.emitEngine({ type: 'REMOTE_ATTACHED' });
+      // 上次退出前没回轻成功的会话：链路就绪后重试（append 幂等，不会重复）。
+      // 连着电脑宿主时不动手机的轻/完整链路，等切回本机模式再说。
+      if (link !== 'remote' && this.state.links.some((item) => item.pendingReturn)) {
+        void this.retryPendingReturn();
+      }
       return true;
     } catch (err) {
       this.patch({ conn: 'closed' });
@@ -1458,6 +1515,10 @@ export class Store {
     this.closeEngines();
     this.client?.close();
     this.client = null;
+    this.activeRun = null;
+    this.queuedNextRounds.clear();
+    this.queuedRunIds.clear();
+    this.clearPendingSteers();
     this.patch({
       conn: 'closed',
       caps: hostAvailable ? LOCAL_DEFAULT_CAPS : null,
@@ -1972,6 +2033,8 @@ export class Store {
         handoffId: handoff.handoffId,
         seedMarker: handoff.seedMarker,
         handoffDirection: 'full_to_light',
+        // 完整出身的副本：以后即使再回完整引擎也不自动回轻。
+        origin: 'full',
         ...(seedTurnId ? { seedTurnId } : {}),
         updatedAt: this.now(),
       };
@@ -2970,25 +3033,117 @@ export class Store {
     // 附件只传路径引用；文件早已由原生收件落进 workspace/uploads
     const files = stagedList.filter((item) => item.status === 'ready').map(toFileRef);
     this.patch({ busy: true, error: null });
+    // sessions.steer 不支持 planOnly：计划模式只随正常 send / 排队回退走
+    const payload = {
+      sessionId: physicalId,
+      text: outgoing,
+      ...(files.length > 0 ? { files } : {}),
+    };
+    const sendPayload = options.planOnly ? { ...payload, planOnly: true } : payload;
+    // 乐观气泡必须在请求**之前**插入：桥可能在 response 返回前就广播权威 user turn，
+    // 先发请求再插气泡会让权威 turn 排在前面，替换逻辑找不到它，界面出现两条。
+    const optimisticId = running ? this.appendOptimisticSteer(currentId, outgoing) : null;
     try {
-      const payload = {
-        sessionId: physicalId,
-        text: outgoing,
-        ...(files.length > 0 ? { files } : {}),
-        ...(options.planOnly ? { planOnly: true } : {}),
-      };
-      if (running) await this.client.request('sessions.steer', payload);
-      else await this.client.request('sessions.send', payload);
-      // 提交成功后立刻置为 running：停止按钮要马上出现，
-      // 下一条消息也要走 steer（插话）而不是再排一个回合。
-      const { detail: latest } = this.state;
-      // 附件只在发送成功后清空：失败时用户不用重选
-      this.patch({ busy: false, pendingAttachments: [], ...(latest ? { detail: { ...latest, status: 'running' } } : {}) });
+      if (running) {
+        await this.client.request('sessions.steer', payload);
+      } else {
+        await this.client.request('sessions.send', sendPayload);
+      }
+      this.finishSendAccepted(currentId);
       return true;
-    } catch (err) {
-      this.patch({ busy: false });
-      this.fail(err);
-      return false;
+    } catch (steerError) {
+      if (!running) {
+        this.patch({ busy: false });
+        this.fail(steerError);
+        return false;
+      }
+      // 只有第一次 steer 失败才回退排队一次：这里不是循环，也不会再 steer
+      try {
+        await this.client.request('sessions.send', sendPayload);
+        if (optimisticId) this.markOptimisticSteerQueued(optimisticId);
+        this.markQueuedNextRound(currentId);
+        this.finishSendAccepted(currentId);
+        return true;
+      } catch (queueError) {
+        // 排队也失败：移除乐观气泡，正文由调用方放回输入框；只报这一次错
+        if (optimisticId) this.removeOptimisticSteer(optimisticId);
+        this.patch({ busy: false });
+        this.fail(queueError);
+        return false;
+      }
+    }
+  }
+
+  /** 发送/排队成功后的统一收尾：清附件、停 busy、让停止按钮立刻出现 */
+  private finishSendAccepted(logicalId: string): void {
+    const { detail } = this.state;
+    this.patch({
+      busy: false,
+      pendingAttachments: [],
+      ...(detail && detail.id === logicalId
+        ? { detail: { ...detail, status: 'running' as const } }
+        : {}),
+    });
+  }
+
+  /** 本地乐观插话回合；返回 id 供排队/失败回滚定位 */
+  private appendOptimisticSteer(logicalId: string, text: string): string | null {
+    const { detail, currentId } = this.state;
+    if (!detail || !currentId || detail.id !== logicalId || currentId !== logicalId) return null;
+    this.steerSeq += 1;
+    const id = `local-steer-${this.now()}-${this.steerSeq}`;
+    const turn: Turn = {
+      id,
+      role: 'user',
+      createdAt: this.now(),
+      status: 'done',
+      blocks: [{ kind: 'text', id: `${id}:text`, text, done: true }],
+      meta: { pending: true, steer: true },
+    };
+    this.patch({ detail: { ...detail, turns: [...detail.turns, turn] } });
+    return id;
+  }
+
+  private markOptimisticSteerQueued(id: string): void {
+    const detail = this.state.detail;
+    if (!detail) return;
+    let turns = markPendingSteerQueued(detail.turns, id);
+    if (turns === detail.turns) {
+      // 权威 user turn 在 sessions.send 的 response 之前就到了：乐观气泡已经被替换，
+      // 但仍然要把最后一轮标成「已排队」（本地 meta，宿主快照会丢弃）。
+      const last = turns[turns.length - 1];
+      if (last?.role === 'user') {
+        turns = turns.map((turn, index) =>
+          index === turns.length - 1 ? { ...turn, meta: { ...turn.meta, queued: true } } : turn,
+        );
+      }
+    }
+    if (turns !== detail.turns) this.patch({ detail: { ...detail, turns } });
+  }
+
+  /** 排队成功：在下一轮 run.finished 之前禁止自动回轻 */
+  private markQueuedNextRound(logicalId: string): void {
+    this.queuedNextRounds.add(logicalId);
+    this.queuedRunIds.delete(logicalId);
+  }
+
+  private removeOptimisticSteer(id: string): void {
+    const detail = this.state.detail;
+    if (!detail) return;
+    const turns = removePendingSteer(detail.turns, id);
+    if (turns !== detail.turns) this.patch({ detail: { ...detail, turns } });
+  }
+
+  /** run.finished / stop / 断开：清掉没等到权威回合的乐观插话 */
+  private clearPendingSteers(): void {
+    const detail = this.state.detail;
+    if (detail) {
+      const turns = stripPendingSteers(detail.turns);
+      if (turns !== detail.turns) this.patch({ detail: { ...detail, turns } });
+    }
+    for (const [id, cached] of this.detailCache) {
+      const turns = stripPendingSteers(cached.turns);
+      if (turns !== cached.turns) this.detailCache.set(id, { ...cached, turns });
     }
   }
 
@@ -3034,12 +3189,20 @@ export class Store {
   async compactSession(): Promise<boolean> {
     const { currentId, detail } = this.state;
     if (!this.client || !currentId || !detail) return false;
-    if (this.state.busy) {
-      this.setError('这一轮还在跑，等结束再压缩上下文');
+    if (this.state.engineKind !== 'light') {
+      // 不是错误：完整引擎本来就由 DSH 按上下文窗口自动压缩，不需要手动 /compact
+      this.patch({ error: null });
+      this.showInAppNotice({
+        kind: 'done',
+        title: '完整引擎自动压缩',
+        body: '完整引擎由 DSH 自动压缩上下文，不需要手动 /compact；轻引擎会话可直接用 /compact。',
+        sessionId: currentId,
+        engine: 'full',
+      });
       return false;
     }
-    if (this.state.engineKind !== 'light') {
-      this.setError('完整引擎由 DSH 自动压缩上下文；轻引擎会话可直接用 /compact');
+    if (this.state.busy) {
+      this.setError('这一轮还在跑，等结束再压缩上下文');
       return false;
     }
     try {
@@ -3073,6 +3236,9 @@ export class Store {
       await this.client.request('sessions.stop', { sessionId: this.physicalIdFor(currentId) });
     } catch (err) {
       this.fail(err);
+    } finally {
+      // 用户主动停：没等到权威 user turn 的插话气泡不能一直挂在「插话中」
+      this.clearPendingSteers();
     }
   }
 
@@ -3164,8 +3330,52 @@ export class Store {
   private requestLight<M extends Method>(method: M, params: RequestParams[M]): Promise<RequestResults[M]> {
     const injected = this.handoffDeps.requestLight;
     if (injected) return injected(method, params);
+    if (this.state.engineKind === 'light' && this.client) return this.client.request(method, params);
+    // 切到完整引擎后轻引擎 host 仍然活着（见 closeEngines 的 keepLightHost）：
+    // 自动回轻的 appendImport、幂等探针都直接走它，不依赖当前链路。
+    if (this.lightHost) return this.lightHost.request(method, params);
     if (!this.client) return Promise.reject(new Error('轻引擎还没连上'));
     return this.client.request(method, params);
+  }
+
+  /**
+   * 冷启动直接进完整模式时轻引擎 host 可能还没建过：自动回轻要先有一个
+   * 能原地追加的轻引擎实例。这里只建不连（不抢当前链路）。
+   */
+  private async ensureLightHostReady(): Promise<LightHost | null> {
+    if (this.lightHost) return this.lightHost;
+    if (this.handoffDeps.requestLight) return null;
+    const setup = await this.resolveLightSetup();
+    if (!setup) return null;
+    try {
+      this.lightHost = await createLightHost(setup);
+      return this.lightHost;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * 自动回轻专用：必须打到**轻引擎实例**，不能落到当前完整链路上。
+   *
+   * - 单测注入的 requestLight 优先；
+   * - 有 dormant lightHost 就直接用（切到完整后 host 仍然活着）；
+   * - 没有就 ensure 一个（冷启动直接进完整模式的情况）；
+   * - 仍然没有就明确报错 —— 绝不把 appendImport 发给完整桥（那边只会回 unsupported）。
+   */
+  private async requestLightForReturn<M extends Method>(
+    method: M,
+    params: RequestParams[M],
+  ): Promise<RequestResults[M]> {
+    const injected = this.handoffDeps.requestLight;
+    if (injected) return injected(method, params);
+    const host = await this.ensureLightHostReady();
+    if (!host) throw new Error('轻引擎实例还没起来，暂时不能回轻；稍后重试');
+    return host.request(method, params);
+  }
+
+  private newAttemptId(): string {
+    return `ar_${this.now()}_${Math.random().toString(36).slice(2, 8)}`;
   }
 
   private requestFull<M extends Method>(method: M, params: RequestParams[M]): Promise<RequestResults[M]> {
@@ -3181,6 +3391,352 @@ export class Store {
 
   private switchToLightForHandoff(): Promise<boolean> {
     return this.handoffDeps.switchToLight ? this.handoffDeps.switchToLight() : this.switchEngine('light');
+  }
+
+  /* ------------------------ 轻出身租约 / 自动回轻 ------------------------ */
+
+  /**
+   * 取消在途的自动回轻（用户手动切引擎、或同一会话开始了新回合）。
+   * 只作废 attemptId；已经 append 进轻引擎的回合仍保留，后续按回合 id 去重。
+   */
+  cancelAutoReturn(logicalId?: string): void {
+    if (logicalId) {
+      this.autoReturnInFlight.delete(logicalId);
+      return;
+    }
+    this.autoReturnInFlight.clear();
+  }
+
+  /** 是否还有没跑完的回合/审批/后台任务（有就等下一个 turn 边界再回轻） */
+  private hasLiveWork(linkId?: string): boolean {
+    if (this.state.busy) return true;
+    if (Object.keys(this.state.approvals).length > 0) return true;
+    if (this.state.engine.pendingApprovals > 0) return true;
+    const detail = this.state.detail;
+    if (!detail || (linkId && detail.id !== linkId)) return false;
+    if (detail.status === 'running' || detail.status === 'waiting_approval') return true;
+    // 排队中的下一轮：乐观/已排队插话还在，或 steer 失败排队后还没收到
+    // 排队轮自己的 run.finished。这时回轻会把刚排上的消息留在完整引擎里，
+    // 轻侧永远看不到；最后一个 turn 是 user（还没回答）同样按未完成处理。
+    if (hasPendingSteers(detail.turns)) return true;
+    return this.queuedNextRounds.has(detail.id);
+  }
+
+  /** 轻出身且正在完整侧：更新租约状态（full 出身/已回轻时不动） */
+  private touchLease(
+    logicalId: string,
+    state: ConversationLeaseState,
+    runId?: string,
+  ): void {
+    const link = this.linkForSession(logicalId);
+    if (!link || link.activeSide !== 'full') return;
+    if (conversationOriginOf(link) !== 'light') return;
+    const lease: ConversationLease = {
+      state,
+      attemptId: link.lease?.attemptId ?? this.newAttemptId(),
+      startedAt: link.lease?.startedAt ?? this.now(),
+      ...(runId ? { runId } : link.lease?.runId ? { runId: link.lease.runId } : {}),
+    };
+    this.setLink({ ...link, origin: 'light', lease });
+  }
+
+  /** 完整侧一轮开始：进入 running 租约，并作废还没完成的自动回轻 */
+  private onFullRunStarted(logicalId: string, runId?: string): void {
+    const link = this.linkForSession(logicalId);
+    if (!link || link.activeSide !== 'full') return;
+    if (conversationOriginOf(link) !== 'light') return;
+    if (this.state.engine.mode !== 'full') return;
+    this.cancelAutoReturn(link.id);
+    this.touchLease(link.id, 'running', runId);
+  }
+
+  /**
+   * run.finished 之后判断能不能自动回轻：
+   * 只认轻出身 + 当前在完整侧 + 本轮成功 + 没有审批/后台任务。
+   */
+  private scheduleAutoReturn(
+    logicalId: string,
+    data: { runId?: string; reason?: string; error?: string } = {},
+  ): void {
+    const link = this.linkForSession(logicalId);
+    if (!link) return;
+    if (this.state.engine.mode !== 'full') return;
+    if (conversationOriginOf(link) !== 'light') return;
+    if (link.status !== 'active' || link.activeSide !== 'full' || !link.fullSessionId) return;
+    if (data.reason === 'stopped' || data.reason === 'error') return;
+    if (data.error) return;
+    if (this.handoffInFlight) {
+      // seed 那一轮在交接收口前就结束了：等 beginHandoff 结束再回轻
+      if (data.runId) this.deferredAutoReturn.set(link.id, data.runId);
+      return;
+    }
+    if (this.autoReturnActive.has(link.id)) {
+      // 已经有一次回轻在跑：把它记下来，等这次结束（成功/取消）后再判一次
+      if (data.runId) this.deferredAutoReturn.set(link.id, data.runId);
+      return;
+    }
+    if (this.hasLiveWork(link.id)) {
+      this.touchLease(
+        link.id,
+        this.state.engine.pendingApprovals > 0 ? 'waiting_approval' : 'running',
+      );
+      return;
+    }
+    void this.runAutoReturn(link, { ...(data.runId ? { runId: data.runId } : {}) });
+  }
+
+  /** 交接完成后补跑被推迟的自动回轻（此时 handoffInFlight 才会被 finally 清掉） */
+  private flushDeferredAutoReturn(logicalId: string): void {
+    const runId = this.deferredAutoReturn.get(logicalId);
+    if (!runId) return;
+    this.deferredAutoReturn.delete(logicalId);
+    setTimeout(() => {
+      if (this.linkForSession(logicalId)) {
+        this.scheduleAutoReturn(logicalId, { runId, reason: 'done' });
+      }
+    }, 0);
+  }
+
+  /**
+   * 自动回轻的落地流程：
+   *  1. 完整侧 sessions.get 拿快照；
+   *  2. 轻引擎 sessions.appendImport 原地追加（幂等键 appendId）；
+   *  3. keepHost 语义下切回轻引擎（不 stop proot）；
+   *  4. link.activeSide='light'、清 lease，detail 用轻侧合并结果。
+   *
+   * 任一步失败：保留 pendingReturn（含 fullSessionId/runId/最后错误），
+   * 正文仍在完整会话里，可以重试；appendId 相同不会重复追加。
+   */
+  private async runAutoReturn(
+    source: ConversationLink,
+    options: { runId?: string; retry?: boolean } = {},
+  ): Promise<boolean> {
+    const linkId = source.id;
+    const liveLink = (): ConversationLink | undefined => this.linkForSession(linkId);
+    const first = liveLink();
+    if (!first || conversationOriginOf(first) !== 'light' || first.activeSide !== 'full') return false;
+    const fullSessionId =
+      (options.retry ? first.pendingReturn?.fullSessionId : undefined) ?? first.fullSessionId;
+    if (!fullSessionId) return false;
+    const runId = options.runId ?? first.pendingReturn?.runId ?? first.lease?.runId;
+    const appendId =
+      (options.retry ? first.pendingReturn?.appendId : undefined) ??
+      (runId ? appendImportIdFor(fullSessionId, runId) : first.pendingReturn?.appendId);
+    if (!appendId) return false;
+    if (this.autoReturnActive.has(linkId)) return false;
+    const attemptId = first.lease?.attemptId ?? this.newAttemptId();
+    this.autoReturnActive.add(linkId);
+    this.autoReturnInFlight.set(linkId, attemptId);
+    let canceled = false;
+    let settled = false;
+    const alive = (): boolean => {
+      if (!canceled && this.autoReturnInFlight.get(linkId) !== attemptId) canceled = true;
+      const current = liveLink();
+      if (!current || conversationOriginOf(current) !== 'light' || current.activeSide !== 'full') {
+        canceled = true;
+      }
+      return !canceled;
+    };
+    // 租约进入 returning：UI 标签/横幅据此显示"正在回轻"
+    this.setLink({
+      ...first,
+      origin: 'light',
+      lease: {
+        state: 'returning',
+        attemptId,
+        startedAt: first.lease?.startedAt ?? this.now(),
+        ...(runId ? { runId } : {}),
+      },
+    });
+    // 回轻后保留完整引擎热备（keepHost=true 语义）：switchEngine('light') 的
+    // stop-host 分支会看这个标记，不会把刚跑过的 proot 停掉。
+    if (!this.keepFullWarm) {
+      this.keepFullWarm = true;
+      this.persistUiCache();
+    }
+    try {
+      // 提前把轻引擎 host 备好（冷启动直接进完整模式时 host 可能还没建过）
+      await this.ensureLightHostReady();
+      const snapshot = await this.requestFull('sessions.get', { sessionId: fullSessionId });
+      if (!alive()) return false;
+      const turns = filterAppendTurns(snapshot.session.turns, {
+        ...(first.seedMarker ? { seedMarker: first.seedMarker } : {}),
+        ...(first.seedTurnId ? { seedTurnId: first.seedTurnId } : {}),
+      });
+      const userText = lastUserTextFromDetail({ ...snapshot.session, turns });
+      const appended = await this.requestLightForReturn('sessions.appendImport', {
+        sessionId: first.lightSessionId,
+        turns,
+        appendId,
+        fullSessionId,
+        ...(runId ? { runId } : {}),
+        ...(first.seedMarker ? { seedMarker: first.seedMarker } : {}),
+        ...(first.seedTurnId ? { seedTurnId: first.seedTurnId } : {}),
+        ...(userText ? { userText } : {}),
+      });
+      if (!alive()) return false;
+      // 追加期间用户又发了消息/还有审批：等下一个回合边界，别把人拽回轻引擎
+      if (this.hasLiveWork(linkId)) {
+        this.touchLease(
+          linkId,
+          this.state.engine.pendingApprovals > 0 ? 'waiting_approval' : 'running',
+        );
+        return false;
+      }
+      if (this.state.engine.mode !== 'light') {
+        this.autoReturnSwitching = true;
+        let switched = false;
+        try {
+          switched = await this.switchToLightForHandoff();
+        } finally {
+          this.autoReturnSwitching = false;
+        }
+        if (!switched) throw new Error('自动回轻失败：切回轻引擎没有成功');
+      }
+      const latest = liveLink();
+      if (!latest || conversationOriginOf(latest) !== 'light') return false;
+      this.finalizeReturnedLink(latest, appended.session);
+      settled = true;
+      return true;
+    } catch (error) {
+      // 失败会落 pendingReturn，重试时覆盖全量回合：被推迟的那条 run 不用再单独排一次
+      this.deferredAutoReturn.delete(linkId);
+      this.recordPendingReturn(linkId, fullSessionId, appendId, runId, error);
+      settled = true;
+      return false;
+    } finally {
+      if (this.autoReturnInFlight.get(linkId) === attemptId) this.autoReturnInFlight.delete(linkId);
+      this.autoReturnActive.delete(linkId);
+      if (!settled) {
+        // 被取消/被新回合打断：租约退回 running，下次 run.finished 再判断
+        const current = liveLink();
+        if (
+          current &&
+          current.activeSide === 'full' &&
+          conversationOriginOf(current) === 'light' &&
+          current.lease?.state === 'returning' &&
+          !current.pendingReturn
+        ) {
+          this.touchLease(linkId, 'running');
+        }
+      }
+      // 在途期间又有 run.finished 进来：锁已释放，重新判断一次
+      // （已回轻的 link 会被 scheduleAutoReturn 直接挡掉，条目顺手清掉）
+      this.flushDeferredAutoReturn(linkId);
+    }
+  }
+
+  /** 自动回轻成功：link 回到轻侧，detail 用轻引擎侧（合并后） */
+  private finalizeReturnedLink(link: ConversationLink, lightDetail: SessionDetail): void {
+    this.queuedNextRounds.delete(link.id);
+    this.queuedRunIds.delete(link.id);
+    const next: ConversationLink = {
+      ...link,
+      origin: 'light',
+      activeSide: 'light',
+      status: 'active',
+      updatedAt: this.now(),
+    };
+    delete next.lease;
+    delete next.pendingReturn;
+    this.setLink(next);
+    const turns = stripSeedTurns(lightDetail.turns, link.seedMarker, link.seedTurnId);
+    const detail: SessionDetail = {
+      ...lightDetail,
+      id: link.id,
+      title: link.title || lightDetail.title,
+      presetId: link.presetId || lightDetail.presetId,
+      turns,
+      status:
+        lightDetail.status === 'running' || lightDetail.status === 'waiting_approval'
+          ? 'idle'
+          : lightDetail.status,
+      unread: 0,
+    };
+    this.rememberBaseDetail(link.id, { ...lightDetail, id: link.id, turns });
+    this.rememberDetail(link.id, detail);
+    if (this.state.currentId === link.id) {
+      this.patch({ detail, busy: false, detailReadOnlyEngine: null, error: null });
+    }
+    this.persistUiCache();
+    void this.refreshSessions();
+  }
+
+  /** 自动回轻失败：保留现场（幂等键 + 最后错误），可重试；不丢正文 */
+  private recordPendingReturn(
+    logicalId: string,
+    fullSessionId: string,
+    appendId: string,
+    runId: string | undefined,
+    error: unknown,
+  ): void {
+    const link = this.linkForSession(logicalId);
+    if (!link) return;
+    const origin = conversationOriginOf(link);
+    if (origin !== 'light') return;
+    const pendingReturn: PendingReturn = {
+      fullSessionId,
+      appendId,
+      ...(runId ? { runId } : {}),
+      error: humanizeError(error),
+      attempts: (link.pendingReturn?.attempts ?? 0) + 1,
+      at: this.now(),
+    };
+    this.setLink({
+      ...link,
+      origin,
+      lease: {
+        state: 'returning',
+        attemptId: link.lease?.attemptId ?? this.newAttemptId(),
+        startedAt: link.lease?.startedAt ?? this.now(),
+        ...(runId ? { runId } : {}),
+      },
+      pendingReturn,
+    });
+    this.patch({ busy: false, error: pendingReturn.error ?? '自动回轻失败' });
+  }
+
+  /**
+   * 重试自动回轻。
+   *
+   * - 完整引擎在线：重新取快照 + 复用同一个 appendId 追加（幂等）再切回；
+   * - 已经回到轻引擎（切换成功但 link 没收口）：先用幂等探针确认 append 落过，
+   *   确认后再收口，避免把没导入的一轮标记成"已回轻"。
+   */
+  async retryPendingReturn(logicalId?: string): Promise<boolean> {
+    const target = this.state.links.find(
+      (link) => link.pendingReturn && (!logicalId || link.id === logicalId),
+    );
+    if (!target?.pendingReturn) return false;
+    if (this.autoReturnActive.has(target.id)) return false;
+    if (this.state.engineKind === 'remote') return false;
+    if (this.state.engine.mode === 'full') {
+      return this.runAutoReturn(target, {
+        retry: true,
+        ...(target.pendingReturn.runId ? { runId: target.pendingReturn.runId } : {}),
+      });
+    }
+    const pending = target.pendingReturn;
+    try {
+      const probe = await this.requestLightForReturn('sessions.appendImport', {
+        sessionId: target.lightSessionId,
+        turns: [],
+        appendId: pending.appendId,
+        fullSessionId: pending.fullSessionId,
+      });
+      if (!probe.alreadyImported) {
+        this.setError('自动回轻还没完成：切到完整模式后可以继续重试');
+        return false;
+      }
+      const { session } = await this.requestLightForReturn('sessions.get', {
+        sessionId: target.lightSessionId,
+      });
+      this.finalizeReturnedLink(target, session);
+      return true;
+    } catch (error) {
+      this.fail(error);
+      return false;
+    }
   }
 
   /**
@@ -3378,6 +3934,16 @@ export class Store {
       });
       fullSessionId = created.session.id;
 
+      // full 出身（例如「在轻引擎继续」复制出来的会话）再回完整引擎也不进入自动回轻；
+      // 轻出身则从这一轮起进入租约，跑完自动 append 回原轻会话。
+      const previousLink = this.linkForSession(logicalId);
+      const origin: ConversationOrigin = previousLink
+        ? conversationOriginOf(previousLink)
+        : 'light';
+      const lease: ConversationLease | undefined =
+        origin === 'light'
+          ? { state: 'starting', attemptId: this.newAttemptId(), startedAt: this.now() }
+          : undefined;
       link = {
         id: logicalId,
         lightSessionId: sourceDetail.id,
@@ -3389,6 +3955,8 @@ export class Store {
         handoffId: handoff.handoffId,
         seedMarker: handoff.seedMarker,
         handoffDirection: 'light_to_full',
+        origin,
+        ...(lease ? { lease } : {}),
         updatedAt: this.now(),
       };
       // 立刻持久化 fullSessionId：后面失败也能从 ui-cache 找到孤儿会话
@@ -3460,19 +4028,24 @@ export class Store {
       if (input.blockId) this.markCapabilityHandedOff(input.blockId, handoff.handoffId);
       // 用户已经选择继续完整引擎：清掉「留在轻引擎」的 pin，避免下一条又走反向交接报错
       if (this.state.sessionPins[logicalId]) this.setSessionPin(null, logicalId);
+      this.flushDeferredAutoReturn(logicalId);
       void this.refreshSessions();
       this.persistUiCache();
       return true;
     } catch (error) {
       // TODO(1.4): 失败的 full 会话目前只标记 failed 并隐藏，孤儿清理后置。
       if (link) {
-        this.setLink({
+        const failed: ConversationLink = {
           ...link,
           status: 'failed',
           activeSide: 'light',
           lastError: humanizeError(error),
-        });
+        };
+        delete failed.lease;
+        delete failed.pendingReturn;
+        this.setLink(failed);
       }
+      this.deferredAutoReturn.delete(logicalId);
       await this.rollbackHandoff(sourceId, sourceDetail, error);
       return false;
     }
@@ -3813,22 +4386,40 @@ export class Store {
     };
   }
 
-  /** 切当前会话的权限（沙箱 + 审批策略一起换）；还没开会话时记成默认 */
-  async setPermission(preset: string): Promise<void> {
-    const { currentId } = this.state;
+  /**
+   * 切会话的权限（沙箱 + 审批策略一起换）；还没开会话时记成默认。
+   *
+   * `logicalId` 用于退出计划模式时恢复**刚刚离开的会话**（会话可能已经切走）；
+   * 目标侧和当前引擎不一致时静默跳过，绝不把旧会话 id 发到另一台引擎。
+   */
+  async setPermission(preset: string, logicalId?: string): Promise<void> {
+    const targetId = logicalId ?? this.state.currentId;
     if (!this.client) return;
-    if (!currentId) {
+    if (!targetId) {
       this.patch({ defaultPermission: preset });
       return;
     }
+    const link = this.linkForSession(targetId);
+    if (logicalId) {
+      if (link) {
+        if (link.activeSide === 'full' && this.state.engine.mode !== 'full') return;
+        if (link.activeSide === 'light' && this.state.engine.mode === 'full') return;
+      } else if (this.state.engineKind === null) {
+        return;
+      }
+    }
     try {
       const { session } = await this.client.request('sessions.setPermission', {
-        sessionId: this.physicalIdFor(currentId),
+        sessionId: this.physicalIdFor(targetId),
         preset,
       });
-      this.patch({ detail: this.mergePhysicalDetail(session) });
+      // 只更新当前 detail；恢复旧会话时不覆盖现在打开的会话
+      if (!logicalId || this.state.currentId === targetId) {
+        this.patch({ detail: this.mergePhysicalDetail(session) });
+      }
     } catch (err) {
-      this.fail(err);
+      // 计划模式恢复失败不打断当前会话；普通切换仍按原行为报错
+      if (!logicalId) this.fail(err);
     }
   }
 
@@ -4194,8 +4785,27 @@ export class Store {
       if (switching && this.state.engine.mode !== 'starting-proot') return false; // 被取消/回退
       const status = await this.engineDeps.hostStatus().catch(() => null);
       if (!status) continue;
-      // HostRuntime 自己会重试，failed 只是暂时状态：这里继续等，不立刻判死
+      // HostRuntime 自己会重试，failed 只是暂时状态：这里继续等，不立刻判死。
+      // 但「运行时安装失败」是终态（解压/自检失败不会自动重试），必须立刻回轻，
+      // 否则用户会盯着进度条等满 3 分钟。
       this.emitEngine({ type: 'HOST_STATUS', host: status });
+      const prepareFailed =
+        status.engine === 'failed' &&
+        status.bridge === 'stopped' &&
+        (status.phase === '运行时安装失败' || (status.error ?? '').includes('运行时'));
+      if (prepareFailed) {
+        const message = status.error ?? '运行时镜像没装好';
+        this.patch({ error: message });
+        await this.runEngineEffects(
+          this.emitEngine({
+            type: 'PROOT_FAILED',
+            error: message,
+            attemptId,
+            now: this.now(),
+          }),
+        );
+        return false;
+      }
       if (status.engine === 'ready' && status.bridge === 'ready') {
         if (!switching && this.state.engine.mode === 'light') {
           void this.refreshProotSessionCache();
@@ -4249,6 +4859,9 @@ export class Store {
    * 失败/超时自动回退轻引擎，不丢当前回合/草稿/会话 detail。
    */
   async switchEngine(target: EngineTarget): Promise<boolean> {
+    // 用户手动切引擎（不是自动回轻自己发起的切换）：取消还在途的自动回轻。
+    // 已经 append 的内容留在轻引擎里，后续按回合 id 去重，不会重复。
+    if (!this.autoReturnSwitching) this.cancelAutoReturn();
     const check = canSwitch(this.state.engine, target);
     if (!check.ok) {
       this.setError(check.reason ?? '现在不能切换引擎');
@@ -4812,6 +5425,14 @@ export class Store {
         }
         if (!detail) return;
         const raw = data.turn as Turn;
+        if (raw.role === 'user') {
+          // 权威 user turn 到达：原子替换本地乐观插话，最终历史只保留一条
+          const replaced = replacePendingSteerTurn(detail.turns, raw);
+          if (replaced !== detail.turns) {
+            this.patch({ detail: { ...detail, turns: replaced } });
+            return;
+          }
+        }
         const blocks: Turn['blocks'] = [];
         for (const b of raw.blocks) {
           if (!blocks.some((x) => sameBlock(x, b))) blocks.push(b);
@@ -4905,6 +5526,8 @@ export class Store {
         // 否则 approvals 里有数据、界面上却什么都不画（这就是"一直没有卡片"）。
         if (!d) {
           this.patch({ approvals: nextApprovals });
+          // 轻出身租约：有审批就不自动回轻，等下一个回合边界
+          this.touchLease(data.sessionId, 'waiting_approval', approval.runId);
           return;
         }
         const block: Block = {
@@ -4947,6 +5570,8 @@ export class Store {
           approvals: nextApprovals,
           detail: { ...d, turns, status: 'waiting_approval' as const },
         });
+        // 轻出身租约：有审批就不自动回轻，等下一个回合边界
+        this.touchLease(data.sessionId, 'waiting_approval', approval.runId);
         return;
       }
 
@@ -4992,6 +5617,16 @@ export class Store {
       case 'run.started': {
         // 回合开始：界面要变成"生成中"，发送键变成停止键，列表也立刻变运行中
         this.runStartedAt = Date.now();
+        const startedRunId = (data as { runId?: string }).runId;
+        if (data.sessionId === currentId) {
+          this.activeRun = {
+            sessionId: data.sessionId,
+            ...(startedRunId ? { runId: startedRunId } : {}),
+          };
+          if (startedRunId && this.queuedNextRounds.has(data.sessionId)) {
+            this.queuedRunIds.set(data.sessionId, startedRunId);
+          }
+        }
         // 原生 onTrimMemory 回收 proot 前会先问这里：有活跃回合就先不动
         this.reportRunActive(true);
         const d = this.state.detail;
@@ -4999,28 +5634,58 @@ export class Store {
           s.id === data.sessionId ? { ...s, status: 'running' as const, updatedAt: Date.now() } : s
         );
         this.patch({ sessions, ...(d && data.sessionId === currentId ? { detail: { ...d, status: 'running' }, busy: true } : {}) });
+        // 轻出身会话临时在完整侧跑：租约进入 running（full 出身不动）
+        this.onFullRunStarted(data.sessionId, startedRunId);
         return;
       }
 
       case 'run.finished': {
         this.flushDeltas();
         this.detailCache.delete(data.sessionId);
-        this.reportRunActive(false);
-        const d = this.state.detail;
-        this.notifyRunFinished(data as { sessionId: string; reason: string });
+        const anyDetail = this.state.detail;
         const runId = (data as { runId?: string }).runId;
+        const queuedRunId = this.queuedRunIds.get(data.sessionId);
+        if (runId && queuedRunId && queuedRunId === runId) {
+          // 排队轮自己跑完了：没有其他排队气泡时解除保护，后续 scheduleAutoReturn 才能回轻
+          this.queuedRunIds.delete(data.sessionId);
+          if (
+            !anyDetail ||
+            anyDetail.id !== data.sessionId ||
+            !hasPendingSteers(anyDetail.turns)
+          ) {
+            this.queuedNextRounds.delete(data.sessionId);
+          }
+        }
+        const active = this.activeRun;
+        // 插话属于下一轮：新 run 已经 started 后，旧 run 的 finished 不能把界面收成 idle
+        const staleFinish = Boolean(
+          runId && active && active.sessionId === data.sessionId && active.runId && active.runId !== runId,
+        );
+        if (!staleFinish && active?.sessionId === data.sessionId) this.activeRun = null;
+        if (!staleFinish) {
+          this.reportRunActive(false);
+          this.notifyRunFinished(data as { sessionId: string; reason: string });
+        }
         const approvals = { ...this.state.approvals };
         for (const [id, a] of Object.entries(approvals)) {
           if (!runId || a.runId === runId) delete approvals[id];
         }
-        const durationMs = this.runStartedAt ? Math.max(1, Date.now() - this.runStartedAt) : null;
-        this.runStartedAt = null;
+        const durationMs =
+          !staleFinish && this.runStartedAt ? Math.max(1, Date.now() - this.runStartedAt) : null;
+        if (!staleFinish) this.runStartedAt = null;
         const reason = (data as { reason?: string }).reason;
         const finalStatus: Turn['status'] =
           reason === 'stopped' ? 'stopped' : reason === 'error' ? 'error' : 'done';
-        let nextDetail = d;
-        if (d && data.sessionId === currentId) {
-          let turns = d.turns;
+        let nextDetail = anyDetail;
+        let hadPendingSteer = false;
+        if (anyDetail && data.sessionId === currentId) {
+          let turns = anyDetail.turns;
+          if (!staleFinish) {
+            // 本轮已收口：还没等到权威 user turn 的乐观插话清掉，避免永远挂「插话中」；
+            // queued 的下一轮保留，等它自己的 run.finished 再判断自动回轻。
+            hadPendingSteer = hasPendingSteers(turns);
+            turns = stripUnconfirmedSteers(turns);
+          }
           const turnIndex = findRunTurnIndex(turns, runId);
           const target = turnIndex >= 0 ? turns[turnIndex] : undefined;
           if (target) {
@@ -5040,24 +5705,42 @@ export class Store {
               };
             }
           }
-          nextDetail = { ...d, turns, status: 'idle' };
+          nextDetail = {
+            ...anyDetail,
+            turns,
+            status: staleFinish ? anyDetail.status : 'idle',
+          };
         }
-        const sessions = this.state.sessions.map((s) =>
-          s.id === data.sessionId ? { ...s, status: 'idle' as const, updatedAt: Date.now() } : s
-        );
+        const sessions = staleFinish
+          ? this.state.sessions
+          : this.state.sessions.map((s) =>
+              s.id === data.sessionId ? { ...s, status: 'idle' as const, updatedAt: Date.now() } : s
+            );
         // 401/429/断网这类模型错误要在聊天页横幅里给人话，而不是只在回合上显示“出错”
         const runError = (data as { error?: unknown }).error;
         const banner =
-          runError != null && data.sessionId === currentId
+          !staleFinish && runError != null && data.sessionId === currentId
             ? { error: humanizeError(runError) }
             : {};
         this.patch({
           approvals,
           sessions,
-          busy: false,
+          ...(staleFinish ? {} : { busy: false }),
           ...(nextDetail ? { detail: nextDetail } : {}),
           ...banner,
         });
+        // 轻出身会话跑完一轮：满足条件就 append 回原轻会话并切回轻引擎。
+        // stopped/error 不回；有审批/后台任务也不回（等下一个 turn 边界）。
+        // 还有没确认的插话 = 下一轮已经排上，别在这个时候切引擎把它吞掉。
+        if (!staleFinish && !hadPendingSteer) {
+          this.scheduleAutoReturn(data.sessionId, {
+            ...(typeof runId === 'string' ? { runId } : {}),
+            ...(typeof reason === 'string' ? { reason } : {}),
+            ...(typeof (data as { error?: unknown }).error === 'string'
+              ? { error: (data as { error?: string }).error }
+              : {}),
+          });
+        }
         return;
       }
 

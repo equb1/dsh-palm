@@ -21,15 +21,53 @@ WorkBuddy 是 Flutter，`extractNativeLibs=false`，运行时代码/资源留在
 - `RuntimeInstaller.pruneRuntime()` 在解压后删除 docs/man/apt 缓存/非中文 locale/
   Python test/tkinter/ensurepip 等。
 - `scripts/prune-payload.mjs` 裁剪 payload：
-  - 删除 `.d.ts/.d.mts/.d.cts`（约 65.7MB）、`.map`（39MB）、tests/docs（约 74.7MB）、
-    `.pdb/.exe/.dll`/win32 prebuild（24.3MB）、未使用 voice sherpa（38MB）+ sharp wasm（8.7MB）；
-  - 本次 dry-run：删除 5569 项，约 185.2MB；stage 629.9MB → 444.6MB；
-    `payload.bin` 158.6MB → 106.8MB。
+  - 删除 `.d.ts/.d.mts/.d.cts`、`.map`、tests/docs、`.pdb/.exe/.dll`/非目标平台 prebuild、
+    未使用的 sharp wasm；
+  - 手机架构 `linux-arm64` 的原生模块**必须保留**，`yaml/dist/doc` 这类被运行时
+    `require('./doc/…')` 的目录也必须保留（见第 3 节事故记录）；
+  - 2026-11-12 重新裁剪：32707 个条目，`payload.bin` 158.6MB → 113.7MB，
+    sha256 `d8058301c0885a343ca6ee9652bfd77861f0c6988db383a574f683c7cad75802`。
 - 提升 `RuntimeInstaller.VERSION`，已安装设备升级后会自动清旧 runtime、下次完整模式重新解压裁剪版。
 - 完整引擎成功跑过一次后 `keepFullWarm=true`：回轻不杀 proot，后台冷启动会热备，
   避免每次临时切完整都重新等 13.7 秒。
 
-## 3. 目标与边界
+## 3. 裁剪事故：完整模式启动失败（2026-11-12）
+
+0.2.8 第一次裁剪把目录名命中 `doc/test/spec` 的**运行时目录**也删了，最典型的是：
+
+```text
+opt/dsh/node_modules/yaml/dist/doc/   ← YAML 包的运行时模块（Document/parse）
+```
+
+`dsh-settings`、`dsh-config-editor`、`dsh-credentials-local` 都在启动时 `import { parse } from "yaml"`，
+`yaml/dist/index.js` 又 `require('./doc/Document.js')`。文件被删后完整引擎一启动就
+`MODULE_NOT_FOUND`，表现为「完整模式启动失败 / 引擎没在 40 秒内打印 token」。
+
+同一次裁剪还会删掉 `node-pty/prebuilds/linux-arm64/pty.node`（手机自己的架构），
+终端/PTY 相关功能会坏。
+
+现在的规则（`scripts/lib/prune-rules.mjs`）：
+
+1. 目录名命中 `doc/test/spec/docs/examples…` 时，先跳过：
+   - 包根（目录里有 `package.json`，例如 `@standard-schema/spec`）；
+   - 被存活 JS 相对引用的目录（扫描 `require('./doc/…')` / `import … from './doc/…'`）；
+2. 原生 `*.node` 只删非目标平台（win32/darwin/linux-x64/musl）；`linux-arm64`、`linux_arm64`、
+   `android-arm64`、`glibc` 段一律保留；
+3. `.d.ts` 用后缀匹配（`path.extname('x.d.ts')` 只会得到 `.ts`，旧脚本其实没删掉声明文件）；
+4. `pruneRuntime()` 不再删 `pip/_vendor`（pip 自己 `import pip._vendor.requests`）。
+
+新增自检：
+
+```bash
+npm run runtime:prune:check   # 规则自检：必需文件不会被误删
+npm run runtime:verify        # 校验 assets/payload.bin / rootfs.bin / python.bin
+```
+
+`RuntimeInstaller.install()` 写 marker 前会校验 `bin/sh`、`opt/node/bin/node`、
+`@deepseek-ai/dsh/lib/bin.js`、`yaml/dist/index.js`、`yaml/dist/doc/Document.js`；
+缺任何一个直接报「运行时缺关键文件」，不再等 60 秒超时。
+
+## 4. 目标与边界
 
 | 形态 | 目标 |
 |---|---|
@@ -41,11 +79,13 @@ WorkBuddy 是 Flutter，`extractNativeLibs=false`，运行时代码/资源留在
 Lite APK/运行时按需下载包或更小的 Node/Ubuntu 构建。本次先把“默认常驻 1.29GB”
 和“启动无条件解压”消掉。
 
-## 4. 构建/验证
+## 5. 构建/验证
 
 ```bash
-npm run runtime:prune            # dry-run，打印会删什么
+npm run runtime:prune            # dry-run，打印会删什么/保护了什么
+npm run runtime:prune:check      # 规则自检（CI 用）
 npm run runtime:prune -- --write # 真正裁剪并重打 payload.bin
+npm run runtime:verify           # 校验三个运行时资产
 npm run typecheck
 npm test
 ```
@@ -58,4 +98,5 @@ adb shell dumpsys meminfo cool.cnb.dshpalm
 ```
 
 注意：`--write` 会改写 `app/android/app/src/main/assets/payload.bin`；发布前需要
-同步 `scripts/setup-android.sh` 的 payload 哈希和 release 资产。
+同步 `scripts/setup-android.sh` 的 payload 哈希和 release 资产。**新 payload 没上传前
+不要先改 setup 脚本的 hash**，否则新环境 setup 会 404/校验失败；本分支暂时保留旧 hash。

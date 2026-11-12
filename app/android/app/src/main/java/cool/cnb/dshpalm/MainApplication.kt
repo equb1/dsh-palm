@@ -39,6 +39,9 @@ class MainApplication : Application(), ReactApplication {
     loadReactNative(this)
     ApplicationLifecycleDispatcher.onApplicationCreate(this)
     // 升级后先回收旧版解压运行时，避免 APK 和数据各留一份；后台线程，不阻塞首屏。
+    // 先把落盘日志接上：清理/解压失败时用户把 engine.log 发过来就能定位。
+    cool.cnb.dshpalm.host.HostRuntime.attachLogFile(applicationContext)
+    cool.cnb.dshpalm.host.HostRuntime.note("[host] MainApplication onCreate")
     Thread({
       runCatching {
         cool.cnb.dshpalm.host.RuntimeInstaller.cleanupStale(applicationContext) { line ->

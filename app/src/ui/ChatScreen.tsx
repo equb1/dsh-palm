@@ -20,11 +20,14 @@ import { IconButton, Pill } from './parts';
 import { EngineBadge } from './EngineBadge';
 import { badgeFor, canSwitch } from '../state/engineManager';
 import { isConversationReadOnly, stripEngineNoticeTurns } from '../lib/handoff';
+import { engineTagForLink } from '../state/sessionList';
 import { Composer } from './Composer';
 import { SmoothKeyboardAvoid } from './SmoothKeyboardAvoid';
 import { ModelSheet } from './ModelSheet';
 import { GeneratedFilesSheet } from './GeneratedFilesSheet';
-import { parseSlashCommand, type CommandDef } from '../lib/commands';
+import { parseSlashCommand, UNKNOWN_COMMAND_HINT, type CommandDef } from '../lib/commands';
+import { PLAN_UNENFORCED_LABEL, resolvePlanModePermissionForEngine } from '../lib/planMode';
+import { buildTranscriptMarkdown, exportTranscriptZip } from '../lib/transcriptExport';
 import {
   collectGeneratedFiles,
   generatedFilesFromWorkspace,
@@ -56,6 +59,10 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
   const [sheetFiles, setSheetFiles] = React.useState<GeneratedFile[]>([]);
   const [sheetFallback, setSheetFallback] = React.useState(false);
   const [planMode, setPlanMode] = React.useState(false);
+  /** 完整引擎计划模式是否真的被只读权限挡住；宿主没有 read-only 时只能靠 prompt */
+  const [planEnforced, setPlanEnforced] = React.useState(true);
+  /** 进入计划模式前的权限：退出/切会话/切引擎时恢复 */
+  const planRestore = React.useRef<{ sessionId: string; permission: string } | null>(null);
   const [selectionResetKey, setSelectionResetKey] = React.useState(0);
   const [initialPositioned, setInitialPositioned] = React.useState(false);
   // 浮动顶栏：先量高度给正文留位，列表滚起来再加底色/描边（玻璃感用半透明近似，不引原生 blur）
@@ -102,8 +109,12 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
       ? storedReadOnlyEngine
       : null;
   const readOnly = link ? isConversationReadOnly(link, state.engine.mode) : foreignEngine !== null;
-  const readOnlyText =
-    link?.activeSide === 'full' && state.engine.mode !== 'full'
+  // 轻出身在完整侧临时跑（或自动回轻失败）时要能一眼看出来；回轻后恢复「轻」。
+  const linkTag = engineTagForLink(link);
+  const pendingReturn = link?.pendingReturn;
+  const readOnlyText = pendingReturn
+    ? '自动回轻没有完成，这一轮还留在完整会话里；点这里切到完整模式继续或重试回轻 ›'
+    : link?.activeSide === 'full' && state.engine.mode !== 'full'
       ? '完整引擎已停止，这个会话只读；点这里切到完整模式继续 ›'
       : foreignEngine === 'light'
         ? '这个会话在轻引擎里，完整引擎只能只读查看；点这里切回轻引擎，或点下方「用完整模式继续」 ›'
@@ -182,7 +193,14 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
     setSheetFiles([]);
     setSheetFallback(false);
     setPlanMode(false);
-  }, [session.id]);
+    setPlanEnforced(true);
+    // 换会话 / 切引擎 / 卸载：计划模式退出，进门前权限回填到原会话
+    return () => {
+      const saved = planRestore.current;
+      planRestore.current = null;
+      if (saved?.permission) void store.setPermission(saved.permission, saved.sessionId);
+    };
+  }, [session.id, state.engine.mode]);
 
   let lastAssistantIndex = -1;
   for (let i = turns.length - 1; i >= 0; i--) {
@@ -418,24 +436,63 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
     pendingRewind.current = null;
   }, [session.id]);
 
-  const exportTranscript = React.useCallback((): void => {
-    const lines = session.turns.map((turn) => {
-      const text = turn.blocks
-        .map((block) => (block.kind === 'text' ? block.text : ''))
-        .join('')
-        .trim();
-      if (!text) return '';
-      return `${turn.role === 'user' ? '我' : '助手'}：${text}`;
-    });
-    const message = [`# ${session.title}`, '', ...lines.filter(Boolean)].join('\n\n');
+  const shareTranscriptText = React.useCallback((): void => {
+    const message = buildTranscriptMarkdown(session);
     void Share.share({ title: session.title, message }).catch(() => undefined);
-  }, [session.title, session.turns]);
+  }, [session]);
+
+  /** ZIP 失败（含 web/Expo Go 只有 text 能力）时自动回退文本分享并说明原因 */
+  const exportTranscriptZipNow = React.useCallback((): void => {
+    void (async () => {
+      const result = await exportTranscriptZip(session);
+      if (result.ok) return;
+      shareTranscriptText();
+      store.showInAppNotice({
+        kind: 'done',
+        title: 'ZIP 导出未完成，已改为文本分享',
+        body: result.error ?? '当前平台没有 ZIP 分享能力',
+        sessionId: session.id,
+        engine: state.engineKind === 'light' ? 'light' : 'full',
+      });
+    })();
+  }, [session, shareTranscriptText, state.engineKind]);
+
+  const exitPlanMode = React.useCallback((): void => {
+    const saved = planRestore.current;
+    planRestore.current = null;
+    setPlanMode(false);
+    setPlanEnforced(true);
+    if (saved?.permission) void store.setPermission(saved.permission, saved.sessionId);
+  }, []);
+
+  const enterPlanMode = React.useCallback((): void => {
+    // 轻引擎的 planOnly 已经真正不暴露工具，不碰权限，避免把轻会话改成只读
+    const plan = resolvePlanModePermissionForEngine(
+      state.engineKind,
+      state.permissions,
+      session.permission ?? state.defaultPermission ?? null,
+    );
+    planRestore.current = plan.restore
+      ? { sessionId: session.id, permission: plan.restore }
+      : null;
+    setPlanMode(true);
+    setPlanEnforced(plan.enforced);
+    if (plan.apply) void store.setPermission(plan.apply);
+    if (plan.notice) Alert.alert('计划模式', plan.notice);
+  }, [
+    session.id,
+    session.permission,
+    state.defaultPermission,
+    state.engineKind,
+    state.permissions,
+  ]);
 
   const executeCommand = React.useCallback(
     (command: CommandDef): void => {
       switch (command.id) {
         case 'plan':
-          setPlanMode((value) => !value);
+          if (planMode) exitPlanMode();
+          else enterPlanMode();
           return;
         case 'compact':
           void store.compactSession();
@@ -458,7 +515,11 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
           return;
         }
         case 'export':
-          exportTranscript();
+          Alert.alert('导出会话', '选择导出方式', [
+            { text: '分享 Markdown 文本', onPress: shareTranscriptText },
+            { text: '导出 ZIP 包（含会话 JSON）', onPress: exportTranscriptZipNow },
+            { text: '取消', style: 'cancel' as const },
+          ]);
           return;
         case 'skill':
           Alert.alert('技能 / 插件', '技能和插件放在最后阶段实现；现在先用模型和内置工具。', [
@@ -469,7 +530,14 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
           return;
       }
     },
-    [exportTranscript, state.permissions],
+    [
+      enterPlanMode,
+      exitPlanMode,
+      exportTranscriptZipNow,
+      planMode,
+      shareTranscriptText,
+      state.permissions,
+    ],
   );
 
   const send = (): void => {
@@ -477,7 +545,7 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
     if (raw.startsWith('/')) {
       const parsed = parseSlashCommand(raw);
       if (!parsed) {
-        store.setError('未知命令。输入 / 查看可用命令。');
+        store.setError(UNKNOWN_COMMAND_HINT);
         return;
       }
       if (parsed.command.disabled) {
@@ -648,15 +716,21 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
         <View style={styles.headerRight}>
           <EngineBadge
             kind={engineBadge.kind}
-            label={engineBadge.label}
+            label={linkTag?.temporary ? linkTag.label : engineBadge.label}
             onPress={
               engineSwitch.ok
                 ? () => {
-                    // 完整 → 轻：让用户选「只切引擎」还是「复制上下文到轻引擎继续」，
-                    // 不再只把完整会话变成只读。
+                    // 完整 → 轻：只有轻出身、临时租用完整引擎的会话才给"回轻"选项；
+                    // 完整出身（含「在轻引擎继续」复制出来的）永远不提供切轻。
                     if (state.engine.mode === 'full') {
-                      const lightOrigin = Boolean(link);
-                      if (!lightOrigin) {
+                      // 逻辑会话其实在轻侧（完整引擎里只读查看）：直接切回轻引擎即可。
+                      if (link && link.activeSide === 'light') {
+                        void store.switchEngine('light').then((ok) => {
+                          if (ok) void store.openSession(link.id);
+                        });
+                        return;
+                      }
+                      if (link && linkTag && !linkTag.temporary) {
                         Alert.alert(
                           '完整会话',
                           '这个会话一开始就是完整模式，按规则不允许切到轻引擎。需要轻会话请先返回列表新建；完整会话会继续留在完整引擎。',
@@ -664,11 +738,29 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
                         );
                         return;
                       }
-                      const fullId = link?.fullSessionId ?? session.id;
+                      if (!link || !linkTag) {
+                        Alert.alert(
+                          '完整会话',
+                          '这个会话一开始就是完整模式，按规则不允许切到轻引擎。需要轻会话请先返回列表新建；完整会话会继续留在完整引擎。',
+                          [{ text: '知道了' }],
+                        );
+                        return;
+                      }
+                      const fullId = link.fullSessionId ?? session.id;
                       Alert.alert(
                         '切回轻引擎',
-                        '当前是轻会话临时使用完整引擎。可以只切回轻引擎（这条会话之后只读），或把上下文复制到轻引擎继续。',
+                        link.pendingReturn
+                          ? '当前是轻会话临时使用完整引擎，上次自动回轻没有完成。现在重试回轻（幂等，不会重复追加），或只切回轻引擎。'
+                          : '当前是轻会话临时使用完整引擎。跑完这一轮会自动回轻；也可以现在只切回轻引擎（这条会话之后只读），或把上下文复制到轻引擎继续。',
                         [
+                          ...(link.pendingReturn
+                            ? [
+                                {
+                                  text: '重试回轻',
+                                  onPress: () => void store.retryPendingReturn(link.id),
+                                },
+                              ]
+                            : []),
                           {
                             text: '在轻引擎继续（复制上下文）',
                             onPress: () => void store.continueFullInLight(fullId),
@@ -677,7 +769,7 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
                             text: '仅切回轻引擎',
                             onPress: () => void store.switchEngine('light'),
                           },
-                          { text: '取消', style: 'cancel' },
+                          { text: '取消', style: 'cancel' as const },
                         ],
                       );
                       return;
@@ -718,26 +810,58 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
               </Pressable>
             ) : null}
             {link?.activeSide === 'full' && state.engine.mode === 'light' ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="用轻引擎继续这个会话"
-                onPress={() => void store.continueFullInLightFromLight(link.fullSessionId ?? link.id)}
-                style={({ pressed }) => [styles.readOnlyAction, pressed && { opacity: 0.7 }]}
-              >
-                <Text style={styles.readOnlyActionText}>用轻引擎继续这个会话（复制上下文）›</Text>
-              </Pressable>
+              link.pendingReturn ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="重试自动回轻"
+                  onPress={() => void store.retryPendingReturn(link.id)}
+                  style={({ pressed }) => [styles.readOnlyAction, pressed && { opacity: 0.7 }]}
+                >
+                  <Text style={styles.readOnlyActionText}>重试回轻（不会重复追加）›</Text>
+                </Pressable>
+              ) : (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="用轻引擎继续这个会话"
+                  onPress={() => void store.continueFullInLightFromLight(link.fullSessionId ?? link.id)}
+                  style={({ pressed }) => [styles.readOnlyAction, pressed && { opacity: 0.7 }]}
+                >
+                  <Text style={styles.readOnlyActionText}>用轻引擎继续这个会话（复制上下文）›</Text>
+                </Pressable>
+              )
             ) : null}
+          </View>
+        ) : null}
+        {!readOnly && pendingReturn ? (
+          <View style={styles.readOnlyWrap}>
+            <Text style={styles.readOnly}>
+              自动回轻未完成：{pendingReturn.error ?? '未知原因'}。这一轮正文仍在完整会话里，重试不会重复追加。
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="重试自动回轻"
+              onPress={() => void store.retryPendingReturn(link?.id)}
+              style={({ pressed }) => [styles.readOnlyAction, pressed && { opacity: 0.7 }]}
+            >
+              <Text style={styles.readOnlyActionText}>重试回轻 ›</Text>
+            </Pressable>
           </View>
         ) : null}
         {planMode ? (
           <View style={styles.planBanner}>
-            <Text style={styles.planBannerText}>计划模式 · 只出计划，不执行工具</Text>
+            <Text style={styles.planBannerText}>
+              {state.engineKind === 'light'
+                ? '计划模式 · 轻引擎不暴露工具，只出计划'
+                : planEnforced
+                  ? '计划模式 · 只读权限，只出计划不执行工具'
+                  : PLAN_UNENFORCED_LABEL}
+            </Text>
             <View style={styles.planBannerActions}>
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="按计划开始执行"
                 onPress={() => {
-                  setPlanMode(false);
+                  exitPlanMode();
                   setDraft('按上面的计划开始执行');
                 }}
                 style={({ pressed }) => [styles.planBannerBtn, pressed && { opacity: 0.7 }]}
@@ -747,7 +871,7 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="退出计划模式"
-                onPress={() => setPlanMode(false)}
+                onPress={exitPlanMode}
                 style={({ pressed }) => [styles.planBannerBtnGhost, pressed && { opacity: 0.7 }]}
               >
                 <Text style={styles.planBannerBtnGhostText}>退出</Text>

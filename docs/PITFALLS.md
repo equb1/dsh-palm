@@ -171,6 +171,28 @@
 - 处理：`app/src/lib/errors.ts` 按模式翻成人话（版本不支持/配对码/401/超时/DNS）。
 - 验证：错误卡显示中文建议。
 
+### C7. payload 裁剪误删运行时模块 → 完整模式启动失败（2026-11-12）
+
+- 现象：升级 0.2.8 后点「完整模式」一直起不来；`logs/engine.log` 里引擎刚启动就退出，
+  没有 `token=`，UI 先显示「引擎没在 40 秒内打印 token」，再回退轻引擎。
+- 原因：`scripts/prune-payload.mjs` 按目录名删 `doc/test/spec/...`，把
+  `node_modules/yaml/dist/doc`（YAML 运行时模块）也删了。dsh 启动时
+  `import { parse } from "yaml"` → `yaml/dist/index.js` → `require('./doc/Document.js')`
+  → `MODULE_NOT_FOUND`，进程直接死。同一次裁剪还删了
+  `node-pty/prebuilds/linux-arm64/pty.node`（手机架构被当成非目标平台）。
+- 关键点：**不能用 `path.extname('x.d.ts')` 判断 `.d.ts`**（得到的是 `.ts`），
+  也不能只凭目录名判断；包根和“被运行时 JS 相对引用”的目录都要保护。
+- 处理：
+  1. 裁剪规则收敛到 `scripts/lib/prune-rules.mjs`：包根 + 运行时引用保护；
+     原生二进制只删 win32/darwin/linux-x64/musl，`linux-arm64` 永远保留；
+  2. `RuntimeInstaller.install()` 写 marker 前校验
+     `yaml/dist/doc/Document.js` 等必需文件，缺了直接报具体路径；
+  3. `MainApplication.cleanupStale()` 与 `install()` 共用 `RuntimeInstaller.withLock`，
+     避免升级启动时清理线程和解压并发；
+  4. `npm run runtime:prune:check` / `npm run runtime:verify` 进发布前置检查。
+- 验证：`npm run runtime:verify` 三个资产全绿；真机重解压后 `logs/engine.log` 出现
+  `token=` 和 `bridge ready`（真机 smoke 见 OPEN-ITEMS 第 1 项）。
+
 ## D. 网络与账号
 
 ### D1. OAuth 授权链接过期，App 仍自动打开

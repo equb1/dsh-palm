@@ -2,110 +2,141 @@
 /**
  * 裁剪完整引擎 payload（runtime/build/stage → payload.bin）。
  *
- * 默认 dry-run，只打印会删什么、预计释放多少；加 --write 才真正删除并重打 tar.gz。
- * 只删“运行时不需要”的东西：类型声明、source map、测试/文档、Windows 调试
- * 二进制、未使用的 voice/wasm。source `.ts` 先不自动删（有些包 exports 指到 .ts），
- * 只报告，确认完整引擎 smoke 通过后再手动处理。
+ * 默认 dry-run：只打印会删什么、保护了什么、预计释放多少；加 --write 才真正删除并重打 tar.gz。
  *
- *   node scripts/prune-payload.mjs
- *   node scripts/prune-payload.mjs --write
+ *   node scripts/prune-payload.mjs                  # dry-run
+ *   node scripts/prune-payload.mjs --check          # CI：规则自检，危险删除会非 0 退出
+ *   node scripts/prune-payload.mjs --write          # 真删 + 重打 payload.bin
+ *   node scripts/prune-payload.mjs --stage <dir>    # 指定 stage（测试用）
+ *
+ * 规则本体在 scripts/lib/prune-rules.mjs：
+ *  - 名字叫 doc/test/spec 的目录先做包根 + 运行时引用保护（yaml/dist/doc 就是被这个救回来的）；
+ *  - 原生二进制只删非目标平台（win32/darwin/linux-x64/musl），linux-arm64 保留。
  */
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { copyFileSync, existsSync, rmSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import {
+  REQUIRED_PAYLOAD_FILES,
+  collectDrops,
+  missingFiles,
+  requiredWouldBeDropped,
+} from './lib/prune-rules.mjs';
+
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const stage = path.join(root, 'runtime/build/stage');
-const asset = path.join(root, 'app/android/app/src/main/assets/payload.bin');
 const write = process.argv.includes('--write');
+const check = process.argv.includes('--check');
+const json = process.argv.includes('--json');
+
+function argValue(name) {
+  const index = process.argv.indexOf(name);
+  return index >= 0 ? process.argv[index + 1] : undefined;
+}
+
+const stage = path.resolve(argValue('--stage') ?? path.join(root, 'runtime/build/stage'));
+const asset = path.resolve(
+  argValue('--asset') ?? path.join(root, 'app/android/app/src/main/assets/payload.bin'),
+);
 
 if (!existsSync(stage)) {
   console.error(`stage not found: ${stage}\n先准备 runtime/build/stage（见 docs/archive/17-handoff.md）`);
   process.exit(1);
 }
 
-const KEEP = new Set(['package.json', 'LICENSE', 'LICENSE.md', 'LICENSE.txt']);
-const TEXT_EXT = new Set(['.d.ts', '.d.mts', '.d.cts', '.map']);
-const DROP_DIRS = new Set(['test', 'tests', '__tests__', 'spec', 'docs', 'doc', 'examples', 'example']);
-const DROP_FILES = new Set(['.pdb', '.exe', '.dll']);
+const report = collectDrops(stage);
+const missingBefore = missingFiles(stage, REQUIRED_PAYLOAD_FILES);
+const wouldDrop = requiredWouldBeDropped(stage, report, REQUIRED_PAYLOAD_FILES);
 
-function sizeOf(file) {
-  try {
-    const info = statSync(file);
-    if (!info.isDirectory()) return info.size;
-    let total = 0;
-    for (const child of readdirSync(file)) total += sizeOf(path.join(file, child));
-    return total;
-  } catch {
-    return 0;
+if (json) {
+  console.log(
+    JSON.stringify(
+      {
+        stage,
+        asset,
+        drops: report.drops.map((item) => ({ ...item })),
+        protected: report.protected,
+        bytes: report.bytes,
+        files: report.files,
+        dirs: report.dirs,
+        missingBefore,
+        wouldDrop,
+      },
+      null,
+      2,
+    ),
+  );
+} else {
+  for (const item of report.drops) {
+    console.log(
+      `${write ? 'drop' : 'would drop'} ${(item.bytes / 1024 / 1024).toFixed(1).padStart(7)} MB  ${item.path}`,
+    );
+  }
+  for (const item of report.protected) {
+    console.log(`protect ${item.path}  ← ${item.by}（${item.reason}）`);
+  }
+  console.log(
+    `\n${write ? '已删除' : '将删除'} ${report.drops.length} 项，约 ${(report.bytes / 1024 / 1024).toFixed(1)} MB`,
+  );
+  console.log(`stage：${report.files} 个文件 / ${report.dirs} 个目录`);
+  if (report.protected.length > 0) {
+    console.log(`保护了 ${report.protected.length} 个会被运行时引用的目录`);
   }
 }
 
-function shouldDropFile(file) {
-  const ext = path.extname(file);
-  if (TEXT_EXT.has(ext) || DROP_FILES.has(ext)) return true;
-  if (/(^|[\\/])README(\.[a-z]{2})?\.md$/i.test(file)) return true;
-  if (/(^|[\\/])(CHANGELOG|HISTORY|CONTRIBUTING)(\.[a-z]{2})?\.md$/i.test(file)) return true;
-  // node-pty 的 Windows conpty 调试/运行文件
-  if (/[\\/](win32|windows|darwin|macos|linux-x64|linux-arm64)[\\/]/.test(file)) {
-    return /\.(pdb|exe|dll|node)$/i.test(file) || /conpty/i.test(file);
-  }
-  return false;
+const problems = [];
+if (missingBefore.length > 0) {
+  problems.push(`stage 本身缺少运行时必需文件：${missingBefore.join(', ')}`);
+}
+if (wouldDrop.length > 0) {
+  problems.push(`裁剪规则会误删运行时必需文件：${wouldDrop.join(', ')}`);
 }
 
-const toDrop = [];
-function walk(dir) {
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) {
-      if (DROP_DIRS.has(entry.name)) {
-        toDrop.push(full);
-        continue;
-      }
-      // 未使用的 voice：没有电话端语音 UI，sherpa 原生库很大
-      if (entry.name === 'sherpa-onnx-linux-arm64' || entry.name === 'sharp-wasm32') {
-        toDrop.push(full);
-        continue;
-      }
-      if (entry.name === 'node_modules' && dir !== path.join(stage, 'opt/dsh')) {
-        walk(full);
-        continue;
-      }
-      walk(full);
-      continue;
-    }
-    if (KEEP.has(entry.name)) continue;
-    if (shouldDropFile(full)) toDrop.push(full);
-  }
-}
-walk(stage);
-
-let freed = 0;
-for (const target of toDrop) {
-  const bytes = sizeOf(target);
-  freed += bytes;
-  const rel = path.relative(stage, target);
-  console.log(`${write ? 'drop' : 'would drop'} ${(bytes / 1024 / 1024).toFixed(1).padStart(7)} MB  ${rel}`);
-  if (write) {
-    try {
-      rmSync(target, { recursive: true, force: true });
-    } catch (error) {
-      console.error(`  failed: ${error instanceof Error ? error.message : String(error)}`);
-    }
-  }
+if (problems.length > 0) {
+  console.error('\n✗ 裁剪自检失败');
+  for (const problem of problems) console.error(`  - ${problem}`);
+  process.exit(2);
 }
 
-console.log(`\n${write ? '已删除' : '将删除'} ${toDrop.length} 项，约 ${(freed / 1024 / 1024).toFixed(1)} MB`);
+if (!json) console.log('\n✓ 裁剪规则自检通过（必需文件不会被删）');
 
-const before = sizeOf(stage);
-console.log(`stage 当前大小：${(before / 1024 / 1024).toFixed(1)} MB`);
+if (check) {
+  process.exit(0);
+}
 
 if (write) {
+  for (const item of report.drops) {
+    console.log(`删除 ${item.path}`);
+    try {
+      rmSync(path.join(stage, item.path), { recursive: true, force: true });
+    } catch (error) {
+      console.error(`  failed: ${error instanceof Error ? error.message : String(error)}`);
+      process.exit(1);
+    }
+  }
+
   const tar = path.join(root, 'runtime/build/payload.pruned.tar.gz');
   console.log(`打包 ${tar} …`);
   execFileSync('tar', ['-czf', tar, '-C', stage, '.'], { stdio: 'inherit' });
+
+  // 打包后从 tar 里再列一次：确认关键文件真的还在（防止打包路径/权限问题）
+  const listing = execFileSync('tar', ['-tzf', tar], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  const entries = new Set(
+    listing
+      .split('\n')
+      .map((line) => line.replace(/^\.\//, '').replace(/\/$/, ''))
+      .filter(Boolean),
+  );
+  const missingInTar = REQUIRED_PAYLOAD_FILES.filter((rel) => !entries.has(rel));
+  if (missingInTar.length > 0) {
+    console.error(`✗ 打包后的 payload 仍缺必需文件：${missingInTar.join(', ')}`);
+    process.exit(1);
+  }
+
   copyFileSync(tar, asset);
   console.log(`已写入 ${asset}（${(statSync(asset).size / 1024 / 1024).toFixed(1)} MB）`);
-  console.log('别忘了：升级 RuntimeInstaller.VERSION、更新 setup-android.sh 的 payload hash、跑完整引擎 smoke。');
+  console.log(
+    '别忘了：升级 RuntimeInstaller.VERSION、更新 scripts/setup-android.sh 的 payload hash、上传 release 资产、跑完整引擎 smoke。',
+  );
 }

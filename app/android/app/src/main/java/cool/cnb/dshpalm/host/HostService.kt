@@ -144,21 +144,47 @@ class HostService : Service() {
             bridgeCmd = bridgeCmd,
             bridgePort = port,
             prepare = {
-                RuntimeInstaller.install(
+                RuntimeInstaller.withLock {
+                // 整个 prepare 都在同一把锁里：MainApplication 的 cleanupStale() 不能
+                // 在解压/写补丁过程中把 rootfs 删掉（0.2.8 的「完整模式启动失败」之一）。
+                val installed = RuntimeInstaller.install(
                     applicationContext,
                     { line -> HostRuntime.note(line) },
                     { label, pct -> HostRuntime.progress(label, pct) },
                 )
+                if (!installed) {
+                    val missing = RuntimeInstaller.verifyRuntime(applicationContext)
+                    throw IllegalStateException(
+                        if (missing.isEmpty()) {
+                            "运行时解压失败：检查存储空间/日志（files/logs/engine.log）"
+                        } else {
+                            "运行时缺关键文件：" + missing.joinToString("，")
+                        },
+                    )
+                }
                 // 不要用 && 串起来：前一步返回 false 会把后面的 shim/补丁一起跳过，
                 // 导致修了 xdg-user-dir 也同步不进去（release 踩过）。
-                RuntimeInstaller.ensureExecutable(applicationContext)
-                RuntimeInstaller.ensureLayout(applicationContext) { line -> HostRuntime.note(line) }
-                RuntimeInstaller.ensurePatch(applicationContext) { line -> HostRuntime.note(line) }
+                if (!RuntimeInstaller.ensureExecutable(applicationContext)) {
+                    throw IllegalStateException("运行时里的 node 不可执行：检查 APK 的 payload.bin 是否完整")
+                }
+                if (!RuntimeInstaller.ensureLayout(applicationContext) { line -> HostRuntime.note(line) }) {
+                    throw IllegalStateException("运行时目录准备失败：检查应用存储空间")
+                }
+                if (!RuntimeInstaller.ensurePatch(applicationContext) { line -> HostRuntime.note(line) }) {
+                    throw IllegalStateException("运行时补丁写入失败：检查 APK assets/patch 是否完整")
+                }
                 RuntimeInstaller.ensureShims(applicationContext) { line -> HostRuntime.note(line) }
                 RuntimeInstaller.ensurePython(applicationContext) { line -> HostRuntime.note(line) }
                 RuntimeInstaller.pruneRuntime(applicationContext) { line -> HostRuntime.note(line) }
                 patchAskUserTimeout(applicationContext)
+                // 补丁写完再自检一次：yaml/dist/doc 这类运行时文件缺失会在这里报出来，
+                // 而不是等 60 秒后只说「引擎没打印 token」。
+                val stillMissing = RuntimeInstaller.verifyRuntime(applicationContext)
+                if (stillMissing.isNotEmpty()) {
+                    throw IllegalStateException("运行时自检失败：缺 " + stillMissing.joinToString("，"))
+                }
                 true
+                }
             },
             env = mapOf(
                 "PROOT_LOADER" to runtimePaths.loader,

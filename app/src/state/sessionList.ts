@@ -5,6 +5,8 @@
  * 纯函数，方便单测；真实列表仍以当前连接源的 `sessions.list` 为准，
  * 其他来源用上次缓存（切换前会存一份）。
  */
+import { conversationOriginOf } from '../lib/handoff';
+import type { ConversationLink } from '../lib/handoff';
 import type { SessionSummary } from '../protocol';
 
 /** 协议层仍只有 light/full；UI 层用 source 区分手机与电脑 */
@@ -26,6 +28,46 @@ export interface SessionLinkRef {
   fullSessionId?: string;
   /** 当前可写侧；缺省时按行 source 处理 */
   activeSide?: 'light' | 'full';
+  /** 出身（旧 link 没有时按 handoffDirection/lightSessionId 推断） */
+  origin?: ConversationLink['origin'];
+  handoffDirection?: ConversationLink['handoffDirection'];
+  /** 轻出身在完整侧的租约；有 pendingReturn 表示自动回轻失败待重试 */
+  pendingReturn?: ConversationLink['pendingReturn'];
+}
+
+/** 会话行 / 顶栏角标用的引擎标签 */
+export interface SessionEngineTag {
+  side: 'light' | 'full';
+  /** 轻 / 完整 / 完整·临时 / 完整·待回轻 */
+  label: string;
+  /** 轻出身会话正在完整侧临时跑（自动回轻的租约） */
+  temporary: boolean;
+  /** 自动回轻失败，等待重试 */
+  pendingReturn: boolean;
+}
+
+/**
+ * 标签规则：
+ * - 轻侧一律「轻」；
+ * - 轻出身临时在完整侧跑 → 「完整·临时」，自动回轻失败 → 「完整·待回轻」；
+ * - 完整出身 → 「完整」（永不自动回轻）。
+ */
+export function engineTagForLink(link?: SessionLinkRef): SessionEngineTag | null {
+  if (!link) return null;
+  const side: 'light' | 'full' = link.activeSide === 'full' ? 'full' : 'light';
+  if (side === 'light') {
+    return { side, label: '轻', temporary: false, pendingReturn: false };
+  }
+  if (conversationOriginOf(link) === 'light') {
+    const pendingReturn = Boolean(link.pendingReturn);
+    return {
+      side,
+      label: pendingReturn ? '完整·待回轻' : '完整·临时',
+      temporary: true,
+      pendingReturn,
+    };
+  }
+  return { side, label: '完整', temporary: false, pendingReturn: false };
 }
 
 /**

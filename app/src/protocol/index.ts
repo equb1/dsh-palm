@@ -194,7 +194,24 @@ export interface Turn {
   blocks: Block[];
   status: TurnStatus;
   usage?: { inputTokens?: number; outputTokens?: number };
-  meta?: { durationMs?: number; steps?: number };
+  meta?: TurnMeta;
+}
+
+/**
+ * 回合元信息。
+ *
+ * pending/steer/queued 是**客户端本地乐观状态**，只在当前 detail 内存里出现：
+ * 宿主快照/持久化不认识这些字段时会直接丢弃，不影响 sessions.get。
+ */
+export interface TurnMeta {
+  durationMs?: number;
+  steps?: number;
+  /** 本地乐观回合：还没等到宿主确认的权威 user turn */
+  pending?: boolean;
+  /** 这条本地回合来自运行中的插话（sessions.steer） */
+  steer?: boolean;
+  /** steer 失败后回退到 sessions.send 排队，等下一轮执行 */
+  queued?: boolean;
 }
 
 export interface ModelChoice {
@@ -558,6 +575,23 @@ export interface HandoffReplay {
 
 export const HANDOFF_REPLAY_SCHEMA = 'dsh-handoff-replay/v1' as const;
 
+/**
+ * 追加导入用的历史消息（和 app/src/lib/handoff.ts 的 HandoffHistoryMessage 同形）。
+ * 自动回轻时完整侧只有 turns，history 由宿主按 turns 推导；这个类型留给
+ * 「只有历史消息」的旧/特殊调用方。
+ */
+export interface AppendHistoryMessage {
+  role: 'system' | 'user' | 'assistant' | 'tool';
+  content: string | null;
+  tool_calls?: Array<{
+    id: string;
+    type: 'function';
+    function: { name: string; arguments: string };
+  }>;
+  tool_call_id?: string;
+  name?: string;
+}
+
 export interface HandoffV1 {
   /** v1 = 摘要/最近 8 条；v2 = 额外带 replay 结构化回放 */
   version: 1 | 2;
@@ -621,6 +655,33 @@ export interface RequestParams {
     handoffId?: string;
     seedMarker?: string;
     replay?: HandoffReplay;
+  };
+  /**
+   * 轻引擎专用：把完整引擎这一轮新增的 turns/history **原地追加**回原会话
+   * （自动回轻用；不新建会话、不截断已有 turns）。
+   *
+   * 幂等：appendId 相同只追加一次；回合 id 按完整会话做命名空间，
+   * 重试/重复批次里已经导入过的回合会被去重。
+   * seed 用户回合与完整引擎的 approval policy 提示会在宿主侧过滤掉。
+   */
+  'sessions.appendImport': {
+    sessionId: string;
+    /** 完整侧这一轮（或自交接以来）的回合；宿主按 seedMarker 过滤 seed/引擎提示 */
+    turns?: Turn[];
+    /** 只有历史消息时直接追加这些消息；有 turns 时忽略 */
+    history?: AppendHistoryMessage[];
+    /** 幂等键：同一 appendId 只追加一次（重试必须复用） */
+    appendId: string;
+    /** 这一轮完整侧 run id（诊断用；appendId 一般由它推导） */
+    runId?: string;
+    /** 交接 seed 的 marker（过滤 seed 用户回合） */
+    seedMarker?: string;
+    /** seed 用户回合 id 的兜底 */
+    seedTurnId?: string;
+    /** 完整侧会话 id：给导入回合做命名空间，避免不同完整会话的 turn id 撞车 */
+    fullSessionId?: string;
+    /** 追加的回合里没有用户文本时补一条（完整侧只留下 assistant/tool 的情况） */
+    userText?: string;
   };
   'sessions.send': {
     sessionId: string;
@@ -751,6 +812,16 @@ export interface RequestResults {
   'sessions.get': { session: SessionDetail };
   'sessions.create': { session: SessionSummary };
   'sessions.import': { session: SessionSummary };
+  'sessions.appendImport': {
+    /** 追加后的会话详情（原会话 id 不变） */
+    session: SessionDetail;
+    appendId: string;
+    /** 本次是否真的追加了回合（幂等命中时为 false） */
+    appended: boolean;
+    appendedTurns: number;
+    /** 这个 appendId 之前已经追加过（重试可以据此直接收口） */
+    alreadyImported: boolean;
+  };
   'sessions.send': { accepted: true; runId: string; queued?: boolean };
   'sessions.compact': { session: SessionDetail; compacted: boolean; removed: number };
   'sessions.steer': { accepted: true };

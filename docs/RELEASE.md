@@ -125,3 +125,24 @@ adb shell am start -W -n cool.cnb.dshpalm/.MainActivity
 4. keystore + 密码两处备份存在且可解密；
 5. 用户确认后再执行路径 A 的卸载/安装；
 6. 装完跑「验收清单」，失败按回滚步骤退回 debug。
+
+## 7. 0.2.8 运行时资产更新清单（2026-11-12）
+
+0.2.8 重新裁剪了 `payload.bin`（158.6MB → 113.7MB，sha256
+`d8058301c0885a343ca6ee9652bfd77861f0c6988db383a574f683c7cad75802`）。
+这次裁剪修掉了误删 `yaml/dist/doc` / `linux-arm64` 原生模块的问题；如果还用旧
+106.8MB 的 payload，完整引擎会启动失败。
+
+发布前按顺序：
+
+1. `npm run runtime:prune:check`（有 stage 时）；
+2. `npm run runtime:verify`（payload/rootfs/python 三个资产）；
+3. 重打 APK（`scripts/release-android.ps1` 已内置上面两步）；
+4. 把新 `payload.bin` 上传到 GitHub Release `runtime-v1`，并**同时**更新
+   `scripts/setup-android.sh` 的 `fetch payload.bin <sha256>`；
+5. 上传 APK 到 `v0.2.8` release，确认 `site/assets/release.json` 的版本/大小/sha256；
+6. 真机升级后先切一次完整模式，看 `logs/engine.log` 是否出现 `token=`；若出现
+   「运行时缺关键文件」，先修 payload 再发版。
+
+> 注意：新 payload 没上传前不要先改 setup 脚本的 hash，否则新环境 setup 会下载失败。
+> 本分支暂时保留旧 hash，注释里已写新值。

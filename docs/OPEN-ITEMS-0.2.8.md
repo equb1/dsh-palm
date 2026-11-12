@@ -13,32 +13,65 @@
 | 升级后 cache | 11.69 MB |
 | 启动 | 冷启动成功，无 node/proot 子进程 |
 | App PSS | 约 179 MB（升级后轻引擎实测） |
-| 自动化 | `npm run verify` 371 tests / 370 pass / 1 skip |
+| 自动化 | `npm run verify` 426 tests / 426 pass / 0 fail（2026-11-12 本机） |
 | 长流回放 | `npm run stream:replay -- 100000` 约 144ms |
-| 构建 | `dist/dsh-palm-0.2.8-arm64.apk` 已生成；尚未上传 GitHub Release |
+| 构建 | 本机 `assembleRelease`（debug 签名）通过，216MB，APK 内 payload sha256 与新裁剪一致；**正式签名需 keystore，尚未上传** |
 
 > 注意：升级时旧 runtime 被 `RuntimeInstaller.cleanupStale()` 回收，所以当前 data 只有 23MB；
 > **完整引擎第一次使用会重新解压裁剪版 runtime**，预计 15–25 秒，这一步尚未完成真机 smoke。
+> 2026-11-12 本机已用新 payload 做 release 模式构建（debug 签名）验证 Metro/Kotlin/资产打包；
+> 正式 release 仍需在有 release keystore 的机器上重打并上传。
 
 ---
 
 ## 1. P0：完整引擎裁剪版首次 smoke（阻塞发布）
 
-**为什么没完成**：切完整模式时无线 adb 反复掉线（设备未重启，但连接断开），没能确认
+**2026-11-12 更新（本机静态修复，真机 smoke 仍待）**：
+
+- **已定位启动失败根因**：0.2.8 第一次裁剪按目录名删 `doc/test/spec/...`，把
+  `opt/dsh/node_modules/yaml/dist/doc`（YAML 运行时模块）删了。`dsh-settings` 等启动时
+  `import "yaml"` → `yaml/dist/index.js` → `require('./doc/Document.js')` → `MODULE_NOT_FOUND`，
+  引擎进程直接退出，所以永远等不到 `token=`。
+- 同一次裁剪还把 `node-pty/prebuilds/linux-arm64/pty.node` 当成非目标平台删了。
+- **已修**：
+  - `scripts/lib/prune-rules.mjs`：包根 + 运行时引用保护；原生 `.node` 只删
+    win32/darwin/linux-x64/musl，`linux-arm64`/`linux_arm64`/`android-arm64`/`glibc` 保留；
+    `.d.ts` 改用后缀匹配；
+  - `RuntimeInstaller`：写 marker 前校验 `yaml/dist/doc/Document.js` 等必需文件；
+    `cleanupStale()` 与 `install()` 共用锁，避免升级启动时并发删除 rootfs；
+    `prepare` 失败会把具体缺文件原因写进 `host.error`；`READY_TIMEOUT` 40s → 60s；
+  - 新增 `npm run runtime:prune:check`、`npm run runtime:verify`；
+  - payload 已在本机重新裁剪：113.7MB（32707 条目），
+    sha256 `d8058301c0885a343ca6ee9652bfd77861f0c6988db383a574f683c7cad75802`，
+    本地 `runtime:verify` 三个资产全绿。
+- **还没做**：用新 payload 重打 APK、真机重解压 smoke（用户已明确“真机调试稍后”）。
+  真机验证时优先看 `logs/engine.log` 里是否出现 `token=`、`bridge ready`，以及
+  `RuntimeInstaller` 的「运行时缺关键文件」是否出现（出现会直接给出路径）。
+
+**当初为什么没完成**：切完整模式时无线 adb 反复掉线（设备未重启，但连接断开），没能确认
 裁剪后的 `payload.bin` 能正常解压、dsh 能启动、Python/Office 能用。
 
-**现状**：
+**上一版现状（保留，已被上面的修复取代）**：
 
-- payload 已从 158.6MB 裁到 106.8MB；
+- payload 从 158.6MB 裁到 106.8MB（这一版就是起不来的那一版）；
 - stage 629.9MB → 444.6MB；
-- 删除了 `.d.ts/.map/tests/docs/.pdb/.exe/.dll/win32 prebuild/sherpa/sharp wasm` 等；
-- `RuntimeInstaller.VERSION` 已提升到 `...-pruned1`；
+- 删除了 `.d.ts/.map/tests/docs/.pdb/.exe/.dll/win32 prebuild/sharp wasm` 等；
+- `RuntimeInstaller.VERSION` 是 `...-pruned1`；
 - 旧 payload 备份在 `%TEMP%\payload-0.2.7-backup.bin`。
+
+**当前（2026-11-12）**：
+
+- payload 113.7MB（pruned2，32707 条目，sha256 `d8058301…`）；
+- `RuntimeInstaller.VERSION = …-pruned2`；
+- `linux-arm64` 原生模块和 `yaml/dist/doc` 均保留；
+- `npm run runtime:verify` 三个资产通过；debug APK 已确认打入同一 payload。
 
 **验收步骤**：
 
+0. 本机先跑 `npm run runtime:prune:check && npm run runtime:verify`，再重打 APK；
 1. 真机点「运行模式 → 完整模式」，等待解压/启动；
 2. `adb logcat -s dsh-palm` 确认 HostRuntime 出现 `runtime 解压`、`engine ready`、`bridge ready`；
+   如果出现 `运行时缺关键文件`，按日志里的路径重新裁剪 payload，不要再靠加超时掩盖；
 3. `ps -A -o PID,PPID,RSS,NAME | grep node` 应出现 node + 桥；
 4. 发一条普通消息，确认完整引擎有回答；
 5. 跑一次 Python/Office smoke（`python3`、docx/xlsx/pptx 任一）；
@@ -48,7 +81,8 @@
 **通过标准**：完整引擎正常回答、Python/Office 正常、data 约 0.7–0.8GB、无 crash。
 
 **失败回滚**：`RuntimeInstaller.VERSION` 回退，`payload.bin` 用备份恢复，重新打包 APK；
-同时检查是否 `sherpa/sharp-wasm32` 被错误删除导致插件加载失败。
+先跑 `npm run runtime:verify` 和 `npm run runtime:prune:check`，再看 `logs/engine.log` 里的
+`MODULE_NOT_FOUND` / `运行时缺关键文件`；不要用加超时来掩盖缺文件。
 
 **相关文件**：
 
@@ -61,35 +95,40 @@
 
 ## 2. P0：轻出身会话的完整租约自动回轻 + `appendImport`
 
-**当前现状**：
+**2026-11-12 已完成（JS/协议/测试），真机回归待做**：
+
+- `ConversationLink` 增加 `origin: 'light' | 'full'`（旧 link 按
+  `handoffDirection` / `lightSessionId` 推断，显式 origin 优先），持久化到 UI cache；
+- 增加 `lease = { state: starting|running|waiting_approval|returning, attemptId, startedAt, runId? }`
+  与失败现场 `pendingReturn = { fullSessionId, appendId, runId?, error?, attempts, at }`；
+- 轻引擎新增 `sessions.appendImport`：
+  - 在原会话**原地追加** turns/history，不新建、不截断、不改 title/preset/model/permission；
+  - `appendId` 幂等（持久化 `importedAppendIds`），同一轮重试不会重复；
+  - 按 seedMarker/seedTurnId 过滤交接 seed 与 approval policy 提示；
+  - 完整侧缺 user 文本时用 `userText` 补一条，最终历史用户消息只出现一次；
+  - 完整侧回合 id 加 `imp_<hash(fullSessionId)>_` 命名空间，避免跨完整会话撞 id；
+- 自动回轻：`run.finished`（成功、无审批/后台任务、无在途回合）→
+  完整侧 `sessions.get` → `appendImport` → `switchEngine('light')`（`keepFullWarm` 保留 proot 热备）→
+  link 回 `activeSide='light'`、清 lease；`currentId` 不变；
+- 取消/重试：手动切引擎或新回合会 `cancelAutoReturn`；失败写 `pendingReturn`，
+  `retryPendingReturn()` 复用同一 `appendId`，切换失败/append 失败都不丢正文；
+- 只有 light 出身自动回；full 出身（含完整 → 轻复制出来的）永不自动回；
+- 标签：`sessionList.engineTagForLink` → `轻` / `完整` / `完整·临时` / `完整·待回轻`；
+  ChatScreen / SessionDrawer / 只读横幅已接入；
+- 自动回轻/探针走 `requestLightForReturn`：优先注入的 requestLight，其次常驻 `lightHost`，
+  没有再懒建一个；**绝不把 appendImport 发给完整桥**；
+- 测试：`test/append-import.test.ts`（9 条）+ `test/lease-return.test.ts`（13 条），
+  `npm run verify` 426/426 通过（含插话/命令测试）。
+
+**还没做**：真机上轻出身会话跑一轮完整后自动回轻、插话/审批并存、进程重启后
+`pendingReturn` 重试的实际体验（需要真机；用户已明确稍后）。
+
+**上一版描述（保留）**：
 
 - 轻模式点完整角标不再自动交接/发 seed（已修）；
 - 但轻会话临时用完整引擎跑完一轮后，**不会自动回轻**，标签仍会停在「完整」；
 - 目前只能手动点「在轻引擎继续（摘要交接）」，它会走 `continueFullInLight` 复制出一个新轻会话；
 - 完整出身会话已不提供切轻（按你的规则），但还没有持久化的 `origin` 字段做严格区分。
-
-**还缺**：
-
-1. `ConversationLink.origin: 'light' | 'full'` / UI cache 持久化；旧 link 用
-   `handoffDirection === 'light_to_full'` 或 lightSessionId 推断；
-2. `lease` 状态：`starting / running / waiting_approval / returning`；
-3. `run.finished` 后自动回灌并回轻：
-   - 轻引擎新增 `sessions.appendImport`（原会话原地追加 turns/history，seed 过滤、幂等、不截断）；
-   - 切回轻时 `keepHost=true`，保留完整引擎热备；
-   - 失败保留 `pendingReturn`，可重试，不丢正文；
-4. 自动回轻只针对 light 出身；full 出身永远不自动回；
-5. 审批/后台任务未完成时不回；
-6. 测试：append 幂等、seed 过滤、user 回合补全、自动回轻取消/重试、标签变化。
-
-**相关文件**：
-
-- [store.ts](app/src/state/store.ts)
-- [handoff.ts](app/src/lib/handoff.ts)
-- [light/host.ts](app/src/engine/light/host.ts)
-- [sessionList.ts](app/src/state/sessionList.ts)
-- [ChatScreen.tsx](app/src/ui/ChatScreen.tsx)
-
----
 
 ## 3. P1：Lite APK + 运行时按需下载包
 
@@ -122,54 +161,39 @@
 
 ## 4. P1：插话的完整闭环
 
-**当前现状**：
+**2026-11-12 已完成（JS/测试），真机长回答插话待做**：
 
-- Composer 运行中显示「插话」提示，发送键无障碍标签改为「插话并继续」；
-- 轻/完整引擎的 `sessions.steer` 已存在；
-- 本地乐观气泡、steer 失败排队回退、真机“长回答中插话”回归还没做。
+- 运行中发送（`sessions.steer`）**请求前**就插入本地乐观 user 回合
+  （`meta.pending + steer`），气泡带「插话」标签；
+- 宿主权威 user turn 到达 `block.appended` 时原位原子替换：
+  只匹配 `role=user && meta.pending && steer`、文本空白折叠后完全相等、同文本 FIFO、
+  不同文本互不吞掉；权威回合已在时间线时只删乐观回合，不重复追加；
+- steer 失败只回退 `sessions.send` **一次**：
+  - 排队成功：气泡标「已排队」，并记 `queuedNextRounds`，当前轮 `run.finished`
+    不触发自动回轻（否则排队轮会在完整引擎里跑、轻侧看不到）；
+  - 排队失败：移除气泡、只报一次错，正文由 ChatScreen 放回输入框；
+- `run.finished` 清掉没等到权威回合的未确认气泡（queued 保留到排队轮结束）；
+  stop/断开清全部；新 run 已 started 时旧 run.finished 不再把界面收成 idle；
+- 测试：`test/steer-loop.test.ts` 12 条 + `test/commands.test.ts` 扩展；
+  `npm run verify` 426/426 通过。
 
-**还缺**：
-
-1. 发送后本地立即显示带「插话」标签的 user 气泡，权威 user turn 到达后原子替换；
-2. steer 失败回退 `sessions.send` 排队，并标「已排队」；
-3. 最终历史只出现一次用户消息；
-4. 真机轻/完整各跑一次长回答中插话。
-
-**相关文件**：
-
-- [Composer.tsx](app/src/ui/Composer.tsx)
-- [ChatScreen.tsx](app/src/ui/ChatScreen.tsx)
-- [store.ts](app/src/state/store.ts)
-
----
+**还没做**：真机轻/完整各跑一次“长回答中插话”，确认权威回合替换后的滚动/焦点体验。
 
 ## 5. P1：命令面板补全
 
-**当前现状**：
+**2026-11-12 基本完成**：
 
-- 会话页 Composer 已支持 `/` 面板；
-- `/plan`：轻引擎真正不暴露工具；完整引擎只是 prompt 约束，没有强制只读/DSH plan mode；
-- `/compact`：轻引擎已实现；完整引擎返回 unsupported 提示；
-- `/model`、`/permission`、`/export` 已接；
-- `/skill` 按约定禁用；
-- 首页 Composer 还没有命令面板。
-
-**还缺**：
-
-1. 首页 HomeScreen 接入命令面板，或明确只允许会话页；
-2. 完整引擎 `/plan` 设只读权限，尽量接 DSH plan mode；
-3. 完整引擎 `/compact` 接 DSH 自动压缩或明确提示；
-4. 命令面板 UI 回归（过滤、键盘、未知命令、禁用项）；
-5. `/export` ZIP 版本（当前只分享 Markdown/文本）。
-
-**相关文件**：
-
-- [commands.ts](app/src/lib/commands.ts)
-- [CommandPalette.tsx](app/src/ui/CommandPalette.tsx)
-- [Composer.tsx](app/src/ui/Composer.tsx)
-- [ChatScreen.tsx](app/src/ui/ChatScreen.tsx)
-
----
+- 首页命令：明确只允许会话页，`homeCommandMessage()` 统一文案，不再把 `/xxx` 当普通消息发给模型；
+- 完整引擎 `/plan`：进入时把会话切到 `read-only`（按 value/name 识别宿主别名），
+  退出恢复进入前权限；宿主没有只读权限时明确提示“只能靠 prompt 约束”，横幅不假装已强制；
+  轻引擎继续走 `planOnly`，不改权限；
+- 完整引擎 `/compact`：不再报错，改为 in-app notice「完整引擎由 DSH 自动压缩」；
+- `/export`：可选「分享 Markdown」或「导出 ZIP 包（transcript.md + metadata.json + session.json）」，
+  ZIP 用 `fflate` 写 document/exports 后走原生分享；web/Expo Go 自动回退文本；
+- 键盘：面板打开时回车执行第一个可执行项，跳过 `/skill`；未知命令/禁用项有明确提示；
+- 仍缺：接 DSH 原生 plan mode（当前是 prompt + read-only 双层约束，不是宿主原生计划模式）；
+  `/skill` 仍按约定禁用；命令面板 UI 的真机键盘/滚动回归；
+- 测试：`test/commands.test.ts`、`test/command-actions.test.ts`。
 
 ## 6. P0：真机 UI 回归清单
 
@@ -192,24 +216,30 @@
 
 ## 7. P1：发布与文档收尾
 
-- [ ] `RuntimeInstaller.VERSION` 已提升，但 `scripts/setup-android.sh` 的 payload hash 暂时保留旧值
-  （远端 release 资产还没上传新 payload，改 hash 会让新环境 setup 失败）；
-- [ ] `dist/dsh-palm-0.2.8-arm64.apk` 尚未上传 GitHub Release；
+- [x] `RuntimeInstaller.VERSION` 提升到 `…-pruned2`；payload 重新裁剪为 113.7MB
+  （sha256 `d8058301…`），`npm run runtime:verify` 通过；
+- [ ] `scripts/setup-android.sh` 的 payload hash **暂时保留旧值**：远端 runtime-v1 release
+  还没上传新 payload，先改 hash 会让新环境 setup 失败；脚本里已写上新 hash 和上传后替换说明；
+- [ ] `dist/dsh-palm-0.2.8-arm64.apk` 尚未上传 GitHub Release（本机还没有 0.2.8 APK，
+  需用新 payload 重打）；
 - [ ] `site/assets/release.json` 由构建脚本生成，但 APK 实际未上传；
-- [ ] README 首次启动说明仍写“首次启动解压”，需要改成“首次使用完整引擎时解压”；
-- [ ] `docs/AI-TASKS.md`、`docs/TECHNICAL.md`、`docs/PITFALLS.md` 还没有回写 0.2.8；
-- [ ] 代码尚未 commit；
-- [ ] 旧 payload 备份只在 `%TEMP%`，没有纳入 release 流程。
+- [x] README 首次启动说明已改成“首次切到完整引擎时解压”（中英双份）；
+- [x] `docs/PITFALLS.md` 已补 C7（裁剪误删 yaml/dist/doc）、`docs/STORAGE.md` 已补事故记录与自检；
+- [x] `docs/AI-TASKS.md`、`docs/TECHNICAL.md` 的 0.2.8 回写；
+- [x] 代码已 commit（2026-11-12，含本轮运行时修复/自动回轻/插话/命令面板，见 `git log`）；
+- [ ] 旧 payload 备份只在 `%TEMP%`，没有纳入 release 流程；新流程建议把
+  `dist/payload-<version>.bin` + sha256 一起归档到 release 资产。
 
 ---
 
 ## 8. 推荐下一步顺序
 
-1. **完整引擎首解压 smoke**（第 1 项）——这是发布前唯一阻塞项；
-2. 轻出身自动回轻 + `appendImport`（第 2 项）；
-3. 真机 UI 回归（第 6 项）；
-4. 插话闭环 + 命令面板补全（第 4/5 项）；
-5. Lite APK/runtime pack（第 3 项）；
-6. 发布/文档收尾（第 7 项）。
+1. **用新 payload 重打 APK + 完整引擎首解压 smoke**（第 1 项）——发布前唯一阻塞项；
+2. 真机 UI 回归（第 6 项，含轻出身自动回轻、插话长回答、命令面板键盘）；
+3. Lite APK/runtime pack（第 3 项）；
+4. 发布/文档收尾（第 7 项：上传 payload/APK、同步 setup hash、commit）。
+
+> 2026-11-12 已完成：完整模式启动失败根因修复、运行时自检、轻出身自动回轻、
+> 插话闭环、命令面板主体、文档回写。真机验收按用户要求推迟。
 
 > 技能/插件按约定放最后，不在 0.2.8 范围；会话插画不做（上次理解错了）。

@@ -51,8 +51,8 @@ export const COMMANDS: CommandDef[] = [
   {
     id: 'export',
     name: 'export',
-    title: '导出本轮对话',
-    description: '把当前会话导出为文本并打开系统分享',
+    title: '导出当前对话',
+    description: '分享 Markdown 文本，或导出含会话 JSON 的 ZIP 包',
     keywords: ['导出', '分享', 'export'],
   },
   {
@@ -80,6 +80,24 @@ export function matchCommands(query: string): CommandDef[] {
       .toLowerCase();
     return haystack.includes(q);
   });
+}
+
+/** 面板里禁用的项（/skill）永远不执行；没有可执行项时返回 undefined */
+export function firstExecutableCommand(commands: CommandDef[]): CommandDef | undefined {
+  return commands.find((command) => !command.disabled);
+}
+
+export const UNKNOWN_COMMAND_HINT = '未知命令。输入 / 查看可用命令。';
+
+/**
+ * 首页没有会话上下文，命令一律不执行。
+ * HomeScreen 和测试共用这一条文案，避免两边各写一份。
+ */
+export const HOME_COMMAND_HINT = '命令只能在会话页使用：先新建或打开一个会话，再输入 /。';
+
+/** 首页草稿是不是命令；是则返回给用户看的原因 */
+export function homeCommandMessage(draft: string): string | null {
+  return draft.trimStart().startsWith('/') ? HOME_COMMAND_HINT : null;
 }
 
 export interface ParsedCommand {

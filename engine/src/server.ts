@@ -625,6 +625,10 @@ const handlers: { [M in Method]: Handler<M> } = {
     throw new Error('sessions.import 只在轻引擎可用');
   },
 
+  'sessions.appendImport': () => {
+    throw new Error('sessions.appendImport 只在轻引擎可用');
+  },
+
   'sessions.compact': () => {
     throw new Error('sessions.compact 只在轻引擎可用');
   },

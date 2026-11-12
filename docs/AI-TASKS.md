@@ -738,3 +738,28 @@ JS：`adb logcat -s ReactNativeJS`；端口：桥 8788 / dsh 8787。
 4. 决定 → REQUIREMENTS §12 或本文件 §4；定了就删“待决”。
 5. **不要写死测试条数**，统一写“以 `npm run verify` 输出为准”。
 6. 旧文档只进 `docs/archive/`，不再引用；新文档互相链接只用四篇之间的相对路径。
+
+## 8. 0.2.8 工作区记录（2026-11-12）
+
+### 8.1 已完成/已修
+
+| 项 | 状态 | 位置 |
+|---|---|---|
+| 流式 v2（rAF 揭示、stable/tail、心跳） | 已完成 | `app/src/ui/streaming/*`、`ChatScreen.tsx`、`MarkdownView.tsx` |
+| 思考不自动收起、去掉 2000/12000 截断 | 已完成 | `TurnView.tsx`、`ThinkingRow` |
+| 生成文件兼容 `/root/work` 与工作区兜底 | 已完成 | `generatedFiles.ts`、`GeneratedFilesSheet.tsx` |
+| 轻→完整不隐式发 seed、会话行归一 | 已完成 | `store.ts`、`sessionList.ts` |
+| 完整引擎跑过后热备 proot | 已完成 | `store.ts` `keepFullWarm` |
+| 命令面板 `/plan` `/compact` `/model` `/permission` `/export` | 0.2.8 主体完成（DSH 原生 plan mode 未接） | `commands.ts`、`planMode.ts`、`ChatScreen.tsx`、`transcriptExport*.ts` |
+| 完整模式启动失败（payload 裁剪误删） | **已定位并修复（真机 smoke 待）** | `scripts/lib/prune-rules.mjs`、`RuntimeInstaller.kt` |
+| 运行时资产自检 | 已完成 | `scripts/verify-runtime.mjs`、`npm run runtime:verify` |
+| 升级清理旧 runtime 与解压并发 | 已修 | `RuntimeInstaller.withLock` |
+| README 首次启动文案、STORAGE/PITFALLS 回写 | 已完成 | `README*.md`、`docs/STORAGE.md`、`docs/PITFALLS.md` |
+
+### 8.2 还没做（真机/后续）
+
+- 用新 payload（113.7MB，sha256 `d8058301…`）重打 APK，并在 PLR110 做完整引擎首解压 smoke；
+- ~~轻出身自动回轻 + `appendImport`~~：已完成（origin/lease/pendingReturn + `sessions.appendImport`，22 条测试）；
+- ~~插话闭环、命令面板 `/plan` 只读/`/export` ZIP~~：已完成（12+ 条测试）；剩 `/plan` 接 DSH 原生 plan mode、真机键盘回归；
+- Lite APK + runtime pack（第 3 项）；
+- 真机 UI 回归（第 6 项）。

@@ -3,7 +3,7 @@ import { Alert, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View 
 
 import type { AttachmentEngine, AttachmentKind } from '../lib/attachments/types';
 import type { PermissionOption, Preset } from '../protocol';
-import { commandQueryForDraft, matchCommands, type CommandDef } from '../lib/commands';
+import { commandQueryForDraft, firstExecutableCommand, matchCommands, type CommandDef } from '../lib/commands';
 import { AttachmentChips } from './AttachmentChips';
 import { CommandPalette } from './CommandPalette';
 import { PickerSheet, BrandIcon, CompanionPet, type BrandIconName } from './components';
@@ -160,6 +160,13 @@ export function Composer({
     onCommand?.(command);
   };
 
+  /** 面板打开时回车执行第一个可执行项；禁用项（/skill）不执行 */
+  const handleSubmitCommand = (): void => {
+    if (!commandOpen) return;
+    const first = firstExecutableCommand(commandMatches);
+    if (first) handleCommand(first);
+  };
+
   const choosePermission = (value: string): void => {
     setPermissionMenuOpen(false);
     if (value === 'danger-full-access' && activePermission !== value) {
@@ -313,6 +320,9 @@ export function Composer({
             scrollEnabled
             textAlignVertical="top"
             accessibilityLabel="输入框"
+            // 面板打开时空格旁的回车直接执行第一个匹配项；平时保持换行
+            submitBehavior={commandOpen ? 'submit' : 'newline'}
+            onSubmitEditing={commandOpen ? handleSubmitCommand : undefined}
           />
 
           <Pressable
