@@ -158,7 +158,8 @@ adb shell am start -W -n cool.cnb.dshpalm/.MainActivity
 - 旧 0.2.8 的签名是 Windows 机器上的 `50:DE:06:09…`，私钥不在这台 Mac；新签名无法覆盖升级，
   2026-11-12 已按用户确认卸载重装（旧 data/会话/凭据清空）。
 - 构建：`bash scripts/release-android.sh 0.2.8 28`；产物 `dist/dsh-palm-0.2.8-arm64.apk`
-  （216.1MB，sha256 `b0cf4a6a…`），已安装到 PLR110 并完成完整引擎首解压 smoke。
+  （216.1MB，sha256 `4ec385c1…`），已安装到 PLR110；完整引擎首解压、Python/Office、
+  轻出身自动回轻均已真机验证。
 - 关于 Expo/EAS：这是带 `app/android` 原生工程和 Kotlin/proot 的 bare 项目。`eas build`
   本质也是在云端跑 Gradle，但会把项目上传；`rootfs.bin/payload.bin/python.bin` 被 `.gitignore`
   忽略，EAS 默认不会带上（需要 `.easignore` 显式反排除，约 180MB），且 EAS 需要上传 keystore

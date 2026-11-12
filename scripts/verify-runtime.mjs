@@ -110,6 +110,24 @@ function checkPython(file) {
   if (!entries.has('usr/bin/python3')) info.errors.push('缺 usr/bin/python3');
   const hasStdlib = [...entries].some((entry) => entry.startsWith('usr/lib/python3.12/'));
   if (!hasStdlib) info.errors.push('缺 usr/lib/python3.12/ 标准库');
+  // Python 层是 Windows 打的，历史版本里带过 CRLF 的 xdg-user-dir；
+  // 它会覆盖 HostService 写的 LF shim。当前 prepare 顺序已改为 Python → Shims，
+  // 这里只提示，避免旧 release 资产直接判死。
+  if (entries.has('usr/local/bin/xdg-user-dir')) {
+    try {
+      const text = execFileSync('tar', ['-xOzf', file, 'usr/local/bin/xdg-user-dir'], {
+        encoding: 'utf8',
+      });
+      if (text.includes('\r')) {
+        info.warnings.push(
+          'Python 层里的 usr/local/bin/xdg-user-dir 是 CRLF；' +
+            '已由 prepare 顺序（ensurePython → ensureShims）覆盖，建议下次重建该层时改成 LF',
+        );
+      }
+    } catch {
+      info.warnings.push('无法读取 Python 层里的 xdg-user-dir，跳过 CRLF 检查');
+    }
+  }
   info.ok = info.errors.length === 0;
   return info;
 }

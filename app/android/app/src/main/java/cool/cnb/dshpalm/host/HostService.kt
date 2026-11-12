@@ -170,11 +170,14 @@ class HostService : Service() {
                 if (!RuntimeInstaller.ensureLayout(applicationContext) { line -> HostRuntime.note(line) }) {
                     throw IllegalStateException("运行时目录准备失败：检查应用存储空间")
                 }
+                // Python 层里也带了一份 Windows 打的 xdg-user-dir（CRLF），必须在
+                // ensureShims **之前**解压，否则会把我们的 LF shim 覆盖回去，
+                // dsh 初始化工作区时报 `case ... in` 语法错误。
+                RuntimeInstaller.ensurePython(applicationContext) { line -> HostRuntime.note(line) }
                 if (!RuntimeInstaller.ensurePatch(applicationContext) { line -> HostRuntime.note(line) }) {
                     throw IllegalStateException("运行时补丁写入失败：检查 APK assets/patch 是否完整")
                 }
                 RuntimeInstaller.ensureShims(applicationContext) { line -> HostRuntime.note(line) }
-                RuntimeInstaller.ensurePython(applicationContext) { line -> HostRuntime.note(line) }
                 RuntimeInstaller.pruneRuntime(applicationContext) { line -> HostRuntime.note(line) }
                 patchAskUserTimeout(applicationContext)
                 // 补丁写完再自检一次：yaml/dist/doc 这类运行时文件缺失会在这里报出来，

@@ -35,8 +35,20 @@
 - 顶栏切到「完整模式」，data 958.52MB，PSS 154.7MB；
 - **没有出现 `MODULE_NOT_FOUND` / `运行时缺关键文件`**，0.2.8 的启动失败已确认修复。
 
-**还差**：登录 DeepSeek 账号/配置模型后，跑一次 Python/Office smoke（`python3` + docx/xlsx/pptx），
-以及真机发一条普通消息确认完整引擎有回答。
+**2026-11-12 追加（登录后）**：
+
+- 普通消息：完整引擎 1 秒回复「你好！👋 今天有什么可以帮你的吗？」；
+- Python/Office：完整权限下让模型跑 bash，`docx 1.1.0 / openpyxl 3.1.2 / pptx 1.0.2`
+  全部 import 成功，并用 `io.BytesIO` 实际生成了 docx/xlsx/pptx，退出码 0；
+- 期间发现并修复两个真机问题（修完已重打同签名 APK 覆盖安装，data 保留）：
+  1. `python.bin` 里的 CRLF `xdg-user-dir` 覆盖 LF shim，导致 `workspace/initializeDefault`
+     报语法错误；prepare 顺序改为 Python → Patch → Shims（见 PITFALLS C8）；
+  2. `WAKE_LOCK` 权限缺失，后台活跃回合拿不到 wake lock；manifest 已补（PITFALLS E10），
+     复测 logcat 已出现 `activeRun wakeLock acquired`；
+- 轻出身自动回轻（OpenItem 2）真机验证：轻模式首页发一条会路由到完整的 bash/python 任务，
+  完整桥出现会话 `Use bash to run py…`（1 轮 2 步），回答 `python3 printed 2` 回到轻会话，
+  顶栏回到「轻」——light→full→appendImport→回轻整条链路通过；
+- 最终安装的 APK：sha256 `4ec385c1…`（216.1MB，含 WAKE_LOCK / prepare 顺序修复）。
 
 **历史记录（本机静态修复）**：
 
@@ -231,7 +243,7 @@
 - [ ] `scripts/setup-android.sh` 的 payload hash **暂时保留旧值**：远端 runtime-v1 release
   还没上传新 payload，先改 hash 会让新环境 setup 失败；脚本里已写上新 hash 和上传后替换说明；
 - [x] 本机已用新 payload 重打并签名：`dist/dsh-palm-0.2.8-arm64.apk`
-  （216.1MB，sha256 `b0cf4a6a…`，新 release 签名 `5D:07:32:30…`），已安装到 PLR110；
+  （216.1MB，sha256 `4ec385c1…`，新 release 签名 `5D:07:32:30…`），已安装到 PLR110；
 - [ ] 该 APK 尚未上传 GitHub Release；旧 release 签名（`50:DE:06…`）无法覆盖，需在发布说明里写清；
 - [ ] `site/assets/release.json` 由构建脚本生成，但 APK 实际未上传；
 - [x] README 首次启动说明已改成“首次切到完整引擎时解压”（中英双份）；

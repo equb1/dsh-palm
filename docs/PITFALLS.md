@@ -193,6 +193,18 @@
 - 验证：`npm run runtime:verify` 三个资产全绿；真机重解压后 `logs/engine.log` 出现
   `token=` 和 `bridge ready`（真机 smoke 见 OPEN-ITEMS 第 1 项）。
 
+### C8. Python 层里的 CRLF `xdg-user-dir` 覆盖 LF shim（2026-11-12）
+
+- 现象：完整引擎里发消息报
+  `workspace/initializeDefault -> gateway/internal | Command failed: xdg-user-dir DOCUMENTS`
+  `/usr/local/bin/xdg-user-dir: 8: Syntax error: word unexpected (expecting "in")`。
+- 原因：`python.bin` 里也带了一份 Windows 打的 `usr/local/bin/xdg-user-dir`（CRLF）；
+  `HostService` 先 `ensureShims` 再 `ensurePython`，Python 层解压时把 LF shim 覆盖成 CRLF，
+  dash 把 `` 当成 `in` 前的非法 token。
+- 处理：prepare 顺序改为 `ensurePython` → `ensurePatch` → `ensureShims`，让 LF shim 最后写；
+  已经起过一回的机器下一次 `ensurePython` 命中 marker 会跳过，`ensureShims` 自动修复。
+- 验证：完整引擎发消息不再报 xdg-user-dir；`sh -n` 检查 layer 里的脚本应无 CRLF。
+
 ## D. 网络与账号
 
 ### D1. OAuth 授权链接过期，App 仍自动打开
@@ -285,6 +297,14 @@
 - 原因：`HostRuntime.stop()` 主动关掉引擎 stdout，读线程被中断；属预期，不是崩溃。
 - 处理：保留日志便于排查；看门狗只在“非主动停止”时计失败。停止后 `ps` 无 proot、通知消失即为成功。
 - 验证：trim 后 `ps -A | grep proot` 为空，UI 回「轻」。
+
+### E10. 后台活跃回合拿不到 WAKE_LOCK（2026-11-12）
+
+- 现象：logcat `activeRun wakeLock failed: Neither user … has android.permission.WAKE_LOCK`；
+  前台跑完不受影响，但后台长任务可能被省电策略冻结。
+- 原因：`HostRuntime.acquireRunWakeLock()` 用了 `PARTIAL_WAKE_LOCK`，manifest 没声明权限。
+- 处理：`AndroidManifest.xml` 补 `android.permission.WAKE_LOCK`；代码里异常已经 catch，不会再 crash。
+- 验证：真机发消息看 logcat 不再出现 wakeLock failed。
 
 ## F. 轻引擎 / Office
 
