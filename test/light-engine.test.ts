@@ -156,7 +156,6 @@ describe('轻引擎 · 协议与流式', () => {
   it('send：用户回合 + 流式文本 + run.finished(done)', async () => {
     const harness = await makeHost([{ thinking: '想一想…', text: '你好，我是轻引擎' }]);
     const sessionId = await createSession(harness);
-
     const finished = nextEvent(harness, 'run.finished');
     const accepted = await harness.client.request('sessions.send', { sessionId, text: '在吗' });
     assert.equal(accepted.accepted, true);
@@ -174,6 +173,37 @@ describe('轻引擎 · 协议与流式', () => {
     assert.match(assistantText, /你好，我是轻引擎/);
     assert.equal(session.permission, 'workspace-write');
     assert.equal(session.contract.fs?.[0]?.path, '/workspace');
+  });
+
+  it('/plan planOnly：模型请求里没有任何工具', async () => {
+    const harness = await makeHost([{ text: '1. 先读文件\n2. 再改代码' }]);
+    const sessionId = await createSession(harness);
+    const finished = nextEvent(harness, 'run.finished');
+    await harness.client.request('sessions.send', {
+      sessionId,
+      text: '帮我改这个脚本',
+      planOnly: true,
+    });
+    await finished;
+    assert.deepEqual(harness.stream.calls[0]?.tools, []);
+    const system = harness.stream.calls[0]?.messages.find((message) => message.role === 'system');
+    assert.match(typeof system?.content === 'string' ? system.content : '', /计划模式/);
+  });
+
+  it('sessions.compact：较早历史压成摘要，最近消息保留', async () => {
+    const steps = Array.from({ length: 14 }, (_, index) => ({ text: `回复 ${index}` }));
+    const harness = await makeHost(steps);
+    const sessionId = await createSession(harness);
+    for (let index = 0; index < 14; index += 1) {
+      const finished = nextEvent(harness, 'run.finished');
+      await harness.client.request('sessions.send', { sessionId, text: `消息 ${index}` });
+      await finished;
+    }
+    const compacted = await harness.client.request('sessions.compact', { sessionId });
+    assert.equal(compacted.compacted, true);
+    assert.ok(compacted.removed > 0);
+    const detail = await harness.client.request('sessions.get', { sessionId });
+    assert.ok(detail.session.turns.length >= 2, '界面历史不能被压掉');
   });
 
   it('会话落盘：换一个 host 还能读到', async () => {

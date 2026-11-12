@@ -6,7 +6,11 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import type { Block, Turn } from '../app/src/protocol';
-import { collectGeneratedFiles } from '../app/src/lib/generatedFiles';
+import {
+  collectGeneratedFiles,
+  generatedFilesFromWorkspace,
+  normalizeWorkspaceRelPath,
+} from '../app/src/lib/generatedFiles';
 
 type ToolBlock = Extract<Block, { kind: 'tool' }>;
 
@@ -120,5 +124,52 @@ describe('collectGeneratedFiles', () => {
       ]),
     ]);
     assert.deepEqual(files, []);
+  });
+
+  it('完整引擎 /root/work 与 full tool 名称也能识别', () => {
+    const files = collectGeneratedFiles([
+      turn([
+        tool('write', 'Wrote file /root/work/docs/完整 报告 #1.docx'),
+        tool('edit', 'updated /root/work/src/app.ts'),
+        tool('create_pptx', '已生成 PPT /root/work/deck/汇报.pptx'),
+      ]),
+    ]);
+    assert.deepEqual(
+      files.map((file) => [file.relPath, file.kind]),
+      [
+        ['docs/完整 报告 #1.docx', 'docx'],
+        ['src/app.ts', 'file'],
+        ['deck/汇报.pptx', 'pptx'],
+      ],
+    );
+  });
+
+  it('normalizeWorkspaceRelPath：三种根和相对路径统一，拒绝越界', () => {
+    assert.equal(normalizeWorkspaceRelPath('/workspace/a/b.docx'), 'a/b.docx');
+    assert.equal(normalizeWorkspaceRelPath('/root/work/a/b.docx'), 'a/b.docx');
+    assert.equal(normalizeWorkspaceRelPath('files/workspace/a/b.docx'), 'a/b.docx');
+    assert.equal(normalizeWorkspaceRelPath('workspace/a/b.docx'), 'a/b.docx');
+    assert.equal(normalizeWorkspaceRelPath('./a/b.docx'), 'a/b.docx');
+    assert.equal(normalizeWorkspaceRelPath('/workspace/../evil.docx'), null);
+    assert.equal(normalizeWorkspaceRelPath('/workspace/a//b.docx'), null);
+    assert.equal(normalizeWorkspaceRelPath('/tmp/outside.docx'), null);
+  });
+
+  it('工作区列表兜底：只取文件，按 mtime 最新优先', () => {
+    const files = generatedFilesFromWorkspace(
+      '/docs',
+      [
+        { name: 'old.md', kind: 'file', size: 10, mtime: 100 },
+        { name: 'new.png', kind: 'file', size: 20, mtime: 300 },
+        { name: 'sub', kind: 'dir', size: 0, mtime: 400 },
+      ],
+    );
+    assert.deepEqual(
+      files.map((file) => [file.relPath, file.kind, file.name]),
+      [
+        ['docs/new.png', 'image', 'new.png'],
+        ['docs/old.md', 'file', 'old.md'],
+      ],
+    );
   });
 });

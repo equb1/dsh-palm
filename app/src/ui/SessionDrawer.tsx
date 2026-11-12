@@ -355,7 +355,10 @@ export function SessionDrawer({
 
   const renderRow = (s: SessionRow): React.ReactElement => {
     const preset = presets.find((p) => p.id === s.presetId);
-    const link = state.links.find((item) => item.id === s.id);
+    const link = state.links.find(
+      (item) =>
+        item.id === s.id || item.lightSessionId === s.id || item.fullSessionId === s.id,
+    );
     const otherEngine = s.source !== currentSource;
     return (
       <React.Fragment key={s.id}>
@@ -422,12 +425,16 @@ export function SessionDrawer({
               <Text style={styles.menuItem}>在电脑继续（复制历史）</Text>
             </Pressable>
           ) : null}
-          {currentSource === 'phone-proot' ? (
+          {link?.activeSide === 'full' && link.fullSessionId && s.source !== 'computer' ? (
             <Pressable
               onPress={() => {
                 setMenuFor(null);
                 onClose();
-                void store.continueFullInLight(s.id);
+                if (currentSource === 'phone-proot') {
+                  void store.continueFullInLight(link.fullSessionId ?? s.id);
+                } else {
+                  void store.continueFullInLightFromLight(link.fullSessionId ?? s.id);
+                }
               }}
             >
               <Text style={styles.menuItem}>在轻引擎继续（摘要交接）</Text>

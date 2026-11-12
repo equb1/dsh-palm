@@ -11,11 +11,9 @@ import {
   Text,
   View,
 } from 'react-native';
-import Svg, { Rect } from 'react-native-svg';
 
 import { BrandIcon, BrandMark } from '../components';
 import { MarkdownView } from '../MarkdownView';
-import { generateQrMatrix } from '../../lib/qrcode';
 import { captureAndShareView, captureAndSaveView } from '../../lib/host';
 import { radius, space, useTheme, useThemedStyles, type Theme } from '../theme';
 
@@ -28,7 +26,7 @@ export interface ShareTurnSheetProps {
   sessionTitle?: string;
 }
 
-type ShareTab = 'card' | 'qr' | 'text';
+type ShareTab = 'card' | 'text';
 
 export function ShareTurnSheet({
   visible,
@@ -44,19 +42,9 @@ export function ShareTurnSheet({
   const [copied, setCopied] = React.useState(false);
   const [saved, setSaved] = React.useState(false);
   const cardRef = React.useRef<React.ComponentRef<typeof View>>(null);
-  const qrRef = React.useRef<React.ComponentRef<typeof View>>(null);
 
   const fullText = `【问】${userText || '（无标题）'}\n\n【答】${assistantText}\n\n—— 由「Crabstack (DSH Palm)」· ${modelName || 'AI 助手'} 生成`;
 
-  // 生成真实标准的二维码点阵矩阵
-  const qrMatrix = React.useMemo(() => {
-    try {
-      const qrPayload = `https://cnb.cool/dsh?q=${encodeURIComponent(userText.slice(0, 100))}&a=${encodeURIComponent(assistantText.slice(0, 300))}`;
-      return generateQrMatrix(qrPayload);
-    } catch {
-      return generateQrMatrix('https://cnb.cool/dsh');
-    }
-  }, [userText, assistantText]);
 
   const handleCopy = () => {
     Clipboard.setString(fullText);
@@ -65,7 +53,7 @@ export function ShareTurnSheet({
   };
 
   const handleSaveImage = async () => {
-    const targetRef = tab === 'qr' ? qrRef.current : cardRef.current;
+    const targetRef = cardRef.current;
     if (!targetRef) return;
     const node = findNodeHandle(targetRef);
     if (!node) return;
@@ -84,7 +72,7 @@ export function ShareTurnSheet({
       } catch {}
       return;
     }
-    const targetRef = tab === 'qr' ? qrRef.current : cardRef.current;
+    const targetRef = cardRef.current;
     if (!targetRef) {
       handleCopy();
       return;
@@ -121,14 +109,6 @@ export function ShareTurnSheet({
             >
               <Text style={[styles.tabText, tab === 'card' && styles.tabTextActive]}>
                 长图卡片
-              </Text>
-            </Pressable>
-            <Pressable
-              onPress={() => setTab('qr')}
-              style={[styles.tab, tab === 'qr' && styles.tabActive]}
-            >
-              <Text style={[styles.tabText, tab === 'qr' && styles.tabTextActive]}>
-                二维码
               </Text>
             </Pressable>
             <Pressable
@@ -177,44 +157,6 @@ export function ShareTurnSheet({
                   </View>
                   <BrandIcon name="sparkles" size={20} color={palette.blue} />
                 </View>
-              </View>
-            )}
-
-            {tab === 'qr' && (
-              <View ref={qrRef} collapsable={false} style={styles.qrContainer}>
-                <View style={styles.qrHeader}>
-                  <BrandMark size={20} color={palette.blue} />
-                  <Text style={styles.qrTitle}>DSH Palm · Crabstack 分享</Text>
-                </View>
-                <View style={styles.qrBox}>
-                  {/* 标准 ISO/IEC 18004 二维码 SVG 渲染 */}
-                  {qrMatrix.length > 0 ? (
-                    <Svg
-                      width={210}
-                      height={210}
-                      viewBox={`0 0 ${qrMatrix.length} ${qrMatrix.length}`}
-                    >
-                      {qrMatrix.map((row, r) =>
-                        row.map((cell, c) =>
-                          cell ? (
-                            <Rect
-                              key={`${r}-${c}`}
-                              x={c}
-                              y={r}
-                              width={1}
-                              height={1}
-                              fill="#0F172A"
-                            />
-                          ) : null,
-                        ),
-                      )}
-                    </Svg>
-                  ) : null}
-                </View>
-                <Text style={styles.qrHint}>扫码查看此段问答完整内容</Text>
-                <Text style={styles.qrSubHint} numberOfLines={2}>
-                  {userText || sessionTitle || 'Crabstack 问答'}
-                </Text>
               </View>
             )}
 
@@ -411,48 +353,6 @@ const createStyles = ({ palette: c }: Theme) =>
     watermarkSub: {
       color: '#94A3B8',
       fontSize: 11,
-    },
-    qrContainer: {
-      backgroundColor: '#FFFFFF',
-      borderRadius: radius.lg,
-      padding: space.xl,
-      alignItems: 'center',
-      borderWidth: 1,
-      borderColor: '#E2E8F0',
-    },
-    qrHeader: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 6,
-      marginBottom: 16,
-    },
-    qrTitle: {
-      color: '#0F172A',
-      fontSize: 14,
-      fontWeight: '700',
-    },
-    qrBox: {
-      width: 226,
-      height: 226,
-      backgroundColor: '#FFFFFF',
-      borderRadius: radius.md,
-      alignItems: 'center',
-      justifyContent: 'center',
-      borderWidth: 1,
-      borderColor: '#E2E8F0',
-      padding: 8,
-    },
-    qrHint: {
-      color: '#0F172A',
-      fontSize: 14,
-      fontWeight: '600',
-      marginTop: 16,
-    },
-    qrSubHint: {
-      color: '#64748B',
-      fontSize: 12,
-      marginTop: 4,
-      textAlign: 'center',
     },
     textContainer: {
       backgroundColor: c.glassStrong,

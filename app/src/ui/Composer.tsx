@@ -3,7 +3,9 @@ import { Alert, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View 
 
 import type { AttachmentEngine, AttachmentKind } from '../lib/attachments/types';
 import type { PermissionOption, Preset } from '../protocol';
+import { commandQueryForDraft, matchCommands, type CommandDef } from '../lib/commands';
 import { AttachmentChips } from './AttachmentChips';
+import { CommandPalette } from './CommandPalette';
 import { PickerSheet, BrandIcon, CompanionPet, type BrandIconName } from './components';
 import { radius, space, useTheme, useThemedStyles, type Theme } from './theme';
 
@@ -84,6 +86,7 @@ export function Composer({
   onAttach,
   onPickAttachment,
   onRemoveAttachment,
+  onCommand,
 }: {
   draft: string;
   onChangeDraft: (t: string) => void;
@@ -108,6 +111,8 @@ export function Composer({
   onAttach?: () => void;
   onPickAttachment?: (kind: AttachmentKind) => void;
   onRemoveAttachment?: (id: string) => void;
+  /** `/` 命令面板选中后回调；不传则不启用面板 */
+  onCommand?: (command: CommandDef) => void;
 }): React.ReactElement {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
@@ -120,6 +125,12 @@ export function Composer({
   const [presetMenuOpen, setPresetMenuOpen] = React.useState(false);
   const [permissionMenuOpen, setPermissionMenuOpen] = React.useState(false);
   const [pendingPermission, setPendingPermission] = React.useState<string | null>(null);
+  const commandQuery = commandQueryForDraft(draft);
+  const commandOpen = Boolean(onCommand) && commandQuery !== null;
+  const commandMatches = React.useMemo(
+    () => matchCommands(commandQuery ?? ''),
+    [commandQuery],
+  );
 
   const activePreset = presets.find((p) => p.id === activePresetId) ?? presets[0];
   const activePermissionOption =
@@ -141,6 +152,12 @@ export function Composer({
   const handlePlus = () => {
     if (onPickAttachment) setPlusOpen((v) => !v);
     else if (onAttach) onAttach();
+  };
+
+  const handleCommand = (command: CommandDef): void => {
+    if (command.disabled) return;
+    onChangeDraft('');
+    onCommand?.(command);
   };
 
   const choosePermission = (value: string): void => {
@@ -253,6 +270,23 @@ export function Composer({
       <View style={styles.inputAreaWrapper}>
         <CompanionPet />
 
+        {commandOpen ? (
+          <CommandPalette
+            visible={commandOpen}
+            commands={commandMatches}
+            onSelect={handleCommand}
+            onClose={() => onChangeDraft('')}
+          />
+        ) : null}
+
+        {running ? (
+          <Text style={styles.steerHint}>
+            {canSteer
+              ? '插话：发送会中断当前步骤，带着你的话继续'
+              : '生成中：本轮结束后再发'}
+          </Text>
+        ) : null}
+
         <View style={styles.box}>
           <Pressable
             accessibilityRole="button"
@@ -285,7 +319,9 @@ export function Composer({
             onPress={showStop ? onStop : onSend}
             disabled={!showStop && !canSend}
             accessibilityRole="button"
-            accessibilityLabel={showStop ? '停止' : '发送'}
+            accessibilityLabel={
+              showStop ? '停止' : running && hasText && canSteer ? '插话并继续' : '发送'
+            }
             style={({ pressed }) => [
               styles.send,
               showStop && { backgroundColor: palette.glassStrong },
@@ -419,6 +455,13 @@ const createStyles = ({ palette: c }: Theme) =>
   barChevron: { color: c.textFaint, fontSize: 9 },
   inputAreaWrapper: {
     position: 'relative',
+  },
+  steerHint: {
+    color: c.textFaint,
+    fontSize: 11,
+    lineHeight: 15,
+    paddingHorizontal: 4,
+    paddingBottom: 4,
   },
   box: {
     flexDirection: 'row',

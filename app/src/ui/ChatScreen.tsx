@@ -5,6 +5,7 @@ import {
   FlatList,
   Keyboard,
   Pressable,
+  Share,
   StyleSheet,
   Text,
   View,
@@ -23,7 +24,13 @@ import { Composer } from './Composer';
 import { SmoothKeyboardAvoid } from './SmoothKeyboardAvoid';
 import { ModelSheet } from './ModelSheet';
 import { GeneratedFilesSheet } from './GeneratedFilesSheet';
-import { collectGeneratedFiles } from '../lib/generatedFiles';
+import { parseSlashCommand, type CommandDef } from '../lib/commands';
+import {
+  collectGeneratedFiles,
+  generatedFilesFromWorkspace,
+  workspaceRootLabel,
+  type GeneratedFile,
+} from '../lib/generatedFiles';
 import { TurnView, JumpButton } from './chat';
 import { ChatSkeleton } from './Skeletons';
 import type { AttachmentKind } from '../lib/attachments/types';
@@ -46,6 +53,9 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
   const [draft, setDraft] = React.useState('');
   const [showJump, setShowJump] = React.useState(false);
   const [filesOpen, setFilesOpen] = React.useState(false);
+  const [sheetFiles, setSheetFiles] = React.useState<GeneratedFile[]>([]);
+  const [sheetFallback, setSheetFallback] = React.useState(false);
+  const [planMode, setPlanMode] = React.useState(false);
   const [selectionResetKey, setSelectionResetKey] = React.useState(0);
   const [initialPositioned, setInitialPositioned] = React.useState(false);
   // 浮动顶栏：先量高度给正文留位，列表滚起来再加底色/描边（玻璃感用半透明近似，不引原生 blur）
@@ -68,6 +78,11 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
   const running = session.status === 'running' || session.status === 'waiting_approval';
   const engineBadge = badgeFor(state.engine);
   const engineSwitch = canSwitch(state.engine);
+  const workspaceRoot = workspaceRootLabel(
+    state.engineKind === 'proot' || state.engineKind === 'remote' || state.engine.mode === 'full'
+      ? 'full'
+      : 'light',
+  );
   // M2.7：轻引擎 401（账号 token 过期）时给一条可行动的恢复路径
   const needsAuthRecovery =
     state.engineKind === 'light' &&
@@ -130,8 +145,45 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
     () => (state.engineKind === 'remote' ? stripEngineNoticeTurns(session.turns) : session.turns),
     [session.turns, state.engineKind],
   );
-  // 生成文件面板：只解析当前会话的工具结果，不额外请求宿主
-  const generatedFiles = React.useMemo(() => collectGeneratedFiles(session.turns), [session.turns]);
+  // 生成文件面板：打开时才算，避免每个 token 扫全历史工具结果。
+  const openGeneratedFiles = React.useCallback((): void => {
+    setFilesOpen(true);
+    const parsed = collectGeneratedFiles(session.turns);
+    if (parsed.length > 0) {
+      setSheetFiles(parsed);
+      setSheetFallback(false);
+      return;
+    }
+    // 完整引擎的 /root/work 工具结果格式不固定：兜底列工作区最近文件，
+    // 避免“工作区能看到、生成文件面板说没有”。
+    setSheetFallback(true);
+    void (async () => {
+      const roots = ['/', '/docs', '/images', '/output', '/outputs'];
+      const found = new Map<string, GeneratedFile>();
+      for (const root of roots) {
+        try {
+          const result = await store.listWorkspace(root);
+          for (const file of generatedFilesFromWorkspace(result.path, result.entries)) {
+            found.set(file.relPath, file);
+          }
+        } catch {
+          /* 目录不存在/宿主不支持时继续下一个 */
+        }
+        if (found.size >= 20) break;
+      }
+      const list = [...found.values()]
+        .sort((a, b) => (b.mtime ?? 0) - (a.mtime ?? 0))
+        .slice(0, 30);
+      setSheetFiles(list);
+    })();
+  }, [session.turns]);
+
+  React.useEffect(() => {
+    setSheetFiles([]);
+    setSheetFallback(false);
+    setPlanMode(false);
+  }, [session.id]);
+
   let lastAssistantIndex = -1;
   for (let i = turns.length - 1; i >= 0; i--) {
     if (turns[i]?.role === 'assistant') {
@@ -151,7 +203,9 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
       }
     }
     return count;
-  }, [turns]);
+    // 只在会话/轮数变化时判断“重型会话”；流式增长不需要每 token 重扫全文。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session.id, turns.length]);
 
   const isHeavySession = turns.length > 4 || totalCharacters > 1200 || state.detailLoading;
   const [transitionReady, setTransitionReady] = React.useState(!isHeavySession);
@@ -364,7 +418,77 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
     pendingRewind.current = null;
   }, [session.id]);
 
+  const exportTranscript = React.useCallback((): void => {
+    const lines = session.turns.map((turn) => {
+      const text = turn.blocks
+        .map((block) => (block.kind === 'text' ? block.text : ''))
+        .join('')
+        .trim();
+      if (!text) return '';
+      return `${turn.role === 'user' ? '我' : '助手'}：${text}`;
+    });
+    const message = [`# ${session.title}`, '', ...lines.filter(Boolean)].join('\n\n');
+    void Share.share({ title: session.title, message }).catch(() => undefined);
+  }, [session.title, session.turns]);
+
+  const executeCommand = React.useCallback(
+    (command: CommandDef): void => {
+      switch (command.id) {
+        case 'plan':
+          setPlanMode((value) => !value);
+          return;
+        case 'compact':
+          void store.compactSession();
+          return;
+        case 'model':
+          store.openModelSheet();
+          return;
+        case 'permission': {
+          const options = state.permissions.slice(0, 3).map((permission) => ({
+            text: permission.name,
+            onPress: () => void store.setPermission(permission.value),
+          }));
+          Alert.alert(
+            '工作权限',
+            state.permissions.length > 0
+              ? '选择当前会话的工作权限'
+              : '宿主还没有报告可用权限。',
+            [...options, { text: '取消', style: 'cancel' as const }],
+          );
+          return;
+        }
+        case 'export':
+          exportTranscript();
+          return;
+        case 'skill':
+          Alert.alert('技能 / 插件', '技能和插件放在最后阶段实现；现在先用模型和内置工具。', [
+            { text: '知道了' },
+          ]);
+          return;
+        default:
+          return;
+      }
+    },
+    [exportTranscript, state.permissions],
+  );
+
   const send = (): void => {
+    const raw = draft.trim();
+    if (raw.startsWith('/')) {
+      const parsed = parseSlashCommand(raw);
+      if (!parsed) {
+        store.setError('未知命令。输入 / 查看可用命令。');
+        return;
+      }
+      if (parsed.command.disabled) {
+        store.setError(parsed.command.hint ?? '这个命令还没开放');
+        return;
+      }
+      executeCommand(parsed.command);
+      setDraft('');
+      Keyboard.dismiss();
+      return;
+    }
     const hasAttachments = state.pendingAttachments.length > 0;
     if (running && !hasText && !hasAttachments) {
       void store.stop();
@@ -405,6 +529,16 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
         return;
       }
       store.setError('这个会话属于另一个引擎；点横幅切换后继续。');
+      return;
+    }
+    if (planMode) {
+      const planText =
+        state.engineKind === 'light'
+          ? text
+          : `【计划模式】这一轮只输出可执行计划，不要调用任何工具，也不要假装已经执行。\n\n${text}`;
+      void store.send(planText, { planOnly: state.engineKind === 'light' }).then((sent) => {
+        if (sent) setDraft((current) => (current === draft ? '' : current));
+      });
       return;
     }
     const rewind = pendingRewind.current;
@@ -521,10 +655,19 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
                     // 完整 → 轻：让用户选「只切引擎」还是「复制上下文到轻引擎继续」，
                     // 不再只把完整会话变成只读。
                     if (state.engine.mode === 'full') {
+                      const lightOrigin = Boolean(link);
+                      if (!lightOrigin) {
+                        Alert.alert(
+                          '完整会话',
+                          '这个会话一开始就是完整模式，按规则不允许切到轻引擎。需要轻会话请先返回列表新建；完整会话会继续留在完整引擎。',
+                          [{ text: '知道了' }],
+                        );
+                        return;
+                      }
                       const fullId = link?.fullSessionId ?? session.id;
                       Alert.alert(
                         '切回轻引擎',
-                        '当前是完整引擎会话。可以只切回轻引擎（这条会话之后只读），或把上下文复制到轻引擎继续。',
+                        '当前是轻会话临时使用完整引擎。可以只切回轻引擎（这条会话之后只读），或把上下文复制到轻引擎继续。',
                         [
                           {
                             text: '在轻引擎继续（复制上下文）',
@@ -539,18 +682,22 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
                       );
                       return;
                     }
-                    // 轻引擎里切完整：把当前会话交接过去继续用完整功能；
-                    // 没有会话时才做普通引擎切换。
-                    if (state.engine.mode === 'light' && state.currentId) {
-                      void store.continueCurrentInFull();
-                    } else {
-                      void store.switchEngine('full');
+                    // 轻 → 完整：只切引擎，绝不在这里自动交接/发 seed。
+                    // 当前会话先只读；用户点只读横幅的「用完整模式继续」才交接。
+                    if (state.engine.mode === 'light') {
+                      if (link?.activeSide === 'full' && link.fullSessionId) {
+                        void store.switchEngine('full').then((ok) => {
+                          if (ok) void store.openSession(link.id);
+                        });
+                      } else {
+                        void store.switchEngine('full');
+                      }
                     }
                   }
                 : undefined
             }
           />
-          <IconButton icon="folderOpen" label="生成文件" onPress={() => setFilesOpen(true)} />
+          <IconButton icon="folderOpen" label="生成文件" onPress={openGeneratedFiles} />
         </View>
       </View>
 
@@ -580,6 +727,32 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
                 <Text style={styles.readOnlyActionText}>用轻引擎继续这个会话（复制上下文）›</Text>
               </Pressable>
             ) : null}
+          </View>
+        ) : null}
+        {planMode ? (
+          <View style={styles.planBanner}>
+            <Text style={styles.planBannerText}>计划模式 · 只出计划，不执行工具</Text>
+            <View style={styles.planBannerActions}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="按计划开始执行"
+                onPress={() => {
+                  setPlanMode(false);
+                  setDraft('按上面的计划开始执行');
+                }}
+                style={({ pressed }) => [styles.planBannerBtn, pressed && { opacity: 0.7 }]}
+              >
+                <Text style={styles.planBannerBtnText}>开始执行</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="退出计划模式"
+                onPress={() => setPlanMode(false)}
+                style={({ pressed }) => [styles.planBannerBtnGhost, pressed && { opacity: 0.7 }]}
+              >
+                <Text style={styles.planBannerBtnGhostText}>退出</Text>
+              </Pressable>
+            </View>
           </View>
         ) : null}
         <View style={styles.listWrap}>
@@ -666,7 +839,9 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
         <ModelSheet />
         <GeneratedFilesSheet
           visible={filesOpen}
-          files={generatedFiles}
+          files={sheetFiles}
+          workspaceRoot={workspaceRoot}
+          fallback={sheetFallback}
           onClose={() => setFilesOpen(false)}
         />
         <Composer
@@ -677,12 +852,15 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
           running={running}
           canStop={state.caps?.actions.includes('stop') ?? false}
           canSteer={state.caps?.actions.includes('steer') ?? false}
+          onCommand={executeCommand}
           placeholder={
-            running
-              ? state.caps?.actions.includes('steer')
-                ? '生成中 · 可直接插话'
-                : '生成中 · 等这一轮跑完'
-              : '给 Crabstack 发消息…'
+            planMode
+              ? '计划模式：描述任务，我只出计划、不动手…'
+              : running
+                ? state.caps?.actions.includes('steer')
+                  ? '生成中 · 输入即可插话'
+                  : '生成中 · 等这一轮跑完'
+                : '给 Crabstack 发消息…'
           }
           presets={state.caps?.presets ?? []}
           activePresetId={session.presetId}
@@ -773,6 +951,35 @@ const createStyles = ({ palette: c }: Theme) =>
     backgroundColor: c.blueSoft,
   },
   readOnlyActionText: { color: c.blue, fontSize: 11.5, fontWeight: '600' },
+  planBanner: {
+    marginHorizontal: space.lg,
+    marginBottom: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: radius.md,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: c.borderStrong,
+    backgroundColor: c.blueSoft,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  planBannerText: { flex: 1, color: c.blue, fontSize: 11.5, fontWeight: '600' },
+  planBannerActions: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  planBannerBtn: {
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: radius.pill,
+    backgroundColor: c.blue,
+  },
+  planBannerBtnText: { color: c.onAccent, fontSize: 11, fontWeight: '600' },
+  planBannerBtnGhost: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: radius.pill,
+    backgroundColor: c.glass,
+  },
+  planBannerBtnGhostText: { color: c.textDim, fontSize: 11 },
 
   listWrap: { flex: 1 },
   list: { flex: 1 },

@@ -21,12 +21,18 @@ export interface GeneratedFilesSheetProps {
   visible: boolean;
   files: GeneratedFile[];
   onClose: () => void;
+  /** 当前引擎物理工作区根：完整 /root/work，轻 /workspace */
+  workspaceRoot?: string;
+  /** true 表示 files 是工作区最近文件兜底，不是本会话工具解析结果 */
+  fallback?: boolean;
 }
 
 export function GeneratedFilesSheet({
   visible,
   files,
   onClose,
+  workspaceRoot = '/workspace',
+  fallback = false,
 }: GeneratedFilesSheetProps): React.ReactElement {
   const styles = useThemedStyles(createStyles);
   const [opening, setOpening] = React.useState<string | null>(null);
@@ -80,11 +86,16 @@ export function GeneratedFilesSheet({
           <ScrollView style={styles.list} contentContainerStyle={styles.listContent}>
             {files.length === 0 ? (
               <Text style={styles.empty}>
-                这个会话还没有生成文件。让模型用 create_docx / create_xlsx / generate_image 生成一个试试。
+                这个会话还没有解析到生成文件。文件在工作区里的话，可以直接在「文件/工作区」里浏览；
+                轻引擎生成文件会写到 /workspace，完整引擎写到 /root/work。
               </Text>
             ) : (
               <>
-                <Text style={styles.count}>共 {files.length} 个文件 · 可打开或分享</Text>
+                <Text style={styles.count}>
+                  {fallback
+                    ? `本会话工具记录未解析到文件，以下是工作区最近文件（${files.length} 个）`
+                    : `共 ${files.length} 个文件 · 可打开或分享`}
+                </Text>
                 {files.map((file) => {
                   const openingThis = opening === file.relPath;
                   const sharingThis = sharing === file.relPath;
@@ -98,7 +109,7 @@ export function GeneratedFilesSheet({
                           {file.name}
                         </Text>
                         <Text style={styles.path} numberOfLines={1}>
-                          /workspace/{file.relPath}
+                          {`${workspaceRoot}/${file.relPath}`}
                         </Text>
                       </View>
                       <View style={styles.actions}>
@@ -126,7 +137,8 @@ export function GeneratedFilesSheet({
 
           {notice ? <Text style={styles.notice}>{notice}</Text> : null}
           <Text style={styles.footer}>
-            “打开”交给系统查看器；“分享”走系统分享面板（带临时读权限）。文件仍保存在工作区 /workspace 下。
+            “打开”交给系统查看器；“分享”走系统分享面板（带临时读权限）。文件仍保存在工作区
+            {` ${workspaceRoot} `}下。
           </Text>
     </BottomSheet>
   );

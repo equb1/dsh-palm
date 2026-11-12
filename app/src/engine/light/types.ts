@@ -125,6 +125,8 @@ export interface LightRun {
   step: AbortController;
   /** 为什么 abort：stop = 用户点停止；steer = 插话后继续 */
   abortKind: 'stop' | 'steer' | null;
+  /** /plan：只出计划，不向模型暴露任何工具 */
+  planOnly?: boolean;
   finished: boolean;
 }
 

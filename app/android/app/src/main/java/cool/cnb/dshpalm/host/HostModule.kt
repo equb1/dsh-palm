@@ -30,6 +30,7 @@ import androidx.core.content.FileProvider
 import com.facebook.react.uimanager.UIManagerHelper
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.atomic.AtomicBoolean
 import android.net.Uri
 import android.os.Build
 import android.os.Process
@@ -224,32 +225,32 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
 
     @ReactMethod
     fun requestPinWidget(promise: Promise) {
+        val finished = AtomicBoolean(false)
+        fun finish(value: Boolean, reason: String) {
+            if (!finished.compareAndSet(false, true)) return
+            Log.i(TAG, "[widget] requestPinWidget -> $value ($reason)")
+            promise.resolve(value)
+        }
         val activity = ctx.currentActivity
         if (activity == null || Build.VERSION.SDK_INT < 26) {
-            promise.resolve(false)
+            finish(false, "no activity or SDK < 26")
             return
         }
         activity.runOnUiThread {
             try {
                 val manager = activity.getSystemService(AppWidgetManager::class.java)
                 if (manager == null || !manager.isRequestPinAppWidgetSupported) {
-                    promise.resolve(false)
+                    finish(false, "launcher does not support pin")
                     return@runOnUiThread
                 }
                 val provider = ComponentName(activity, cool.cnb.dshpalm.system.DshWidgetProvider::class.java)
-                val callbackIntent = Intent(activity, cool.cnb.dshpalm.system.DshWidgetProvider::class.java).apply {
-                    action = AppWidgetManager.ACTION_APPWIDGET_UPDATE
-                }
-                val successCallback = PendingIntent.getBroadcast(
-                    activity,
-                    4705,
-                    callbackIntent,
-                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-                )
-                val success = manager.requestPinAppWidget(provider, null, successCallback)
-                promise.resolve(success)
+                Toast.makeText(activity, "正在请求添加到桌面…", Toast.LENGTH_SHORT).show()
+                // 不需要等待回调；成功与否由 JS 侧重新查询 widgetCount 判断。
+                val success = manager.requestPinAppWidget(provider, null, null)
+                finish(success, if (success) "system accepted" else "system rejected")
             } catch (t: Throwable) {
-                promise.resolve(false)
+                Log.e(TAG, "[widget] requestPinWidget failed", t)
+                finish(false, t.message ?: t.javaClass.simpleName)
             }
         }
     }

@@ -38,6 +38,14 @@ class MainApplication : Application(), ReactApplication {
     }
     loadReactNative(this)
     ApplicationLifecycleDispatcher.onApplicationCreate(this)
+    // 升级后先回收旧版解压运行时，避免 APK 和数据各留一份；后台线程，不阻塞首屏。
+    Thread({
+      runCatching {
+        cool.cnb.dshpalm.host.RuntimeInstaller.cleanupStale(applicationContext) { line ->
+          cool.cnb.dshpalm.host.HostRuntime.note(line)
+        }
+      }
+    }, "runtime-cleanup").start()
     registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
       override fun onActivityResumed(activity: Activity) = AppVisibility.onActivityResumed()
       override fun onActivityPaused(activity: Activity) = AppVisibility.onActivityPaused()

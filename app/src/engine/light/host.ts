@@ -416,11 +416,13 @@ export class LightHost {
         text,
         attachments,
         files,
+        planOnly,
       }: {
         sessionId: string;
         text: string;
         attachments?: string[];
         files?: FileRef[];
+        planOnly?: boolean;
       }) => {
         const session = this.requireSession(sessionId);
         if (attachments && attachments.length > 0) {
@@ -445,8 +447,49 @@ export class LightHost {
         }
         this.appendUserMessage(session, input.body, input.imageFiles);
         await this.save(session);
-        const runId = this.startRun(session);
+        const runId = this.startRun(session, { planOnly: planOnly === true });
         return { accepted: true as const, runId };
+      },
+      'sessions.compact': async ({ sessionId }: { sessionId: string }) => {
+        const session = this.requireSession(sessionId);
+        if (this.runs.has(sessionId)) {
+          throw new EngineProtocolError({
+            code: 'bad_request',
+            message: '这个会话正在运行，等这一轮结束再压缩',
+          });
+        }
+        const KEEP = 12;
+        const history = session.history;
+        if (history.length <= KEEP) {
+          return { session: this.detail(session), compacted: false, removed: 0 };
+        }
+        const older = history.slice(0, history.length - KEEP);
+        const recent = history.slice(-KEEP);
+        const summary = older
+          .map((message) => {
+            const content = (message.content ?? '').replace(/\s+/g, ' ').trim();
+            return content ? `${message.role}: ${content.slice(0, 300)}` : '';
+          })
+          .filter(Boolean)
+          .join('\n')
+          .slice(-4800);
+        session.history = [
+          {
+            role: 'system',
+            content: [
+              '【较早对话摘要】',
+              '以下是本会话较早历史的压缩摘要；后续回答以最近消息和用户新指令为准。',
+              summary || '（较早内容为空）',
+            ].join('\n'),
+          },
+          ...recent,
+        ];
+        await this.save(session);
+        return {
+          session: this.detail(session),
+          compacted: true,
+          removed: older.length,
+        };
       },
       'sessions.steer': async ({
         sessionId,
@@ -1052,13 +1095,14 @@ export class LightHost {
 
   /* --------------------------- 运行 --------------------------- */
 
-  private startRun(session: StoredSession): string {
+  private startRun(session: StoredSession, options: { planOnly?: boolean } = {}): string {
     const runId = newRunId();
     const run: LightRun = {
       sessionId: session.id,
       runId,
       step: new AbortController(),
       abortKind: null,
+      ...(options.planOnly ? { planOnly: true } : {}),
       finished: false,
     };
     this.runs.set(session.id, run);

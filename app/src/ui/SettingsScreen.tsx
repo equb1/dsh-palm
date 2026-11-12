@@ -216,28 +216,38 @@ export function SettingsScreen(): React.ReactElement {
           icon: '▦',
           tone: 'amber',
           onPress: () => {
-            Alert.alert(
-              '添加桌面搜索栏',
-              '一加/OPPO/小米等定制 ROM 可能不支持一键添加：\n\n1. 点「一键添加」，系统会弹出确认框；\n2. 如果没有弹窗，双指捏合桌面 →「插件/小部件」→ 找到「Crabstack 搜索」拖到桌面。',
-              [
-                {
-                  text: '一键添加',
-                  onPress: () => {
-                    void requestPinWidget().then((ok) => {
-                      Alert.alert(
-                        ok ? '已请求添加' : '需要手动添加',
-                        ok
-                          ? '如果桌面没有弹出确认框，请双指捏合桌面 →「插件/小部件」→ 找到「Crabstack 搜索」拖到桌面。'
-                          : '系统没有放行一键添加。请双指捏合桌面 →「插件/小部件」→ 找到「Crabstack 搜索」拖到桌面。',
-                        [{ text: '知道了' }],
-                      );
-                      void systemEntryStatus().then(setEntryStatus).catch(() => undefined);
-                    });
-                  },
-                },
-                { text: '取消', style: 'cancel' },
-              ],
-            );
+            const before = entryStatus?.widgetCount ?? 0;
+            flash('正在请求添加到桌面…');
+            // 先让当前点击/动画收尾，再请求系统 pin 弹窗；部分 ROM 在
+            // Alert 还没消失时不会显示系统确认框。
+            setTimeout(() => {
+              const timeout = new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 4000));
+              void Promise.race([requestPinWidget(), timeout])
+                .then(async (ok) => {
+                  await new Promise((resolve) => setTimeout(resolve, 1500));
+                  const next = await systemEntryStatus().catch(() => null);
+                  if (next) setEntryStatus(next);
+                  const added = (next?.widgetCount ?? before) > before;
+                  if (added) {
+                    Alert.alert('已添加到桌面', '桌面搜索栏已经加上了。', [{ text: '知道了' }]);
+                    return;
+                  }
+                  Alert.alert(
+                    ok ? '已请求添加' : '需要手动添加',
+                    ok
+                      ? '系统已收到请求；如果桌面没有弹出确认框，请双指捏合桌面 →「插件/小部件」→ 找到「Crabstack 搜索」拖到桌面。'
+                      : '系统没有放行一键添加。请双指捏合桌面 →「插件/小部件」→ 找到「Crabstack 搜索」拖到桌面。',
+                    [{ text: '知道了' }],
+                  );
+                })
+                .catch(() => {
+                  Alert.alert(
+                    '需要手动添加',
+                    '一键添加没有完成。请双指捏合桌面 →「插件/小部件」→ 找到「Crabstack 搜索」拖到桌面。',
+                    [{ text: '知道了' }],
+                  );
+                });
+            }, 250);
           },
         },
         {

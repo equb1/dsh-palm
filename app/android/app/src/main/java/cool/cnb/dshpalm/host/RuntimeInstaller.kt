@@ -35,7 +35,7 @@ object RuntimeInstaller {
 
     private const val MARKER = ".installed"
     // 改过 payload / 基础层就换版本号，手机上的旧镜像会自动重装
-    private const val VERSION = "ubuntu-24.04.5-node24.22.1-dsh0.2.1rc5+frontend+bridge+py1"
+    private const val VERSION = "ubuntu-24.04.5-node24.22.1-dsh0.2.1rc5+frontend+bridge+py1-pruned1"
 
     data class Paths(
         val proot: String,
@@ -70,6 +70,75 @@ object RuntimeInstaller {
         val marker = File(context.filesDir, "runtime/$MARKER")
         if (!marker.exists()) return false
         return runCatching { marker.readText().trim() == VERSION }.getOrDefault(false)
+    }
+
+    /** 解压后裁掉运行时不需要的文档/apt 缓存/Python 测试与 GUI 库 */
+    fun pruneRuntime(context: Context, log: (String) -> Unit = {}): Long {
+        val rootfs = paths(context).rootfs
+        if (!rootfs.exists()) return 0L
+        val targets = listOf(
+            "usr/share/doc",
+            "usr/share/man",
+            "usr/share/info",
+            "var/lib/apt/lists",
+            "var/cache/apt",
+            "usr/lib/python3.12/test",
+            "usr/lib/python3.12/idlelib",
+            "usr/lib/python3.12/tkinter",
+            "usr/lib/python3.12/ensurepip",
+            "usr/lib/python3.12/lib2to3",
+            "usr/lib/python3.12/dist-packages/pip/_vendor",
+        )
+        var freed = 0L
+        for (rel in targets) {
+            val target = File(rootfs, rel)
+            if (!target.exists()) continue
+            freed += runCatching {
+                target.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+            }.getOrDefault(0L)
+            runCatching { target.deleteRecursively() }
+        }
+        // locale 只留 C/C.UTF-8/en，其余删掉
+        val locales = File(rootfs, "usr/share/locale")
+        locales.listFiles()?.forEach { entry ->
+            if (entry.name !in setOf("C", "C.UTF-8", "en", "en_US", "en_GB")) {
+                freed += runCatching {
+                    entry.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+                }.getOrDefault(0L)
+                runCatching { entry.deleteRecursively() }
+            }
+        }
+        if (freed > 0) log("[runtime] 裁剪运行时：释放 ${freed / (1024 * 1024)}MB")
+        return freed
+    }
+
+    /**
+     * 升级后回收旧运行时：版本不一致时删掉 rootfs，只保留用户数据
+     * （home/.dsh、workspace、bridge）。下次完整引擎启动会按新版本重新解压，
+     * 不再让旧镜像长期占 1GB。
+     */
+    fun cleanupStale(context: Context, log: (String) -> Unit = {}): Long {
+        val status = HostRuntime.status()
+        if (status.engine != "stopped" || status.bridge != "stopped") {
+            log("[runtime] cleanupStale 跳过：宿主仍在运行")
+            return 0L
+        }
+        val paths = paths(context)
+        val marker = File(context.filesDir, "runtime/$MARKER")
+        val rootfs = paths.rootfs
+        val version = runCatching { marker.readText().trim() }.getOrDefault("")
+        if (version == VERSION && rootfs.exists()) return 0L
+        if (!rootfs.exists() && !marker.exists()) return 0L
+        val freed = runCatching {
+            rootfs.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        }.getOrDefault(0L)
+        val deleted = runCatching { rootfs.deleteRecursively() }.getOrDefault(false)
+        runCatching { marker.delete() }
+        log(
+            "[runtime] 旧运行时清理：version=${version.ifBlank { "none" }} rootfs=${if (deleted) "deleted" else "failed"} " +
+                "freed=${freed / (1024 * 1024)}MB"
+        )
+        return if (deleted) freed else 0L
     }
 
     /**

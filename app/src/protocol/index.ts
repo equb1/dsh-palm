@@ -622,7 +622,16 @@ export interface RequestParams {
     seedMarker?: string;
     replay?: HandoffReplay;
   };
-  'sessions.send': { sessionId: string; text: string; attachments?: string[]; files?: FileRef[] };
+  'sessions.send': {
+    sessionId: string;
+    text: string;
+    attachments?: string[];
+    files?: FileRef[];
+    /** /plan：轻引擎不暴露任何工具，只让模型出计划 */
+    planOnly?: boolean;
+  };
+  /** 轻引擎专用：把较早历史压成摘要，减少下一轮上下文 */
+  'sessions.compact': { sessionId: string };
   'sessions.steer': { sessionId: string; text: string; attachments?: string[]; files?: FileRef[] };
   /**
    * 轻引擎专用：把当前会话的历史打包成 HandoffV1。
@@ -743,6 +752,7 @@ export interface RequestResults {
   'sessions.create': { session: SessionSummary };
   'sessions.import': { session: SessionSummary };
   'sessions.send': { accepted: true; runId: string; queued?: boolean };
+  'sessions.compact': { session: SessionDetail; compacted: boolean; removed: number };
   'sessions.steer': { accepted: true };
   'sessions.handoff': HandoffV1;
   'sessions.stop': { accepted: true };

@@ -232,9 +232,10 @@ export class Agent {
   }
 
   async run(session: StoredSession, run: LightRun, sink: RunSink): Promise<RunOutcome> {
-    const tools = toolsForPermission(session.permission);
+    const planOnly = run.planOnly === true;
+    const tools = planOnly ? [] : toolsForPermission(session.permission);
     const toolMap = new Map(tools.map((tool) => [tool.name, tool]));
-    const maxSteps = this.deps.maxSteps ?? MAX_STEPS;
+    const maxSteps = planOnly ? 1 : (this.deps.maxSteps ?? MAX_STEPS);
     // 会话里选过模型就用它（轻引擎只有一个渠道，这里只换模型名）
     const modelConfig: LightModelConfig = session.model?.model
       ? {
@@ -294,7 +295,17 @@ export class Agent {
           visionCache,
         );
         const messages = [
-          { role: 'system' as const, content: this.systemPrompt(session) },
+          {
+            role: 'system' as const,
+            content: planOnly
+              ? [
+                  this.systemPrompt(session),
+                  '',
+                  '【计划模式】这一轮只输出可执行的计划，不要调用任何工具，也不要假装已经执行。',
+                  '计划要包含：目标、步骤、需要读写的文件、风险、需要用户确认的点；最后询问用户是否开始执行。',
+                ].join('\n')
+              : this.systemPrompt(session),
+          },
           ...sanitizeToolHistory(history),
         ];
 

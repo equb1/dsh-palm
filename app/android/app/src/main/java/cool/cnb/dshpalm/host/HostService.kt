@@ -156,6 +156,7 @@ class HostService : Service() {
                 RuntimeInstaller.ensurePatch(applicationContext) { line -> HostRuntime.note(line) }
                 RuntimeInstaller.ensureShims(applicationContext) { line -> HostRuntime.note(line) }
                 RuntimeInstaller.ensurePython(applicationContext) { line -> HostRuntime.note(line) }
+                RuntimeInstaller.pruneRuntime(applicationContext) { line -> HostRuntime.note(line) }
                 patchAskUserTimeout(applicationContext)
                 true
             },

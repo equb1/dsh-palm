@@ -600,6 +600,8 @@ export class Store {
   private hostDeadTicks = 0;
   /** attach 时不要自动打开旧会话（切换引擎后旧会话只读） */
   private suppressAutoOpen = false;
+  /** 用过一次完整引擎后默认热备 proot，避免每次临时切换都重新冷启动 */
+  private keepFullWarm = false;
   /** 最近一次轻引擎配置；没配置时是 null，界面给「配置轻引擎」入口 */
   private lightSetup: LightEngineSetup | null = null;
 
@@ -672,8 +674,8 @@ export class Store {
             this.state.busy ||
             this.state.detail?.status === 'running' ||
             this.state.detail?.status === 'waiting_approval';
-          if (this.state.engine.tier === 'always' || active) {
-            // 保持热驻留，不杀 Proot
+          if (this.state.engine.tier === 'always' || active || this.keepFullWarm) {
+            // 保持热驻留，不杀 Proot：已用过完整引擎后默认热备，避免每次切换冷启动
           } else {
             await this.stopHostEffect();
           }
@@ -988,6 +990,7 @@ export class Store {
         defaultModel: this.state.defaultModel,
         fullModelPreference: this.state.fullModelPreference,
         prewarmTier: this.state.prewarmTier,
+        keepFullWarm: this.keepFullWarm,
         links: this.state.links.slice(0, 40),
         sessionPins: this.state.sessionPins,
         sessionFolders: this.state.sessionFolders,
@@ -1022,6 +1025,7 @@ export class Store {
           defaultModel?: ModelChoice;
           fullModelPreference?: ModelChoice;
           prewarmTier?: PrewarmTier;
+          keepFullWarm?: boolean;
           links?: ConversationLink[];
           sessionPins?: Record<string, 'light' | 'full'>;
           sessionFolders?: Record<string, string>;
@@ -1111,6 +1115,9 @@ export class Store {
         if (parsed.prewarmTier === 'trigger' || parsed.prewarmTier === 'smart' || parsed.prewarmTier === 'always') {
           nextPatch.prewarmTier = parsed.prewarmTier;
           this.emitEngine({ type: 'SET_TIER', tier: parsed.prewarmTier });
+        }
+        if (typeof parsed.keepFullWarm === 'boolean') {
+          this.keepFullWarm = parsed.keepFullWarm;
         }
         if (
           parsed.remoteHost
@@ -1432,8 +1439,12 @@ export class Store {
         void this.openSession(this.state.currentId);
       }
       if (link === 'light') this.emitEngine({ type: 'LIGHT_READY', now: this.now() });
-      else if (link === 'proot') this.emitEngine({ type: 'PROOT_CONNECTED' });
-      else this.emitEngine({ type: 'REMOTE_ATTACHED' });
+      else if (link === 'proot') {
+        // 一旦完整引擎成功跑过，后续回轻默认热备 proot；不再每次重新冷启动。
+        this.keepFullWarm = true;
+        this.persistUiCache();
+        this.emitEngine({ type: 'PROOT_CONNECTED' });
+      } else this.emitEngine({ type: 'REMOTE_ATTACHED' });
       return true;
     } catch (err) {
       this.patch({ conn: 'closed' });
@@ -1590,11 +1601,18 @@ export class Store {
     await this.connectLightEffect();
   }
 
-  /** 点会话行：按来源切到对应引擎（轻 / 本机完整 / 电脑），再打开 */
+  /** 点会话行：按逻辑 link 的 activeSide 决定目标；另一个引擎只读打开，不静默切换 */
   async openSessionRow(id: string, source: SessionSource, summary?: SessionSummary): Promise<void> {
+    const link = this.linkForSession(id);
+    const logicalId = link?.id ?? id;
+    const effectiveSource: SessionSource = link
+      ? link.activeSide === 'light'
+        ? 'phone-light'
+        : 'phone-proot'
+      : source;
     const current = this.sessionSource();
-    if (current !== source) {
-      if (source === 'computer') {
+    if (current !== effectiveSource) {
+      if (effectiveSource === 'computer') {
         const url = this.state.remoteHost?.url;
         if (!url) {
           this.setError('还没有连接过电脑宿主；先去连接页扫描或填地址。');
@@ -1604,28 +1622,27 @@ export class Store {
         await this.connect(url);
         if (this.state.engineKind !== 'remote') return;
         this.patch({ connectModalOpen: false });
-      } else if (source === 'phone-light') {
+      } else if (effectiveSource === 'phone-light') {
         if (this.state.engineKind === 'remote') {
           await this.disconnectAndSwitchToLight();
         } else if (this.state.engineKind !== 'light') {
-          // 正在用完整引擎时打开轻引擎会话：不强制切回去，先显示只读副本；
-          // 会话页可以点「用完整模式继续」把上下文交接过来。
-          await this.openForeignSession(id, 'phone-light', summary);
+          // 当前在完整引擎打开轻侧会话：只读展示缓存，不强制切回轻引擎。
+          await this.openForeignSession(logicalId, 'phone-light', summary);
           return;
         }
       } else {
-        // phone-proot
+        // phone-proot：当前在轻引擎时只读展示完整侧缓存，用户点横幅再切完整。
         if (this.state.engineKind === 'remote') {
           await this.disconnectAndSwitchToLight();
         }
         if (this.state.engineKind !== 'proot') {
-          const ok = await this.switchEngine('full');
-          if (!ok) return;
+          await this.openForeignSession(logicalId, 'phone-proot', summary);
+          return;
         }
       }
     }
     if (!this.client) return;
-    await this.openSession(id);
+    await this.openSession(logicalId);
   }
 
   /**
@@ -2882,7 +2899,7 @@ export class Store {
 
   async send(
     text: string,
-    options: { skipRoute?: boolean; route?: RouteTurnResult } = {},
+    options: { skipRoute?: boolean; route?: RouteTurnResult; planOnly?: boolean } = {},
   ): Promise<boolean> {
     const { currentId, detail } = this.state;
     const trimmed = text.trim();
@@ -2958,6 +2975,7 @@ export class Store {
         sessionId: physicalId,
         text: outgoing,
         ...(files.length > 0 ? { files } : {}),
+        ...(options.planOnly ? { planOnly: true } : {}),
       };
       if (running) await this.client.request('sessions.steer', payload);
       else await this.client.request('sessions.send', payload);
@@ -3010,6 +3028,42 @@ export class Store {
       return blocks === turn.blocks ? turn : { ...turn, blocks };
     });
     if (changed) this.patch({ detail: { ...detail, turns } });
+  }
+
+  /** `/compact`：轻引擎把较早历史压成摘要；完整引擎交给 DSH 自动压缩 */
+  async compactSession(): Promise<boolean> {
+    const { currentId, detail } = this.state;
+    if (!this.client || !currentId || !detail) return false;
+    if (this.state.busy) {
+      this.setError('这一轮还在跑，等结束再压缩上下文');
+      return false;
+    }
+    if (this.state.engineKind !== 'light') {
+      this.setError('完整引擎由 DSH 自动压缩上下文；轻引擎会话可直接用 /compact');
+      return false;
+    }
+    try {
+      const result = await this.client.request('sessions.compact', {
+        sessionId: this.physicalIdFor(currentId),
+      });
+      this.patch({
+        detail: result.compacted ? result.session : detail,
+        error: null,
+      });
+      this.showInAppNotice({
+        kind: 'done',
+        title: result.compacted ? '上下文已压缩' : '不需要压缩',
+        body: result.compacted
+          ? `已把较早的 ${result.removed} 条历史压成摘要；界面历史保留，模型只读摘要和最近消息。`
+          : '当前历史还不够长，暂时不需要压缩。',
+        sessionId: currentId,
+        engine: 'light',
+      });
+      return true;
+    } catch (error) {
+      this.fail(error);
+      return false;
+    }
   }
 
   async stop(): Promise<void> {
@@ -3995,8 +4049,10 @@ export class Store {
     this.startIdleSweeper();
     await this.runEngineEffects(effects);
     if (this.state.engine.mode !== 'light') return;
-    if (this.engineDeps.hostAvailable) void this.warmLocalHost();
-    else if (this.state.engine.tier === 'always') void this.warmLocalHost();
+    // trigger 档冷启动绝不预热/解压 proot；只有常备档或用户以前用过完整引擎时
+    // 才在后台热备（后者不再解压新 runtime，只是把已有 proot 拉起来）。
+    if (this.state.engine.tier === 'always') void this.warmLocalHost();
+    else if (this.keepFullWarm && this.state.engine.lightReady) void this.warmLocalHost();
     else void this.maybeSmartPrewarm();
   }
 
@@ -4262,8 +4318,8 @@ export class Store {
             this.state.busy ||
             this.state.detail?.status === 'running' ||
             this.state.detail?.status === 'waiting_approval';
-          if (this.state.engine.tier === 'always' || active) {
-            // 保持热驻留，不杀 Proot
+          if (this.state.engine.tier === 'always' || active || this.keepFullWarm) {
+            // 保持热驻留，不杀 Proot：已用过完整引擎后默认热备，避免每次切换冷启动
           } else {
             await this.stopHostEffect();
           }
@@ -4350,6 +4406,10 @@ export class Store {
    * - 其它（手动/低内存）：完整引擎在线就先切回轻引擎，再停宿主。
    */
   async reclaimProot(reason: string = 'manual'): Promise<void> {
+    if (reason !== 'idle') {
+      this.keepFullWarm = false;
+      this.persistUiCache();
+    }
     // 有逻辑会话正在完整侧时，空闲回收不能停 proot；用户显式切换/停止除外
     if (
       reason === 'idle' &&
@@ -4492,6 +4552,10 @@ export class Store {
     const engine = this.state.engine;
     if (engine.mode === 'light' && !engine.lightReady) {
       await this.connectLightFallback();
+      return;
+    }
+    if (engine.mode === 'light' && !engine.prootWarm && this.keepFullWarm) {
+      void this.warmLocalHost();
       return;
     }
     if (engine.mode === 'light' && !engine.prootWarm && engine.tier === 'always') {

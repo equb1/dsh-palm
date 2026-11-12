@@ -24,12 +24,15 @@ export interface SessionLinkRef {
   id: string;
   lightSessionId: string;
   fullSessionId?: string;
+  /** 当前可写侧；缺省时按行 source 处理 */
+  activeSide?: 'light' | 'full';
 }
 
 /**
- * 同一个逻辑会话可能同时出现在手机轻/完整两份缓存里（link 的 id 相同，
- * 或一份是完整物理 id、另一份是逻辑 id）。这里按完整会话归并，只留排序后
- * 最靠前的那一行；电脑来源保持独立，不和手机 link 合并。
+ * 同一个逻辑会话在轻/完整两份缓存里可能各有一行。这里统一成逻辑行：
+ * - id 永远用 link.id，避免“标签按物理 id 找不到 link”；
+ * - source 按 link.activeSide 推导，保证标签和点击行为一致；
+ * - 内容取排序后最新的一行，但 id/source 不跟着物理行漂移。
  */
 export function dedupeLinkedRows(rows: SessionRow[], links: SessionLinkRef[]): SessionRow[] {
   const seen = new Set<string>();
@@ -43,11 +46,30 @@ export function dedupeLinkedRows(rows: SessionRow[], links: SessionLinkRef[]): S
       (item) =>
         item.id === row.id || item.lightSessionId === row.id || item.fullSessionId === row.id,
     );
-    const key = link?.fullSessionId ? `full:${link.fullSessionId}` : `${row.source}:${row.id}`;
+    if (link) {
+      const key = `link:${link.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const normalizedSource: SessionSource =
+        link.activeSide === 'light'
+          ? 'phone-light'
+          : link.activeSide === 'full'
+            ? 'phone-proot'
+            : row.source;
+      result.push({
+        ...row,
+        id: link.id,
+        source: normalizedSource,
+        engine: sourceToEngine(normalizedSource),
+      });
+      continue;
+    }
+    const key = `${row.source}:${row.id}`;
     if (seen.has(key)) continue;
     seen.add(key);
     result.push(row);
   }
+  result.sort((a, b) => b.updatedAt - a.updatedAt);
   return result;
 }
 

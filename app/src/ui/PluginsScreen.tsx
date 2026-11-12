@@ -149,7 +149,7 @@ export function PluginsScreen(): React.ReactElement {
     {
       name: '@dsh/workbuddy-share',
       version: '1.2.0',
-      desc: 'WorkBuddy 风格多维分享：长图卡片、二维码与文本分享',
+      desc: 'WorkBuddy 风格多维分享：长图卡片与文本分享',
       tier: 'L1',
     },
     {

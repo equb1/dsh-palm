@@ -30,6 +30,8 @@ import { TableModal } from './chat/TableModal';
 import { BrandIcon } from './components';
 import { captureAndShareView, captureAndSaveView } from '../lib/host';
 import { store } from './useStore';
+import { splitStableMarkdown } from './markdown/split';
+import { useSmoothedText } from './streaming/useSmoothedText';
 
 type SyntaxStyles = Record<SyntaxKind, TextStyle>;
 
@@ -298,23 +300,6 @@ function InlineText({
 /* ------------------------------------------------------------------ *
  * 块级解析（流式容错）
  * ------------------------------------------------------------------ */
-
-/** 把已稳定的 Markdown 前缀和正在增长的尾部切开：只重新解析尾部 */
-function splitStableMarkdown(text: string): { stable: string; tail: string } {
-  const lines = text.split('\n');
-  let fence = false;
-  let cut = -1;
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]!.trim();
-    if (line.startsWith('```')) fence = !fence;
-    else if (!fence && line === '') cut = i;
-  }
-  if (cut < 0) return { stable: '', tail: text };
-  return {
-    stable: lines.slice(0, cut).join('\n'),
-    tail: lines.slice(cut + 1).join('\n'),
-  };
-}
 
 type BlockItem =
   | { type: 'h1' | 'h2' | 'h3'; text: string }
@@ -1073,54 +1058,68 @@ function MarkdownViewImpl({
   const styles = React.useMemo(() => scaleStyles(baseStyles, fontScale), [baseStyles, fontScale]);
   const syntax = React.useMemo(() => syntaxStyles(theme.palette), [theme.palette]);
   const activeStreaming = Boolean(streaming || isStreaming);
+  const visibleText = useSmoothedText(text, activeStreaming);
 
-  // 流式时每个 token 都重解析整段 Markdown 会把 JS 线程占满，表现就是一顿一顿的。
-  // 限制到约 30fps 重新解析；流结束立即用最终全文。
-  const [renderText, setRenderText] = React.useState(text);
-  const lastParseAt = React.useRef(0);
-  React.useEffect(() => {
-    if (!activeStreaming) {
-      lastParseAt.current = 0;
-      setRenderText(text);
-      return;
-    }
-    const now = Date.now();
-    const wait = Math.max(0, 33 - (now - lastParseAt.current));
-    const timer = setTimeout(() => {
-      lastParseAt.current = Date.now();
-      setRenderText(text);
-    }, wait);
-    return () => clearTimeout(timer);
-  }, [text, activeStreaming]);
-
-  const blocks = React.useMemo(() => parseMarkdownBlocks(renderText), [renderText]);
-  const sections = React.useMemo(
-    () => groupBlocksForContinuousSelection(blocks, activeStreaming),
-    [blocks, activeStreaming],
+  // 流式时只重解析 stable 之后的 tail；stable 在空行边界不变时不重新解析。
+  const split = React.useMemo(
+    () => (activeStreaming ? splitStableMarkdown(visibleText) : { stable: '', tail: visibleText }),
+    [activeStreaming, visibleText],
   );
+  const stableBlocks = React.useMemo(() => parseMarkdownBlocks(split.stable), [split.stable]);
+  const tailBlocks = React.useMemo(() => parseMarkdownBlocks(split.tail), [split.tail]);
+  const blocks = React.useMemo(
+    () => (activeStreaming ? [] : parseMarkdownBlocks(visibleText)),
+    [activeStreaming, visibleText],
+  );
+  const sections = React.useMemo(
+    () => groupBlocksForContinuousSelection(blocks, false),
+    [blocks],
+  );
+  // 关键：Provider value 不能每帧新建，否则 memo 的 MarkdownBlock 全部重渲染。
+  const markdownContext = React.useMemo(() => ({ styles, syntax }), [styles, syntax]);
 
   return (
-    <MarkdownStylesContext.Provider value={{ styles, syntax }}>
+    <MarkdownStylesContext.Provider value={markdownContext}>
       <View style={[styles.root, style]}>
-        {sections.map((section, idx) => {
-          if (section.kind === 'prose') {
-            return (
-              <ContinuousProseText
-                key={`prose-${idx}`}
-                items={section.items}
-                selectionResetKey={selectionResetKey}
-              />
-            );
-          }
-          return (
-            <MarkdownBlock
-              key={`block-${idx}`}
-              block={section.block}
-              trailingCursor={section.trailingCursor}
-              fontScale={fontScale}
-            />
-          );
-        })}
+        {activeStreaming
+          ? (
+              <>
+                {stableBlocks.map((block, idx) => (
+                  <MarkdownBlock
+                    key={`s-${idx}-${block.type}`}
+                    block={block}
+                    fontScale={fontScale}
+                  />
+                ))}
+                {tailBlocks.map((block, idx) => (
+                  <MarkdownBlock
+                    key={`t-${idx}-${block.type}`}
+                    block={block}
+                    trailingCursor={idx === tailBlocks.length - 1}
+                    fontScale={fontScale}
+                  />
+                ))}
+              </>
+            )
+          : sections.map((section, idx) => {
+              if (section.kind === 'prose') {
+                return (
+                  <ContinuousProseText
+                    key={`prose-${idx}`}
+                    items={section.items}
+                    selectionResetKey={selectionResetKey}
+                  />
+                );
+              }
+              return (
+                <MarkdownBlock
+                  key={`block-${idx}`}
+                  block={section.block}
+                  trailingCursor={section.trailingCursor}
+                  fontScale={fontScale}
+                />
+              );
+            })}
       </View>
     </MarkdownStylesContext.Provider>
   );

@@ -1690,6 +1690,13 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
       });
     },
 
+    'sessions.compact': async () => {
+      throw Object.assign(new Error('完整引擎不支持手动压缩'), {
+        code: 'unsupported' satisfies ProtocolError['code'],
+        hint: '完整引擎由 DSH 自动压缩上下文',
+      });
+    },
+
     // 真引擎的发消息：session/prompt。mode=queue 排队，steer 立刻插入当前回合。
     'sessions.send': async ({ sessionId, text, attachments, files }) => {
       startFollow(sessionId);

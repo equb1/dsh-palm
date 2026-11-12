@@ -236,3 +236,22 @@ node scripts/build-bridge.mjs
 - [x] TECHNICAL：更新聊天渲染和滚动机制。
 - [x] PITFALLS：更新 H7 并记录新的追底/block id 坑。
 - [x] AI-TASKS：更新 U9、基线状态和剩余验证项。
+
+## 9. 0.2.8 流式 v2（2026-11-12）
+
+上一版在 `MarkdownView` 里用 33ms `setTimeout` 限频，实际表现更差：每次 token 清掉
+上一个定时器，节拍不稳；整段 Markdown 仍每帧重解析；`MarkdownStylesContext.Provider`
+每帧新建 value，`React.memo` 的稳定块全部重渲染。
+
+0.2.8 改成：
+
+- 删除 33ms 限频；
+- 新增 `app/src/ui/streaming/reveal.ts` + `useSmoothedText.ts`：rAF、约 650ms 视觉滞后、
+  积压追赶、结束立即显示完整文本、不切 surrogate pair；
+- `splitStableMarkdown` 真正启用：stable 只在空行边界变化时重解析，tail 每帧只解析增长段；
+- stable/tail 都用记忆化 `MarkdownBlock`；Provider value 用 `useMemo`；
+- 非流式仍走 continuous prose，保留跨段选中；
+- `ChatScreen` 的 `totalCharacters`/`generatedFiles` 不再每 token 扫全历史；
+- `ThinkingRow` 去掉 2000 字 live 窗口和结束自动收起，展开后保持；
+- 新增流式空档心跳（`StreamingHeartbeat`）；
+- 长流回放 `npm run stream:replay -- 100000` 通过（约 144ms）。

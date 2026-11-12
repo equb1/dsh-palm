@@ -60,7 +60,7 @@ describe('sessions · 三来源合并', () => {
     assert.deepEqual(rows.map((row) => [row.id, row.source]), [['a', 'phone-proot']]);
   });
 
-  it('dedupeLinkedRows：同一完整会话的轻/完整缓存只留一行，电脑来源独立', () => {
+  it('dedupeLinkedRows：同一完整会话的轻/完整缓存只留一行，id 归一到逻辑 id', () => {
     const rows = mergeSessionRows(
       [session('s_light', 100)],
       'phone-light',
@@ -74,14 +74,35 @@ describe('sessions · 三来源合并', () => {
         id: 's_light',
         lightSessionId: 's_light',
         fullSessionId: 's_full',
+        activeSide: 'full',
       },
     ]);
     assert.deepEqual(
       deduped.map((row) => [row.id, row.source]),
       [
         ['s_light', 'computer'],
-        ['s_full', 'phone-proot'],
+        ['s_light', 'phone-proot'],
       ],
+    );
+  });
+
+  it('activeSide=light 时标签来源是轻，即使完整缓存行更新', () => {
+    const rows = mergeSessionRows(
+      [session('s_light', 100)],
+      'phone-light',
+      [{ source: 'phone-proot', sessions: [session('s_full', 900)] }],
+    );
+    const deduped = dedupeLinkedRows(rows, [
+      {
+        id: 's_light',
+        lightSessionId: 's_light',
+        fullSessionId: 's_full',
+        activeSide: 'light',
+      },
+    ]);
+    assert.deepEqual(
+      deduped.map((row) => [row.id, row.source]),
+      [['s_light', 'phone-light']],
     );
   });
 });

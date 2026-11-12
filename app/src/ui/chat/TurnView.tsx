@@ -140,13 +140,10 @@ const ThinkingRow = React.memo(function ThinkingRow({
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
   const [open, setOpen] = React.useState(false);
+  const [follow, setFollow] = React.useState(true);
   const scrollRef = React.useRef<React.ComponentRef<typeof ScrollView>>(null);
-  const MAX_OPEN = 12000;
-  const LIVE_WINDOW = 2000;
-  // 思考中展开时跟官方一样继续流，但只渲染最后 2000 字，避免每 token 重排 12k
-  const shownRaw = open && live ? text.slice(-LIVE_WINDOW) : text;
-  const shown = shownRaw.length > MAX_OPEN ? shownRaw.slice(-MAX_OPEN) : shownRaw;
-  const truncated = text.length > MAX_OPEN;
+  // 展开时不做 2k 窗口/12k 截断：完整渲染，避免每 token 换窗口造成闪烁。
+  const shown = text;
   const lines = text
     .trim()
     .split('\n')
@@ -156,14 +153,22 @@ const ThinkingRow = React.memo(function ThinkingRow({
   // 实时思考单行紧凑预览：只跟最后一行内容
   const livePreview = (lines[lines.length - 1] ?? '').slice(-120);
 
-  // dsh-go 的做法：一轮结束就把展开的全文收回去，过程收进一行摘要。
-  React.useEffect(() => {
-    if (!live) setOpen(false);
-  }, [live]);
-
+  // 用户展开后，本轮结束也保持展开；不再自动收起，避免完成瞬间闪一下。
   const handleToggle = (): void => {
     onToggle?.();
-    setOpen((v) => !v);
+    setOpen((v) => {
+      const next = !v;
+      if (next) setFollow(true);
+      return next;
+    });
+  };
+
+  const handleScroll = (event: {
+    nativeEvent: { contentOffset: { y: number }; contentSize: { height: number }; layoutMeasurement: { height: number } };
+  }): void => {
+    const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
+    const distance = contentSize.height - contentOffset.y - layoutMeasurement.height;
+    setFollow(distance < 24);
   };
 
   const header = (
@@ -208,21 +213,16 @@ const ThinkingRow = React.memo(function ThinkingRow({
         ref={scrollRef}
         style={styles.thinkingScroll}
         nestedScrollEnabled
+        scrollEventThrottle={16}
+        onScroll={handleScroll}
         onContentSizeChange={() => {
-          if (live && open) scrollRef.current?.scrollToEnd({ animated: false });
+          if (follow && live && open) scrollRef.current?.scrollToEnd({ animated: false });
         }}
       >
         <Text style={styles.thinkingBody} selectable>
           {shown}
         </Text>
-        {truncated ? (
-          <Text style={styles.thinkingMore}>思考太长，这里只显示最后 {MAX_OPEN} 字。</Text>
-        ) : null}
-        {live ? (
-          <Text style={styles.thinkingMore}>
-            思考仍在输出，当前只跟最后 {LIVE_WINDOW} 字；收起后再展开可看全文。
-          </Text>
-        ) : null}
+        {live ? <Text style={styles.thinkingMore}>思考仍在输出…</Text> : null}
       </ScrollView>
     </View>
   );
@@ -478,6 +478,64 @@ function processSummary(blocks: Block[]): string {
   return parts.length > 0 ? parts.join('，') + '等' : '';
 }
 
+/**
+ * 流式空档心跳：思考结束到 write/工具出现之间、模型慢响应时，
+ * 给用户一个“还在继续”的明确信号，避免误以为卡死。
+ */
+const StreamingHeartbeat = React.memo(function StreamingHeartbeat({
+  turn,
+}: {
+  turn: Turn;
+}): React.ReactElement | null {
+  const styles = useThemedStyles(createStyles);
+  const [now, setNow] = React.useState(() => Date.now());
+  const lastChange = React.useRef(Date.now());
+  const signature = React.useMemo(
+    () =>
+      turn.blocks
+        .map((b) => {
+          if (b.kind === 'text' || b.kind === 'thinking') return `${b.kind}:${b.text.length}`;
+          if (b.kind === 'tool') return `tool:${b.state}:${b.summary.length}`;
+          return b.kind;
+        })
+        .join('|'),
+    [turn.blocks],
+  );
+
+  React.useEffect(() => {
+    lastChange.current = Date.now();
+    setNow(Date.now());
+  }, [signature]);
+
+  React.useEffect(() => {
+    if (turn.status !== 'streaming') return undefined;
+    const timer = setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(timer);
+  }, [turn.status]);
+
+  if (turn.status !== 'streaming') return null;
+  const quietMs = now - lastChange.current;
+  if (quietMs < 1500) return null;
+  const last = turn.blocks[turn.blocks.length - 1];
+  const label =
+    turn.blocks.length === 0
+      ? '正在等待模型'
+      : last?.kind === 'tool' && last.state === 'running'
+        ? '工具执行中'
+        : last?.kind === 'text' || last?.kind === 'thinking'
+          ? '正在继续生成'
+          : '正在准备下一步';
+  const seconds = Math.max(1, Math.round(quietMs / 1000));
+  return (
+    <View style={styles.heartbeat}>
+      <View style={styles.heartbeatDot} />
+      <Text style={styles.heartbeatText}>
+        {`${label}… 已等待 ${seconds} 秒`}
+      </Text>
+    </View>
+  );
+});
+
 const AssistantTurn = React.memo(function AssistantTurn({
   turn,
   approvals,
@@ -539,11 +597,14 @@ const AssistantTurn = React.memo(function AssistantTurn({
     [visibleBlocks, qaToolIds],
   );
   const answerText = React.useMemo(
-    () => answerBlocks.map((b) => b.text).join('\n'),
-    [answerBlocks],
+    () => (completed ? answerBlocks.map((b) => b.text).join('\n') : ''),
+    [completed, answerBlocks],
   );
   const duration = formatDuration(turn.meta?.durationMs ?? fallbackDurationMs);
-  const summary = React.useMemo(() => processSummary(turn.blocks), [turn.blocks]);
+  const summary = React.useMemo(
+    () => (completed ? processSummary(turn.blocks) : ''),
+    [completed, turn.blocks],
+  );
 
   return (
     <View style={styles.assistant}>
@@ -610,6 +671,8 @@ const AssistantTurn = React.memo(function AssistantTurn({
               )}
             </React.Fragment>
           ))}
+
+      {!completed ? <StreamingHeartbeat turn={turn} /> : null}
 
       {completed ? (
         <AssistantActions
@@ -716,6 +779,20 @@ const createStyles = ({ palette: c }: Theme) =>
   summaryTitle: { color: c.text, fontSize: 13, fontWeight: '600' },
   summaryDuration: { color: c.textDim, fontSize: 12 },
   summarySub: { color: c.textFaint, fontSize: 11.5, lineHeight: 16 },
+  heartbeat: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingVertical: 3,
+  },
+  heartbeatDot: {
+    width: 5,
+    height: 5,
+    borderRadius: 2.5,
+    backgroundColor: c.blue,
+    opacity: 0.8,
+  },
+  heartbeatText: { color: c.textFaint, fontSize: 11.5, lineHeight: 16 },
   actions: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 4 },
   actionPill: {
     flexDirection: 'row',
