@@ -12,7 +12,7 @@
 
 在 Mac 的仓库根目录：
 
-- `git status` 干净，HEAD 至少包含 `40ff2ad`（含本 runbook、release notes、上传脚本）；
+- `git status` 干净，HEAD 至少包含 `718a7b0`（含本 runbook、release notes、上传脚本）；
 - Node 22（`node -v`），`ANDROID_HOME` 指向 Android SDK（脚本用 build-tools 里的
   `apksigner` 校验签名；没有也能跑，但会跳过自动校验）；
 - GitHub token：`export GITHUB_TOKEN=…`（classic 需要 `repo`；fine-grained 需要
