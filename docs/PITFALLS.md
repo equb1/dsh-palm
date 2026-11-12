@@ -327,6 +327,21 @@
 - 处理：`AndroidManifest.xml` 补 `android.permission.WAKE_LOCK`；代码里异常已经 catch，不会再 crash。
 - 验证：真机发消息看 logcat 不再出现 wakeLock failed。
 
+### E11. 无线 adb TLS 未配对 / `adb install` 报 -99（2026-11-12）
+
+- 现象：`adb connect <ip>:<port>` 失败但 `nc` 能通；`ADB_TRACE` 里
+  `Post-handshake SSL_peek failed [SSLV3_ALERT_CERTIFICATE_UNKNOWN]`；
+  或 `adb install` 报 `Failure [-99]`。
+- 原因：这台 Mac 的 adb key 没和手机配对（无线调试的 mDNS 只会告诉你 connect 端口）；
+  ColorOS/Android 16 的 streamed install 偶尔在包管理器状态异常时失败。
+- 处理：
+  1. 手机打开「无线调试 → 使用配对码配对设备」，拿**配对端口 + 6 位码**：
+     `adb pair <ip>:<pair-port> <code>`，再 `adb connect <ip>:<connect-port>`；
+  2. `adb install` -99 时改用
+     `adb push app.apk /data/local/tmp/x.apk && adb shell pm install -r /data/local/tmp/x.apk`；
+  3. 端口会变：`dns-sd -B _adb-tls-connect._tcp local`（macOS）或手机无线调试页看当前端口。
+- 验证：`adb devices -l` 显示 `device`；`pm install` 输出 `Success`。
+
 ## F. 轻引擎 / Office
 
 ### F1. Hermes 缺 Buffer/crypto/fetch/WebAssembly
@@ -926,3 +941,11 @@
 - 处理：抽屉动画只留 Home 一个 owner（`drawer` 状态 effect）；`SessionDrawer` 收到 `progress`
   时只消费、不再 spring；打开/关闭阈值与面板宽度抽到 `ui/drawerGeometry.ts`，两边共用。
 - 验证：`test/drawer-geometry.test.ts` 覆盖 clamp/阈值；`npm run verify` 337 pass。
+
+### H9. 中文输入法把 `/` 打成全角 `／`，命令面板不弹（2026-11-12）
+
+- 现象：真机上输入 `/` 后面板不出现，输入框里是全角 `／`。
+- 原因：Google 拼音等 IME 在中文模式输出全角斜杠，`commandQueryForDraft`/`parseSlashCommand`
+  只认半角。
+- 处理：`normalizeCommandSlash` 统一把 `／` 转 `/`；`looksLikeCommand` 供会话页/首页共用。
+- 验证：`test/commands.test.ts` 的全角回归；真机 `／` 能开面板并执行 `/plan`。

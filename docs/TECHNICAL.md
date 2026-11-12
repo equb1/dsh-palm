@@ -791,3 +791,30 @@ send(running=true)
 - `/export` 用 `transcriptExport.ts` 的纯函数生成 Markdown/metadata/session JSON，
   原生端 `transcriptExport.native.ts` 用 fflate 打 ZIP 并分享；
 - 面板打开时回车执行第一个可执行项（跳过 disabled 的 `/skill`）。
+
+## 16. 0.2.8 真机验收与当前边界（2026-11-12）
+
+### 16.1 已通过
+
+- 新 release 签名 APK 216.1MB（sha256 `9e7530ab…`）装到 PLR110；
+- 完整引擎首解压：rootfs 0s、payload 7s、Python 0s；`token=`、`bridge ready`；
+  data 958.5MB、PSS 154.7MB；
+- 普通消息、Python/Office（docx 1.1.0 / openpyxl 3.1.2 / pptx 1.0.2）通过；
+- 轻出身 handoff → 完整执行 → `appendImport` → 自动回轻通过；
+- 命令面板（含全角 `／`）、完整 `/plan` 只读与恢复、`/compact` 自动压缩提示通过；
+- 完整引擎插话：消息不丢、最终历史一条；UI 分段/心跳已修。
+
+### 16.2 当前边界
+
+- 完整引擎 `mode=steer` 是 DSH next-step，不中断正在执行的工具；不要用
+  `session/cancel` 模拟，已验证会让整轮工具重做。轻引擎仍 abort 当前 step。
+- 同一 DSH turn 被 steer 切成多段 assistant 是正常投影；桥 `project.ts` 用
+  `:sN` 保证 turn id 唯一，`turn/end` 与客户端 `run.finished` 按 runId 收口所有段。
+- `python.bin` 里的 `usr/local/bin/xdg-user-dir` 是 CRLF；prepare 顺序已保证 LF shim 最后写，
+  但下次重建该层应改成 LF（`runtime:verify` 有警告）。
+- 新 release key 不可覆盖旧 `50:DE:06…` 包；发布说明必须写清。
+
+### 16.3 交接
+
+操作清单、构建/无线 adb 命令、今晚剩余项见
+[HANDOFF-2026-11-12.md](HANDOFF-2026-11-12.md)。

@@ -164,3 +164,12 @@ adb shell am start -W -n cool.cnb.dshpalm/.MainActivity
   本质也是在云端跑 Gradle，但会把项目上传；`rootfs.bin/payload.bin/python.bin` 被 `.gitignore`
   忽略，EAS 默认不会带上（需要 `.easignore` 显式反排除，约 180MB），且 EAS 需要上传 keystore
   或使用 EAS 托管的新密钥。当前继续用本地 `scripts/release-android.sh`（Gradle + Expo autolinking）。
+
+### 8.1 发布前仍需做
+
+1. 把 `app/android/app/src/main/assets/payload.bin`（113.7MB，sha256 `d8058301…`）上传到
+   GitHub Release `runtime-v1`；
+2. 上传后同步 `scripts/setup-android.sh` 的 `fetch payload.bin` hash（当前还是旧值）；
+3. 上传 `dist/dsh-palm-0.2.8-arm64.apk`（sha256 `9e7530ab…`）并更新 `site/assets/release.json`；
+4. 发布说明写清 **新 release key 不可覆盖旧 `50:DE:06…` 包**，必要时给旧用户卸载指引；
+5. 详细操作/构建/无线 adb 命令见 [HANDOFF-2026-11-12.md](HANDOFF-2026-11-12.md)。

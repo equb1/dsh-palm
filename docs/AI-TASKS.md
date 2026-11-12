@@ -751,15 +751,22 @@ JS：`adb logcat -s ReactNativeJS`；端口：桥 8788 / dsh 8787。
 | 轻→完整不隐式发 seed、会话行归一 | 已完成 | `store.ts`、`sessionList.ts` |
 | 完整引擎跑过后热备 proot | 已完成 | `store.ts` `keepFullWarm` |
 | 命令面板 `/plan` `/compact` `/model` `/permission` `/export` | 0.2.8 主体完成（DSH 原生 plan mode 未接） | `commands.ts`、`planMode.ts`、`ChatScreen.tsx`、`transcriptExport*.ts` |
-| 完整模式启动失败（payload 裁剪误删） | **已定位并修复（真机 smoke 待）** | `scripts/lib/prune-rules.mjs`、`RuntimeInstaller.kt` |
+| 完整模式启动失败（payload 裁剪误删） | **已修复并真机验证** | `scripts/lib/prune-rules.mjs`、`RuntimeInstaller.kt` |
 | 运行时资产自检 | 已完成 | `scripts/verify-runtime.mjs`、`npm run runtime:verify` |
+| 完整引擎首解压 + Python/Office 真机 smoke | 已完成（payload 7s / Python 0s；docx 1.1.0 / openpyxl 3.1.2 / pptx 1.0.2） | `docs/OPEN-ITEMS-0.2.8.md` |
+| 轻出身自动回轻（真机） | 已完成 | `store.ts`、`handoff.ts`、`appendImport` |
+| 插话 UI 分段/心跳 + 全角斜杠 | 已完成 | `project.ts`、`store.ts`、`commands.ts` |
 | 升级清理旧 runtime 与解压并发 | 已修 | `RuntimeInstaller.withLock` |
 | README 首次启动文案、STORAGE/PITFALLS 回写 | 已完成 | `README*.md`、`docs/STORAGE.md`、`docs/PITFALLS.md` |
 
-### 8.2 还没做（真机/后续）
+### 8.2 还没做（今晚继续）
 
-- 用新 payload（113.7MB，sha256 `d8058301…`）重打 APK，并在 PLR110 做完整引擎首解压 smoke；
-- ~~轻出身自动回轻 + `appendImport`~~：已完成（origin/lease/pendingReturn + `sessions.appendImport`，22 条测试）；
-- ~~插话闭环、命令面板 `/plan` 只读/`/export` ZIP~~：已完成（12+ 条测试）；剩 `/plan` 接 DSH 原生 plan mode、真机键盘回归；
+- **发布**：上传 113.7MB payload（sha256 `d8058301…`）到 `runtime-v1`，同步 setup hash；
+  上传 `dist/dsh-palm-0.2.8-arm64.apk`（sha256 `9e7530ab…`）；更新 site release meta；
+- 真机 UI 回归（第 6 项）：长流/jank、生成文件、会话行、命令面板键盘、
+  `/export` ZIP 系统分享、轻引擎插话、`pendingReturn` 重启重试；
 - Lite APK + runtime pack（第 3 项）；
-- 真机 UI 回归（第 6 项）。
+- `/plan` 接 DSH 原生 plan mode、`/skill` 后置；
+- 新 release 签名（`5D:07:32:30…`）不可覆盖旧 `50:DE:06…` 包，发布说明必须写清。
+
+> 操作清单见 `docs/HANDOFF-2026-11-12.md`。

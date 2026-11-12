@@ -31,6 +31,20 @@ WorkBuddy 是 Flutter，`extractNativeLibs=false`，运行时代码/资源留在
 - 完整引擎成功跑过一次后 `keepFullWarm=true`：回轻不杀 proot，后台冷启动会热备，
   避免每次临时切完整都重新等 13.7 秒。
 
+2026-11-12 真机（PLR110，完整 runtime 已解压）：
+
+| 项 | 实测 |
+|---|---:|
+| APK | 216.1 MB（sha256 `9e7530ab…`） |
+| data | 958.52 MB |
+| cache | 约 0.84 MB |
+| lib | 17.43 MB |
+| App PSS（完整模式） | 154.7 MB（不含 proot 子进程） |
+| 首解压耗时 | rootfs 0s / payload 7s / python 0s |
+
+data 比目标 0.8–0.9GB 略高，主要是本次保留了 `sherpa-onnx-linux-arm64`（运行时引用保护）
+并多了 Python/Office 层；要再降只能做 Lite/runtime pack 或更小的 Node/Ubuntu 构建。
+
 ## 3. 裁剪事故：完整模式启动失败（2026-11-12）
 
 0.2.8 第一次裁剪把目录名命中 `doc/test/spec` 的**运行时目录**也删了，最典型的是：

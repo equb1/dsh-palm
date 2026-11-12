@@ -3,6 +3,7 @@
 > 更新时间：2026-11-12
 > 背景：0.2.8 已构建并覆盖安装到真机 PLR110；轻引擎、存储回收、启动不预热已验证。
 > 本文只列**还没做完/还没真机验证**的部分，已完成项见 `docs/STORAGE.md`、`docs/STREAMING-FIX.md` 和 git 工作区。
+> **下一次会话/晚上的操作清单见 [HANDOFF-2026-11-12.md](HANDOFF-2026-11-12.md)。**
 
 ## 0. 当前已验证状态
 
@@ -14,13 +15,13 @@
 | UI | 顶栏显示「完整模式」；无模型时提示登录/配置，引擎本身已连上 |
 | 升级后 data | 958.52 MB（完整 runtime 已解压；含 Python/Office 层） |
 | App PSS | 约 154.7 MB（完整模式下实测，含 UI/轻引擎；不含 proot 子进程） |
-| 自动化 | `npm run verify` 426 tests / 426 pass / 0 fail（2026-11-12 本机） |
+| 自动化 | `npm run verify` 428 tests / 428 pass / 0 fail（2026-11-12 本机） |
 | 长流回放 | `npm run stream:replay -- 100000` 约 144ms |
-| 构建 | 本机 release 签名 APK 成功；APK 内 payload sha256 `d8058301…`；**尚未上传 GitHub Release** |
+| 构建 | 本机 release 签名 APK 成功：216.1MB，sha256 `9e7530ab…`；APK 内 payload sha256 `d8058301…`；**尚未上传 GitHub Release** |
 
 > 2026-11-12：因换新 release keystore，旧 0.2.8（release 签名 `50:DE:06…`）无法覆盖安装；
 > 经用户确认后卸载重装，旧 data/会话/凭据未保留。新安装为全新数据，完整引擎首解压 smoke 已通过。
-> Python/Office 的运行时 smoke 还需要登录/配模型后用工具跑一次（见第 1 项验收步骤 5）。
+> Python/Office 运行时 smoke 已在登录后跑通（见第 1 项）。
 
 ---
 
@@ -140,7 +141,7 @@
 - 自动回轻/探针走 `requestLightForReturn`：优先注入的 requestLight，其次常驻 `lightHost`，
   没有再懒建一个；**绝不把 appendImport 发给完整桥**；
 - 测试：`test/append-import.test.ts`（9 条）+ `test/lease-return.test.ts`（13 条），
-  `npm run verify` 426/426 通过（含插话/命令测试）。
+  `npm run verify` 428/428 通过（含插话/命令测试）。
 
 **还没做**：真机上轻出身会话跑一轮完整后自动回轻、插话/审批并存、进程重启后
 `pendingReturn` 重试的实际体验（需要真机；用户已明确稍后）。
@@ -183,7 +184,7 @@
 
 ## 4. P1：插话的完整闭环
 
-**2026-11-12 已完成（JS/测试），真机长回答插话待做**：
+**2026-11-12 已完成（JS/测试 + 完整引擎真机），轻引擎长回答插话未单独回归**：
 
 - 运行中发送（`sessions.steer`）**请求前**就插入本地乐观 user 回合
   （`meta.pending + steer`），气泡带「插话」标签；
@@ -197,7 +198,7 @@
 - `run.finished` 清掉没等到权威回合的未确认气泡（queued 保留到排队轮结束）；
   stop/断开清全部；新 run 已 started 时旧 run.finished 不再把界面收成 idle；
 - 测试：`test/steer-loop.test.ts` 12 条 + `test/commands.test.ts` 扩展；
-  `npm run verify` 426/426 通过。
+  `npm run verify` 428/428 通过。
 
 **2026-11-12 真机结果**：
 
@@ -213,7 +214,8 @@
 - **仍然不是“中断当前 step”**：完整引擎跑 `sleep 15` 时插话，工具仍跑满；这是 DSH 语义，
   真机最后会得到完整结果 + 插话回答，消息不丢。
 
-**还没做**：真机轻引擎长回答中插话；完整引擎插话的中断语义与上面的 UI 去重。
+**还没做**：轻引擎长回答中插话的真机回归；完整引擎的插话仍是 DSH next-step（不中断当前工具），
+这是宿主语义不是 UI 问题，产品上如必须“立刻中断”需要改 DSH/agent 或恢复 cancel 方案（已验证会重跑整轮，不建议）。
 
 ## 5. P1：命令面板补全
 
@@ -247,7 +249,7 @@
 | 生成文件 | `/root/work` 与 `/workspace` 都能识别/打开；面板为空时兜底最近文件 |
 | 引擎切换 | 轻模式点完整不再自动发消息；当前会话只读；完整出身不提供切轻 |
 | 会话行 | 轻/完整只留一行；逻辑 id；标签正确；轻模式只读打开完整会话 |
-| 插话 | 运行中发送 → 当前 step 中断、user 消息出现、最终历史只一条 |
+| 插话 | 运行中发送 → user 消息出现、最终历史只一条；轻引擎中断 step，完整引擎 next-step（不中断工具） |
 | 命令面板 | `/plan` 不执行工具；`/compact` 轻引擎生效；`/model`/`/permission`/`/export` 生效 |
 | 桌面组件 | 一次点击 4s 内反馈；widgetCount 增加或手动指引 |
 | 二维码 | 分享面板只有长图/文字，无 qrcode |
@@ -269,19 +271,23 @@
 - [x] `docs/AI-TASKS.md`、`docs/TECHNICAL.md` 的 0.2.8 回写；
 - [x] 代码已 commit（2026-11-12，含本轮运行时修复/自动回轻/插话/命令面板，见 `git log`）；
 - [ ] 旧 payload 备份只在 `%TEMP%`，没有纳入 release 流程；新流程建议把
-  `dist/payload-<version>.bin` + sha256 一起归档到 release 资产。
+  `dist/payload-<version>.bin` + sha256 一起归档到 release 资产；
+- [x] 新增交接文档 [HANDOFF-2026-11-12.md](HANDOFF-2026-11-12.md)，含今晚操作顺序、构建/无线 adb 命令、已知边界。
 
 ---
 
-## 8. 推荐下一步顺序
+## 8. 推荐下一步顺序（今晚继续）
 
-1. ~~用新 payload 重打 APK + 完整引擎首解压 smoke~~：**已完成**（2026-11-12）；
-2. 登录/配模型后补 Python/Office + 普通消息 smoke（第 1 项剩余）；
-3. 真机 UI 回归（第 6 项，含轻出身自动回轻、插话长回答、命令面板键盘）；
-4. Lite APK/runtime pack（第 3 项）；
-5. 发布/文档收尾（第 7 项：上传 payload/APK、同步 setup hash、写清新签名/不可覆盖升级）。
+1. **发布**：上传 113.7MB payload 到 `runtime-v1` → 同步 `scripts/setup-android.sh` 的 hash →
+   上传 `dist/dsh-palm-0.2.8-arm64.apk`（sha256 `9e7530ab…`）→ 更新 `site/assets/release.json`；
+   发布说明写清新签名不可覆盖旧 `50:DE:06…` 包；
+2. **真机 UI 回归**（第 6 项）：长流/思考/滚动/jank、生成文件、会话行、命令面板键盘、
+   `/export` ZIP 系统分享、轻引擎插话、杀进程后 `pendingReturn` 重试；
+3. Lite APK/runtime pack（第 3 项）；
+4. `/plan` 接 DSH 原生 plan mode、`/skill` 按约定后置。
 
-> 2026-11-12 已完成：完整模式启动失败根因修复、运行时自检、轻出身自动回轻、
-> 插话闭环、命令面板主体、文档回写。真机验收按用户要求推迟。
+> 2026-11-12 已完成：完整模式启动失败根因修复、运行时自检、完整引擎首解压、
+> Python/Office、轻出身自动回轻、插话（含 UI 分段收口）、命令面板主体、文档回写。
+> 详细状态和已知边界见 [HANDOFF-2026-11-12.md](HANDOFF-2026-11-12.md)。
 
 > 技能/插件按约定放最后，不在 0.2.8 范围；会话插画不做（上次理解错了）。
