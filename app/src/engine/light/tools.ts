@@ -19,6 +19,7 @@ import { generateImage, extensionForImageMime, pngSize } from './image';
 import { joinPath, normalizePath } from '../fs/path';
 import { truncateMiddle } from '../shell/bash';
 import { sanitizeSandboxPath } from '../../lib/filenames';
+import { runWebViewSearch, type WebSearchItem } from './webSearchBridge';
 
 export const WORKSPACE_ROOT = '/workspace';
 
@@ -600,16 +601,15 @@ const generateImageTool: Tool = {
 
 const WEB_FETCH_TIMEOUT_MS = 15_000;
 const WEB_FETCH_MAX_CHARS = 24_000;
-const WEB_SEARCH_TIMEOUT_MS = 12_000;
+const WEB_SEARCH_TIMEOUT_MS = 8_000;
+const DDG_SEARCH_TIMEOUT_MS = 4_000;
 const WEB_BROWSER_UA =
   'Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
 const SEARCH_DESKTOP_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
-interface WebSearchItem {
-  title: string;
-  url: string;
-  snippet: string;
+export function isSearchAntiBotHtml(html: string): boolean {
+  return /访问异常|安全验证|人机验证|拖动滑块|wappass\.baidu\.com|antispider|\/captcha\/|%2Fcaptcha%2F/i.test(html);
 }
 
 function decodeHtmlEntities(raw: string): string {
@@ -656,11 +656,11 @@ function decodeBase64UrlToUtf8(input: string): string | null {
   }
 }
 
-function resolveSearchHref(rawHref: string): string {
+function resolveSearchHref(rawHref: string, baseOrigin = 'https://www.bing.com'): string {
   const href = decodeHtmlEntities(rawHref).trim();
   if (!href) return '';
   try {
-    const parsed = new URL(href, 'https://www.bing.com');
+    const parsed = new URL(href, baseOrigin);
     if (/bing\.com$/i.test(parsed.hostname) && parsed.pathname.startsWith('/ck/a')) {
       const encoded = parsed.searchParams.get('u');
       if (encoded && encoded.startsWith('a1')) {
@@ -671,6 +671,10 @@ function resolveSearchHref(rawHref: string): string {
     if (/duckduckgo\.com$/i.test(parsed.hostname)) {
       const uddg = parsed.searchParams.get('uddg');
       if (uddg && /^https?:\/\//i.test(uddg)) return uddg;
+    }
+    if (/(?:^|\.)so\.com$/i.test(parsed.hostname) && parsed.pathname.startsWith('/jump')) {
+      const jumpUrl = parsed.searchParams.get('u');
+      if (jumpUrl && /^https?:\/\//i.test(jumpUrl)) return jumpUrl;
     }
     return parsed.toString();
   } catch {
@@ -702,34 +706,127 @@ export function parseBingSearchHtml(html: string, limit: number): WebSearchItem[
 export function parseSoSearchHtml(html: string, limit: number): WebSearchItem[] {
   const results: WebSearchItem[] = [];
   const seenUrls = new Set<string>();
-  const blockRe = /<li[^>]*class="[^"]*\bres-list\b[^"]*"[^>]*>([\s\S]*?)<\/li>/gi;
-  let match: RegExpExecArray | null;
-  while ((match = blockRe.exec(html)) !== null && results.length < limit) {
-    const block = match[1] ?? '';
-    const linkMatch = block.match(
-      /<h3[^>]*class="[^"]*\bres-title\b[^"]*"[^>]*>[\s\S]*?<a([^>]*)>([\s\S]*?)<\/a>/i,
-    );
-    if (!linkMatch) continue;
-    const attrs = linkMatch[1] ?? '';
-    const rawMdUrl = attrs.match(/\bdata-mdurl="([^"]+)"/i)?.[1] ?? '';
-    const rawHref = attrs.match(/\bhref="([^"]+)"/i)?.[1] ?? '';
-    const candidateUrl = decodeHtmlEntities(rawMdUrl || rawHref).trim();
-    if (!/^https?:\/\//i.test(candidateUrl) || /\/\/(?:www\.)?so\.com\/link\?/i.test(candidateUrl)) {
-      continue;
+  const desktopRe = /<li[^>]*class="[^"]*\bres-list\b[^"]*"[^>]*>([\s\S]*?)<\/li>/gi;
+  const mobileRe = /<(?:li|div)[^>]*class="[^"]*\b(?:res-list|g-card)\b[^"]*"[^>]*>([\s\S]*?)(?=<(?:li|div)[^>]*class="[^"]*\b(?:res-list|g-card)\b|<footer|$)/gi;
+  const parseBlocks = (blockRe: RegExp): void => {
+    let match: RegExpExecArray | null;
+    while ((match = blockRe.exec(html)) !== null && results.length < limit) {
+      const block = match[1] ?? '';
+      const linkMatch =
+        block.match(/<h3[^>]*class="[^"]*\bres-title\b[^"]*"[^>]*>[\s\S]*?<a([^>]*)>([\s\S]*?)<\/a>/i) ??
+        block.match(/<h3[^>]*>[\s\S]*?<a([^>]*)>([\s\S]*?)<\/a>/i) ??
+        block.match(/<a([^>]*\bclass="[^"]*\b(?:res-title|alink)\b[^"]*"[^>]*)>([\s\S]*?)<\/a>/i);
+      if (!linkMatch) continue;
+      const attrs = linkMatch[1] ?? '';
+      const rawMdUrl = attrs.match(/\bdata-mdurl="([^"]+)"/i)?.[1] ?? '';
+      const rawHref = attrs.match(/\bhref="([^"]+)"/i)?.[1] ?? '';
+      const candidateUrl = resolveSearchHref(rawMdUrl || rawHref, 'https://m.so.com').trim();
+      if (
+        !/^https?:\/\//i.test(candidateUrl) ||
+        /\/\/(?:www\.|m\.)?so\.com\/(?:link|jump|s)\?/i.test(candidateUrl)
+      ) {
+        continue;
+      }
+      if (seenUrls.has(candidateUrl)) continue;
+      const title = stripInlineTags(linkMatch[2] ?? '');
+      if (!title) continue;
+      seenUrls.add(candidateUrl);
+      const descMatch =
+        block.match(/<(?:p|div)[^>]*class="[^"]*\b(?:res-desc|desc)\b[^"]*"[^>]*>([\s\S]*?)<\/(?:p|div)>/i) ??
+        block.match(/<p[^>]*>([\s\S]*?)<\/p>/i);
+      const snippetSource = descMatch
+        ? descMatch[1] ?? ''
+        : block
+            .replace(/<h3[\s\S]*?<\/h3>/i, ' ')
+            .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+            .replace(/<style[\s\S]*?<\/style>/gi, ' ');
+      const snippet = stripInlineTags(snippetSource).slice(0, 240);
+      results.push({ title, url: candidateUrl, snippet });
     }
-    if (seenUrls.has(candidateUrl)) continue;
-    const title = stripInlineTags(linkMatch[2] ?? '');
+  };
+  parseBlocks(desktopRe);
+  if (results.length === 0) parseBlocks(mobileRe);
+  return results;
+}
+
+export function parseBaiduMobileSearchHtml(html: string, limit: number): WebSearchItem[] {
+  const results: WebSearchItem[] = [];
+  const seenUrls = new Set<string>();
+  const cardRe =
+    /<div[^>]*class="[^"]*\b(?:c-result|result)\b[^"]*"[^>]*>([\s\S]*?)(?=<div[^>]*class="[^"]*\b(?:c-result|result)\b|<div[^>]*id="page-controller"|$)/gi;
+  let match: RegExpExecArray | null;
+  while ((match = cardRe.exec(html)) !== null && results.length < limit) {
+    const block = match[0] ?? '';
+    let url = '';
+    const dataLogRaw = block.match(/\bdata-log=(["'])([\s\S]*?)\1/i)?.[2];
+    if (dataLogRaw) {
+      try {
+        const parsed = JSON.parse(decodeHtmlEntities(dataLogRaw)) as { mu?: unknown };
+        if (typeof parsed.mu === 'string' && /^https?:\/\//i.test(parsed.mu)) {
+          url = parsed.mu.trim();
+        }
+      } catch {
+        const muMatch = decodeHtmlEntities(dataLogRaw).match(/"mu"\s*:\s*"(https?:\/\/[^"]+)"/i);
+        if (muMatch?.[1]) url = muMatch[1].trim();
+      }
+    }
+    if (!url) {
+      const hrefMatch = block.match(/<a[^>]*\bhref="([^"]+)"/i)?.[1];
+      const decoded = hrefMatch ? decodeHtmlEntities(hrefMatch).trim() : '';
+      if (/^https?:\/\//i.test(decoded) && !/baidu\.com\/link\?/i.test(decoded)) {
+        url = decoded;
+      }
+    }
+    if (!url || !/^https?:\/\//i.test(url) || seenUrls.has(url)) continue;
+
+    const titleMatch =
+      block.match(/<h3[^>]*>([\s\S]*?)<\/h3>/i) ??
+      block.match(/<span[^>]*class="[^"]*\bc-title-text\b[^"]*"[^>]*>([\s\S]*?)<\/span>/i) ??
+      block.match(/<a[^>]*>([\s\S]*?)<\/a>/i);
+    const title = titleMatch ? stripInlineTags(titleMatch[1] ?? '') : '';
     if (!title) continue;
-    seenUrls.add(candidateUrl);
-    const descMatch = block.match(/<(?:p|div)[^>]*class="[^"]*\bres-desc\b[^"]*"[^>]*>([\s\S]*?)<\/(?:p|div)>/i);
-    const snippetSource = descMatch
-      ? descMatch[1] ?? ''
+    seenUrls.add(url);
+
+    const snippetMatch =
+      block.match(/<(?:p|div|span)[^>]*class="[^"]*\b(?:c-abstract|c-line-clamp\d*|c-gap-top-small)\b[^"]*"[^>]*>([\s\S]*?)<\/(?:p|div|span)>/i) ??
+      block.match(/<p[^>]*>([\s\S]*?)<\/p>/i);
+    const snippetSource = snippetMatch
+      ? snippetMatch[1] ?? ''
       : block
           .replace(/<h3[\s\S]*?<\/h3>/i, ' ')
           .replace(/<script[\s\S]*?<\/script>/gi, ' ')
           .replace(/<style[\s\S]*?<\/style>/gi, ' ');
     const snippet = stripInlineTags(snippetSource).slice(0, 240);
-    results.push({ title, url: candidateUrl, snippet });
+    results.push({ title, url, snippet });
+  }
+  return results;
+}
+
+export function parseQuarkSearchHtml(html: string, limit: number): WebSearchItem[] {
+  const results: WebSearchItem[] = [];
+  const seenUrls = new Set<string>();
+  const cardRe =
+    /<div[^>]*class="[^"]*\b(?:sc|result|c-container)\b[^"]*"[^>]*>([\s\S]*?)(?=<div[^>]*class="[^"]*\b(?:sc|result|c-container)\b|$)/gi;
+  let match: RegExpExecArray | null;
+  while ((match = cardRe.exec(html)) !== null && results.length < limit) {
+    const block = match[1] ?? '';
+    const linkMatch = block.match(/<a([^>]*)>([\s\S]*?)<\/a>/i);
+    if (!linkMatch) continue;
+    const attrs = linkMatch[1] ?? '';
+    const rawDataUrl = attrs.match(/\bdata-url="([^"]+)"/i)?.[1] ?? '';
+    const rawHref = attrs.match(/\bhref="([^"]+)"/i)?.[1] ?? '';
+    const url = decodeHtmlEntities(rawDataUrl || rawHref).trim();
+    if (!/^https?:\/\//i.test(url) || /\/\/(?:[\w-]+\.)?(?:sm\.cn|quark\.cn)\//i.test(url)) {
+      continue;
+    }
+    if (seenUrls.has(url)) continue;
+    const titleMatch = block.match(/<h3[^>]*>([\s\S]*?)<\/h3>/i);
+    const title = stripInlineTags(titleMatch?.[1] ?? linkMatch[2] ?? '');
+    if (!title) continue;
+    seenUrls.add(url);
+    const snippetMatch = block.match(/<p[^>]*>([\s\S]*?)<\/p>/i);
+    const snippet = snippetMatch ? stripInlineTags(snippetMatch[1] ?? '').slice(0, 240) : '';
+    results.push({ title, url, snippet });
   }
   return results;
 }
@@ -755,6 +852,8 @@ export function parseDuckDuckGoHtml(html: string, limit: number): WebSearchItem[
 async function fetchSearchPage(
   url: string,
   signal: AbortSignal,
+  timeoutMs = WEB_SEARCH_TIMEOUT_MS,
+  userAgent = SEARCH_DESKTOP_UA,
 ): Promise<{ ok: boolean; status: number; html: string; error?: string }> {
   if (typeof fetch !== 'function') {
     return { ok: false, status: 0, html: '', error: '当前运行环境不支持 fetch' };
@@ -762,12 +861,12 @@ async function fetchSearchPage(
   const controller = new AbortController();
   const onAbort = (): void => controller.abort();
   signal.addEventListener('abort', onAbort, { once: true });
-  const timer = setTimeout(() => controller.abort(), WEB_SEARCH_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(url, {
       method: 'GET',
       headers: {
-        'User-Agent': SEARCH_DESKTOP_UA,
+        'User-Agent': userAgent,
         Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
         'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
       },
@@ -821,31 +920,76 @@ const webSearchTool: Tool = {
     if (ctx.signal.aborted) return '[错误] 请求已取消';
     const limit = Math.min(Math.max(asInt(args.max_results, 6), 1), 10);
     const encoded = encodeURIComponent(query);
-
     const errors: string[] = [];
-    const soUrl = `https://www.so.com/s?q=${encoded}`;
-    const soRes = await fetchSearchPage(soUrl, ctx.signal);
-    if (soRes.ok && soRes.html) {
-      const items = parseSoSearchHtml(soRes.html, limit);
-      if (items.length > 0) {
-        return formatSearchResults(query, '360搜索', items);
+    const tier1Providers: Array<{
+      label: string;
+      url: string;
+      timeoutMs: number;
+      ua: string;
+      parse: (html: string, max: number) => WebSearchItem[];
+    }> = [
+      {
+        label: '百度搜索',
+        url: `https://m.baidu.com/s?word=${encoded}`,
+        timeoutMs: WEB_SEARCH_TIMEOUT_MS,
+        ua: WEB_BROWSER_UA,
+        parse: parseBaiduMobileSearchHtml,
+      },
+      {
+        label: '360搜索',
+        url: `https://www.so.com/s?q=${encoded}`,
+        timeoutMs: WEB_SEARCH_TIMEOUT_MS,
+        ua: SEARCH_DESKTOP_UA,
+        parse: parseSoSearchHtml,
+      },
+      {
+        label: '360移动搜索',
+        url: `https://m.so.com/s?q=${encoded}`,
+        timeoutMs: WEB_SEARCH_TIMEOUT_MS,
+        ua: WEB_BROWSER_UA,
+        parse: parseSoSearchHtml,
+      },
+      {
+        label: '夸克搜索',
+        url: `https://quark.sm.cn/s?q=${encoded}`,
+        timeoutMs: WEB_SEARCH_TIMEOUT_MS,
+        ua: WEB_BROWSER_UA,
+        parse: parseQuarkSearchHtml,
+      },
+      {
+        label: 'DuckDuckGo',
+        url: `https://html.duckduckgo.com/html/?q=${encoded}`,
+        timeoutMs: DDG_SEARCH_TIMEOUT_MS,
+        ua: SEARCH_DESKTOP_UA,
+        parse: parseDuckDuckGoHtml,
+      },
+    ];
+
+    for (const provider of tier1Providers) {
+      if (ctx.signal.aborted) return '[错误] 请求已取消';
+      const res = await fetchSearchPage(provider.url, ctx.signal, provider.timeoutMs, provider.ua);
+      if (res.ok && res.html) {
+        if (isSearchAntiBotHtml(res.html)) {
+          errors.push(`${provider.label}: 触发反爬验证`);
+          continue;
+        }
+        const items = provider.parse(res.html, limit);
+        if (items.length > 0) {
+          return formatSearchResults(query, provider.label, items);
+        }
+        errors.push(`${provider.label}未解析到结果条目`);
+      } else {
+        errors.push(`${provider.label}: ${res.error ?? `HTTP ${res.status}`}`);
       }
-      errors.push('360搜索未解析到结果条目');
-    } else {
-      errors.push(`360搜索: ${soRes.error ?? `HTTP ${soRes.status}`}`);
     }
 
     if (ctx.signal.aborted) return '[错误] 请求已取消';
-    const ddgUrl = `https://html.duckduckgo.com/html/?q=${encoded}`;
-    const ddgRes = await fetchSearchPage(ddgUrl, ctx.signal);
-    if (ddgRes.ok && ddgRes.html) {
-      const items = parseDuckDuckGoHtml(ddgRes.html, limit);
-      if (items.length > 0) {
-        return formatSearchResults(query, 'DuckDuckGo', items);
+    const bridgeResult = await runWebViewSearch(query, limit, ctx.signal);
+    if (bridgeResult) {
+      if (bridgeResult.items.length > 0) {
+        return formatSearchResults(query, bridgeResult.source, bridgeResult.items);
       }
-      errors.push('DuckDuckGo 未解析到结果条目');
-    } else {
-      errors.push(`DuckDuckGo: ${ddgRes.error ?? `HTTP ${ddgRes.status}`}`);
+      if (bridgeResult.error) errors.push(bridgeResult.error);
     }
 
     return `[未获取到有效搜索结果] ${errors.join('；')}。可尝试换一组更简短的中文或英文关键词用 web_search 重试，请勿凭猜测直接 web_fetch 未经验证的域名。`;

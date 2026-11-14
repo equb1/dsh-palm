@@ -12,12 +12,19 @@ import { ShellRunner } from '../app/src/engine/shell/bash';
 import { LightHost } from '../app/src/engine/light/host';
 import { LocalEngineClient } from '../app/src/engine/light/localClient';
 import {
+  isSearchAntiBotHtml,
   LIGHT_TOOLS,
+  parseBaiduMobileSearchHtml,
   parseBingSearchHtml,
   parseDuckDuckGoHtml,
+  parseQuarkSearchHtml,
   parseSoSearchHtml,
   toolsForPermission,
 } from '../app/src/engine/light/tools';
+import { setWebViewSearchHandler } from '../app/src/engine/light/webSearchBridge';
+import { generateImage } from '../app/src/engine/light/image';
+import { streamChat } from '../app/src/engine/light/provider';
+import { setAppForeground } from '../app/src/lib/backgroundRecovery';
 import type { LightModelConfig, ToolCall } from '../app/src/engine/light/types';
 import type { EngineEvent, FileRef } from '../app/src/protocol';
 import type { StreamHandlers, StreamOptions, StreamResult } from '../app/src/engine/light/provider';
@@ -803,5 +810,238 @@ describe('轻引擎 · 图片视觉（M2.4）', () => {
     assert.ok(user);
     assert.equal(user.images, undefined);
     assert.match(String(user.content), /视觉上限/);
+  });
+});
+
+describe('Search resilience & background recovery', () => {
+  it('识别 360 / 百度 / 搜狗反爬拦截页，并正确解析百度移动/360移动/夸克搜索结果', () => {
+    assert.equal(isSearchAntiBotHtml('<title>访问异常页面</title>'), true);
+    assert.equal(isSearchAntiBotHtml('<script src="https://wappass.baidu.com/static/"></script>'), true);
+    assert.equal(isSearchAntiBotHtml('https://www.sogou.com/antispider/?from=%2Fcaptcha%2F'), true);
+    assert.equal(isSearchAntiBotHtml('<html><body>正常搜索结果页</body></html>'), false);
+
+    const baiduHtml = `
+      <div class="c-result result" data-log="{&quot;mu&quot;:&quot;https://example.com/news/1&quot;,&quot;order&quot;:1}">
+        <h3>AI 最新进展</h3>
+        <div class="c-abstract">这是一条来自百度移动端的真实摘要。</div>
+      </div>
+    `;
+    const baiduItems = parseBaiduMobileSearchHtml(baiduHtml, 5);
+    assert.equal(baiduItems.length, 1);
+    assert.equal(baiduItems[0]?.title, 'AI 最新进展');
+    assert.equal(baiduItems[0]?.url, 'https://example.com/news/1');
+    assert.match(baiduItems[0]?.snippet ?? '', /真实摘要/);
+
+    const soMobileHtml = `
+      <div class="g-card res-list">
+        <h3><a href="https://m.so.com/jump?u=https%3A%2F%2Fdocs.example.org%2Fguide">开发指南</a></h3>
+        <p class="res-desc">移动端 360 搜索跳转链接解码</p>
+      </div>
+    `;
+    const soItems = parseSoSearchHtml(soMobileHtml, 5);
+    assert.equal(soItems.length, 1);
+    assert.equal(soItems[0]?.url, 'https://docs.example.org/guide');
+
+    const quarkHtml = `
+      <div class="sc">
+        <h3><a data-url="https://quark-target.example.net/doc" href="https://quark.sm.cn/redirect">夸克文档</a></h3>
+        <p>夸克结果摘要</p>
+      </div>
+    `;
+    const quarkItems = parseQuarkSearchHtml(quarkHtml, 5);
+    assert.equal(quarkItems.length, 1);
+    assert.equal(quarkItems[0]?.url, 'https://quark-target.example.net/doc');
+  });
+
+  it('web_search 在 HTTP 遭遇反爬时自动退回 WebView 桥接并格式化结果', async () => {
+    const webSearch = LIGHT_TOOLS.find((t) => t.name === 'web_search');
+    assert.ok(webSearch);
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response('<html><title>访问异常页面</title></html>', {
+        status: 200,
+        headers: { 'Content-Type': 'text/html' },
+      })) as typeof fetch;
+    setWebViewSearchHandler(async (query, limit) => ({
+      source: '百度搜索(WebView)',
+      items: [
+        {
+          title: `${query} 权威条目`,
+          url: 'https://example.com/webview-hit',
+          snippet: `限制 ${limit} 条下的真实浏览结果`,
+        },
+      ],
+    }));
+
+    try {
+      const result = await webSearch.execute(
+        { query: 'Gemini 2.5', max_results: 3 },
+        {
+          fs: {} as never,
+          bash: {} as never,
+          permission: 'workspace-write',
+          requestApproval: async () => 'approve',
+          askUser: async () => ({ id: 'q', selected: [] }),
+          signal: new AbortController().signal,
+        },
+      );
+      assert.match(result, /来源：百度搜索\(WebView\)/);
+      assert.match(result, /https:\/\/example\.com\/webview-hit/);
+    } finally {
+      globalThis.fetch = originalFetch;
+      setWebViewSearchHandler(null);
+    }
+  });
+
+  it('生图在后台断网中断时不立刻失败，切回前台后自动重试一次并成功', async () => {
+    const originalFetch = globalThis.fetch;
+    // 最小 1x1 PNG base64
+    const tinyPngB64 =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    let attempt = 0;
+    globalThis.fetch = (async () => {
+      attempt += 1;
+      if (attempt === 1) {
+        throw new TypeError('Network request failed');
+      }
+      return new Response(JSON.stringify({ data: [{ b64_json: tinyPngB64 }] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    setAppForeground(false);
+    try {
+      let settled = false;
+      const pending = generateImage(
+        { baseURL: 'https://img.example.com/v1', model: 'flux', apiKey: 'k' },
+        '一只小猫',
+      ).then((res) => {
+        settled = true;
+        return res;
+      });
+      await new Promise((r) => setTimeout(r, 30));
+      assert.equal(settled, false, '后台中断期间应挂起等待回到前台，而非提前失败');
+      setAppForeground(true);
+      const image = await pending;
+      assert.equal(attempt, 2);
+      assert.equal(image.mime, 'image/png');
+      assert.ok(image.bytes.length > 0);
+    } finally {
+      globalThis.fetch = originalFetch;
+      setAppForeground(true);
+    }
+  });
+
+  it('LightHost 启动加载落盘会话时将遗留 streaming 回合收敛为可重试 error', async () => {
+    const dataRoot = await tempDir();
+    const workspaceRoot = await tempDir();
+    const sessionsDir = join(dataRoot, 'sessions');
+    await mkdir(sessionsDir, { recursive: true });
+    await writeFile(
+      join(sessionsDir, 'stale-1.json'),
+      JSON.stringify({
+        id: 'stale-1',
+        title: '被系统杀死的生图',
+        presetId: 'standard',
+        workspaceId: 'light-local',
+        hostId: 'light',
+        status: 'idle',
+        updatedAt: 1000,
+        unread: 0,
+        preview: '',
+        turns: [
+          {
+            id: 'turn-1',
+            role: 'assistant',
+            status: 'streaming',
+            createdAt: 1000,
+            blocks: [{ kind: 'text', id: 'b1', text: '正在生成图片…' }],
+          },
+        ],
+        history: [],
+        permission: 'workspace-write',
+        contract: { tools: ['generate_image'], net: 'allow' },
+      }),
+      'utf8',
+    );
+
+    const harness = await makeHost([], { dataRoot, workspaceRoot });
+    const { session } = await harness.client.request('sessions.get', { sessionId: 'stale-1' });
+    const recoveredTurn = session.turns[0];
+    assert.equal(recoveredTurn?.status, 'error');
+    const joined = recoveredTurn?.blocks
+      .map((b) => (b.kind === 'text' ? b.text : ''))
+      .join('');
+    assert.match(joined ?? '', /系统回收/);
+  });
+
+  it('默认 maxSteps 大于 8，多轮搜索/抓取不再轻易触发超过最大步数（8）', async () => {
+    const steps: FakeStep[] = Array.from({ length: 12 }, (_, idx) =>
+      idx < 10
+        ? { toolCalls: [call('list_dir', { path: '.' }, `call_${idx}`)] }
+        : { text: '11 步后顺利汇总完成' },
+    );
+    const harness = await makeHost([], {});
+    // 使用默认 maxSteps（未显式传 maxSteps）验证不再卡在 8 步
+    const mount = await createWorkspaceMount({ backend: new NodeBackend({ root: harness.workspaceRoot }) });
+    const dataFs = await createDataSandbox(new NodeBackend({ root: harness.dataRoot }));
+    let index = 0;
+    const defaultHost = new LightHost({
+      workspace: mount.workspace,
+      shell: new ShellRunner({ fs: mount.fs, beforeRun: () => mount.workspace.refreshIndex() }),
+      dataFs,
+      stream: (async () => {
+        const current = steps[Math.min(index, steps.length - 1)]!;
+        index += 1;
+        return { text: current.text ?? '', thinking: '', toolCalls: current.toolCalls ?? [] };
+      }) as unknown as (typeof import('../app/src/engine/light/provider'))['streamChat'],
+      model: MODEL,
+    });
+    const { session } = await defaultHost.request('sessions.create', { presetId: 'standard' });
+    const finished = new Promise<EngineEvent<'run.finished'>>((resolve) => {
+      const off = defaultHost.onEvent((ev) => {
+        if (ev.event === 'run.finished') {
+          off();
+          resolve(ev as EngineEvent<'run.finished'>);
+        }
+      });
+    });
+    await defaultHost.request('sessions.send', { sessionId: session.id, text: '跑 11 步任务' });
+    const done = await finished;
+    assert.equal(done.data.reason, 'done');
+    assert.equal(index, 11);
+  });
+
+  it('streamChat 在后台开流前断网时不直接失败，切回前台后自动重试成功', async () => {
+    const originalFetch = globalThis.fetch;
+    let attempt = 0;
+    globalThis.fetch = (async () => {
+      attempt += 1;
+      if (attempt === 1) throw new TypeError('Network request failed');
+      const sse = [
+        'data: {"choices":[{"delta":{"content":"后台切回恢复"}}]}\n\n',
+        'data: [DONE]\n\n',
+      ].join('');
+      return new Response(sse, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+    }) as typeof fetch;
+
+    setAppForeground(false);
+    try {
+      let finished = false;
+      const run = streamChat(MODEL, { messages: [{ role: 'user', content: 'hi' }] }).then((r) => {
+        finished = true;
+        return r;
+      });
+      await new Promise((r) => setTimeout(r, 30));
+      assert.equal(finished, false);
+      setAppForeground(true);
+      const res = await run;
+      assert.equal(attempt, 2);
+      assert.equal(res.text, '后台切回恢复');
+    } finally {
+      globalThis.fetch = originalFetch;
+      setAppForeground(true);
+    }
   });
 });

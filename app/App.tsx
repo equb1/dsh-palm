@@ -12,7 +12,7 @@ import { WorkspaceScreen } from './src/ui/WorkspaceScreen';
 import { TerminalScreen } from './src/ui/TerminalScreen';
 import { PluginsScreen } from './src/ui/PluginsScreen';
 import { ScreenStack } from './src/ui/components/ScreenStack';
-import { TopNoticeBanner, InAppBrowserModal, AccountAuthModal } from './src/ui/components';
+import { TopNoticeBanner, InAppBrowserModal, AccountAuthModal, WebViewSearchBridge } from './src/ui/components';
 import { store, useStore } from './src/ui/useStore';
 import { ThemeProvider, useTheme, useThemedStyles, type Theme } from './src/ui/theme';
 import { hostAvailable, setFloatingPetVisible } from './src/lib/host';
@@ -215,6 +215,7 @@ function AppShell({ state }: { state: DshAppState }): React.ReactElement {
       <TopNoticeBanner />
       <InAppBrowserModal />
       <AccountAuthModal />
+      <WebViewSearchBridge />
       {hostAvailable && state.engine.mode === 'starting-proot' ? <LaunchOverlay state={state} /> : null}
     </View>
   );

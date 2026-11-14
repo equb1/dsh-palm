@@ -30,3 +30,4 @@ export { TopNoticeBanner } from './TopNoticeBanner';
 export { CompanionPet } from './CompanionPet';
 export { InAppBrowserModal } from './InAppBrowserModal';
 export { AccountAuthModal } from './AccountAuthModal';
+export { WebViewSearchBridge } from './WebViewSearchBridge';

@@ -65,6 +65,7 @@ interface HostNativeModule {
   captureAndShareView?(reactTag: number, title: string | null): Promise<boolean>;
   captureAndSaveView?(reactTag: number, title: string | null): Promise<string>;
   syncDshAccountGrant?(token: string | null, deviceId: string | null): Promise<boolean>;
+  getBottomInsetDp?(): Promise<number>;
 }
 
 const native: HostNativeModule | null =
@@ -353,5 +354,15 @@ export async function syncDshAccountGrant(
     return await native.syncDshAccountGrant(token, deviceId);
   } catch {
     return false;
+  }
+}
+
+export async function getBottomInsetDp(): Promise<number> {
+  if (!native?.getBottomInsetDp) return 24;
+  try {
+    const value = await native.getBottomInsetDp();
+    return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 24;
+  } catch {
+    return 24;
   }
 }

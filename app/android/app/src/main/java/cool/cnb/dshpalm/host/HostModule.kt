@@ -677,6 +677,36 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
         promise.resolve(true)
     }
 
+    /** 读取系统底部导航栏/手势条高度（dp），适配 edge-to-edge 弹窗底部安全区 */
+    @ReactMethod
+    fun getBottomInsetDp(promise: Promise) {
+        try {
+            val density = ctx.resources.displayMetrics.density.coerceAtLeast(1f)
+            val activity = reactApplicationContext.currentActivity
+            if (activity != null && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+                val rootInsets = activity.window?.decorView?.rootWindowInsets
+                if (rootInsets != null) {
+                    val bottomPx = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                        rootInsets.getInsets(
+                            android.view.WindowInsets.Type.navigationBars() or
+                                android.view.WindowInsets.Type.displayCutout(),
+                        ).bottom
+                    } else {
+                        @Suppress("DEPRECATION")
+                        rootInsets.systemWindowInsetBottom
+                    }
+                    promise.resolve((bottomPx / density).toDouble())
+                    return
+                }
+            }
+            val resId = ctx.resources.getIdentifier("navigation_bar_height", "dimen", "android")
+            val px = if (resId > 0) ctx.resources.getDimensionPixelSize(resId) else 0
+            promise.resolve((px / density).toDouble())
+        } catch (_: Throwable) {
+            promise.resolve(0.0)
+        }
+    }
+
     /**
      * 收件一批附件：每项 `{uri?, path?, name?, mime?}`。
      * 只返回 `FileRef[]`（路径引用），文件已经落在 workspace/uploads。

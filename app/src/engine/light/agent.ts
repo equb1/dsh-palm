@@ -92,7 +92,7 @@ interface TextBlock {
 }
 
 const MAX_HISTORY_CHARS = 180_000;
-const MAX_STEPS = 8;
+const MAX_STEPS = 20;
 
 /** 把历史里的 imageFiles 解析成 data URL；只读最近的消息，最多 4 张 */
 async function attachVisionImages(

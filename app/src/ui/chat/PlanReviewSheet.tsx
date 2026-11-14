@@ -1,10 +1,23 @@
 import React from 'react';
-import { Clipboard, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import {
+  Clipboard,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+} from 'react-native';
 
+import { getBottomInsetDp } from '../../lib/host';
 import { BottomSheet } from '../components/BottomSheet';
 import { BrandIcon } from '../components/BrandIcon';
 import { MarkdownView } from '../MarkdownView';
 import { radius, space, useTheme, useThemedStyles, type Theme } from '../theme';
+
+let cachedBottomInset: number | null = null;
 
 /**
  * 移动端独立计划审阅与确认窗口：
@@ -33,10 +46,80 @@ export function PlanReviewSheet({
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
   const [copied, setCopied] = React.useState(false);
+  const [bottomInset, setBottomInset] = React.useState<number>(() =>
+    cachedBottomInset ?? (Platform.OS === 'android' ? 24 : 0),
+  );
+  // 流式输出时对传给 MarkdownView 的文本做 110ms 合批节流，避免原生 Modal 内部每 token 全量重建块树引发 Fabric 崩溃
+  const [renderedText, setRenderedText] = React.useState(text);
+  const throttleTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastFlushRef = React.useRef<number>(0);
+  const latestTextRef = React.useRef(text);
+  latestTextRef.current = text;
+
+  const scrollRef = React.useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const stickToBottomRef = React.useRef(true);
+  const [showScrollBottom, setShowScrollBottom] = React.useState(false);
 
   React.useEffect(() => {
-    if (!visible) setCopied(false);
-  }, [visible]);
+    if (cachedBottomInset !== null) return;
+    let cancelled = false;
+    void getBottomInsetDp().then((inset) => {
+      if (cancelled || typeof inset !== 'number' || !Number.isFinite(inset)) return;
+      const safeInset = Math.max(0, Math.round(inset));
+      cachedBottomInset = safeInset;
+      setBottomInset(safeInset);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  React.useEffect(() => {
+    if (!visible) {
+      setCopied(false);
+      if (throttleTimerRef.current) {
+        clearTimeout(throttleTimerRef.current);
+        throttleTimerRef.current = null;
+      }
+      stickToBottomRef.current = true;
+      setShowScrollBottom(false);
+      setRenderedText(text);
+      return;
+    }
+    if (!streaming || text.trim().length === 0) {
+      if (throttleTimerRef.current) {
+        clearTimeout(throttleTimerRef.current);
+        throttleTimerRef.current = null;
+      }
+      lastFlushRef.current = Date.now();
+      setRenderedText(text);
+      return;
+    }
+    const now = Date.now();
+    const elapsed = now - lastFlushRef.current;
+    if (elapsed >= 110) {
+      if (throttleTimerRef.current) {
+        clearTimeout(throttleTimerRef.current);
+        throttleTimerRef.current = null;
+      }
+      lastFlushRef.current = now;
+      setRenderedText(text);
+      return;
+    }
+    if (!throttleTimerRef.current) {
+      throttleTimerRef.current = setTimeout(() => {
+        throttleTimerRef.current = null;
+        lastFlushRef.current = Date.now();
+        setRenderedText(latestTextRef.current);
+      }, 110 - elapsed);
+    }
+  }, [text, streaming, visible]);
+
+  React.useEffect(() => {
+    return () => {
+      if (throttleTimerRef.current) clearTimeout(throttleTimerRef.current);
+    };
+  }, []);
 
   const copyPlan = (): void => {
     Clipboard.setString(text);
@@ -44,8 +127,53 @@ export function PlanReviewSheet({
     setTimeout(() => setCopied(false), 1500);
   };
 
+  const handleScroll = React.useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
+    const distanceFromBottom = contentSize.height - (contentOffset.y + layoutMeasurement.height);
+    const nearBottom = distanceFromBottom <= 28;
+    if (nearBottom) {
+      stickToBottomRef.current = true;
+      setShowScrollBottom(false);
+    } else {
+      stickToBottomRef.current = false;
+      setShowScrollBottom(true);
+    }
+  }, []);
+
+  const scrollToEnd = React.useCallback((animated: boolean) => {
+    requestAnimationFrame(() => {
+      scrollRef.current?.scrollToEnd({ animated });
+    });
+  }, []);
+
+  const prevStreamingRef = React.useRef(streaming);
+  React.useEffect(() => {
+    const wasStreaming = prevStreamingRef.current;
+    prevStreamingRef.current = streaming;
+    if (wasStreaming && !streaming && visible && stickToBottomRef.current) {
+      scrollToEnd(false);
+    }
+  }, [streaming, visible, scrollToEnd]);
+
+  const handleContentSizeChange = React.useCallback(() => {
+    if (!visible || !streaming || !stickToBottomRef.current) return;
+    scrollToEnd(false);
+  }, [visible, streaming, scrollToEnd]);
+
+  const handleScrollLayout = React.useCallback(() => {
+    if (!visible || !stickToBottomRef.current) return;
+    scrollToEnd(false);
+  }, [visible, scrollToEnd]);
+
   return (
-    <BottomSheet visible={visible} onClose={onClose} sheetStyle={styles.sheet}>
+    <BottomSheet
+      visible={visible}
+      onClose={onClose}
+      sheetStyle={[
+        styles.sheet,
+        { paddingBottom: Math.max(space.sm, bottomInset > 0 ? bottomInset : space.md) },
+      ]}
+    >
       <View style={styles.header}>
         <View style={styles.titleRow}>
           <View style={[styles.iconBox, approved && styles.iconBoxOk]}>
@@ -98,17 +226,40 @@ export function PlanReviewSheet({
         </Pressable>
       </View>
 
-      <ScrollView
-        style={styles.scroll}
-        contentContainerStyle={styles.scrollContent}
-        showsVerticalScrollIndicator
-      >
-        <MarkdownView
-          text={text.trim().length > 0 ? text : '正在分析需求并生成可执行步骤…'}
-          streaming={streaming}
-          fontScale={fontScale}
-        />
-      </ScrollView>
+      <View style={styles.scrollWrap}>
+        <ScrollView
+          ref={scrollRef}
+          style={styles.scroll}
+          contentContainerStyle={styles.scrollContent}
+          showsVerticalScrollIndicator
+          onScroll={handleScroll}
+          scrollEventThrottle={32}
+          onLayout={handleScrollLayout}
+          onContentSizeChange={handleContentSizeChange}
+        >
+          <MarkdownView
+            text={renderedText.trim().length > 0 ? renderedText : '正在分析需求并生成可执行步骤…'}
+            streaming={streaming}
+            fontScale={fontScale}
+          />
+          <View style={{ height: 28 }} />
+        </ScrollView>
+        {showScrollBottom ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="回到底部"
+            onPress={() => {
+              stickToBottomRef.current = true;
+              setShowScrollBottom(false);
+              scrollToEnd(true);
+            }}
+            style={({ pressed }) => [styles.scrollBottomPill, pressed && { opacity: 0.78 }]}
+          >
+            <BrandIcon name="chevronDown" size={14} color={palette.blue} strokeWidth={2.2} />
+            <Text style={styles.scrollBottomText}>回到底部</Text>
+          </Pressable>
+        ) : null}
+      </View>
 
       {!streaming && !approved ? (
         <View style={styles.footer}>
@@ -216,11 +367,34 @@ const createStyles = ({ palette: c }: Theme) =>
       alignItems: 'center',
       justifyContent: 'center',
     },
+    scrollWrap: {
+      flex: 1,
+      position: 'relative',
+    },
     scroll: {
       flex: 1,
     },
     scrollContent: {
-      paddingBottom: space.lg,
+      paddingBottom: space.xl,
+    },
+    scrollBottomPill: {
+      position: 'absolute',
+      right: 6,
+      bottom: 10,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+      paddingHorizontal: 10,
+      paddingVertical: 6,
+      borderRadius: radius.pill,
+      backgroundColor: c.bgElevated,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: c.borderStrong,
+    },
+    scrollBottomText: {
+      color: c.blue,
+      fontSize: 12,
+      fontWeight: '600',
     },
     footer: {
       flexDirection: 'row',

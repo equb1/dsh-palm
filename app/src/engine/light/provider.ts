@@ -13,6 +13,7 @@
 import type { AgentTool, ChatMessage, LightModelConfig, ToolCall } from './types';
 import { postSse } from './transport';
 import { LIGHT_ERROR_HINTS, LightRequestError, classifyStatus } from '../../lib/errors';
+import { isAppBackgrounded, waitForForeground } from '../../lib/backgroundRecovery';
 
 export interface StreamHandlers {
   onText?(delta: string): void;
@@ -231,21 +232,47 @@ export async function streamChat(
     }
   };
 
-  const http = await postSse({
-    url: completionsUrl(config.baseURL),
-    headers: {
-      'Content-Type': 'application/json',
-      ...(config.authToken
-        ? { 'x-dsh-auth-token': config.authToken }
-        : config.apiKey
-          ? { Authorization: `Bearer ${config.apiKey}` }
-          : {}),
-    },
-    body: JSON.stringify(body),
-    onData,
-    ...(options.signal ? { signal: options.signal } : {}),
-    ...(options.idleTimeoutMs ? { idleTimeoutMs: options.idleTimeoutMs } : {}),
-  });
+  const runSse = () =>
+    postSse({
+      url: completionsUrl(config.baseURL),
+      headers: {
+        'Content-Type': 'application/json',
+        ...(config.authToken
+          ? { 'x-dsh-auth-token': config.authToken }
+          : config.apiKey
+            ? { Authorization: `Bearer ${config.apiKey}` }
+            : {}),
+      },
+      body: JSON.stringify(body),
+      onData,
+      ...(options.signal ? { signal: options.signal } : {}),
+      ...(options.idleTimeoutMs ? { idleTimeoutMs: options.idleTimeoutMs } : {}),
+    });
+
+  let http;
+  try {
+    http = await runSse();
+  } catch (error) {
+    if (
+      error instanceof LightRequestError &&
+      (error.kind === 'offline' || error.kind === 'timeout') &&
+      !text &&
+      !thinking &&
+      partials.size === 0 &&
+      !options.signal?.aborted &&
+      isAppBackgrounded()
+    ) {
+      const resumed = await waitForForeground(options.signal);
+      if (resumed && !options.signal?.aborted) {
+        buffer = '';
+        http = await runSse();
+      } else {
+        throw error;
+      }
+    } else {
+      throw error;
+    }
+  }
 
   if (http.status < 200 || http.status >= 300) {
     if (http.status === 0 && options.signal?.aborted) {

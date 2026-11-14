@@ -22,6 +22,7 @@ import {
   lightTimeoutMessage,
   type LightErrorKind,
 } from '../../lib/errors';
+import { isAppBackgrounded, waitForForeground } from '../../lib/backgroundRecovery';
 import type { LightImageConfig } from './types';
 
 /** 生成图解码/下载后的上限（约 20MB；手机内存有限） */
@@ -348,6 +349,28 @@ async function downloadImage(
   );
 }
 
+async function runWithForegroundRecovery<T>(
+  signal: AbortSignal | undefined,
+  task: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await task();
+  } catch (error) {
+    if (
+      error instanceof LightRequestError &&
+      (error.kind === 'offline' || error.kind === 'timeout') &&
+      !signal?.aborted &&
+      isAppBackgrounded()
+    ) {
+      const resumed = await waitForForeground(signal);
+      if (resumed && !signal?.aborted) {
+        return await task();
+      }
+    }
+    throw error;
+  }
+}
+
 export async function generateImage(
   config: LightImageConfig,
   prompt: string,
@@ -374,7 +397,9 @@ export async function generateImage(
   const responseFormat = config.responseFormat ?? 'auto';
   if (responseFormat !== 'auto') body.response_format = responseFormat;
 
-  let response = await postGeneration(config, body, options.signal, options.requestTimeoutMs);
+  let response = await runWithForegroundRecovery(options.signal, () =>
+    postGeneration(config, body, options.signal, options.requestTimeoutMs),
+  );
   // 有些网关（不是模型）不认 response_format：400/422 明确提到时去掉重试一次
   if (
     (response.status === 400 || response.status === 422) &&
@@ -382,7 +407,9 @@ export async function generateImage(
   ) {
     const retryBody = { ...body };
     delete retryBody.response_format;
-    response = await postGeneration(config, retryBody, options.signal, options.requestTimeoutMs);
+    response = await runWithForegroundRecovery(options.signal, () =>
+      postGeneration(config, retryBody, options.signal, options.requestTimeoutMs),
+    );
   }
 
   if (response.status < 200 || response.status >= 300) {
@@ -421,7 +448,10 @@ export async function generateImage(
       image = { bytes: decoded.bytes, mime: sniffed };
     }
   } else if (typeof first.url === 'string' && first.url.trim().length > 0) {
-    image = await downloadImage(first.url.trim(), config, options.signal, options.downloadTimeoutMs);
+    const imageUrl = first.url.trim();
+    image = await runWithForegroundRecovery(options.signal, () =>
+      downloadImage(imageUrl, config, options.signal, options.downloadTimeoutMs),
+    );
   } else {
     throw imageError('empty', '生图服务返回里既没有 b64_json 也没有 url');
   }

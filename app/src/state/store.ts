@@ -23,6 +23,7 @@ import {
   type DeepseekAuthAttempt,
 } from '../lib/deepseekAuth';
 import { humanizeError } from '../lib/errors';
+import { setAppForeground } from '../lib/backgroundRecovery';
 import { modelReadiness } from '../lib/readiness';
 import {
   createLightHost,
@@ -1434,10 +1435,16 @@ export class Store {
     this.client = client;
     this.patch({ engineKind: kind });
 
+    let prevConn: ConnectionState = this.state.conn;
     client.onStateChange((conn, connDetail) => {
+      const wasReconnecting = prevConn === 'reconnecting';
+      prevConn = conn;
       this.patch({ conn, connDetail });
       // 链路已断：不会再有权威 user turn 到达，乐观插话先清掉
       if (conn === 'closed') this.clearPendingSteers();
+      if (wasReconnecting && conn === 'connected') {
+        void this.syncActiveSessionAfterRecovery();
+      }
     });
 
     client.onAny((event) => this.applyEvent(event.event, event.data));
@@ -5226,12 +5233,50 @@ export class Store {
     }, IDLE_SWEEP_MS);
   }
 
+  /** 断线重连或切回前台时，静默把远端/proot 在后台跑完的进度同步回界面，不闪骨架屏 */
+  private async syncActiveSessionAfterRecovery(): Promise<void> {
+    if (!this.client || this.state.conn !== 'connected') return;
+    await this.refreshSessions().catch(() => undefined);
+    const currentId = this.state.currentId;
+    if (!currentId || this.state.engineKind === 'light' || this.state.detailReadOnlyEngine) return;
+    try {
+      const link = this.linkForSession(currentId);
+      if (link) {
+        if (link.activeSide === 'full' && this.state.engine.mode === 'full') {
+          await this.openLinkedSession(link, this.state.detail ?? undefined);
+        }
+        return;
+      }
+      const { session } = await this.client.request('sessions.get', { sessionId: currentId });
+      if (this.state.currentId !== currentId || this.state.detailReadOnlyEngine) return;
+      let turns = normalizeTurns(session.turns);
+      const active = session.status === 'running' || session.status === 'waiting_approval';
+      if (!active) {
+        turns = turns.map((t) => (t.status === 'streaming' ? { ...t, status: 'done' as const } : t));
+      }
+      this.patch({
+        detail: { ...session, turns },
+        ...(active ? {} : { busy: false }),
+      });
+      const { approvals } = await this.client.request('approvals.list', { sessionId: currentId });
+      if (this.state.currentId !== currentId) return;
+      const map: Record<string, Approval> = {};
+      for (const a of approvals) {
+        if (a.sessionId === currentId) map[a.id] = a;
+      }
+      this.patch({ approvals: map });
+    } catch {
+      /* 同步失败交由现有心跳/手动刷新处理 */
+    }
+  }
+
   /**
    * 进入后台：后台期间 JS 可能被挂起，无法回答审批。
    * 如果完整引擎还有活跃回合，先把待决的 danger-full-access 升级审批放行，
    * 并把本会话切到完全权限，避免下一轮 bash/Office 再弹审批导致整轮被取消。
    */
   async onAppBackground(): Promise<void> {
+    setAppForeground(false);
     // 进后台先释放其他会话的详情缓存；当前会话保留
     this.trimCaches();
     // 默认不做任何权限提升：后台审批保持 pending，回来再点。
@@ -5253,10 +5298,14 @@ export class Store {
     }
   }
 
-  /** 回到前台：重连轻引擎、按档位补预热 */
+  /** 回到前台：重连轻引擎、按档位补预热、同步后台完成的会话进度 */
   async onAppForeground(): Promise<void> {
+    setAppForeground(true);
     this.noteUserActivity();
     if (!this.engineStarted) return;
+    if (this.state.engineKind !== 'light' && this.state.conn === 'connected') {
+      void this.syncActiveSessionAfterRecovery();
+    }
     const engine = this.state.engine;
     if (engine.mode === 'light' && !engine.lightReady) {
       await this.connectLightFallback();

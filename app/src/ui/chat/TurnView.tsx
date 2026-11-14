@@ -23,9 +23,84 @@ import { BrandIcon, type BrandIconName } from '../components/BrandIcon';
 import { ApprovalCard } from './ApprovalCard';
 import { CapabilityCard } from './CapabilityCard';
 import { PlanCard } from './PlanCard';
-import { PlanReviewSheet } from './PlanReviewSheet';
 import { ReadonlyQaCard } from './ReadonlyQaCard';
 import { ShareTurnSheet } from './ShareTurnSheet';
+
+/**
+ * 共享折叠动效：chevron 旋转走 native driver，容器 maxHeight + opacity 同步过渡。
+ * 展开动画结束后释放 maxHeight 上限，防止内部嵌套二次展开（工具详情 / 思考块）被裁剪。
+ */
+function useCollapsibleMotion(open: boolean, defaultMaxHeight: number) {
+  const expandAnim = React.useRef(new Animated.Value(open ? 1 : 0)).current;
+  const heightAnim = React.useRef(new Animated.Value(open ? 1 : 0)).current;
+  const [renderBody, setRenderBody] = React.useState(open);
+  const [settledOpen, setSettledOpen] = React.useState(open);
+  const [maxHeight, setMaxHeight] = React.useState(defaultMaxHeight);
+  const measuredHeightRef = React.useRef(defaultMaxHeight);
+
+  React.useEffect(() => {
+    if (open) {
+      setRenderBody(true);
+      setSettledOpen(false);
+    } else {
+      setSettledOpen(false);
+      setMaxHeight(Math.max(80, measuredHeightRef.current));
+    }
+    Animated.parallel([
+      Animated.timing(expandAnim, {
+        toValue: open ? 1 : 0,
+        duration: open ? 200 : 160,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+      Animated.timing(heightAnim, {
+        toValue: open ? 1 : 0,
+        duration: open ? 200 : 160,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: false,
+      }),
+    ]).start(({ finished }) => {
+      if (!finished) return;
+      if (open) setSettledOpen(true);
+      else setRenderBody(false);
+    });
+  }, [expandAnim, heightAnim, open]);
+
+  const onBodyLayout = React.useCallback(
+    (height: number) => {
+      if (!Number.isFinite(height) || height <= 0) return;
+      const padded = Math.ceil(height) + 12;
+      measuredHeightRef.current = padded;
+      if (!settledOpen) {
+        setMaxHeight((prev) => Math.max(prev, padded));
+      }
+    },
+    [settledOpen],
+  );
+
+  const chevronRotate = expandAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: ['-90deg', '90deg'],
+  });
+  const bodyMaxHeightAnim = heightAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0, maxHeight],
+  });
+  const bodyOpacityAnim = heightAnim.interpolate({
+    inputRange: [0, 0.25, 1],
+    outputRange: [0, 1, 1],
+  });
+
+  const bodyAnimatedStyle = settledOpen
+    ? { opacity: 1 as const }
+    : {
+        maxHeight: bodyMaxHeightAnim,
+        opacity: bodyOpacityAnim,
+        overflow: 'hidden' as const,
+      };
+
+  return { renderBody, chevronRotate, bodyAnimatedStyle, onBodyLayout };
+}
 
 function toolIconName(name: string): BrandIconName {
   const key = name.toLowerCase();
@@ -114,30 +189,7 @@ const ThinkingRow = React.memo(function ThinkingRow({
   const styles = useThemedStyles(createStyles);
   const [copied, setCopied] = React.useState(false);
   const previewText = React.useMemo(() => (open ? '' : thinkingPreviewLines(text, live)), [open, text, live]);
-  const expandAnim = React.useRef(new Animated.Value(open ? 1 : 0)).current;
-  const heightAnim = React.useRef(new Animated.Value(open ? 1 : 0)).current;
-  const [renderBody, setRenderBody] = React.useState(open);
-  const [bodyMaxHeight, setBodyMaxHeight] = React.useState(328);
-
-  React.useEffect(() => {
-    if (open) setRenderBody(true);
-    Animated.parallel([
-      Animated.timing(expandAnim, {
-        toValue: open ? 1 : 0,
-        duration: open ? 200 : 160,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-      Animated.timing(heightAnim, {
-        toValue: open ? 1 : 0,
-        duration: open ? 200 : 160,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: false,
-      }),
-    ]).start(({ finished }) => {
-      if (finished && !open) setRenderBody(false);
-    });
-  }, [expandAnim, heightAnim, open]);
+  const { renderBody, chevronRotate, bodyAnimatedStyle, onBodyLayout } = useCollapsibleMotion(open, 328);
 
   const handleTogglePress = React.useCallback((): void => {
     onToggle();
@@ -148,19 +200,6 @@ const ThinkingRow = React.memo(function ThinkingRow({
     setCopied(true);
     setTimeout(() => setCopied(false), 1500);
   };
-
-  const chevronRotate = expandAnim.interpolate({
-    inputRange: [0, 1],
-    outputRange: ['-90deg', '90deg'],
-  });
-  const bodyMaxHeightAnim = heightAnim.interpolate({
-    inputRange: [0, 1],
-    outputRange: [0, bodyMaxHeight],
-  });
-  const bodyOpacityAnim = heightAnim.interpolate({
-    inputRange: [0, 0.25, 1],
-    outputRange: [0, 1, 1],
-  });
 
   // 固定外层 View 与 header 节点，用原生 heightAnim（useNativeDriver: false）驱动 maxHeight，
   // 即使 50ms 流式 delta 持续刷新也能在 Android Fabric 上平滑展开/收起。
@@ -212,20 +251,14 @@ const ThinkingRow = React.memo(function ThinkingRow({
       </View>
 
       {renderBody ? (
-        <Animated.View
-          style={{
-            overflow: 'hidden',
-            maxHeight: bodyMaxHeightAnim,
-            opacity: bodyOpacityAnim,
-          }}
-        >
+        <Animated.View style={bodyAnimatedStyle}>
           <ScrollView
             style={styles.thinkingScroll}
             nestedScrollEnabled
             showsVerticalScrollIndicator
             onContentSizeChange={(_w, h) => {
               const clamped = Math.min(328, Math.max(44, Math.ceil(h + 8)));
-              setBodyMaxHeight((prev) => (Math.abs(prev - clamped) >= 4 ? clamped : prev));
+              onBodyLayout(clamped);
             }}
           >
             <Text selectable={!live} style={styles.thinkingBody}>
@@ -248,6 +281,10 @@ const ToolRow = React.memo(function ToolRow({
   const styles = useThemedStyles(createStyles);
   const [open, setOpen] = React.useState(false);
   const detail = block.detail?.slice(0, 4000);
+  const { renderBody, chevronRotate, bodyAnimatedStyle, onBodyLayout } = useCollapsibleMotion(
+    open && Boolean(detail),
+    260,
+  );
   const color =
     block.state === 'running' ? palette.blue : block.state === 'error' ? palette.danger : palette.textFaint;
 
@@ -265,20 +302,25 @@ const ToolRow = React.memo(function ToolRow({
           {block.summary}
         </Text>
         {detail ? (
-          <View style={{ transform: [{ rotate: open ? '90deg' : '-90deg' }] }}>
+          <Animated.View style={{ transform: [{ rotate: chevronRotate }] }}>
             <BrandIcon name="back" size={14} color={palette.textFaint} />
-          </View>
+          </Animated.View>
         ) : null}
         <Text style={[styles.rowState, { color }]}>
           {block.state === 'running' ? '·' : block.state === 'error' ? '×' : '✓'}
         </Text>
       </Pressable>
-      {open && detail ? (
-        <View style={styles.toolDetail}>
-          <Text style={styles.toolDetailText} selectable>
-            {detail}
-          </Text>
-        </View>
+      {renderBody && detail ? (
+        <Animated.View style={bodyAnimatedStyle}>
+          <View
+            style={styles.toolDetail}
+            onLayout={(e) => onBodyLayout(e.nativeEvent.layout.height)}
+          >
+            <Text style={styles.toolDetailText} selectable>
+              {detail}
+            </Text>
+          </View>
+        </Animated.View>
       ) : null}
     </View>
   );
@@ -298,6 +340,10 @@ const ToolGroupRow = React.memo(function ToolGroupRow({
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
   const [open, setOpen] = React.useState(false);
+  const { renderBody, chevronRotate, bodyAnimatedStyle, onBodyLayout } = useCollapsibleMotion(
+    open,
+    Math.max(180, tools.length * 42 + 40),
+  );
   const names = Array.from(new Set(tools.map((tool) => tool.name)));
   const errors = tools.filter((tool) => tool.state === 'error').length;
   return (
@@ -314,11 +360,19 @@ const ToolGroupRow = React.memo(function ToolGroupRow({
           {names.join(' · ')}
         </Text>
         {errors > 0 ? <Text style={[styles.rowState, { color: palette.danger }]}>×{errors}</Text> : null}
-        <View style={{ transform: [{ rotate: open ? '90deg' : '-90deg' }] }}>
+        <Animated.View style={{ transform: [{ rotate: chevronRotate }] }}>
           <BrandIcon name="back" size={14} color={palette.textFaint} />
-        </View>
+        </Animated.View>
       </Pressable>
-      {open ? tools.map((tool) => <ToolRow key={tool.id} block={tool} />) : null}
+      {renderBody ? (
+        <Animated.View style={bodyAnimatedStyle}>
+          <View onLayout={(e) => onBodyLayout(e.nativeEvent.layout.height)}>
+            {tools.map((tool) => (
+              <ToolRow key={tool.id} block={tool} />
+            ))}
+          </View>
+        </Animated.View>
+      ) : null}
     </View>
   );
 });
@@ -581,7 +635,7 @@ const AssistantTurn = React.memo(function AssistantTurn({
   isPlanTurn = false,
   planApproved = false,
   onApprovePlan,
-  onRevisePlan,
+  onOpenPlanReview,
 }: {
   turn: Turn;
   approvals: Record<string, Approval>;
@@ -598,13 +652,12 @@ const AssistantTurn = React.memo(function AssistantTurn({
   isPlanTurn?: boolean;
   planApproved?: boolean;
   onApprovePlan?: () => void;
-  onRevisePlan?: () => void;
+  onOpenPlanReview?: (turnId: string, auto?: boolean) => void;
 }): React.ReactElement {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
   const [open, setOpen] = React.useState(expandProcess === true);
   const [expandedThinking, setExpandedThinking] = React.useState<Record<string, boolean>>({});
-  const [planReviewOpen, setPlanReviewOpen] = React.useState(false);
 
   const toggleThinkingId = React.useCallback(
     (id: string) => {
@@ -667,21 +720,27 @@ const AssistantTurn = React.memo(function AssistantTurn({
   React.useEffect(() => {
     const wasCompleted = prevCompletedRef.current;
     prevCompletedRef.current = completed;
-    if (!isPlanTurn || planApproved) return;
+    if (!isPlanTurn || planApproved || !onOpenPlanReview) return;
     // 计划回合开始生成时立即弹出独立窗口实时生成；若用户尚未见过且刚完成，也弹出一次。
     // 已完成的历史计划回看（挂载时就是 completed）不自动弹窗，点卡片即可查看。
     if (!completed && !autoOpenedPlanRef.current) {
       autoOpenedPlanRef.current = true;
-      setPlanReviewOpen(true);
+      onOpenPlanReview(turn.id, true);
       return;
     }
     if (!wasCompleted && completed && !autoOpenedPlanRef.current && answerText.trim().length > 0) {
       autoOpenedPlanRef.current = true;
-      setPlanReviewOpen(true);
+      onOpenPlanReview(turn.id, true);
     }
-  }, [answerText, completed, isPlanTurn, planApproved]);
+  }, [answerText, completed, isPlanTurn, onOpenPlanReview, planApproved, turn.id]);
 
   const showPlanCard = isPlanTurn && (!completed || answerText.trim().length > 0);
+  const {
+    renderBody: renderProcessBody,
+    chevronRotate: processChevronRotate,
+    bodyAnimatedStyle: processBodyAnimatedStyle,
+    onBodyLayout: onProcessBodyLayout,
+  } = useCollapsibleMotion(completed && open && processEntries.length > 0, 420);
 
   return (
     <View style={styles.assistant}>
@@ -704,32 +763,40 @@ const AssistantTurn = React.memo(function AssistantTurn({
             </Text>
             {duration ? <Text style={styles.summaryDuration}>，用时 {duration}</Text> : null}
             <View style={{ flex: 1 }} />
-            <View style={{ transform: [{ rotate: open ? '90deg' : '-90deg' }] }}>
+            <Animated.View style={{ transform: [{ rotate: processChevronRotate }] }}>
               <BrandIcon name="back" size={14} color={palette.textFaint} />
-            </View>
+            </Animated.View>
           </View>
           {summary ? <Text style={styles.summarySub}>{summary}</Text> : null}
         </Pressable>
       ) : null}
 
-      {completed && open &&
-        processEntries.map((entry) =>
-          entry.kind === 'tools' ? (
-            <ToolGroupRow key={entry.key} tools={entry.tools} />
-          ) : (
-            <React.Fragment key={entry.key}>
-              {renderBlock(
-                entry.block,
-                approvals,
-                expandedThinking,
-                toggleThinkingId,
-                false,
-                fontScale,
-                selectionResetKey,
-              )}
-            </React.Fragment>
-          ),
-        )}
+      {completed && renderProcessBody ? (
+        <Animated.View style={processBodyAnimatedStyle}>
+          <View
+            style={{ gap: 8 }}
+            onLayout={(e) => onProcessBodyLayout(e.nativeEvent.layout.height)}
+          >
+            {processEntries.map((entry) =>
+              entry.kind === 'tools' ? (
+                <ToolGroupRow key={entry.key} tools={entry.tools} />
+              ) : (
+                <React.Fragment key={entry.key}>
+                  {renderBlock(
+                    entry.block,
+                    approvals,
+                    expandedThinking,
+                    toggleThinkingId,
+                    false,
+                    fontScale,
+                    selectionResetKey,
+                  )}
+                </React.Fragment>
+              ),
+            )}
+          </View>
+        </Animated.View>
+      ) : null}
 
       {completed
         ? [
@@ -753,7 +820,7 @@ const AssistantTurn = React.memo(function AssistantTurn({
                     text={answerText}
                     approved={planApproved}
                     fontScale={fontScale}
-                    onOpenReview={() => setPlanReviewOpen(true)}
+                    onOpenReview={() => onOpenPlanReview?.(turn.id, false)}
                     onApprove={onApprovePlan}
                   />,
                 ]
@@ -795,7 +862,7 @@ const AssistantTurn = React.memo(function AssistantTurn({
                     streaming
                     approved={planApproved}
                     fontScale={fontScale}
-                    onOpenReview={() => setPlanReviewOpen(true)}
+                    onOpenReview={() => onOpenPlanReview?.(turn.id, false)}
                   />,
                 ]
               : []),
@@ -809,33 +876,6 @@ const AssistantTurn = React.memo(function AssistantTurn({
           userText={previousUserText}
           sessionTitle={sessionTitle}
           onRegenerate={onRegenerate}
-        />
-      ) : null}
-
-      {showPlanCard ? (
-        <PlanReviewSheet
-          visible={planReviewOpen}
-          text={answerText}
-          streaming={!completed}
-          approved={planApproved}
-          fontScale={fontScale}
-          onClose={() => setPlanReviewOpen(false)}
-          onApprove={
-            onApprovePlan
-              ? () => {
-                  setPlanReviewOpen(false);
-                  onApprovePlan();
-                }
-              : undefined
-          }
-          onRevise={
-            onRevisePlan
-              ? () => {
-                  setPlanReviewOpen(false);
-                  onRevisePlan();
-                }
-              : undefined
-          }
         />
       ) : null}
     </View>
@@ -857,7 +897,7 @@ function TurnViewImpl({
   isPlanTurn,
   planApproved,
   onApprovePlan,
-  onRevisePlan,
+  onOpenPlanReview,
 }: {
   turn: Turn;
   approvals: Record<string, Approval>;
@@ -873,7 +913,7 @@ function TurnViewImpl({
   isPlanTurn?: boolean;
   planApproved?: boolean;
   onApprovePlan?: () => void;
-  onRevisePlan?: () => void;
+  onOpenPlanReview?: (turnId: string, auto?: boolean) => void;
 }): React.ReactElement {
   const styles = useThemedStyles(createStyles);
   if (turn.role === 'user') {
@@ -941,7 +981,7 @@ function TurnViewImpl({
       isPlanTurn={isPlanTurn}
       planApproved={planApproved}
       onApprovePlan={onApprovePlan}
-      onRevisePlan={onRevisePlan}
+      onOpenPlanReview={onOpenPlanReview}
     />
   );
 }

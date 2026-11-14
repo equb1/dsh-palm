@@ -218,3 +218,7 @@ export async function syncDshAccountGrant(
 ): Promise<boolean> {
   return false;
 }
+
+export async function getBottomInsetDp(): Promise<number> {
+  return 0;
+}

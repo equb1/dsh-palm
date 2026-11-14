@@ -798,7 +798,7 @@ export interface MarkdownViewProps {
   selectable?: boolean;
 }
 
-type ProseBlockItem = Extract<BlockItem, { type: 'h1' | 'h2' | 'h3' | 'quote' | 'ul' | 'ol' | 'p' }>;
+type ProseBlockItem = Extract<BlockItem, { type: 'quote' | 'ul' | 'ol' | 'p' }>;
 
 type RenderSection =
   | { kind: 'prose'; items: Array<{ block: ProseBlockItem; trailingCursor?: boolean }> }
@@ -825,9 +825,6 @@ function groupBlocksForContinuousSelection(
 
     if (
       block.type === 'p' ||
-      block.type === 'h1' ||
-      block.type === 'h2' ||
-      block.type === 'h3' ||
       block.type === 'quote' ||
       block.type === 'ul' ||
       block.type === 'ol'
@@ -861,27 +858,6 @@ function ContinuousProseText({
           const leadingNewlines = isNotFirst ? '\n\n' : '';
 
           switch (block.type) {
-            case 'h1':
-              return (
-                <Text key={idx}>
-                  {leadingNewlines}
-                  <InlineTokenSpans text={block.text} baseStyle={styles.h1Text} />
-                </Text>
-              );
-            case 'h2':
-              return (
-                <Text key={idx}>
-                  {leadingNewlines}
-                  <InlineTokenSpans text={block.text} baseStyle={styles.h2Text} />
-                </Text>
-              );
-            case 'h3':
-              return (
-                <Text key={idx}>
-                  {leadingNewlines}
-                  <InlineTokenSpans text={block.text} baseStyle={styles.h3Text} />
-                </Text>
-              );
             case 'quote':
               return (
                 <Text key={idx}>
@@ -1072,15 +1048,14 @@ export const MarkdownView = React.memo(MarkdownViewImpl);
 
 const createStyles = ({ palette: c, semantic: s }: Theme) =>
   StyleSheet.create({
-  root: { gap: space.sm },
+  root: { gap: space.sm, paddingBottom: 6 },
   proseContainer: {
     marginVertical: 1,
-    paddingBottom: 6,
+    paddingTop: 2,
+    paddingBottom: 10,
   },
   proseRootText: {
     color: c.text,
-    lineHeight: 22,
-    includeFontPadding: false,
   },
   quoteBar: {
     color: c.borderStrong,
@@ -1109,7 +1084,6 @@ const createStyles = ({ palette: c, semantic: s }: Theme) =>
     fontSize: 14,
     lineHeight: 22,
     fontWeight: '700',
-    includeFontPadding: false,
   },
   trailingCursorWrap: {
     paddingVertical: 2,
@@ -1144,8 +1118,8 @@ const createStyles = ({ palette: c, semantic: s }: Theme) =>
   listWrap: { marginVertical: 2, gap: 4 },
   listItem: { flexDirection: 'row', alignItems: 'flex-start', gap: 6 },
   listContent: { flex: 1 },
-  bullet: { color: c.blue, fontSize: 16, lineHeight: 24 },
-  orderNumber: { color: c.textFaint, fontSize: 13, lineHeight: 24, minWidth: 18 },
+  bullet: { color: c.blue, fontSize: 15, lineHeight: 22 },
+  orderNumber: { color: c.textFaint, fontSize: 13, lineHeight: 22, minWidth: 18 },
   hr: {
     height: StyleSheet.hairlineWidth,
     backgroundColor: c.borderStrong,

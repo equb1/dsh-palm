@@ -11,6 +11,7 @@ import com.facebook.react.defaults.DefaultReactActivityDelegate
 
 import cool.cnb.dshpalm.host.HostModule
 import cool.cnb.dshpalm.host.ShareInbox
+import cool.cnb.dshpalm.system.DshWidgetProvider
 import expo.modules.ReactActivityDelegateWrapper
 
 class MainActivity : ReactActivity() {
@@ -22,6 +23,13 @@ class MainActivity : ReactActivity() {
     super.onCreate(null)
     // 冷启动：先收下分享 Intent，等 JS 调 intakeShare 时再复制文件
     ShareInbox.offer(intent)
+    // 覆盖安装或从桌面回到 App 时主动刷新桌面小组件 PendingIntent，避免失效无响应
+    runCatching { DshWidgetProvider.refresh(this) }
+  }
+
+  override fun onResume() {
+    super.onResume()
+    runCatching { DshWidgetProvider.refresh(this) }
   }
 
   override fun onNewIntent(intent: Intent) {

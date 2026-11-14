@@ -45,7 +45,7 @@ import {
   workspaceRootLabel,
   type GeneratedFile,
 } from '../lib/generatedFiles';
-import { TurnView, JumpButton } from './chat';
+import { TurnView, JumpButton, PlanReviewSheet } from './chat';
 import { ChatSkeleton } from './Skeletons';
 import type { AttachmentKind } from '../lib/attachments/types';
 import { BrandIcon } from './components';
@@ -76,6 +76,8 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
   const planRestore = React.useRef<{ sessionId: string; permission: string } | null>(null);
   const [planTurnIds, setPlanTurnIds] = React.useState<Record<string, boolean>>({});
   const [approvedPlanTurnIds, setApprovedPlanTurnIds] = React.useState<Record<string, boolean>>({});
+  const [activePlanTurnId, setActivePlanTurnId] = React.useState<string | null>(null);
+  const autoOpenedPlanTurnsRef = React.useRef<Set<string>>(new Set());
   const planPendingAfterCountRef = React.useRef<number | null>(null);
   const [selectionResetKey, setSelectionResetKey] = React.useState(0);
   const [initialPositioned, setInitialPositioned] = React.useState(false);
@@ -513,9 +515,19 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
   React.useEffect(() => {
     setPlanTurnIds({});
     setApprovedPlanTurnIds({});
+    setActivePlanTurnId(null);
+    autoOpenedPlanTurnsRef.current.clear();
     planPendingAfterCountRef.current =
       consumeNextStartPlan() || consumeSessionNextTurnPlan(session.id) ? 0 : null;
   }, [session.id]);
+
+  const openPlanReview = React.useCallback((turnId: string, auto = false): void => {
+    if (auto) {
+      if (autoOpenedPlanTurnsRef.current.has(turnId)) return;
+      autoOpenedPlanTurnsRef.current.add(turnId);
+    }
+    setActivePlanTurnId(turnId);
+  }, []);
 
   React.useEffect(() => {
     const afterCount = planPendingAfterCountRef.current;
@@ -753,7 +765,7 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
             isPlanTurnApprovedMetaOrText(item, nextUserText)
           }
           onApprovePlan={!running ? () => approvePlanTurn(item.id) : undefined}
-          onRevisePlan={!running ? revisePlanTurn : undefined}
+          onOpenPlanReview={openPlanReview}
           onRegenerate={
             previousUserTurnId && previousUserText && item.status !== 'streaming' && !running
               ? () => void store.rewindAndRerun(previousUserTurnId, previousUserText)
@@ -767,8 +779,39 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
         />
       );
     },
-    [approvePlanTurn, approvedPlanTurnIds, handlePressUserTurn, handleToggleThinking, lastAssistantIndex, planTurnIds, revisePlanTurn, running, selectionResetKey, session.turns, session.updatedAt, session.title, state.approvals, state.chatFontScale, state.collapseProcess],
+    [approvePlanTurn, approvedPlanTurnIds, handlePressUserTurn, handleToggleThinking, lastAssistantIndex, openPlanReview, planTurnIds, running, selectionResetKey, session.turns, session.updatedAt, session.title, state.approvals, state.chatFontScale, state.collapseProcess],
   );
+
+  const activePlanReview = React.useMemo(() => {
+    if (!activePlanTurnId) return null;
+    const index = session.turns.findIndex((t) => t.id === activePlanTurnId);
+    if (index < 0) return null;
+    const turn = session.turns[index];
+    if (!turn || turn.role !== 'assistant') return null;
+    let nextUserText: string | undefined;
+    for (let i = index + 1; i < session.turns.length; i++) {
+      const t = session.turns[i];
+      if (t && t.role === 'user') {
+        nextUserText = t.blocks
+          .map((b) => (b.kind === 'text' ? b.text : ''))
+          .join('')
+          .trim();
+        break;
+      }
+    }
+    const text = turn.blocks
+      .map((b) => (b.kind === 'text' ? b.text : ''))
+      .join('');
+    const approved =
+      Boolean(approvedPlanTurnIds[turn.id]) ||
+      isPlanTurnApprovedMetaOrText(turn, nextUserText);
+    return {
+      turnId: turn.id,
+      text,
+      streaming: turn.status === 'streaming',
+      approved,
+    };
+  }, [activePlanTurnId, approvedPlanTurnIds, session.turns]);
 
   const renderEmpty = React.useCallback(
     (): React.ReactElement => (
@@ -1081,6 +1124,31 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
           workspaceRoot={workspaceRoot}
           fallback={sheetFallback}
           onClose={() => setFilesOpen(false)}
+        />
+        <PlanReviewSheet
+          visible={activePlanReview !== null}
+          text={activePlanReview?.text ?? ''}
+          streaming={activePlanReview?.streaming ?? false}
+          approved={activePlanReview?.approved ?? false}
+          fontScale={state.chatFontScale}
+          onClose={() => setActivePlanTurnId(null)}
+          onApprove={
+            activePlanReview && !running
+              ? () => {
+                  const id = activePlanReview.turnId;
+                  setActivePlanTurnId(null);
+                  approvePlanTurn(id);
+                }
+              : undefined
+          }
+          onRevise={
+            activePlanReview && !running
+              ? () => {
+                  setActivePlanTurnId(null);
+                  revisePlanTurn();
+                }
+              : undefined
+          }
         />
         <Composer
           draft={draft}
