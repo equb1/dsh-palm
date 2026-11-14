@@ -17,6 +17,8 @@ export interface CommandDef {
   disabled?: boolean;
   /** 禁用原因/后续说明 */
   hint?: string;
+  /** 是否可在首页（无会话上下文时）直接触发 */
+  homeSupported?: boolean;
 }
 
 export const COMMANDS: CommandDef[] = [
@@ -26,6 +28,7 @@ export const COMMANDS: CommandDef[] = [
     title: '计划模式',
     description: '只出计划，不执行工具；确认后再开始',
     keywords: ['计划', 'planmode'],
+    homeSupported: true,
   },
   {
     id: 'compact',
@@ -33,6 +36,7 @@ export const COMMANDS: CommandDef[] = [
     title: '压缩上下文',
     description: '把较早对话压成摘要，减少下一轮上下文',
     keywords: ['压缩', '摘要', 'compact'],
+    homeSupported: false,
   },
   {
     id: 'model',
@@ -40,6 +44,7 @@ export const COMMANDS: CommandDef[] = [
     title: '切换模型',
     description: '打开模型选择面板',
     keywords: ['模型', 'model'],
+    homeSupported: true,
   },
   {
     id: 'permission',
@@ -47,6 +52,7 @@ export const COMMANDS: CommandDef[] = [
     title: '切换权限',
     description: '切换会话的工作权限预设',
     keywords: ['权限', 'permission'],
+    homeSupported: true,
   },
   {
     id: 'export',
@@ -54,6 +60,7 @@ export const COMMANDS: CommandDef[] = [
     title: '导出当前对话',
     description: '分享 Markdown 文本，或导出含会话 JSON 的 ZIP 包',
     keywords: ['导出', '分享', 'export'],
+    homeSupported: false,
   },
   {
     id: 'skill',
@@ -63,6 +70,7 @@ export const COMMANDS: CommandDef[] = [
     keywords: ['技能', '插件', 'skill'],
     disabled: true,
     hint: '技能/插件在最后阶段实现',
+    homeSupported: false,
   },
 ];
 

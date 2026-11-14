@@ -3,23 +3,13 @@ import {
   Animated,
   Easing,
   Keyboard,
-  LayoutAnimation,
   Platform,
   StyleSheet,
-  UIManager,
   type KeyboardEvent,
   type LayoutChangeEvent,
   type StyleProp,
   type ViewStyle,
 } from 'react-native';
-
-if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
-  try {
-    UIManager.setLayoutAnimationEnabledExperimental(true);
-  } catch {
-    /* 忽略不支持的情况 */
-  }
-}
 
 interface SmoothKeyboardAvoidProps {
   children: React.ReactNode;
@@ -44,16 +34,7 @@ export function SmoothKeyboardAvoid({ children, style, offset = 0 }: SmoothKeybo
     if (initialLayoutHeight.current === 0) {
       initialLayoutHeight.current = height;
     }
-    const prev = currentLayoutHeight.current;
     currentLayoutHeight.current = height;
-
-    // 当系统 resize 改变高度时，使用 LayoutAnimation 赋予内容平滑缩放过渡动画
-    if (prev > 0 && Math.abs(prev - height) > 50) {
-      LayoutAnimation.configureNext({
-        duration: 250,
-        update: { type: LayoutAnimation.Types.easeInEaseOut },
-      });
-    }
 
     // 如果系统原生已经 resize（容器高度减少了键盘高度），则无需叠加 paddingBottom
     if (currentKeyboardHeight.current > 0 && initialLayoutHeight.current > 0) {

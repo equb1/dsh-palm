@@ -11,6 +11,13 @@ import { createDataSandbox, createWorkspaceMount } from '../app/src/engine/fs/mo
 import { ShellRunner } from '../app/src/engine/shell/bash';
 import { LightHost } from '../app/src/engine/light/host';
 import { LocalEngineClient } from '../app/src/engine/light/localClient';
+import {
+  LIGHT_TOOLS,
+  parseBingSearchHtml,
+  parseDuckDuckGoHtml,
+  parseSoSearchHtml,
+  toolsForPermission,
+} from '../app/src/engine/light/tools';
 import type { LightModelConfig, ToolCall } from '../app/src/engine/light/types';
 import type { EngineEvent, FileRef } from '../app/src/protocol';
 import type { StreamHandlers, StreamOptions, StreamResult } from '../app/src/engine/light/provider';
@@ -175,7 +182,7 @@ describe('轻引擎 · 协议与流式', () => {
     assert.equal(session.contract.fs?.[0]?.path, '/workspace');
   });
 
-  it('/plan planOnly：模型请求里没有任何工具', async () => {
+  it('/plan planOnly：模型请求里没有任何工具，且持久化的 Turn 带 plan 元数据', async () => {
     const harness = await makeHost([{ text: '1. 先读文件\n2. 再改代码' }]);
     const sessionId = await createSession(harness);
     const finished = nextEvent(harness, 'run.finished');
@@ -188,6 +195,53 @@ describe('轻引擎 · 协议与流式', () => {
     assert.deepEqual(harness.stream.calls[0]?.tools, []);
     const system = harness.stream.calls[0]?.messages.find((message) => message.role === 'system');
     assert.match(typeof system?.content === 'string' ? system.content : '', /计划模式/);
+    assert.match(typeof system?.content === 'string' ? system.content : '', /不要调用任何工具/);
+
+    const { session } = await harness.client.request('sessions.get', { sessionId });
+    const assistantTurn = session.turns.find((t) => t.role === 'assistant');
+    assert.equal(assistantTurn?.meta?.plan, true);
+  });
+
+  it('轻引擎工具集：包含只读联网工具 web_search 与 web_fetch 且 read-only 可用', () => {
+    const webSearch = LIGHT_TOOLS.find((tool) => tool.name === 'web_search');
+    const webFetch = LIGHT_TOOLS.find((tool) => tool.name === 'web_fetch');
+    assert.ok(webSearch, 'web_search 应在轻引擎工具列表中');
+    assert.ok(webFetch, 'web_fetch 应在轻引擎工具列表中');
+    assert.equal(webSearch?.needsApproval, undefined);
+    assert.equal(webFetch?.needsApproval, undefined);
+    const roNames = toolsForPermission('read-only').map((t) => t.name);
+    assert.ok(roNames.includes('web_search'));
+    assert.ok(roNames.includes('web_fetch'));
+
+    const bingEncoded = Buffer.from('https://example.com/news/1').toString('base64url');
+    const bingItems = parseBingSearchHtml(
+      `<li class="b_algo"><h2><a href="/ck/a?!&&p=1&u=a1${bingEncoded}&ntb=1">测试<b>新闻</b></a></h2><div class="b_caption"><p>最新摘要 &amp; 详情</p></div></li>`,
+      5,
+    );
+    assert.equal(bingItems.length, 1);
+    assert.equal(bingItems[0]?.title, '测试 新闻');
+    assert.equal(bingItems[0]?.url, 'https://example.com/news/1');
+    assert.equal(bingItems[0]?.snippet, '最新摘要 & 详情');
+
+    const ddgItems = parseDuckDuckGoHtml(
+      `<div class="result"><a class="result__a" href="https://duckduckgo.com/l/?uddg=${encodeURIComponent('https://example.org/doc')}">DDG 标题</a><a class="result__snippet">说明正文</a></div>`,
+      5,
+    );
+    assert.equal(ddgItems.length, 1);
+    assert.equal(ddgItems[0]?.url, 'https://example.org/doc');
+    assert.equal(ddgItems[0]?.snippet, '说明正文');
+
+    const soItems = parseSoSearchHtml(
+      [
+        `<li class="res-list"><h3 class="res-title"><a href="https://www.so.com/link?m=abc" data-mdurl="https://news.qq.com/rain/a/123"><em>乌克兰</em>游戏开发商</a></h3><p class="res-desc">最新报道 &amp; 详情</p></li>`,
+        `<li class="res-list"><h3 class="res-title"><a href="https://www.so.com/link?m=only-redirect">无真实链接条目</a></h3><p class="res-desc">应跳过</p></li>`,
+      ].join(''),
+      5,
+    );
+    assert.equal(soItems.length, 1);
+    assert.equal(soItems[0]?.title, '乌克兰 游戏开发商');
+    assert.equal(soItems[0]?.url, 'https://news.qq.com/rain/a/123');
+    assert.equal(soItems[0]?.snippet, '最新报道 & 详情');
   });
 
   it('sessions.compact：较早历史压成摘要，最近消息保留', async () => {

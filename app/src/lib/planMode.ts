@@ -108,3 +108,66 @@ export function resolvePlanModePermission(
     notice: readOnly ? null : PLAN_READONLY_UNAVAILABLE,
   };
 }
+
+export const PLAN_PROMPT_INSTRUCTION =
+  '【计划模式】这一轮只输出可执行计划，不要调用任何工具，也不要假装已经执行。';
+
+export const PLAN_EXECUTE_PROMPT = '请按上述计划开始执行。';
+
+export function buildPlanPrompt(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed) return PLAN_PROMPT_INSTRUCTION;
+  if (trimmed.startsWith(PLAN_PROMPT_INSTRUCTION)) return trimmed;
+  return `${PLAN_PROMPT_INSTRUCTION}\n\n${trimmed}`;
+}
+
+const pendingPlanSessions = new Set<string>();
+const recordedPlanTurns = new Set<string>();
+const approvedPlanTurns = new Set<string>();
+let pendingNextStartPlan = false;
+
+export function markNextStartPlan(pending = true): void {
+  pendingNextStartPlan = pending;
+}
+
+export function consumeNextStartPlan(): boolean {
+  if (!pendingNextStartPlan) return false;
+  pendingNextStartPlan = false;
+  return true;
+}
+
+export function markSessionNextTurnPlan(sessionId: string | null | undefined): void {
+  if (sessionId) pendingPlanSessions.add(sessionId);
+}
+
+export function consumeSessionNextTurnPlan(sessionId: string | null | undefined): boolean {
+  if (!sessionId || !pendingPlanSessions.has(sessionId)) return false;
+  pendingPlanSessions.delete(sessionId);
+  return true;
+}
+
+export function recordPlanTurnId(turnId: string | null | undefined): void {
+  if (turnId) recordedPlanTurns.add(turnId);
+}
+
+export function markPlanTurnApprovedId(turnId: string | null | undefined): void {
+  if (turnId) approvedPlanTurns.add(turnId);
+}
+
+export function isPlanTurnMetaOrText(
+  turn: { id: string; meta?: { plan?: boolean } },
+  previousUserText?: string,
+): boolean {
+  if (turn.meta?.plan === true) return true;
+  if (recordedPlanTurns.has(turn.id)) return true;
+  return Boolean(previousUserText?.trimStart().startsWith('【计划模式】'));
+}
+
+export function isPlanTurnApprovedMetaOrText(
+  turn: { id: string; meta?: { planApproved?: boolean } },
+  nextUserText?: string,
+): boolean {
+  if (turn.meta?.planApproved === true) return true;
+  if (approvedPlanTurns.has(turn.id)) return true;
+  return Boolean(nextUserText?.trim().startsWith(PLAN_EXECUTE_PROMPT));
+}

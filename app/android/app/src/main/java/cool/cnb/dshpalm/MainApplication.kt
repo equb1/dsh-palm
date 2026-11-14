@@ -42,6 +42,7 @@ class MainApplication : Application(), ReactApplication {
     // 先把落盘日志接上：清理/解压失败时用户把 engine.log 发过来就能定位。
     cool.cnb.dshpalm.host.HostRuntime.attachLogFile(applicationContext)
     cool.cnb.dshpalm.host.HostRuntime.note("[host] MainApplication onCreate")
+    runCatching { cool.cnb.dshpalm.system.DshWidgetProvider.refresh(applicationContext) }
     Thread({
       runCatching {
         cool.cnb.dshpalm.host.RuntimeInstaller.cleanupStale(applicationContext) { line ->

@@ -206,6 +206,10 @@ export interface Turn {
 export interface TurnMeta {
   durationMs?: number;
   steps?: number;
+  /** 计划模式（/plan）生成的计划回合：用于持久化还原独立计划卡片 */
+  plan?: boolean;
+  /** 该计划回合已被用户批准开始执行 */
+  planApproved?: boolean;
   /** 本地乐观回合：还没等到宿主确认的权威 user turn */
   pending?: boolean;
   /** 这条本地回合来自运行中的插话（sessions.steer） */

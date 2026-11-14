@@ -56,6 +56,7 @@ import {
   normalizeSetup,
   withFreshAccountToken,
 } from '../engine/light/config';
+import { listProviderModels } from '../engine/light/catalog';
 import { ensureNotificationPermission, notifyEvent } from '../lib/notify';
 import { isAppActive } from '../lib/platform';
 import {
@@ -361,6 +362,8 @@ export interface AppState {
   themeMode: ThemeMode;
   /** WorkBuddy 风格顶部下滑通知 */
   inAppNotice: InAppNotice | null;
+  /** 桌面小组件 / 快捷入口唤起首页并要求自动聚焦输入框时递增 */
+  composerFocusNonce: number;
 }
 
 export interface InAppNotice {
@@ -571,6 +574,7 @@ export class Store {
     chatFontScale: 1,
     themeMode: 'system',
     inAppNotice: null,
+    composerFocusNonce: 0,
   };
 
   private readonly engineDeps: EngineDeps;
@@ -776,7 +780,7 @@ export class Store {
         if (!chunks || chunks.length === 0) continue;
         if (block.kind !== 'text' && block.kind !== 'thinking') continue;
         let text = block.text + chunks.join('');
-        if (block.kind === 'thinking' && text.length > 24000) {
+        if (block.kind === 'thinking' && text.length > 28000) {
           text = '…' + text.slice(-24000);
         }
         if (blocks === turn.blocks) blocks = turn.blocks.slice();
@@ -801,7 +805,7 @@ export class Store {
           if (!chunks || chunks.length === 0) continue;
           if (block.kind !== 'text' && block.kind !== 'thinking') continue;
           let text = block.text + chunks.join('');
-          if (block.kind === 'thinking' && text.length > 24000) {
+          if (block.kind === 'thinking' && text.length > 28000) {
             text = '…' + text.slice(-24000);
           }
           if (blocks === turn.blocks) blocks = turn.blocks.slice();
@@ -2487,6 +2491,62 @@ export class Store {
     }
   }
 
+  /** 桌面小组件 / 快捷方式 / 悬浮桌宠深链处理（等待冷启动引擎就绪后再发起提问） */
+  async handleWidgetDeepLink(url: string): Promise<void> {
+    const queryIndex = url.indexOf('?');
+    const query = queryIndex >= 0 ? url.slice(queryIndex + 1) : '';
+    const params = new Map<string, string>();
+    for (const pair of query.split('&')) {
+      if (!pair) continue;
+      const eq = pair.indexOf('=');
+      const rawKey = eq >= 0 ? pair.slice(0, eq) : pair;
+      const rawVal = eq >= 0 ? pair.slice(eq + 1) : '';
+      try {
+        const key = decodeURIComponent(rawKey.replace(/\+/g, ' '));
+        const val = decodeURIComponent(rawVal.replace(/\+/g, ' '));
+        params.set(key, val);
+      } catch {
+        // 忽略非法转义参数
+      }
+    }
+    const draftText = (params.get('draft') ?? '').trim();
+    const autoSend = params.get('autoSend') === 'true';
+    const wantNewChat = params.get('newChat') === 'true';
+    const wantFocus = params.get('focus') === 'true' || wantNewChat;
+
+    // 切回主视图，避免用户停在设置/文件页时点小组件看似无反应
+    this.patch({
+      view: 'main',
+      settingsRoute: null,
+      lightSetupOpen: false,
+      connectModalOpen: false,
+    });
+    if (wantNewChat || this.state.currentId || draftText) {
+      this.closeSession();
+    }
+    if (wantFocus && !autoSend) {
+      this.patch({ composerFocusNonce: this.state.composerFocusNonce + 1 });
+    }
+    if (!draftText) return;
+
+    if (!autoSend) {
+      this.setPendingShareText(draftText);
+      return;
+    }
+
+    if (this.engineStartInFlight) {
+      await this.engineStartInFlight.catch(() => undefined);
+    }
+    if (this.state.conn !== 'connected' && this.state.engineKind !== 'proot' && this.state.engineKind !== 'remote') {
+      await this.connectLightEffect();
+    }
+    const sent = await this.startWith(draftText);
+    if (!sent) {
+      this.setPendingShareText(draftText);
+      this.patch({ composerFocusNonce: this.state.composerFocusNonce + 1 });
+    }
+  }
+
   setPendingShareText(text: string): void {
     if (!text) return;
     this.patch({ pendingShare: { text } });
@@ -2518,14 +2578,26 @@ export class Store {
     api: ProviderProtocol;
     apiKey?: string;
   }): Promise<ProviderModel[]> {
-    if (!this.client) throw new Error('还没连上宿主');
+    if (!this.client) {
+      if (this.state.engineKind === 'proot' || this.state.engineKind === 'remote') {
+        throw new Error('还没连上宿主');
+      }
+      const models = await listProviderModels({
+        baseURL: input.baseURL.trim().replace(/\/+$/, ''),
+        ...(input.apiKey?.trim() ? { apiKey: input.apiKey.trim() } : {}),
+      });
+      if (models.length === 0) {
+        throw new Error('服务商没有返回模型；检查 Base URL / API Key');
+      }
+      return models;
+    }
     const { models } = await this.client.request('providers.discover', input);
     return models;
   }
 
   async saveProvider(input: RequestParams['providers.save']): Promise<void> {
-    // 轻引擎只有一条模型渠道，配置在 App 侧（SecureStore）；不能交给宿主，否则重启即丢
-    if (this.state.engineKind === 'light') {
+    // 轻引擎（及首装尚未连接轻引擎的 null 态）只有一条模型渠道，配置在 App 侧
+    if (this.state.engineKind === 'light' || this.state.engineKind === null) {
       await this.saveLightProvider(input);
       return;
     }
@@ -2734,6 +2806,7 @@ export class Store {
       await saveAccountToken(token);
       this.patch({
         accountAuth: null,
+        error: null,
         account: {
           status: 'credential-stored',
           attempt: null,
@@ -2743,11 +2816,14 @@ export class Store {
           },
         },
       });
-      void this.refreshModels();
-      void this.refreshCredentials();
-      if (this.state.engineKind === 'light') {
-        await this.connectLightEffect();
+      // 首装未连过轻引擎（engineKind === null）或原本已在轻引擎：都必须用新账号 token 强制连接一次轻引擎，
+      // 再立刻刷新模型与提供商目录，避免出现“登录后仍显示没有可用模型”。
+      if (this.state.engineKind !== 'proot' && this.state.engineKind !== 'remote') {
+        await this.connectLightEffect({ force: true });
       }
+      await this.refreshModels();
+      await this.refreshProviders();
+      void this.refreshCredentials();
     } catch (err) {
       this.patch({ accountAuth: null });
       this.fail(err);
@@ -2852,7 +2928,7 @@ export class Store {
     return id ? this.state.sessionPins[id] ?? null : null;
   }
 
-  async startWith(text: string): Promise<boolean> {
+  async startWith(text: string, options?: { planOnly?: boolean }): Promise<boolean> {
     const trimmed = text.trim();
     const hasAttachments = this.state.pendingAttachments.length > 0;
     if (!trimmed && !hasAttachments) return false;
@@ -2884,15 +2960,24 @@ export class Store {
       );
       return false;
     }
-    // 预路由在创建会话之前：错误/不支持时不建会话、不丢草稿
-    const route = routeTurn({
-      text: trimmed,
-      attachments: this.routeAttachments(),
-      manualPin: null,
-      activeFull: this.state.engine.mode === 'full',
-      autoRoute: this.state.autoRoute,
-      engine: this.state.engine,
-    });
+    // 预路由在创建会话之前：错误/不支持时不建会话、不丢草稿；计划模式只出方案不切完整引擎
+    const route: RouteTurnResult = options?.planOnly
+      ? {
+          target: 'light',
+          reason: 'plan-only',
+          confidence: 1,
+          signals: [],
+          text: trimmed,
+          override: null,
+        }
+      : routeTurn({
+          text: trimmed,
+          attachments: this.routeAttachments(),
+          manualPin: null,
+          activeFull: this.state.engine.mode === 'full',
+          autoRoute: this.state.autoRoute,
+          engine: this.state.engine,
+        });
     if (route.target === 'blocked-unsupported') {
       this.setError(`暂不支持：${route.reason}`);
       return false;
@@ -2953,7 +3038,10 @@ export class Store {
       ) {
         await this.setPermission('danger-full-access').catch(() => undefined);
       }
-      return await this.send(outgoing, { skipRoute: true });
+      return await this.send(outgoing, {
+        skipRoute: true,
+        ...(options?.planOnly ? { planOnly: true } : {}),
+      });
     } catch (err) {
       this.fail(err);
       return false;
@@ -2981,7 +3069,7 @@ export class Store {
     this.noteUserActivity();
     let outgoing = trimmed;
     let route = options.route;
-    if (!options.skipRoute) {
+    if (!options.skipRoute && !options.planOnly) {
       route = routeTurn({
         text: trimmed,
         attachments: this.routeAttachments(),
@@ -3185,22 +3273,10 @@ export class Store {
     if (changed) this.patch({ detail: { ...detail, turns } });
   }
 
-  /** `/compact`：轻引擎把较早历史压成摘要；完整引擎交给 DSH 自动压缩 */
+  /** `/compact`：轻引擎把较早历史压成摘要；完整引擎优先调用 DSH `/compact`，不支持时回退提示 */
   async compactSession(): Promise<boolean> {
-    const { currentId, detail } = this.state;
+    const { currentId, detail, engineKind } = this.state;
     if (!this.client || !currentId || !detail) return false;
-    if (this.state.engineKind !== 'light') {
-      // 不是错误：完整引擎本来就由 DSH 按上下文窗口自动压缩，不需要手动 /compact
-      this.patch({ error: null });
-      this.showInAppNotice({
-        kind: 'done',
-        title: '完整引擎自动压缩',
-        body: '完整引擎由 DSH 自动压缩上下文，不需要手动 /compact；轻引擎会话可直接用 /compact。',
-        sessionId: currentId,
-        engine: 'full',
-      });
-      return false;
-    }
     if (this.state.busy) {
       this.setError('这一轮还在跑，等结束再压缩上下文');
       return false;
@@ -3217,13 +3293,27 @@ export class Store {
         kind: 'done',
         title: result.compacted ? '上下文已压缩' : '不需要压缩',
         body: result.compacted
-          ? `已把较早的 ${result.removed} 条历史压成摘要；界面历史保留，模型只读摘要和最近消息。`
+          ? engineKind === 'light'
+            ? `已把较早的 ${result.removed} 条历史压成摘要；界面历史保留，模型只读摘要和最近消息。`
+            : '已触发完整引擎压缩上下文，后续对话会保留摘要与近期上下文。'
           : '当前历史还不够长，暂时不需要压缩。',
         sessionId: currentId,
-        engine: 'light',
+        engine: engineKind === 'light' ? 'light' : 'full',
       });
       return true;
     } catch (error) {
+      const errCode = (error as { code?: string } | null)?.code;
+      if (engineKind !== 'light' && errCode === 'unsupported') {
+        this.patch({ error: null });
+        this.showInAppNotice({
+          kind: 'done',
+          title: '完整引擎自动压缩',
+          body: '当前宿主由 DSH 自动管理上下文窗口，无需手动压缩。',
+          sessionId: currentId,
+          engine: 'full',
+        });
+        return false;
+      }
       this.fail(error);
       return false;
     }
@@ -4979,9 +5069,14 @@ export class Store {
     return setup;
   }
 
-  /** 确保轻引擎在线（已经连着就什么都不做）；返回是否就绪 */
-  private async connectLightEffect(): Promise<boolean> {
-    if (this.state.engine.lightReady && this.state.engineKind === 'light' && this.state.conn === 'connected') {
+  /** 确保轻引擎在线（force=true 时强制重读凭据重连）；返回是否就绪 */
+  private async connectLightEffect(options: { force?: boolean } = {}): Promise<boolean> {
+    if (
+      !options.force &&
+      this.state.engine.lightReady &&
+      this.state.engineKind === 'light' &&
+      this.state.conn === 'connected'
+    ) {
       return true;
     }
     const setup = await this.resolveLightSetup();

@@ -22,6 +22,8 @@ import { font, radius, useTheme, useThemedStyles, type Theme } from '../theme';
 import { BrandIcon, type BrandIconName } from '../components/BrandIcon';
 import { ApprovalCard } from './ApprovalCard';
 import { CapabilityCard } from './CapabilityCard';
+import { PlanCard } from './PlanCard';
+import { PlanReviewSheet } from './PlanReviewSheet';
 import { ReadonlyQaCard } from './ReadonlyQaCard';
 import { ShareTurnSheet } from './ShareTurnSheet';
 
@@ -36,194 +38,203 @@ function toolIconName(name: string): BrandIconName {
 
 function ThinkingGlyph({ live }: { live: boolean }): React.ReactElement {
   const { palette } = useTheme();
-  const spin = React.useRef(new Animated.Value(0)).current;
-
-  React.useEffect(() => {
-    if (!live) {
-      spin.stopAnimation();
-      spin.setValue(0);
-      return;
-    }
-    const animation = Animated.loop(
-      Animated.timing(spin, {
-        toValue: 1,
-        duration: 2400,
-        easing: Easing.linear,
-        useNativeDriver: true,
-      }),
-    );
-    animation.start();
-    return () => animation.stop();
-  }, [live, spin]);
-
   return (
-    <Animated.View
-      style={{
-        transform: [
-          { rotate: spin.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '360deg'] }) },
-        ],
-      }}
-    >
-      <BrandIcon
-        name="sparkles"
-        size={13}
-        color={live ? palette.blue : palette.textFaint}
-        strokeWidth={1.6}
-      />
-    </Animated.View>
+    <BrandIcon
+      name="sparkles"
+      size={13}
+      color={live ? palette.blue : palette.textFaint}
+      strokeWidth={1.6}
+    />
   );
 }
 
 function ThinkingDots(): React.ReactElement {
   const { palette } = useTheme();
-  const dot1 = React.useRef(new Animated.Value(0)).current;
-  const dot2 = React.useRef(new Animated.Value(0)).current;
-  const dot3 = React.useRef(new Animated.Value(0)).current;
-  const values = [dot1, dot2, dot3];
+  const opacity = React.useRef(new Animated.Value(0.35)).current;
 
   React.useEffect(() => {
-    const animations = values.map((value, index) =>
-      Animated.loop(
-        Animated.sequence([
-          Animated.delay(index * 140),
-          Animated.timing(value, {
-            toValue: 1,
-            duration: 280,
-            easing: Easing.out(Easing.quad),
-            useNativeDriver: true,
-          }),
-          Animated.timing(value, {
-            toValue: 0,
-            duration: 280,
-            easing: Easing.in(Easing.quad),
-            useNativeDriver: true,
-          }),
-          Animated.delay((2 - index) * 140),
-        ]),
-      ),
+    const animation = Animated.loop(
+      Animated.sequence([
+        Animated.timing(opacity, {
+          toValue: 1,
+          duration: 550,
+          easing: Easing.inOut(Easing.quad),
+          useNativeDriver: true,
+        }),
+        Animated.timing(opacity, {
+          toValue: 0.35,
+          duration: 550,
+          easing: Easing.inOut(Easing.quad),
+          useNativeDriver: true,
+        }),
+      ]),
     );
-    animations.forEach((animation) => animation.start());
-    return () => animations.forEach((animation) => animation.stop());
-  }, [dot1, dot2, dot3]);
+    animation.start();
+    return () => animation.stop();
+  }, [opacity]);
 
   return (
-    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3, marginLeft: 2 }}>
-      {values.map((value, index) => (
-        <Animated.View
-          key={index}
-          style={{
-            width: 3,
-            height: 3,
-            borderRadius: 1.5,
-            backgroundColor: palette.blue,
-            transform: [
-              {
-                translateY: value.interpolate({ inputRange: [0, 1], outputRange: [0, -2.5] }),
-              },
-            ],
-          }}
-        />
-      ))}
-    </View>
+    <Animated.View
+      style={{
+        width: 5,
+        height: 5,
+        borderRadius: 2.5,
+        marginLeft: 2,
+        backgroundColor: palette.blue,
+        opacity,
+      }}
+    />
   );
 }
 
-const ThinkingRow = React.memo(function ThinkingRow({
-  text,
-  onToggle,
-  live,
-}: {
-  text: string;
-  onToggle?: () => void;
-  live?: boolean;
-}): React.ReactElement {
-  const { palette } = useTheme();
-  const styles = useThemedStyles(createStyles);
-  const [open, setOpen] = React.useState(false);
-  const [follow, setFollow] = React.useState(true);
-  const scrollRef = React.useRef<React.ComponentRef<typeof ScrollView>>(null);
-  // 展开时不做 2k 窗口/12k 截断：完整渲染，避免每 token 换窗口造成闪烁。
-  const shown = text;
-  const lines = text
+function thinkingPreviewLines(text: string, live?: boolean): string {
+  // O(1) 预览提取：避免流式时对 24k 字符全量 split('\n')
+  const slice = live ? text.slice(-240) : text.slice(0, 320);
+  const lines = slice
     .trim()
     .split('\n')
     .map((l) => l.replace(/\*\*/g, '').trim())
     .filter(Boolean);
-  const preview = (lines[0] ?? '').slice(0, 120);
-  // 实时思考单行紧凑预览：只跟最后一行内容
-  const livePreview = (lines[lines.length - 1] ?? '').slice(-120);
+  if (live) return (lines[lines.length - 1] ?? '').slice(-120);
+  return (lines[0] ?? '').slice(0, 120);
+}
 
-  // 用户展开后，本轮结束也保持展开；不再自动收起，避免完成瞬间闪一下。
-  const handleToggle = (): void => {
-    onToggle?.();
-    setOpen((v) => {
-      const next = !v;
-      if (next) setFollow(true);
-      return next;
+const ThinkingRow = React.memo(function ThinkingRow({
+  text,
+  open,
+  onToggle,
+  live,
+}: {
+  text: string;
+  open: boolean;
+  onToggle: () => void;
+  live?: boolean;
+}): React.ReactElement {
+  const { palette } = useTheme();
+  const styles = useThemedStyles(createStyles);
+  const [copied, setCopied] = React.useState(false);
+  const previewText = React.useMemo(() => (open ? '' : thinkingPreviewLines(text, live)), [open, text, live]);
+  const expandAnim = React.useRef(new Animated.Value(open ? 1 : 0)).current;
+  const heightAnim = React.useRef(new Animated.Value(open ? 1 : 0)).current;
+  const [renderBody, setRenderBody] = React.useState(open);
+  const [bodyMaxHeight, setBodyMaxHeight] = React.useState(328);
+
+  React.useEffect(() => {
+    if (open) setRenderBody(true);
+    Animated.parallel([
+      Animated.timing(expandAnim, {
+        toValue: open ? 1 : 0,
+        duration: open ? 200 : 160,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+      Animated.timing(heightAnim, {
+        toValue: open ? 1 : 0,
+        duration: open ? 200 : 160,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: false,
+      }),
+    ]).start(({ finished }) => {
+      if (finished && !open) setRenderBody(false);
     });
+  }, [expandAnim, heightAnim, open]);
+
+  const handleTogglePress = React.useCallback((): void => {
+    onToggle();
+  }, [onToggle]);
+
+  const copyThinking = (): void => {
+    Clipboard.setString(text);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1500);
   };
 
-  const handleScroll = (event: {
-    nativeEvent: { contentOffset: { y: number }; contentSize: { height: number }; layoutMeasurement: { height: number } };
-  }): void => {
-    const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
-    const distance = contentSize.height - contentOffset.y - layoutMeasurement.height;
-    setFollow(distance < 24);
-  };
+  const chevronRotate = expandAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: ['-90deg', '90deg'],
+  });
+  const bodyMaxHeightAnim = heightAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0, bodyMaxHeight],
+  });
+  const bodyOpacityAnim = heightAnim.interpolate({
+    inputRange: [0, 0.25, 1],
+    outputRange: [0, 1, 1],
+  });
 
-  const header = (
-    <Pressable
-      onPress={handleToggle}
-      accessibilityRole="button"
-      accessibilityLabel={open ? '收起思考' : '展开思考'}
-      style={styles.row}
-    >
-      <ThinkingGlyph live={live === true} />
-      <Text style={[styles.thinkingLabel, live && styles.thinkingActive]}>
-        {live ? '思考中' : '思考'}
-      </Text>
-      {live ? <ThinkingDots /> : null}
-      {!open ? (
-        <Text style={[styles.rowText, live && styles.rowTextLive]} numberOfLines={1}>
-          {live ? livePreview : preview}
-        </Text>
-      ) : (
-        <View style={{ flex: 1 }} />
-      )}
-      <View
-        style={{
-          transform: [{ rotate: open ? '90deg' : '-90deg' }],
-          marginLeft: 2,
-        }}
-      >
-        <BrandIcon name="back" size={14} color={palette.textFaint} strokeWidth={1.8} />
-      </View>
-    </Pressable>
-  );
-
-  if (!open) {
-    return header;
-  }
-
+  // 固定外层 View 与 header 节点，用原生 heightAnim（useNativeDriver: false）驱动 maxHeight，
+  // 即使 50ms 流式 delta 持续刷新也能在 Android Fabric 上平滑展开/收起。
   return (
-    <View style={styles.thinkingOpenBox}>
-      {header}
-      {/* 展开态限高 + 内部滚动，不改变外层列表高度 */}
-      <ScrollView
-        ref={scrollRef}
-        style={styles.thinkingScroll}
-        nestedScrollEnabled
-        scrollEventThrottle={16}
-        onScroll={handleScroll}
-        onContentSizeChange={() => {
-          if (follow && live && open) scrollRef.current?.scrollToEnd({ animated: false });
-        }}
-      >
-        <Text style={styles.thinkingBody} selectable>
-          {shown}
-        </Text>
-        {live ? <Text style={styles.thinkingMore}>思考仍在输出…</Text> : null}
-      </ScrollView>
+    <View style={open ? styles.thinkingOpenBox : styles.thinkingBox}>
+      <View style={styles.thinkingHeaderRow}>
+        <Pressable
+          onPress={handleTogglePress}
+          accessibilityRole="button"
+          accessibilityLabel={open ? '收起思考' : '展开思考'}
+          style={styles.thinkingHeaderPress}
+        >
+          <ThinkingGlyph live={live === true} />
+          <Text style={[styles.thinkingLabel, live && styles.thinkingActive]}>
+            {live ? '思考中' : '思考'}
+          </Text>
+          {live ? <ThinkingDots /> : null}
+          {!open ? (
+            <Text style={[styles.rowText, live && styles.rowTextLive]} numberOfLines={1}>
+              {previewText}
+            </Text>
+          ) : (
+            <View style={{ flex: 1 }} />
+          )}
+          <Animated.View
+            style={{
+              transform: [{ rotate: chevronRotate }],
+              marginLeft: 2,
+            }}
+          >
+            <BrandIcon name="back" size={14} color={palette.textFaint} strokeWidth={1.8} />
+          </Animated.View>
+        </Pressable>
+        {open ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="复制思考内容"
+            onPress={copyThinking}
+            hitSlop={6}
+            style={({ pressed }) => [styles.thinkingCopyBtn, pressed && { opacity: 0.65 }]}
+          >
+            <BrandIcon
+              name={copied ? 'check' : 'copy'}
+              size={12}
+              color={copied ? palette.ok : palette.textFaint}
+            />
+          </Pressable>
+        ) : null}
+      </View>
+
+      {renderBody ? (
+        <Animated.View
+          style={{
+            overflow: 'hidden',
+            maxHeight: bodyMaxHeightAnim,
+            opacity: bodyOpacityAnim,
+          }}
+        >
+          <ScrollView
+            style={styles.thinkingScroll}
+            nestedScrollEnabled
+            showsVerticalScrollIndicator
+            onContentSizeChange={(_w, h) => {
+              const clamped = Math.min(328, Math.max(44, Math.ceil(h + 8)));
+              setBodyMaxHeight((prev) => (Math.abs(prev - clamped) >= 4 ? clamped : prev));
+            }}
+          >
+            <Text selectable={!live} style={styles.thinkingBody}>
+              {text}
+            </Text>
+            {live ? <Text style={styles.thinkingMore}>思考仍在输出…</Text> : null}
+          </ScrollView>
+        </Animated.View>
+      ) : null}
     </View>
   );
 });
@@ -340,7 +351,8 @@ function groupProcessBlocks(blocks: Block[]): ProcessEntry[] {
 function renderBlock(
   block: Block,
   approvals: Record<string, Approval>,
-  onToggleThinking?: () => void,
+  expandedThinking: Record<string, boolean>,
+  onToggleThinkingId: (id: string) => void,
   live?: boolean,
   fontScale = 1,
   selectionResetKey?: number,
@@ -348,7 +360,13 @@ function renderBlock(
   switch (block.kind) {
     case 'thinking':
       return (
-        <ThinkingRow key={block.id} text={block.text} onToggle={onToggleThinking} live={live} />
+        <ThinkingRow
+          key={block.id}
+          text={block.text}
+          open={Boolean(expandedThinking[block.id])}
+          onToggle={() => onToggleThinkingId(block.id)}
+          live={live}
+        />
       );
     case 'tool': {
       const qa = qaViewFromToolBlock(block);
@@ -388,10 +406,12 @@ function AssistantActions({
   text,
   userText,
   sessionTitle,
+  onRegenerate,
 }: {
   text: string;
   userText?: string;
   sessionTitle?: string;
+  onRegenerate?: () => void;
 }): React.ReactElement | null {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
@@ -424,6 +444,18 @@ function AssistantActions({
             {copied ? '已复制' : '复制'}
           </Text>
         </Pressable>
+        {onRegenerate ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="重新生成"
+            onPress={onRegenerate}
+            hitSlop={6}
+            style={({ pressed }) => [styles.actionPill, pressed && { opacity: 0.7 }]}
+          >
+            <BrandIcon name="refresh" size={13} color={palette.textDim} />
+            <Text style={styles.actionLabel}>重生成</Text>
+          </Pressable>
+        ) : null}
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="分享回答"
@@ -515,7 +547,6 @@ const StreamingHeartbeat = React.memo(function StreamingHeartbeat({
 
   if (turn.status !== 'streaming') return null;
   const quietMs = now - lastChange.current;
-  if (quietMs < 1500) return null;
   const last = turn.blocks[turn.blocks.length - 1];
   const label =
     turn.blocks.length === 0
@@ -523,14 +554,14 @@ const StreamingHeartbeat = React.memo(function StreamingHeartbeat({
       : last?.kind === 'tool' && last.state === 'running'
         ? '工具执行中'
         : last?.kind === 'text' || last?.kind === 'thinking'
-          ? '正在继续生成'
+          ? '正在输出内容'
           : '正在准备下一步';
   const seconds = Math.max(1, Math.round(quietMs / 1000));
   return (
     <View style={styles.heartbeat}>
       <View style={styles.heartbeatDot} />
       <Text style={styles.heartbeatText}>
-        {`${label}… 已等待 ${seconds} 秒`}
+        {quietMs < 1500 ? `${label}…` : `${label}… 已等待 ${seconds} 秒`}
       </Text>
     </View>
   );
@@ -546,6 +577,11 @@ const AssistantTurn = React.memo(function AssistantTurn({
   selectionResetKey,
   previousUserText,
   sessionTitle,
+  onRegenerate,
+  isPlanTurn = false,
+  planApproved = false,
+  onApprovePlan,
+  onRevisePlan,
 }: {
   turn: Turn;
   approvals: Record<string, Approval>;
@@ -558,10 +594,26 @@ const AssistantTurn = React.memo(function AssistantTurn({
   selectionResetKey?: number;
   previousUserText?: string;
   sessionTitle?: string;
+  onRegenerate?: () => void;
+  isPlanTurn?: boolean;
+  planApproved?: boolean;
+  onApprovePlan?: () => void;
+  onRevisePlan?: () => void;
 }): React.ReactElement {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
   const [open, setOpen] = React.useState(expandProcess === true);
+  const [expandedThinking, setExpandedThinking] = React.useState<Record<string, boolean>>({});
+  const [planReviewOpen, setPlanReviewOpen] = React.useState(false);
+
+  const toggleThinkingId = React.useCallback(
+    (id: string) => {
+      setExpandedThinking((prev) => ({ ...prev, [id]: !prev[id] }));
+      onToggleThinking?.();
+    },
+    [onToggleThinking],
+  );
+
   const completed = turn.status !== 'streaming';
   const visibleBlocks = React.useMemo(
     () => turn.blocks.filter((b) => !(b.kind === 'thinking' && !b.text.trim())),
@@ -597,14 +649,39 @@ const AssistantTurn = React.memo(function AssistantTurn({
     [visibleBlocks, qaToolIds],
   );
   const answerText = React.useMemo(
-    () => (completed ? answerBlocks.map((b) => b.text).join('\n') : ''),
-    [completed, answerBlocks],
+    () => answerBlocks.map((b) => b.text).join('\n'),
+    [answerBlocks],
+  );
+  const streamingBlocks = React.useMemo(
+    () => (isPlanTurn ? visibleBlocks.filter((b) => b.kind !== 'text') : visibleBlocks),
+    [isPlanTurn, visibleBlocks],
   );
   const duration = formatDuration(turn.meta?.durationMs ?? fallbackDurationMs);
   const summary = React.useMemo(
     () => (completed ? processSummary(turn.blocks) : ''),
     [completed, turn.blocks],
   );
+
+  const prevCompletedRef = React.useRef(completed);
+  const autoOpenedPlanRef = React.useRef(false);
+  React.useEffect(() => {
+    const wasCompleted = prevCompletedRef.current;
+    prevCompletedRef.current = completed;
+    if (!isPlanTurn || planApproved) return;
+    // 计划回合开始生成时立即弹出独立窗口实时生成；若用户尚未见过且刚完成，也弹出一次。
+    // 已完成的历史计划回看（挂载时就是 completed）不自动弹窗，点卡片即可查看。
+    if (!completed && !autoOpenedPlanRef.current) {
+      autoOpenedPlanRef.current = true;
+      setPlanReviewOpen(true);
+      return;
+    }
+    if (!wasCompleted && completed && !autoOpenedPlanRef.current && answerText.trim().length > 0) {
+      autoOpenedPlanRef.current = true;
+      setPlanReviewOpen(true);
+    }
+  }, [answerText, completed, isPlanTurn, planApproved]);
+
+  const showPlanCard = isPlanTurn && (!completed || answerText.trim().length > 0);
 
   return (
     <View style={styles.assistant}>
@@ -641,36 +718,88 @@ const AssistantTurn = React.memo(function AssistantTurn({
             <ToolGroupRow key={entry.key} tools={entry.tools} />
           ) : (
             <React.Fragment key={entry.key}>
-              {renderBlock(entry.block, approvals, onToggleThinking, false, fontScale, selectionResetKey)}
+              {renderBlock(
+                entry.block,
+                approvals,
+                expandedThinking,
+                toggleThinkingId,
+                false,
+                fontScale,
+                selectionResetKey,
+              )}
             </React.Fragment>
           ),
         )}
 
       {completed
         ? [
-            ...noticeBlocks.map((b, i) => (
-              <React.Fragment key={`notice-${b.id}-${i}`}>
-                {renderBlock(b, approvals, onToggleThinking, undefined, fontScale, selectionResetKey)}
+            ...noticeBlocks.map((b) => (
+              <React.Fragment key={`notice-${b.id}`}>
+                {renderBlock(
+                  b,
+                  approvals,
+                  expandedThinking,
+                  toggleThinkingId,
+                  undefined,
+                  fontScale,
+                  selectionResetKey,
+                )}
               </React.Fragment>
             )),
-            ...answerBlocks.map((b, i) => (
-              <React.Fragment key={`${b.id}-${i}`}>
-                {renderBlock(b, approvals, onToggleThinking, undefined, fontScale, selectionResetKey)}
-              </React.Fragment>
-            )),
+            ...(showPlanCard
+              ? [
+                  <PlanCard
+                    key={`plan-${turn.id}`}
+                    text={answerText}
+                    approved={planApproved}
+                    fontScale={fontScale}
+                    onOpenReview={() => setPlanReviewOpen(true)}
+                    onApprove={onApprovePlan}
+                  />,
+                ]
+              : answerBlocks.map((b) => (
+                  <React.Fragment key={b.id}>
+                    {renderBlock(
+                      b,
+                      approvals,
+                      expandedThinking,
+                      toggleThinkingId,
+                      undefined,
+                      fontScale,
+                      selectionResetKey,
+                    )}
+                  </React.Fragment>
+                ))),
           ]
-        : visibleBlocks.map((b, i) => (
-            <React.Fragment key={`${b.id}-${i}`}>
-              {renderBlock(
-                b,
-                approvals,
-                onToggleThinking,
-                turn.status === 'streaming' && i === visibleBlocks.length - 1,
-                fontScale,
-                selectionResetKey,
-              )}
-            </React.Fragment>
-          ))}
+        : [
+            ...streamingBlocks.map((b, i) => (
+              <React.Fragment key={b.id}>
+                {renderBlock(
+                  b,
+                  approvals,
+                  expandedThinking,
+                  toggleThinkingId,
+                  turn.status === 'streaming' &&
+                    i === streamingBlocks.length - 1 &&
+                    !(isPlanTurn && answerBlocks.length > 0),
+                  fontScale,
+                  selectionResetKey,
+                )}
+              </React.Fragment>
+            )),
+            ...(showPlanCard
+              ? [
+                  <PlanCard
+                    key={`plan-${turn.id}`}
+                    text={answerText}
+                    streaming
+                    approved={planApproved}
+                    fontScale={fontScale}
+                    onOpenReview={() => setPlanReviewOpen(true)}
+                  />,
+                ]
+              : []),
+          ]}
 
       {!completed ? <StreamingHeartbeat turn={turn} /> : null}
 
@@ -679,6 +808,34 @@ const AssistantTurn = React.memo(function AssistantTurn({
           text={answerText}
           userText={previousUserText}
           sessionTitle={sessionTitle}
+          onRegenerate={onRegenerate}
+        />
+      ) : null}
+
+      {showPlanCard ? (
+        <PlanReviewSheet
+          visible={planReviewOpen}
+          text={answerText}
+          streaming={!completed}
+          approved={planApproved}
+          fontScale={fontScale}
+          onClose={() => setPlanReviewOpen(false)}
+          onApprove={
+            onApprovePlan
+              ? () => {
+                  setPlanReviewOpen(false);
+                  onApprovePlan();
+                }
+              : undefined
+          }
+          onRevise={
+            onRevisePlan
+              ? () => {
+                  setPlanReviewOpen(false);
+                  onRevisePlan();
+                }
+              : undefined
+          }
         />
       ) : null}
     </View>
@@ -696,6 +853,11 @@ function TurnViewImpl({
   selectionResetKey,
   previousUserText,
   sessionTitle,
+  onRegenerate,
+  isPlanTurn,
+  planApproved,
+  onApprovePlan,
+  onRevisePlan,
 }: {
   turn: Turn;
   approvals: Record<string, Approval>;
@@ -707,6 +869,11 @@ function TurnViewImpl({
   selectionResetKey?: number;
   previousUserText?: string;
   sessionTitle?: string;
+  onRegenerate?: () => void;
+  isPlanTurn?: boolean;
+  planApproved?: boolean;
+  onApprovePlan?: () => void;
+  onRevisePlan?: () => void;
 }): React.ReactElement {
   const styles = useThemedStyles(createStyles);
   if (turn.role === 'user') {
@@ -770,6 +937,11 @@ function TurnViewImpl({
       selectionResetKey={selectionResetKey}
       previousUserText={previousUserText}
       sessionTitle={sessionTitle}
+      onRegenerate={onRegenerate}
+      isPlanTurn={isPlanTurn}
+      planApproved={planApproved}
+      onApprovePlan={onApprovePlan}
+      onRevisePlan={onRevisePlan}
     />
   );
 }
@@ -829,7 +1001,7 @@ const createStyles = ({ palette: c }: Theme) =>
     opacity: 0.8,
   },
   heartbeatText: { color: c.textFaint, fontSize: 11.5, lineHeight: 16 },
-  actions: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 4 },
+  actions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, paddingVertical: 4 },
   actionPill: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -853,9 +1025,35 @@ const createStyles = ({ palette: c }: Theme) =>
   rowState: { fontSize: 11 },
   chevron: { color: c.textFaint, fontSize: 11 },
 
+  thinkingBox: {
+    paddingVertical: 0,
+  },
   thinkingOpenBox: {
     gap: 6,
     paddingVertical: 2,
+  },
+  thinkingHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  thinkingHeaderPress: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingVertical: 2,
+  },
+  thinkingCopyBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: radius.pill,
+    backgroundColor: c.glass,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: c.border,
   },
   thinkingActive: { color: c.blue },
   liveDot: { color: c.blue, fontSize: 8, paddingHorizontal: 2 },

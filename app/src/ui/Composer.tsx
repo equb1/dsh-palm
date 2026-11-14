@@ -6,6 +6,7 @@ import type { PermissionOption, Preset } from '../protocol';
 import { commandQueryForDraft, firstExecutableCommand, matchCommands, type CommandDef } from '../lib/commands';
 import { AttachmentChips } from './AttachmentChips';
 import { CommandPalette } from './CommandPalette';
+import { ComposerPlusPanel } from './ComposerPlusPanel';
 import { PickerSheet, BrandIcon, CompanionPet, type BrandIconName } from './components';
 import { radius, space, useTheme, useThemedStyles, type Theme } from './theme';
 
@@ -88,6 +89,11 @@ export function Composer({
   onPickAttachment,
   onRemoveAttachment,
   onCommand,
+  scope = 'chat',
+  planModeActive = false,
+  petMode,
+  petAvoidBottom = 0,
+  focusSignal,
 }: {
   draft: string;
   onChangeDraft: (t: string) => void;
@@ -116,9 +122,22 @@ export function Composer({
   onRemoveAttachment?: (id: string) => void;
   /** `/` 命令面板选中后回调；不传则不启用面板 */
   onCommand?: (command: CommandDef) => void;
+  scope?: 'home' | 'chat';
+  planModeActive?: boolean;
+  petMode?: 'home' | 'chat';
+  petAvoidBottom?: number;
+  focusSignal?: number;
 }): React.ReactElement {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
+  const inputRef = React.useRef<React.ElementRef<typeof TextInput>>(null);
+  React.useEffect(() => {
+    if (!focusSignal) return;
+    const timer = setTimeout(() => {
+      inputRef.current?.focus();
+    }, 150);
+    return () => clearTimeout(timer);
+  }, [focusSignal]);
   const hasText = draft.trim().length > 0;
   const hasAttachments = attachments.length > 0;
   const reading = attaching || attachments.some((a) => a.status === 'reading');
@@ -203,25 +222,24 @@ export function Composer({
       ) : null}
 
       {plusOpen && onPickAttachment ? (
-        <View style={styles.plusPanel}>
-          {ATTACH_TYPES.map((item) => (
-            <Pressable
-              key={item.kind}
-              accessibilityRole="button"
-              accessibilityLabel={'添加' + item.label}
-              onPress={() => {
-                setPlusOpen(false);
-                onPickAttachment(item.kind);
-              }}
-              style={({ pressed }) => [styles.plusItem, pressed && { opacity: 0.7 }]}
-            >
-              <View style={styles.plusIcon}>
-                <BrandIcon name={KIND_ICON[item.kind]} size={16} color={palette.blue} />
-              </View>
-              <Text style={styles.plusLabel}>{item.label}</Text>
-            </Pressable>
-          ))}
-        </View>
+        <ComposerPlusPanel
+          attaching={attaching}
+          scope={scope}
+          planModeActive={planModeActive}
+          canExecuteCommands={Boolean(onCommand)}
+          onPickAttachment={(kind) => {
+            setPlusOpen(false);
+            onPickAttachment(kind);
+          }}
+          onSelectCommand={(command) => {
+            setPlusOpen(false);
+            if (command.id === 'permission' && scope === 'home' && permissions.length > 0 && onPickPermission) {
+              setPermissionMenuOpen(true);
+              return;
+            }
+            handleCommand(command);
+          }}
+        />
       ) : null}
 
       {showBar ? (
@@ -278,13 +296,22 @@ export function Composer({
       ) : null}
 
       <View style={styles.inputAreaWrapper}>
-        <CompanionPet />
+        <CompanionPet mode={petMode ?? scope} avoidBottom={petAvoidBottom} />
 
         {commandOpen ? (
           <CommandPalette
             visible={commandOpen}
             commands={commandMatches}
-            onSelect={handleCommand}
+            scope={scope}
+            activeIds={{ plan: planModeActive }}
+            onSelect={(command) => {
+              if (command.id === 'permission' && scope === 'home' && permissions.length > 0 && onPickPermission) {
+                onChangeDraft('');
+                setPermissionMenuOpen(true);
+                return;
+              }
+              handleCommand(command);
+            }}
             onClose={() => onChangeDraft('')}
           />
         ) : null}
@@ -316,6 +343,7 @@ export function Composer({
           </Pressable>
 
           <TextInput
+            ref={inputRef}
             style={styles.input}
             value={draft}
             onChangeText={onChangeDraft}

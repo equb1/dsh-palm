@@ -23,4 +23,30 @@ export function useStore(): AppState {
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
+export function useStoreSelector<T>(
+  selector: (state: AppState) => T,
+  isEqual: (a: T, b: T) => boolean = Object.is,
+): T {
+  const active = useContext(ScreenActiveContext);
+  const lastStateRef = useRef<AppState | null>(null);
+  const lastValueRef = useRef<T | null>(null);
+  const getSnapshot = useCallback((): T => {
+    const snap = store.getSnapshot();
+    if (!active && lastValueRef.current !== null) return lastValueRef.current;
+    if (lastStateRef.current === snap && lastValueRef.current !== null) {
+      return lastValueRef.current;
+    }
+    const next = selector(snap);
+    if (lastValueRef.current !== null && isEqual(lastValueRef.current, next)) {
+      lastStateRef.current = snap;
+      return lastValueRef.current;
+    }
+    lastStateRef.current = snap;
+    lastValueRef.current = next;
+    return next;
+  }, [active, isEqual, selector]);
+  const subscribe = active ? store.subscribe : noopSubscribe;
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
 export { store };

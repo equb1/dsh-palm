@@ -92,8 +92,11 @@ function SessionEngineBadge({
       : isFull
         ? palette.violet
         : palette.textDim;
+  const hasLinkedPair = Boolean(link && link.lightSessionId && link.fullSessionId);
   const icon: BrandIconName = isComputer ? 'laptop' : isFull ? 'box' : 'zap';
-  const label = isComputer ? '电脑' : (tag?.label ?? (isFull ? '完整' : '轻'));
+  const label = isComputer
+    ? '电脑'
+    : (tag?.label ?? (isFull ? (hasLinkedPair ? '完整·互通' : '完整') : hasLinkedPair ? '轻·互通' : '轻'));
 
   return (
     <View style={[styles.tag, { backgroundColor: bg, flexDirection: 'row', alignItems: 'center', gap: 3 }]}>

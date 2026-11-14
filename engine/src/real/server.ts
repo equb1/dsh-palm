@@ -1698,11 +1698,46 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
       });
     },
 
-    'sessions.compact': async () => {
-      throw Object.assign(new Error('完整引擎不支持手动压缩'), {
-        code: 'unsupported' satisfies ProtocolError['code'],
-        hint: '完整引擎由 DSH 自动压缩上下文',
-      });
+    'sessions.compact': async ({ sessionId }) => {
+      try {
+        await client.rpc('commands/execute', {
+          agentId: sessionId,
+          line: '/compact',
+          submittedAttachments: [],
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/nothing|short|empty|不需要|过短/i.test(msg)) {
+          const { items } = await client.listSessions();
+          const item = items.find((s) => s.sessionId === sessionId);
+          if (!item) throw Object.assign(new Error('会话不存在'), { code: 'not_found' satisfies ProtocolError['code'] });
+          const snap = await client.snapshot(sessionId);
+          const proj = projectRecords((snap?.records ?? []) as RealRecord[], { finalizeUnfinished: !item.running });
+          const live = liveTurns.get(sessionId);
+          const detail: SessionDetail = {
+            ...toSummary(item, undefined, false, hostId),
+            turns: live ? mergeLiveTurn(proj.turns, live) : proj.turns,
+            contract: { tools: [], net: 'allow' },
+          };
+          return { session: detail, compacted: false, removed: 0 };
+        }
+        throw Object.assign(new Error('完整引擎不支持手动压缩'), {
+          code: 'unsupported' satisfies ProtocolError['code'],
+          hint: '完整引擎由 DSH 自动压缩上下文',
+        });
+      }
+      const { items } = await client.listSessions();
+      const item = items.find((s) => s.sessionId === sessionId);
+      if (!item) throw Object.assign(new Error('会话不存在'), { code: 'not_found' satisfies ProtocolError['code'] });
+      const snap = await client.snapshot(sessionId);
+      const proj = projectRecords((snap?.records ?? []) as RealRecord[], { finalizeUnfinished: !item.running });
+      const live = liveTurns.get(sessionId);
+      const detail: SessionDetail = {
+        ...toSummary(item, undefined, false, hostId),
+        turns: live ? mergeLiveTurn(proj.turns, live) : proj.turns,
+        contract: { tools: [], net: 'allow' },
+      };
+      return { session: detail, compacted: true, removed: 0 };
     },
 
     // 真引擎的发消息：session/prompt。mode=queue 排队，steer 立刻插入当前回合。

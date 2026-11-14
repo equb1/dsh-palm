@@ -5,6 +5,7 @@ import { PetStateMachine } from './PetStateMachine';
 import type { PetPack, PetReaction, PetRole, PetState } from './types';
 
 export * from './types';
+export * from './layout';
 export * from './PetRuntime';
 export * from './PetStateMachine';
 

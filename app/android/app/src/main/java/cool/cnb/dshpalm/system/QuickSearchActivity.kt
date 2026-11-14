@@ -1,6 +1,5 @@
 package cool.cnb.dshpalm.system
 
-import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -12,11 +11,12 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.TextView
+import androidx.appcompat.app.AppCompatActivity
 import cool.cnb.dshpalm.MainActivity
 import cool.cnb.dshpalm.R
 import java.net.URLEncoder
 
-class QuickSearchActivity : Activity() {
+class QuickSearchActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -47,7 +47,7 @@ class QuickSearchActivity : Activity() {
                 val intent = Intent(this, MainActivity::class.java).apply {
                     action = Intent.ACTION_VIEW
                     data = Uri.parse("dshpalm://session?source=widget_quick&draft=$encoded&autoSend=true")
-                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
                 }
                 startActivity(intent)
             }
@@ -81,6 +81,17 @@ class QuickSearchActivity : Activity() {
         imm?.hideSoftInputFromWindow(input.windowToken, 0)
         finish()
         overridePendingTransition(0, android.R.anim.fade_out)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val input = findViewById<EditText>(R.id.quick_search_input)
+        input?.requestFocus()
+        input?.postDelayed({
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
+        }, 120)
     }
 
     override fun onBackPressed() {

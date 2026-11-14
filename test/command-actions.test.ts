@@ -113,15 +113,24 @@ function makeStore(engineKind: 'light' | 'proot', request: (method: string, para
 }
 
 describe('/compact', () => {
-  it('完整引擎：给「自动压缩」in-app notice，不是错误', async () => {
-    const store = makeStore('proot', async (method) => {
-      throw new Error(`完整引擎不应调用 ${method}`);
+  it('完整引擎：支持时走 sessions.compact；返回 unsupported 时回退「自动压缩」notice', async () => {
+    const compacted = detail();
+    const okStore = makeStore('proot', async (method) => {
+      assert.equal(method, 'sessions.compact');
+      return { session: compacted, compacted: true, removed: 0 };
     });
-    assert.equal(await store.compactSession(), false);
-    const snapshot = store.getSnapshot();
+    assert.equal(await okStore.compactSession(), true);
+    assert.equal(okStore.getSnapshot().inAppNotice?.title, '上下文已压缩');
+
+    const unsupportedStore = makeStore('proot', async (method) => {
+      assert.equal(method, 'sessions.compact');
+      throw Object.assign(new Error('完整引擎不支持手动压缩'), { code: 'unsupported' });
+    });
+    assert.equal(await unsupportedStore.compactSession(), false);
+    const snapshot = unsupportedStore.getSnapshot();
     assert.equal(snapshot.error, null);
     assert.equal(snapshot.inAppNotice?.title, '完整引擎自动压缩');
-    assert.match(snapshot.inAppNotice?.body ?? '', /自动压缩/);
+    assert.match(snapshot.inAppNotice?.body ?? '', /自动/);
     assert.equal(snapshot.inAppNotice?.engine, 'full');
   });
 

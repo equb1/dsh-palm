@@ -27,10 +27,12 @@ class HostService : Service() {
         const val NOTIFICATION_ID = 4701
         const val ACTION_START = "cool.cnb.dshpalm.host.START"
         const val ACTION_STOP = "cool.cnb.dshpalm.host.STOP"
+        const val ACTION_RUN_KEEPALIVE = "cool.cnb.dshpalm.host.RUN_KEEPALIVE"
 
         const val EXTRA_ENGINE_CMD = "engineCmd"
         const val EXTRA_BRIDGE_CMD = "bridgeCmd"
         const val EXTRA_PORT = "port"
+        const val EXTRA_RUN_ACTIVE = "active"
 
         fun startIntent(context: Context, engineCmd: String?, bridgeCmd: String?, port: Int): Intent =
             Intent(context, HostService::class.java).apply {
@@ -38,6 +40,12 @@ class HostService : Service() {
                 if (engineCmd != null) putExtra(EXTRA_ENGINE_CMD, engineCmd)
                 if (bridgeCmd != null) putExtra(EXTRA_BRIDGE_CMD, bridgeCmd)
                 if (port > 0) putExtra(EXTRA_PORT, port)
+            }
+
+        fun runKeepaliveIntent(context: Context, active: Boolean): Intent =
+            Intent(context, HostService::class.java).apply {
+                action = ACTION_RUN_KEEPALIVE
+                putExtra(EXTRA_RUN_ACTIVE, active)
             }
 
         fun stopIntent(context: Context): Intent =
@@ -51,14 +59,21 @@ class HostService : Service() {
     private var lastNotification = ""
     /** startForeground 之后才允许 notify()：之前发通知会被系统当成后台通知 */
     private var foregroundStarted = false
+    /** 是否已经启动完整引擎（proot）；轻引擎仅保活时为 false，结束后需自行停止前台服务 */
+    @Volatile private var hostStarted = false
+    @Volatile private var runKeepalive = false
     /** proot 里的桥要发 mDNS；Android 默认会过滤组播包 */
     private var multicastLock: WifiManager.MulticastLock? = null
+    /** 后台生成/绘图期间保持 WiFi 连接不被系统休眠断开 */
+    private var wifiLock: WifiManager.WifiLock? = null
 
     /** 进度/状态变化就更新常驻通知：锁屏上也能看到"解压 42%"这种话 */
     private val statusListener: (HostRuntime.Status) -> Unit = { s ->
-        val text = statusText(s)
-        updateNotification(text)
-        runCatching { DshWidgetProvider.refresh(this, text) }
+        if (hostStarted) {
+            val text = statusText(s)
+            updateNotification(text)
+            runCatching { DshWidgetProvider.refresh(this, text) }
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -70,7 +85,11 @@ class HostService : Service() {
     }
 
     override fun onDestroy() {
+        releaseWifiLock()
         releaseMulticastLock()
+        hostStarted = false
+        runKeepalive = false
+        foregroundStarted = false
         HostRuntime.removeListener(statusListener)
         super.onDestroy()
     }
@@ -94,6 +113,30 @@ class HostService : Service() {
         }
     }
 
+    private fun acquireWifiLock() {
+        if (wifiLock?.isHeld == true) return
+        runCatching {
+            val wifi = applicationContext.getSystemService(WifiManager::class.java) ?: return
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                @Suppress("DEPRECATION")
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            wifiLock = wifi.createWifiLock(mode, "dsh-palm:active-run").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }
+    }
+
+    private fun releaseWifiLock() {
+        runCatching {
+            if (wifiLock?.isHeld == true) wifiLock?.release()
+        }
+        wifiLock = null
+    }
+
     private fun releaseMulticastLock() {
         runCatching {
             if (multicastLock?.isHeld == true) multicastLock?.release()
@@ -112,12 +155,41 @@ class HostService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         android.util.Log.i("dsh-palm", "[service] onStartCommand action=" + (intent?.action ?: "null") + " engine=" + (intent?.getStringExtra(EXTRA_ENGINE_CMD) ?: "null"))
         if (intent?.action == ACTION_STOP) {
+            hostStarted = false
+            runKeepalive = false
+            foregroundStarted = false
             HostRuntime.stop()
+            releaseWifiLock()
             releaseMulticastLock()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
         }
+
+        if (intent?.action == ACTION_RUN_KEEPALIVE) {
+            val active = intent.getBooleanExtra(EXTRA_RUN_ACTIVE, false)
+            runKeepalive = active
+            if (active) {
+                if (!foregroundStarted) {
+                    startInForeground("正在后台继续生成…")
+                } else if (!hostStarted) {
+                    updateNotification("正在后台继续生成…")
+                }
+                acquireWifiLock()
+            } else {
+                releaseWifiLock()
+                if (!hostStarted) {
+                    foregroundStarted = false
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                } else {
+                    updateNotification(statusText(HostRuntime.status()))
+                }
+            }
+            return START_NOT_STICKY
+        }
+
+        hostStarted = true
 
         // 命令来源优先级：Intent extra > 外部配置文件 > 默认值
         // 配置文件放 getExternalFilesDir(null)/host.json，adb 可以直接推，
@@ -135,6 +207,7 @@ class HostService : Service() {
             ?: 8788
 
         startInForeground()
+        acquireWifiLock()
         acquireMulticastLock()
         applySafeModeIfRequested()
         val runtimePaths = RuntimeInstaller.paths(applicationContext)
@@ -268,11 +341,10 @@ class HostService : Service() {
             null
         }
     }
-    private fun startInForeground() {
-        val text = "引擎启动中…"
-        lastNotification = text
+    private fun startInForeground(initialText: String = "引擎启动中…") {
+        lastNotification = initialText
         foregroundStarted = true
-        val notification = buildNotification(text)
+        val notification = buildNotification(initialText)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         } else {

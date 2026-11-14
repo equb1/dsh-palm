@@ -34,6 +34,7 @@ import {
   visionDataUrl,
 } from './vision';
 import { errorKindOf, errorStatusOf } from '../../lib/errors';
+import { PLAN_PROMPT_INSTRUCTION } from '../../lib/planMode';
 import type {
   AgentTool,
   AskAnswer,
@@ -168,6 +169,14 @@ function toolSummary(name: string, args: Record<string, unknown>): string {
       const prompt = typeof args.prompt === 'string' ? args.prompt : '';
       return clip(`生图：${prompt}`, 80);
     }
+    case 'web_search': {
+      const query = typeof args.query === 'string' ? args.query : '';
+      return clip(`搜索网页 ${query}`, 80);
+    }
+    case 'web_fetch': {
+      const url = typeof args.url === 'string' ? args.url : '';
+      return clip(`读取网页 ${url}`, 80);
+    }
     case 'ask_user_question': {
       const list = Array.isArray(args.questions) ? (args.questions as Array<Record<string, unknown>>) : [];
       const question = list[0]?.question;
@@ -268,6 +277,7 @@ export class Agent {
           createdAt: this.now(),
           blocks: [],
           status: 'streaming',
+          ...(planOnly ? { meta: { plan: true } } : {}),
         };
         session.turns.push(turn);
         sink.emit('block.appended', { sessionId: session.id, runId: run.runId, turn: cloneTurn(turn) });
@@ -298,12 +308,7 @@ export class Agent {
           {
             role: 'system' as const,
             content: planOnly
-              ? [
-                  this.systemPrompt(session),
-                  '',
-                  '【计划模式】这一轮只输出可执行的计划，不要调用任何工具，也不要假装已经执行。',
-                  '计划要包含：目标、步骤、需要读写的文件、风险、需要用户确认的点；最后询问用户是否开始执行。',
-                ].join('\n')
+              ? [this.systemPrompt(session), '', PLAN_PROMPT_INSTRUCTION].join('\n')
               : this.systemPrompt(session),
           },
           ...sanitizeToolHistory(history),
@@ -405,7 +410,7 @@ export class Agent {
 
         if (toolCalls.length === 0) {
           turn.status = 'done';
-          turn.meta = { steps: step + 1 };
+          turn.meta = { ...turn.meta, steps: step + 1 };
           sink.emit('block.appended', { sessionId: session.id, runId: run.runId, turn: cloneTurn(turn) });
           return this.finish(run, { reason: 'done', ...(usage ? { usage } : {}) });
         }
@@ -478,7 +483,7 @@ export class Agent {
             }
 
             turn.status = 'done';
-            turn.meta = { steps: step + 1 };
+            turn.meta = { ...turn.meta, steps: step + 1 };
             sink.emit('block.appended', { sessionId: session.id, runId: run.runId, turn: cloneTurn(turn) });
             await sink.persist();
             sink.emit('capability.missing', {
@@ -549,7 +554,7 @@ export class Agent {
         }
 
         turn.status = 'done';
-        turn.meta = { steps: step + 1 };
+        turn.meta = { ...turn.meta, steps: step + 1 };
         sink.emit('block.appended', { sessionId: session.id, runId: run.runId, turn: cloneTurn(turn) });
         await sink.persist();
 

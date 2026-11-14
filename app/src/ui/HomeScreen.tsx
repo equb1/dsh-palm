@@ -28,7 +28,14 @@ import { ModelSheet } from './ModelSheet';
 import { Composer } from './Composer';
 import { SmoothKeyboardAvoid } from './SmoothKeyboardAvoid';
 import { modelReadiness } from '../lib/readiness';
-import { homeCommandMessage } from '../lib/commands';
+import {
+  HOME_COMMAND_HINT,
+  looksLikeCommand,
+  parseSlashCommand,
+  UNKNOWN_COMMAND_HINT,
+  type CommandDef,
+} from '../lib/commands';
+import { buildPlanPrompt, markNextStartPlan, markSessionNextTurnPlan } from '../lib/planMode';
 import { motion, radius, space, topInset, useTheme, useThemedStyles, type Palette, type Theme } from './theme';
 import { DRAWER_WIDTH, drawerProgress, shouldOpenDrawer } from './drawerGeometry';
 
@@ -77,6 +84,7 @@ export function HomeScreen(): React.ReactElement {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
   const [draft, setDraft] = React.useState('');
+  const [planMode, setPlanMode] = React.useState(false);
   const [drawer, setDrawer] = React.useState(false);
   const [modeSheetOpen, setModeSheetOpen] = React.useState(false);
   // 抽屉 0→1 进度；首页主体同步轻微右移，形成“推开”而不是一张死板的面板。
@@ -250,21 +258,71 @@ export function HomeScreen(): React.ReactElement {
             ? '连接中'
             : '未连接';
 
+  const executeHomeCommand = (command: CommandDef): void => {
+    if (command.disabled) {
+      store.setError(command.hint ?? '该命令暂不可用');
+      return;
+    }
+    switch (command.id) {
+      case 'plan':
+        setPlanMode((v) => !v);
+        return;
+      case 'model':
+        store.openModelSheet();
+        return;
+      case 'permission':
+        store.setError('请点输入框上方的权限胶囊切换权限');
+        return;
+      case 'compact':
+      case 'export':
+      case 'skill':
+        store.setError(command.hint ?? HOME_COMMAND_HINT);
+        return;
+    }
+  };
+
   const send = (): void => {
     if (!hasText && state.pendingAttachments.length === 0) return;
     Keyboard.dismiss();
     const text = draft.trim();
-    // 命令面板只在会话页执行（/plan、/compact、/export 都需要一个具体会话）。
-    // 首页明确拦住并指路，不要把它当普通消息发给模型。
-    const commandBlocked = homeCommandMessage(text);
-    if (commandBlocked) {
-      store.setError(commandBlocked);
+    const parsed = parseSlashCommand(text);
+    if (parsed) {
+      if (parsed.command.id === 'plan' && parsed.args) {
+        setPlanMode(true);
+        const planText = buildPlanPrompt(parsed.args);
+        markNextStartPlan(true);
+        void store.startWith(planText, { planOnly: state.engineKind === 'light' }).then((ok) => {
+          if (ok) {
+            markSessionNextTurnPlan(store.getSnapshot().currentId);
+            setDraft((current) => (current === draft ? '' : current));
+            setPlanMode(false);
+          } else {
+            markNextStartPlan(false);
+            setDraft((current) => (current.trim().length > 0 ? current : parsed.args));
+          }
+        });
+        return;
+      }
+      setDraft('');
+      executeHomeCommand(parsed.command);
       return;
     }
+    if (looksLikeCommand(text)) {
+      store.setError(UNKNOWN_COMMAND_HINT);
+      return;
+    }
+    const outgoing = planMode ? buildPlanPrompt(text) : text;
+    if (planMode) markNextStartPlan(true);
     // 发送成功才清空草稿：引擎没连上/切完整引擎失败时，用户这句话不能丢
-    void store.startWith(text).then((ok) => {
-      if (ok) setDraft((current) => (current === draft ? '' : current));
-      else setDraft((current) => (current.trim().length > 0 ? current : text));
+    void store.startWith(outgoing, planMode && state.engineKind === 'light' ? { planOnly: true } : undefined).then((ok) => {
+      if (ok) {
+        if (planMode) markSessionNextTurnPlan(store.getSnapshot().currentId);
+        setDraft((current) => (current === draft ? '' : current));
+        if (planMode) setPlanMode(false);
+      } else {
+        if (planMode) markNextStartPlan(false);
+        setDraft((current) => (current.trim().length > 0 ? current : text));
+      }
     });
   };
 
@@ -353,11 +411,29 @@ export function HomeScreen(): React.ReactElement {
           ) : null}
         </ScrollView>
 
+        {planMode ? (
+          <View style={styles.planBanner}>
+            <BrandIcon name="layers" size={14} color={palette.blue} />
+            <Text style={styles.planBannerText}>计划模式已开启：首轮只出计划、不调用工具</Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="退出计划模式"
+              onPress={() => setPlanMode(false)}
+              style={styles.planBannerClose}
+            >
+              <Text style={styles.planBannerCloseText}>关闭</Text>
+            </Pressable>
+          </View>
+        ) : null}
+
         <Composer
           draft={draft}
           onChangeDraft={setDraft}
           onSend={send}
-          placeholder="给 Crabstack 发消息…"
+          onCommand={executeHomeCommand}
+          scope="home"
+          planModeActive={planMode}
+          placeholder={planMode ? '计划模式：描述任务，我只出计划、不动手…' : '给 Crabstack 发消息…'}
           presets={presets}
           activePresetId={state.draftPresetId}
           onPickPreset={(id) => store.setDraftPreset(id)}
@@ -368,6 +444,7 @@ export function HomeScreen(): React.ReactElement {
           attaching={state.attaching}
           onPickAttachment={handlePickAttachment}
           onRemoveAttachment={(id) => store.removeAttachment(id)}
+          focusSignal={state.composerFocusNonce}
         />
       </SmoothKeyboardAvoid>
       </Animated.View>
@@ -591,6 +668,27 @@ const createStyles = ({ palette: c }: Theme) =>
     disconnect: { color: c.textDim, fontSize: 12 },
 
     scrollOuter: { paddingBottom: space.lg, flexGrow: 1 },
+    planBanner: {
+      marginHorizontal: space.lg,
+      marginBottom: 6,
+      paddingHorizontal: 10,
+      paddingVertical: 7,
+      borderRadius: radius.md,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: c.borderStrong,
+      backgroundColor: c.blueSoft,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+    },
+    planBannerText: { flex: 1, color: c.blue, fontSize: 11.5, fontWeight: '600' },
+    planBannerClose: {
+      paddingHorizontal: 8,
+      paddingVertical: 3,
+      borderRadius: radius.pill,
+      backgroundColor: c.glass,
+    },
+    planBannerCloseText: { color: c.textDim, fontSize: 11 },
 
     greeting: { paddingHorizontal: space.xl, paddingTop: 64, paddingBottom: 40, alignItems: 'center', gap: 10 },
     greetingTitle: {

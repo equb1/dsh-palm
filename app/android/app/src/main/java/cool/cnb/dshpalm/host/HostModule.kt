@@ -53,6 +53,7 @@ import com.facebook.react.bridge.WritableMap
 class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJavaModule(ctx) {
 
     @Volatile private var pendingPickPromise: Promise? = null
+    private val runKeepaliveStarted = AtomicBoolean(false)
 
     init {
         ctx.addActivityEventListener(object : BaseActivityEventListener() {
@@ -128,6 +129,16 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
     fun setRunActive(active: Boolean, promise: Promise) {
         try {
             HostRuntime.setActiveRun(active)
+            if (active) {
+                runCatching {
+                    ctx.startForegroundService(HostService.runKeepaliveIntent(ctx, true))
+                    runKeepaliveStarted.set(true)
+                }
+            } else if (runKeepaliveStarted.compareAndSet(true, false)) {
+                runCatching {
+                    ctx.startService(HostService.runKeepaliveIntent(ctx, false))
+                }
+            }
             promise.resolve(true)
         } catch (_: Throwable) {
             promise.resolve(false)
@@ -244,9 +255,21 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
                     return@runOnUiThread
                 }
                 val provider = ComponentName(activity, cool.cnb.dshpalm.system.DshWidgetProvider::class.java)
-                Toast.makeText(activity, "正在请求添加到桌面…", Toast.LENGTH_SHORT).show()
-                // 不需要等待回调；成功与否由 JS 侧重新查询 widgetCount 判断。
-                val success = manager.requestPinAppWidget(provider, null, null)
+                val extras = android.os.Bundle().apply {
+                    putParcelable(
+                        AppWidgetManager.EXTRA_APPWIDGET_PREVIEW,
+                        cool.cnb.dshpalm.system.DshWidgetProvider.buildPreviewViews(activity),
+                    )
+                }
+                val callbackIntent = android.app.PendingIntent.getBroadcast(
+                    activity,
+                    4709,
+                    android.content.Intent(activity, cool.cnb.dshpalm.system.DshWidgetProvider::class.java).apply {
+                        action = cool.cnb.dshpalm.system.DshWidgetProvider.ACTION_WIDGET_PINNED
+                    },
+                    android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE,
+                )
+                val success = manager.requestPinAppWidget(provider, extras, callbackIntent)
                 finish(success, if (success) "system accepted" else "system rejected")
             } catch (t: Throwable) {
                 Log.e(TAG, "[widget] requestPinWidget failed", t)
@@ -424,12 +447,14 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
             promise.resolve(false)
             return
         }
+        if (enabled && !canDrawOverlays(ctx)) {
+            promise.resolve(false)
+            return
+        }
         activity.runOnUiThread {
             try {
                 if (enabled) {
-                    // 不在这里硬拦权限：部分 ROM Settings/AppOps 查询会误报；
-                    // 真正 addView 失败时服务会自己 stopSelf，JS 侧再提示。
-                    cool.cnb.dshpalm.system.FloatPetService.start(activity, role ?: "deepy", state ?: "sleeping")
+                    cool.cnb.dshpalm.system.FloatPetService.start(activity, role ?: "xiaoji", state ?: "sleeping")
                     promise.resolve(true)
                 } else {
                     cool.cnb.dshpalm.system.FloatPetService.stop(activity)
@@ -977,6 +1002,13 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
     private fun computeFullBounds(view: View): Pair<Int, Int> {
         var maxRight = if (view.width > 0) view.width else view.measuredWidth
         var maxBottom = if (view.height > 0) view.height else view.measuredHeight
+        if (view is android.widget.TextView) {
+            val layoutH = view.layout?.height ?: 0
+            if (layoutH > 0) {
+                val textBottom = view.compoundPaddingTop + layoutH + view.compoundPaddingBottom
+                if (textBottom > maxBottom) maxBottom = textBottom
+            }
+        }
         if (view is ViewGroup) {
             for (i in 0 until view.childCount) {
                 val child = view.getChildAt(i)

@@ -7,6 +7,8 @@
     android:gravity="center_vertical"
     android:paddingStart="12dp"
     android:paddingEnd="10dp"
+    android:clickable="true"
+    android:focusable="true"
     android:background="@drawable/dsh_widget_bg">
 
     <!-- 品牌 Logo 图标 -->
@@ -14,10 +16,12 @@
         android:id="@+id/widget_logo"
         android:layout_width="32dp"
         android:layout_height="32dp"
+        android:clickable="true"
+        android:focusable="true"
         android:src="@mipmap/ic_launcher"
         android:contentDescription="@string/app_name" />
 
-    <!-- 搜索框中央提示区（点击打开 App 并直接唤起输入框） -->
+    <!-- 搜索框中央提示区（点击打开快速提问窗口） -->
     <LinearLayout
         android:id="@+id/widget_search_box"
         android:layout_width="0dp"
@@ -25,6 +29,8 @@
         android:layout_weight="1"
         android:orientation="vertical"
         android:gravity="center_vertical"
+        android:clickable="true"
+        android:focusable="true"
         android:paddingStart="12dp"
         android:paddingEnd="8dp">
 
@@ -54,6 +60,8 @@
         android:id="@+id/widget_btn_new"
         android:layout_width="36dp"
         android:layout_height="36dp"
+        android:clickable="true"
+        android:focusable="true"
         android:gravity="center">
 
         <TextView

@@ -598,6 +598,329 @@ const generateImageTool: Tool = {
   },
 };
 
+const WEB_FETCH_TIMEOUT_MS = 15_000;
+const WEB_FETCH_MAX_CHARS = 24_000;
+const WEB_SEARCH_TIMEOUT_MS = 12_000;
+const WEB_BROWSER_UA =
+  'Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
+const SEARCH_DESKTOP_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+interface WebSearchItem {
+  title: string;
+  url: string;
+  snippet: string;
+}
+
+function decodeHtmlEntities(raw: string): string {
+  return raw
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#(\d+);/g, (_m, dec: string) => {
+      const code = Number.parseInt(dec, 10);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (_m, hex: string) => {
+      const code = Number.parseInt(hex, 16);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : '';
+    });
+}
+
+function stripInlineTags(html: string): string {
+  return decodeHtmlEntities(html.replace(/<[^>]+>/g, ' '))
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function decodeBase64UrlToUtf8(input: string): string | null {
+  try {
+    const normalized = input.replace(/-/g, '+').replace(/_/g, '/');
+    const pad = normalized.length % 4 === 0 ? '' : '='.repeat(4 - (normalized.length % 4));
+    const b64 = normalized + pad;
+    if (typeof atob === 'function') {
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+      if (typeof TextDecoder === 'function') {
+        return new TextDecoder('utf-8').decode(bytes);
+      }
+      return bin;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function resolveSearchHref(rawHref: string): string {
+  const href = decodeHtmlEntities(rawHref).trim();
+  if (!href) return '';
+  try {
+    const parsed = new URL(href, 'https://www.bing.com');
+    if (/bing\.com$/i.test(parsed.hostname) && parsed.pathname.startsWith('/ck/a')) {
+      const encoded = parsed.searchParams.get('u');
+      if (encoded && encoded.startsWith('a1')) {
+        const decoded = decodeBase64UrlToUtf8(encoded.slice(2));
+        if (decoded && /^https?:\/\//i.test(decoded)) return decoded;
+      }
+    }
+    if (/duckduckgo\.com$/i.test(parsed.hostname)) {
+      const uddg = parsed.searchParams.get('uddg');
+      if (uddg && /^https?:\/\//i.test(uddg)) return uddg;
+    }
+    return parsed.toString();
+  } catch {
+    return href;
+  }
+}
+
+export function parseBingSearchHtml(html: string, limit: number): WebSearchItem[] {
+  const results: WebSearchItem[] = [];
+  const blockRe = /<li[^>]*class="[^"]*\bb_algo\b[^"]*"[^>]*>([\s\S]*?)<\/li>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = blockRe.exec(html)) !== null && results.length < limit) {
+    const block = match[1] ?? '';
+    const linkMatch = block.match(/<h2[^>]*>[\s\S]*?<a[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/i);
+    if (!linkMatch) continue;
+    const url = resolveSearchHref(linkMatch[1] ?? '');
+    const title = stripInlineTags(linkMatch[2] ?? '');
+    if (!title || !/^https?:\/\//i.test(url)) continue;
+    const snippetMatch =
+      block.match(/<p[^>]*class="[^"]*b_lineclamp[^"]*"[^>]*>([\s\S]*?)<\/p>/i) ??
+      block.match(/<div[^>]*class="[^"]*b_caption[^"]*"[^>]*>[\s\S]*?<p[^>]*>([\s\S]*?)<\/p>/i) ??
+      block.match(/<p[^>]*>([\s\S]*?)<\/p>/i);
+    const snippet = snippetMatch ? stripInlineTags(snippetMatch[1] ?? '') : '';
+    results.push({ title, url, snippet });
+  }
+  return results;
+}
+
+export function parseSoSearchHtml(html: string, limit: number): WebSearchItem[] {
+  const results: WebSearchItem[] = [];
+  const seenUrls = new Set<string>();
+  const blockRe = /<li[^>]*class="[^"]*\bres-list\b[^"]*"[^>]*>([\s\S]*?)<\/li>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = blockRe.exec(html)) !== null && results.length < limit) {
+    const block = match[1] ?? '';
+    const linkMatch = block.match(
+      /<h3[^>]*class="[^"]*\bres-title\b[^"]*"[^>]*>[\s\S]*?<a([^>]*)>([\s\S]*?)<\/a>/i,
+    );
+    if (!linkMatch) continue;
+    const attrs = linkMatch[1] ?? '';
+    const rawMdUrl = attrs.match(/\bdata-mdurl="([^"]+)"/i)?.[1] ?? '';
+    const rawHref = attrs.match(/\bhref="([^"]+)"/i)?.[1] ?? '';
+    const candidateUrl = decodeHtmlEntities(rawMdUrl || rawHref).trim();
+    if (!/^https?:\/\//i.test(candidateUrl) || /\/\/(?:www\.)?so\.com\/link\?/i.test(candidateUrl)) {
+      continue;
+    }
+    if (seenUrls.has(candidateUrl)) continue;
+    const title = stripInlineTags(linkMatch[2] ?? '');
+    if (!title) continue;
+    seenUrls.add(candidateUrl);
+    const descMatch = block.match(/<(?:p|div)[^>]*class="[^"]*\bres-desc\b[^"]*"[^>]*>([\s\S]*?)<\/(?:p|div)>/i);
+    const snippetSource = descMatch
+      ? descMatch[1] ?? ''
+      : block
+          .replace(/<h3[\s\S]*?<\/h3>/i, ' ')
+          .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+          .replace(/<style[\s\S]*?<\/style>/gi, ' ');
+    const snippet = stripInlineTags(snippetSource).slice(0, 240);
+    results.push({ title, url: candidateUrl, snippet });
+  }
+  return results;
+}
+
+export function parseDuckDuckGoHtml(html: string, limit: number): WebSearchItem[] {
+  const results: WebSearchItem[] = [];
+  const blockRe = /<div[^>]*class="[^"]*\bresult\b[^"]*"[^>]*>([\s\S]*?)(?=<div[^>]*class="[^"]*\bresult\b|$)/gi;
+  let match: RegExpExecArray | null;
+  while ((match = blockRe.exec(html)) !== null && results.length < limit) {
+    const block = match[1] ?? '';
+    const linkMatch = block.match(/<a[^>]*class="[^"]*result__a[^"]*"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/i);
+    if (!linkMatch) continue;
+    const url = resolveSearchHref(linkMatch[1] ?? '');
+    const title = stripInlineTags(linkMatch[2] ?? '');
+    if (!title || !/^https?:\/\//i.test(url)) continue;
+    const snippetMatch = block.match(/<(?:a|div)[^>]*class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)<\/(?:a|div)>/i);
+    const snippet = snippetMatch ? stripInlineTags(snippetMatch[1] ?? '') : '';
+    results.push({ title, url, snippet });
+  }
+  return results;
+}
+
+async function fetchSearchPage(
+  url: string,
+  signal: AbortSignal,
+): Promise<{ ok: boolean; status: number; html: string; error?: string }> {
+  if (typeof fetch !== 'function') {
+    return { ok: false, status: 0, html: '', error: '当前运行环境不支持 fetch' };
+  }
+  const controller = new AbortController();
+  const onAbort = (): void => controller.abort();
+  signal.addEventListener('abort', onAbort, { once: true });
+  const timer = setTimeout(() => controller.abort(), WEB_SEARCH_TIMEOUT_MS);
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: {
+        'User-Agent': SEARCH_DESKTOP_UA,
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+      },
+      signal: controller.signal as unknown as RequestInit['signal'],
+    });
+    const html = await res.text();
+    return { ok: res.ok, status: res.status, html };
+  } catch (error) {
+    return {
+      ok: false,
+      status: 0,
+      html: '',
+      error: error instanceof Error ? error.message : String(error),
+    };
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener('abort', onAbort);
+  }
+}
+
+function stripHtmlForModel(html: string): string {
+  return decodeHtmlEntities(
+    html
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<\/(p|div|li|tr|h[1-6]|section|article|br)\b[^>]*>/gi, '\n')
+      .replace(/<[^>]+>/g, ' '),
+  )
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+const webSearchTool: Tool = {
+  name: 'web_search',
+  description:
+    '联网关键词搜索公开网页信息（返回标题、链接和摘要列表）。' +
+    '需要查实时资讯/资料先用 web_search 获取链接与摘要，再用 web_fetch 读取具体网页正文。',
+  parameters: {
+    type: 'object',
+    properties: {
+      query: { type: 'string', description: '搜索关键词' },
+      max_results: { type: 'number', description: '最多返回条数，默认 6，上限 10' },
+    },
+    required: ['query'],
+    additionalProperties: false,
+  },
+  async execute(args, ctx) {
+    const query = asString(args.query).trim();
+    if (!query) return '[错误] query 不能为空';
+    if (ctx.signal.aborted) return '[错误] 请求已取消';
+    const limit = Math.min(Math.max(asInt(args.max_results, 6), 1), 10);
+    const encoded = encodeURIComponent(query);
+
+    const errors: string[] = [];
+    const soUrl = `https://www.so.com/s?q=${encoded}`;
+    const soRes = await fetchSearchPage(soUrl, ctx.signal);
+    if (soRes.ok && soRes.html) {
+      const items = parseSoSearchHtml(soRes.html, limit);
+      if (items.length > 0) {
+        return formatSearchResults(query, '360搜索', items);
+      }
+      errors.push('360搜索未解析到结果条目');
+    } else {
+      errors.push(`360搜索: ${soRes.error ?? `HTTP ${soRes.status}`}`);
+    }
+
+    if (ctx.signal.aborted) return '[错误] 请求已取消';
+    const ddgUrl = `https://html.duckduckgo.com/html/?q=${encoded}`;
+    const ddgRes = await fetchSearchPage(ddgUrl, ctx.signal);
+    if (ddgRes.ok && ddgRes.html) {
+      const items = parseDuckDuckGoHtml(ddgRes.html, limit);
+      if (items.length > 0) {
+        return formatSearchResults(query, 'DuckDuckGo', items);
+      }
+      errors.push('DuckDuckGo 未解析到结果条目');
+    } else {
+      errors.push(`DuckDuckGo: ${ddgRes.error ?? `HTTP ${ddgRes.status}`}`);
+    }
+
+    return `[未获取到有效搜索结果] ${errors.join('；')}。可尝试换一组更简短的中文或英文关键词用 web_search 重试，请勿凭猜测直接 web_fetch 未经验证的域名。`;
+  },
+};
+
+function formatSearchResults(query: string, source: string, items: WebSearchItem[]): string {
+  const lines = [`搜索词：${query}（来源：${source}，共 ${items.length} 条）`, ''];
+  items.forEach((item, index) => {
+    lines.push(`${index + 1}. **${item.title}**`);
+    lines.push(`   URL: ${item.url}`);
+    if (item.snippet) lines.push(`   摘要: ${item.snippet}`);
+  });
+  return lines.join('\n');
+}
+
+const webFetchTool: Tool = {
+  name: 'web_fetch',
+  description:
+    '只读获取公开网页或 HTTP/HTTPS 接口内容（GET 请求，自动去除 HTML 标签并截断长正文）。' +
+    '适合查文档、读公开网页或接口 JSON；需要复杂爬虫/登录态交互请交给完整引擎。',
+  parameters: {
+    type: 'object',
+    properties: {
+      url: { type: 'string', description: '要读取的 http:// 或 https:// 地址' },
+      max_chars: { type: 'number', description: '返回最大字符数，默认 16000，上限 24000' },
+    },
+    required: ['url'],
+    additionalProperties: false,
+  },
+  async execute(args, ctx) {
+    const rawUrl = asString(args.url).trim();
+    if (!/^https?:\/\//i.test(rawUrl)) {
+      return '[错误] url 必须以 http:// 或 https:// 开头';
+    }
+    if (typeof fetch !== 'function') {
+      return '[错误] 当前运行环境不支持 fetch';
+    }
+    const maxChars = Math.min(Math.max(asInt(args.max_chars, 16_000), 500), WEB_FETCH_MAX_CHARS);
+    const controller = new AbortController();
+    const onAbort = (): void => controller.abort();
+    if (ctx.signal.aborted) {
+      return '[错误] 请求已取消';
+    }
+    ctx.signal.addEventListener('abort', onAbort, { once: true });
+    const timer = setTimeout(() => controller.abort(), WEB_FETCH_TIMEOUT_MS);
+    try {
+      const res = await fetch(rawUrl, {
+        method: 'GET',
+        headers: {
+          'User-Agent': WEB_BROWSER_UA,
+          Accept: 'text/html,application/xhtml+xml,application/json,text/plain;q=0.9,*/*;q=0.5',
+          'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+        },
+        signal: controller.signal as unknown as RequestInit['signal'],
+      });
+      const contentType = res.headers.get('content-type') ?? '';
+      const rawText = await res.text();
+      if (!res.ok) {
+        const errBody = truncateMiddle(rawText.replace(/\s+/g, ' ').trim(), 1_000).text;
+        return `[错误] HTTP ${res.status} ${res.statusText || ''}\n${errBody}`.trim();
+      }
+      const normalized = /html/i.test(contentType) ? stripHtmlForModel(rawText) : rawText.trim();
+      const clipped = truncateMiddle(normalized || '（响应正文为空）', maxChars);
+      return `URL: ${rawUrl}\nHTTP ${res.status}${contentType ? ` (${contentType.split(';')[0]})` : ''}\n\n${clipped.text}`;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      return `[错误] 拉取失败：${msg}。如果该域名无法直连，请改用 web_search 获取可访问的文章/百科/新闻链接后再读取，不要猜测网址。`;
+    } finally {
+      clearTimeout(timer);
+      ctx.signal.removeEventListener('abort', onAbort);
+    }
+  },
+};
+
 export const LIGHT_TOOLS: AgentTool[] = [
   bashTool,
   readFileTool,
@@ -608,6 +931,8 @@ export const LIGHT_TOOLS: AgentTool[] = [
   readDocxTool,
   readXlsxTool,
   generateImageTool,
+  webSearchTool,
+  webFetchTool,
   askUserTool,
 ];
 
@@ -629,7 +954,7 @@ export function toolByName(name: string): AgentTool | undefined {
 export function permissionNote(permission: PermissionPreset): string {
   switch (permission) {
     case 'read-only':
-      return '当前是只读权限：只能 read_file / list_dir / read_docx / read_xlsx / ask_user_question，不能执行命令或写文件。';
+      return '当前是只读权限：只能 read_file / list_dir / read_docx / read_xlsx / web_search / web_fetch / ask_user_question，不能执行命令或写文件。';
     case 'workspace-write':
       return '当前是工作区权限：可以执行 bash、写文件、生成文档，但每次都要用户批准。';
     case 'danger-full-access':
@@ -640,7 +965,7 @@ export function permissionNote(permission: PermissionPreset): string {
 export const TOOL_CONTEXT_HELP: string = [
   '工具使用约定：',
   '- 工作区是 /workspace，shell 的当前目录也是 /workspace；路径优先写相对路径。',
-  '- 查文件用 list_dir / read_file，改文件用 write_file，跑命令用 bash。',
+  '- 查文件用 list_dir / read_file，改文件用 write_file，跑命令用 bash（just-bash 沙盒本身无联网，请勿在 bash 里 curl/wget；互联网搜索先用 web_search 获取真实链接，切勿凭猜测直接 web_fetch 未验证的网址）。',
   '- 生成 Word 用 create_docx（blocks 结构化，不用手写 XML）；生成 Excel 用 create_xlsx（sheets.rows 二维数组）。',
   '- 读用户已有的 docx/xlsx 用 read_docx / read_xlsx。生成完可以读回来核对。',
   '- 需要配图时用 generate_image；没配置渠道时它会报错，别假装生成了。',

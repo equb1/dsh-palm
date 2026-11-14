@@ -8,6 +8,7 @@
     android:targetCellHeight="1"
     android:updatePeriodMillis="1800000"
     android:initialLayout="@layout/dsh_widget"
+    android:previewImage="@drawable/dsh_widget_preview"
     android:previewLayout="@layout/dsh_widget"
     android:resizeMode="horizontal"
     android:widgetCategory="home_screen"

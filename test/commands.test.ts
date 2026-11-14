@@ -156,4 +156,13 @@ describe('计划模式权限', () => {
     ];
     assert.equal(resolveRestorePermission(unsafe, null), 'workspace-write');
   });
+
+  it('首页支持的命令与会话限定命令标注正确', () => {
+    const byId = new Map(COMMANDS.map((c) => [c.id, c]));
+    assert.equal(byId.get('plan')?.homeSupported, true);
+    assert.equal(byId.get('model')?.homeSupported, true);
+    assert.equal(byId.get('permission')?.homeSupported, true);
+    assert.equal(byId.get('compact')?.homeSupported, false);
+    assert.equal(byId.get('export')?.homeSupported, false);
+  });
 });

@@ -1,8 +1,20 @@
 import React from 'react';
-import { Alert, BackHandler, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
+import {
+  Alert,
+  AppState,
+  BackHandler,
+  Pressable,
+  ScrollView,
+  Share,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 
 import { store, useStore } from './useStore';
 import { IconButton } from './parts';
+import { BottomSheet, BrandIcon } from './components';
 import { SmoothKeyboardAvoid } from './SmoothKeyboardAvoid';
 import { radius, space, topInset, useTheme, useThemedStyles, type Theme } from './theme';
 import {
@@ -52,6 +64,7 @@ type SettingsRoute =
  */
 export function SettingsScreen(): React.ReactElement {
   const state = useStore();
+  const [widgetGuideOpen, setWidgetGuideOpen] = React.useState(false);
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
   /** null = 问不到（非 Android / 老系统） */
@@ -211,43 +224,58 @@ export function SettingsScreen(): React.ReactElement {
         },
         {
           id: 'widget',
-          title: '桌面搜索栏',
-          value: entryStatus?.widgetCount ? '已添加' : '添加',
+          title: '桌面搜索栏 (4×1)',
+          value: entryStatus?.widgetCount ? `已添加 (${entryStatus.widgetCount})` : '添加',
           icon: '▦',
           tone: 'amber',
           onPress: () => {
             const before = entryStatus?.widgetCount ?? 0;
-            flash('正在请求添加到桌面…');
-            // 先让当前点击/动画收尾，再请求系统 pin 弹窗；部分 ROM 在
-            // Alert 还没消失时不会显示系统确认框。
+            // 监听从系统桌面/权限弹窗返回前台时刷新小组件计数
+            let handled = false;
+            const sub = AppState.addEventListener('change', (next) => {
+              if (next !== 'active' || handled) return;
+              handled = true;
+              sub.remove();
+              void systemEntryStatus()
+                .then((st) => {
+                  if (!st) return;
+                  setEntryStatus(st);
+                  if ((st.widgetCount ?? 0) > before) {
+                    flash('已添加到桌面');
+                  }
+                })
+                .catch(() => undefined);
+            });
             setTimeout(() => {
-              const timeout = new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 4000));
+              const timeout = new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 3500));
               void Promise.race([requestPinWidget(), timeout])
                 .then(async (ok) => {
-                  await new Promise((resolve) => setTimeout(resolve, 1500));
-                  const next = await systemEntryStatus().catch(() => null);
-                  if (next) setEntryStatus(next);
-                  const added = (next?.widgetCount ?? before) > before;
-                  if (added) {
-                    Alert.alert('已添加到桌面', '桌面搜索栏已经加上了。', [{ text: '知道了' }]);
+                  if (!ok) {
+                    if (!handled) {
+                      handled = true;
+                      sub.remove();
+                    }
+                    setWidgetGuideOpen(true);
                     return;
                   }
-                  Alert.alert(
-                    ok ? '已请求添加' : '需要手动添加',
-                    ok
-                      ? '系统已收到请求；如果桌面没有弹出确认框，请双指捏合桌面 →「插件/小部件」→ 找到「Crabstack 搜索」拖到桌面。'
-                      : '系统没有放行一键添加。请双指捏合桌面 →「插件/小部件」→ 找到「Crabstack 搜索」拖到桌面。',
-                    [{ text: '知道了' }],
-                  );
+                  // 某些桌面会延迟写入 widgetCount，做一次温和兜底刷新（不再弹抢焦点的 Alert）
+                  await new Promise((resolve) => setTimeout(resolve, 1800));
+                  const next = await systemEntryStatus().catch(() => null);
+                  if (next) {
+                    setEntryStatus(next);
+                    if ((next.widgetCount ?? before) > before) {
+                      flash('桌面搜索栏已添加');
+                    }
+                  }
                 })
                 .catch(() => {
-                  Alert.alert(
-                    '需要手动添加',
-                    '一键添加没有完成。请双指捏合桌面 →「插件/小部件」→ 找到「Crabstack 搜索」拖到桌面。',
-                    [{ text: '知道了' }],
-                  );
+                  if (!handled) {
+                    handled = true;
+                    sub.remove();
+                  }
+                  setWidgetGuideOpen(true);
                 });
-            }, 250);
+            }, 180);
           },
         },
         {
@@ -544,6 +572,69 @@ export function SettingsScreen(): React.ReactElement {
           ) : null}
         </ScrollView>
       </SmoothKeyboardAvoid>
+
+      <BottomSheet
+        visible={widgetGuideOpen}
+        onClose={() => setWidgetGuideOpen(false)}
+        sheetStyle={styles.widgetSheet}
+      >
+        <View style={styles.widgetHead}>
+          <Text style={styles.widgetHeadTitle}>添加桌面搜索栏（4×1）</Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="关闭"
+            onPress={() => setWidgetGuideOpen(false)}
+            style={styles.widgetClose}
+          >
+            <BrandIcon name="close" size={16} color={palette.textDim} />
+          </Pressable>
+        </View>
+
+        <View style={styles.widgetPreviewCard}>
+          <View style={styles.widgetPreviewBadge}>
+            <Text style={styles.widgetPreviewBadgeText}>4 × 1</Text>
+          </View>
+          <View style={styles.widgetMockBar}>
+            <View style={styles.widgetMockLogo}>
+              <BrandIcon name="sparkles" size={14} color="#FFFFFF" />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.widgetMockTitle}>问问 Crabstack…</Text>
+              <Text style={styles.widgetMockSub}>搜索或输入问题 · 一键直达会话</Text>
+            </View>
+            <View style={styles.widgetMockPlus}>
+              <BrandIcon name="plus" size={14} color={palette.blue} />
+            </View>
+          </View>
+        </View>
+
+        <Text style={styles.widgetGuideText}>
+          当前系统桌面拦截了应用内一键创建。你可以按以下步骤手动添加到桌面：{'\n'}
+          1. 在手机桌面双指捏合，或长按桌面空白处{'\n'}
+          2. 打开「插件 / 小部件」，找到「Crabstack 搜索（4×1）」{'\n'}
+          3. 拖放到桌面即可使用；若找不到可先在系统权限中开启「桌面快捷方式」
+        </Text>
+
+        <View style={styles.widgetActions}>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              setWidgetGuideOpen(false);
+              void openAppSettings();
+            }}
+            style={styles.widgetSecondaryBtn}
+          >
+            <Text style={styles.widgetSecondaryText}>去系统设置检查权限</Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => setWidgetGuideOpen(false)}
+            style={styles.widgetPrimaryBtn}
+          >
+            <Text style={styles.widgetPrimaryText}>知道了</Text>
+          </Pressable>
+        </View>
+      </BottomSheet>
     </View>
   );
 
@@ -582,4 +673,82 @@ const createStyles = ({ palette: c }: Theme) =>
     notice: { color: c.textDim, fontSize: 12, lineHeight: 17, paddingHorizontal: space.xs },
     hint: { color: c.textDim, fontSize: 12, lineHeight: 17 },
     error: { color: c.danger, fontSize: 12, paddingHorizontal: space.xs },
+    widgetSheet: { gap: 12 },
+    widgetHead: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+    },
+    widgetHeadTitle: { color: c.text, fontSize: 15, fontWeight: '700' },
+    widgetClose: {
+      width: 28,
+      height: 28,
+      borderRadius: 14,
+      backgroundColor: c.glassStrong,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    widgetPreviewCard: {
+      backgroundColor: c.bgElevated,
+      borderRadius: radius.lg,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: c.borderStrong,
+      padding: 12,
+      gap: 8,
+    },
+    widgetPreviewBadge: {
+      alignSelf: 'flex-start',
+      paddingHorizontal: 8,
+      paddingVertical: 2,
+      borderRadius: radius.pill,
+      backgroundColor: c.blueSoft,
+    },
+    widgetPreviewBadgeText: { color: c.blue, fontSize: 10.5, fontWeight: '700' },
+    widgetMockBar: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
+      backgroundColor: c.glassStrong,
+      borderRadius: radius.pill,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: c.border,
+      paddingHorizontal: 10,
+      paddingVertical: 8,
+    },
+    widgetMockLogo: {
+      width: 28,
+      height: 28,
+      borderRadius: 14,
+      backgroundColor: c.blue,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    widgetMockTitle: { color: c.text, fontSize: 12.5, fontWeight: '600' },
+    widgetMockSub: { color: c.textFaint, fontSize: 10.5 },
+    widgetMockPlus: {
+      width: 28,
+      height: 28,
+      borderRadius: 14,
+      backgroundColor: c.blueSoft,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    widgetGuideText: { color: c.textDim, fontSize: 12, lineHeight: 19 },
+    widgetActions: { flexDirection: 'row', gap: 10, marginTop: 2 },
+    widgetSecondaryBtn: {
+      flex: 1,
+      paddingVertical: 11,
+      borderRadius: radius.md,
+      backgroundColor: c.glassStrong,
+      alignItems: 'center',
+    },
+    widgetSecondaryText: { color: c.text, fontSize: 13, fontWeight: '600' },
+    widgetPrimaryBtn: {
+      flex: 1,
+      paddingVertical: 11,
+      borderRadius: radius.md,
+      backgroundColor: c.blue,
+      alignItems: 'center',
+    },
+    widgetPrimaryText: { color: '#FFFFFF', fontSize: 13, fontWeight: '600' },
   });

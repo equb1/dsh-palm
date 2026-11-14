@@ -1,30 +1,34 @@
 import React from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
-import type { CommandDef } from '../lib/commands';
+import type { CommandDef, CommandId } from '../lib/commands';
 import { radius, space, useThemedStyles, type Theme } from './theme';
 
 /**
  * Composer 上方的 `/` 命令面板。对齐 DSH/WorkBuddy 的形态：
- * 左侧命令，右侧一句说明；技能类最后做，先禁用。
+ * 左侧命令，右侧一句说明；支持首页/会话态标注与当前状态徽标。
  */
 export function CommandPalette({
   visible,
   commands,
   onSelect,
   onClose,
+  scope = 'chat',
+  activeIds,
 }: {
   visible: boolean;
   commands: CommandDef[];
   onSelect: (command: CommandDef) => void;
   onClose: () => void;
+  scope?: 'home' | 'chat';
+  activeIds?: Partial<Record<CommandId, boolean>>;
 }): React.ReactElement | null {
   const styles = useThemedStyles(createStyles);
   if (!visible) return null;
   return (
     <View style={styles.wrap}>
       <View style={styles.head}>
-        <Text style={styles.title}>命令</Text>
+        <Text style={styles.title}>{scope === 'home' ? '快捷命令（开新会话可用）' : '命令'}</Text>
         <Pressable accessibilityRole="button" accessibilityLabel="关闭命令面板" onPress={onClose}>
           <Text style={styles.close}>收起</Text>
         </Pressable>
@@ -33,31 +37,49 @@ export function CommandPalette({
         {commands.length === 0 ? (
           <Text style={styles.empty}>没有匹配的命令。输入 / 查看全部。</Text>
         ) : (
-          commands.map((command) => (
-            <Pressable
-              key={command.id}
-              accessibilityRole="button"
-              accessibilityLabel={`/${command.name} ${command.title}`}
-              disabled={command.disabled}
-              onPress={() => onSelect(command)}
-              style={({ pressed }) => [
-                styles.row,
-                command.disabled && styles.rowDisabled,
-                pressed && !command.disabled && styles.rowPressed,
-              ]}
-            >
-              <View style={styles.rowMain}>
-                <Text style={styles.command}>/{command.name}</Text>
-                <View style={styles.textBlock}>
-                  <Text style={styles.rowTitle}>{command.title}</Text>
-                  <Text style={styles.rowDesc} numberOfLines={2}>
-                    {command.disabled && command.hint ? command.hint : command.description}
-                  </Text>
+          commands.map((command) => {
+            const homeBlocked = scope === 'home' && !command.homeSupported && !command.disabled;
+            const disabled = Boolean(command.disabled || homeBlocked);
+            const active = Boolean(activeIds?.[command.id]);
+            return (
+              <Pressable
+                key={command.id}
+                accessibilityRole="button"
+                accessibilityLabel={`/${command.name} ${command.title}`}
+                disabled={disabled}
+                onPress={() => onSelect(command)}
+                style={({ pressed }) => [
+                  styles.row,
+                  disabled && styles.rowDisabled,
+                  pressed && !disabled && styles.rowPressed,
+                ]}
+              >
+                <View style={styles.rowMain}>
+                  <Text style={styles.command}>/{command.name}</Text>
+                  <View style={styles.textBlock}>
+                    <View style={styles.titleRow}>
+                      <Text style={styles.rowTitle}>{command.title}</Text>
+                      {active ? (
+                        <View style={styles.activeBadge}>
+                          <Text style={styles.activeBadgeText}>已开启</Text>
+                        </View>
+                      ) : null}
+                    </View>
+                    <Text style={styles.rowDesc} numberOfLines={2}>
+                      {command.disabled && command.hint
+                        ? command.hint
+                        : homeBlocked
+                          ? '需先进入已有会话后使用'
+                          : command.description}
+                    </Text>
+                  </View>
                 </View>
-              </View>
-              <Text style={styles.enter}>{command.disabled ? '稍后' : '执行'}</Text>
-            </Pressable>
-          ))
+                <Text style={styles.enter}>
+                  {command.disabled ? '稍后' : homeBlocked ? '仅会话' : '执行'}
+                </Text>
+              </Pressable>
+            );
+          })
         )}
       </ScrollView>
     </View>
@@ -102,7 +124,15 @@ const createStyles = ({ palette: c }: Theme) =>
     rowMain: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10 },
     command: { color: c.blue, fontSize: 12.5, fontWeight: '700', fontFamily: 'monospace' },
     textBlock: { flex: 1, gap: 1 },
+    titleRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
     rowTitle: { color: c.text, fontSize: 13, fontWeight: '600' },
+    activeBadge: {
+      paddingHorizontal: 6,
+      paddingVertical: 1,
+      borderRadius: radius.pill,
+      backgroundColor: c.blueSoft,
+    },
+    activeBadgeText: { color: c.blue, fontSize: 10, fontWeight: '600' },
     rowDesc: { color: c.textFaint, fontSize: 11, lineHeight: 15 },
     enter: { color: c.textFaint, fontSize: 11 },
   });

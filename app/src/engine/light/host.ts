@@ -103,6 +103,8 @@ const PRESETS: Preset[] = [
         'read_docx',
         'read_xlsx',
         'generate_image',
+        'web_search',
+        'web_fetch',
         'ask_user_question',
       ],
       fs: [{ path: WORKSPACE_MOUNT, mode: 'rw' }],
@@ -118,7 +120,7 @@ const PRESETS: Preset[] = [
     version: '0.1.0',
     builtin: true,
     contract: {
-      tools: ['read_file', 'list_dir', 'read_docx', 'read_xlsx', 'ask_user_question'],
+      tools: ['read_file', 'list_dir', 'read_docx', 'read_xlsx', 'web_search', 'web_fetch', 'ask_user_question'],
       fs: [{ path: WORKSPACE_MOUNT, mode: 'ro' }],
       net: 'allow',
     },

@@ -28,6 +28,7 @@ import android.widget.ImageView
 import android.widget.TextView
 import cool.cnb.dshpalm.MainActivity
 import cool.cnb.dshpalm.R
+import java.lang.ref.WeakReference
 import kotlin.math.abs
 
 /**
@@ -61,6 +62,7 @@ class FloatPetService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        activeInstance = WeakReference(this)
         // 权限检查交给 addView：部分 ROM Settings.canDrawOverlays 为 false 但 AppOps 已放行
         initVibrator()
         initFloatingWindow()
@@ -123,13 +125,24 @@ class FloatPetService : Service() {
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             layoutType,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             x = 24
             y = 400
+        }
+
+        val density = resources.displayMetrics.density
+        fun clampParams(targetX: Int, targetY: Int): Pair<Int, Int> {
+            val dm = resources.displayMetrics
+            val vw = (floatView?.width ?: (72 * density).toInt()).coerceAtLeast(1)
+            val vh = (floatView?.height ?: (72 * density).toInt()).coerceAtLeast(1)
+            val minX = 12
+            val maxX = (dm.widthPixels - vw - 12).coerceAtLeast(minX)
+            val minY = (44 * density).toInt()
+            val maxY = (dm.heightPixels - vh - (64 * density).toInt()).coerceAtLeast(minY)
+            return targetX.coerceIn(minX, maxX) to targetY.coerceIn(minY, maxY)
         }
 
         var initialX = 0
@@ -143,7 +156,11 @@ class FloatPetService : Service() {
         val longPressRunnable = Runnable {
             longPressTriggered = true
             triggerHaptic(30)
-            showBubble("长按：点击可回到 App", 2500)
+            showBubble("打开快速提问…", 1500)
+            val quickIntent = Intent(this, QuickSearchActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            runCatching { startActivity(quickIntent) }
         }
 
         floatView?.setOnTouchListener { _, event ->
@@ -167,8 +184,9 @@ class FloatPetService : Service() {
                             mainHandler.removeCallbacks(longPressRunnable)
                             triggerHaptic(12)
                         }
-                        params.x = initialX + deltaX
-                        params.y = initialY + deltaY
+                        val (cx, cy) = clampParams(initialX + deltaX, initialY + deltaY)
+                        params.x = cx
+                        params.y = cy
                         try {
                             windowManager?.updateViewLayout(floatView, params)
                         } catch (_: Throwable) {}
@@ -206,23 +224,37 @@ class FloatPetService : Service() {
         try {
             windowManager?.addView(floatView, params)
             isShowing = true
-            // 默认可见；App 前台的隐藏由 JS 的 setFloatingPetVisible(false) 负责
-            floatView?.visibility = View.VISIBLE
+            lastStartError = null
+            // App 在前台时隐藏桌面悬浮窗，退到后台或桌面时再自动浮出
+            floatView?.visibility = if (cool.cnb.dshpalm.AppVisibility.foreground) View.GONE else View.VISIBLE
+            cool.cnb.dshpalm.AppVisibility.setListener { fg ->
+                mainHandler.post {
+                    floatView?.visibility = if (fg) View.GONE else View.VISIBLE
+                }
+            }
             applyState(currentRole, currentState)
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            isShowing = false
+            lastStartError = t.message ?: t.javaClass.simpleName
             stopSelf()
         }
     }
 
-    /** EdgeSnap: 松手后平滑吸附至屏幕最靠近的侧边 */
+    /** EdgeSnap: 松手后平滑吸附至屏幕最靠近的侧边，同时钳制上下边界 */
     private fun snapToEdge(params: WindowManager.LayoutParams) {
         val displayMetrics = resources.displayMetrics
+        val density = displayMetrics.density
         val screenWidth = displayMetrics.widthPixels
-        val viewWidth = floatView?.width ?: 120
+        val screenHeight = displayMetrics.heightPixels
+        val viewWidth = (floatView?.width ?: (72 * density).toInt()).coerceAtLeast(1)
+        val viewHeight = (floatView?.height ?: (72 * density).toInt()).coerceAtLeast(1)
+        val minY = (44 * density).toInt()
+        val maxY = (screenHeight - viewHeight - (64 * density).toInt()).coerceAtLeast(minY)
+        params.y = params.y.coerceIn(minY, maxY)
         val targetX = if (params.x + viewWidth / 2 < screenWidth / 2) {
             16
         } else {
-            screenWidth - viewWidth - 16
+            (screenWidth - viewWidth - 16).coerceAtLeast(16)
         }
 
         val startX = params.x
@@ -330,6 +362,12 @@ class FloatPetService : Service() {
 
     private fun fallbackStatic(role: String, state: String) {
         val resId = when (role) {
+            "xiaoji" -> when (state) {
+                "coding", "working", "juggling", "sweeping" -> R.drawable.xiaoji_coding
+                "done", "waking", "notification" -> R.drawable.xiaoji_done
+                "waiting", "attention", "thinking" -> R.drawable.xiaoji_waiting
+                else -> R.drawable.xiaoji_sleeping
+            }
             "maid" -> when (state) {
                 "coding", "working", "juggling", "sweeping" -> R.drawable.maid_coding
                 "done", "waking", "notification" -> R.drawable.maid_done
@@ -368,6 +406,8 @@ class FloatPetService : Service() {
     override fun onDestroy() {
         super.onDestroy()
         isShowing = false
+        if (activeInstance?.get() === this) activeInstance = null
+        cool.cnb.dshpalm.AppVisibility.setListener(null)
         stopAnimation()
         hideBubbleRunnable?.let { mainHandler.removeCallbacks(it) }
         sheetBitmap?.recycle()
@@ -386,20 +426,24 @@ class FloatPetService : Service() {
         const val ACTION_VISIBLE = "cool.cnb.dshpalm.pet.VISIBLE"
         const val EXTRA_VISIBLE = "extra_visible"
 
+        private var activeInstance: WeakReference<FloatPetService>? = null
+
         var isShowing: Boolean = false
             private set
-        var currentRole: String = "deepy"
+        var lastStartError: String? = null
+            private set
+        var currentRole: String = "xiaoji"
         var currentState: String = "sleeping"
 
-        fun setVisible(context: Context, visible: Boolean) {
-            val intent = Intent(context, FloatPetService::class.java).apply {
-                action = ACTION_VISIBLE
-                putExtra(EXTRA_VISIBLE, visible)
+        fun setVisible(@Suppress("UNUSED_PARAMETER") context: Context, visible: Boolean) {
+            val inst = activeInstance?.get() ?: return
+            inst.mainHandler.post {
+                inst.floatView?.visibility = if (visible) View.VISIBLE else View.GONE
             }
-            context.startService(intent)
         }
 
-        fun start(context: Context, role: String = "deepy", state: String = "sleeping") {            val intent = Intent(context, FloatPetService::class.java).apply {
+        fun start(context: Context, role: String = "xiaoji", state: String = "sleeping") {
+            val intent = Intent(context, FloatPetService::class.java).apply {
                 putExtra(EXTRA_ROLE, role)
                 putExtra(EXTRA_STATE, state)
             }

@@ -3,8 +3,8 @@ import * as SecureStore from 'expo-secure-store';
 import {
   Alert,
   Animated,
+  AppState,
   Dimensions,
-  Modal,
   PanResponder,
   Pressable,
   ScrollView,
@@ -14,56 +14,252 @@ import {
   View,
 } from 'react-native';
 
-import { store, useStore } from '../useStore';
+import { store, useStoreSelector } from '../useStore';
+import type { AppState as StoreAppState } from '../../state/store';
+import { BottomSheet } from './BottomSheet';
 import { BrandIcon } from './BrandIcon';
 import { PetCanvas } from './PetCanvas';
 import {
   getFloatingPetStatus,
+  isOverlayPermissionGranted,
+  requestOverlayPermission,
   setFloatingPetEnabled,
 } from '../../lib/host';
 import { radius, space, useTheme, useThemedStyles, type Theme } from '../theme';
-import { getPetPack, PetStateMachine, type PetRole, type PetState } from '../../pet';
+import {
+  clampPetPosition,
+  computePetAvoidOffset,
+  getPetPack,
+  PetStateMachine,
+  type PetRole,
+  type PetState,
+} from '../../pet';
 
 export type { PetRole } from '../../pet';
+export type PetInChatMode = 'full' | 'pill' | 'homeOnly';
+
+const PET_SIZE = 52;
+const KEY_POSITION = 'dsh-palm.pet.position';
+const KEY_ROLE = 'dsh-palm.pet.role';
+const KEY_IN_CHAT_MODE = 'dsh-palm.pet.inChatMode';
+const KEY_FLOATING_ENABLED = 'dsh-palm.pet.floatingEnabled';
+
+interface PetSnapshot {
+  runningRows: Array<{ id: string; title: string; status: string }>;
+  waitingRows: Array<{ id: string; title: string; status: string }>;
+  isThinking: boolean;
+  hasError: boolean;
+  detailTitle?: string;
+  engineKind: StoreAppState['engineKind'];
+  accountLabel?: string;
+}
+
+function selectPetSnapshot(state: StoreAppState): PetSnapshot {
+  const canonicalSessionId = (id: string): string => {
+    const link = state.links.find(
+      (item) => item.id === id || item.lightSessionId === id || item.fullSessionId === id,
+    );
+    return link?.id ?? id;
+  };
+  const runningIds = new Set<string>();
+  const waitingIds = new Set<string>();
+  const runningRows: PetSnapshot['runningRows'] = [];
+  const waitingRows: PetSnapshot['waitingRows'] = [];
+  const addRow = (
+    item: { id: string; title: string; status: string },
+    status: 'running' | 'waiting_approval',
+  ): void => {
+    const id = canonicalSessionId(item.id);
+    const ids = status === 'running' ? runningIds : waitingIds;
+    if (ids.has(id)) return;
+    ids.add(id);
+    (status === 'running' ? runningRows : waitingRows).push({
+      id: item.id,
+      title: item.title,
+      status: item.status,
+    });
+  };
+  for (const item of state.sessions) {
+    if (item.status === 'running') addRow(item, 'running');
+    if (item.status === 'waiting_approval') addRow(item, 'waiting_approval');
+  }
+  if (state.detail) {
+    if (state.detail.status === 'running') addRow(state.detail, 'running');
+    if (state.detail.status === 'waiting_approval') addRow(state.detail, 'waiting_approval');
+  }
+  const latestTurn = state.detail?.turns?.[state.detail.turns.length - 1];
+  const isThinking = Boolean(
+    latestTurn?.status === 'streaming' &&
+      latestTurn.blocks?.some((b) => b.kind === 'thinking'),
+  );
+  const accountLabel = state.account?.user?.email || state.account?.user?.maskedPhone || undefined;
+  return {
+    runningRows,
+    waitingRows,
+    isThinking,
+    hasError: Boolean(state.error),
+    detailTitle: state.detail?.title,
+    engineKind: state.engineKind,
+    accountLabel,
+  };
+}
+
+function petSnapshotEqual(a: PetSnapshot, b: PetSnapshot): boolean {
+  if (
+    a.isThinking !== b.isThinking ||
+    a.hasError !== b.hasError ||
+    a.detailTitle !== b.detailTitle ||
+    a.engineKind !== b.engineKind ||
+    a.accountLabel !== b.accountLabel ||
+    a.runningRows.length !== b.runningRows.length ||
+    a.waitingRows.length !== b.waitingRows.length
+  ) {
+    return false;
+  }
+  for (let i = 0; i < a.runningRows.length; i++) {
+    if (a.runningRows[i]?.id !== b.runningRows[i]?.id || a.runningRows[i]?.title !== b.runningRows[i]?.title) {
+      return false;
+    }
+  }
+  for (let i = 0; i < a.waitingRows.length; i++) {
+    if (a.waitingRows[i]?.id !== b.waitingRows[i]?.id || a.waitingRows[i]?.title !== b.waitingRows[i]?.title) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function currentBounds() {
+  const { width, height } = Dimensions.get('window');
+  return {
+    screenWidth: width,
+    screenHeight: height,
+    petSize: PET_SIZE,
+  };
+}
 
 /* ------------------------------------------------------------------ *
  * 主组件：浮动在 Composer 输入框上方，并支持桌面外置常驻
  * ------------------------------------------------------------------ */
 
-export function CompanionPet(): React.ReactElement | null {
-  const state = useStore();
+export function CompanionPet({
+  mode = 'home',
+  avoidBottom = 0,
+}: {
+  mode?: 'home' | 'chat';
+  avoidBottom?: number;
+}): React.ReactElement | null {
+  const snap = useStoreSelector(selectPetSnapshot, petSnapshotEqual);
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
   const [role, setRole] = React.useState<PetRole>('xiaoji');
+  const [inChatMode, setInChatMode] = React.useState<PetInChatMode>('full');
   const [hudOpen, setHudOpen] = React.useState(false);
   const [floatingActive, setFloatingActive] = React.useState(false);
   const [petState, setPetState] = React.useState<PetState>('idle');
   const [currentAnim, setCurrentAnim] = React.useState<string>('idle');
   const [bubbleText, setBubbleText] = React.useState<string | undefined>(undefined);
 
-  // 动画状态：完成时的空翻，或者呼吸微律动
   const flipAnim = React.useRef(new Animated.Value(0)).current;
   const bounceAnim = React.useRef(new Animated.Value(0)).current;
+  const avoidAnim = React.useRef(new Animated.Value(0)).current;
 
-  // 自由拖动：记录松手时的位移，限制在屏幕范围内，不改变状态机
   const pan = React.useRef(new Animated.ValueXY()).current;
   const lastTapRef = React.useRef(0);
   const dragStart = React.useRef({ x: 0, y: 0 });
   const dragLast = React.useRef({ x: 0, y: 0 });
+  const pendingOverlayEnableRef = React.useRef(false);
+  const roleRef = React.useRef<PetRole>(role);
+  const petStateRef = React.useRef<PetState>(petState);
+  roleRef.current = role;
+  petStateRef.current = petState;
 
-  // 拖动位置持久化：重启 App 后还在上次的位置
+  // 恢复位置、角色、会话内显示模式和 App 外显示开关
   React.useEffect(() => {
-    void SecureStore.getItemAsync('dsh-palm.pet.position')
-      .then((raw) => {
-        if (!raw) return;
-        const parsed = JSON.parse(raw) as { x?: number; y?: number };
-        if (typeof parsed.x !== 'number' || typeof parsed.y !== 'number') return;
-        const saved = { x: parsed.x, y: parsed.y };
-        dragLast.current = saved;
-        pan.setValue(saved);
-      })
-      .catch(() => undefined);
+    void Promise.all([
+      SecureStore.getItemAsync(KEY_POSITION).catch(() => null),
+      SecureStore.getItemAsync(KEY_ROLE).catch(() => null),
+      SecureStore.getItemAsync(KEY_IN_CHAT_MODE).catch(() => null),
+      SecureStore.getItemAsync(KEY_FLOATING_ENABLED).catch(() => null),
+      getFloatingPetStatus().catch(() => null),
+    ]).then(async ([posRaw, roleRaw, chatModeRaw, floatRaw, status]) => {
+      if (posRaw) {
+        try {
+          const parsed = JSON.parse(posRaw) as { x?: number; y?: number };
+          if (typeof parsed.x === 'number' && typeof parsed.y === 'number') {
+            const clamped = clampPetPosition({ x: parsed.x, y: parsed.y }, currentBounds());
+            dragLast.current = clamped;
+            pan.setValue(clamped);
+          }
+        } catch {
+          // ignore
+        }
+      }
+      let resolvedRole: PetRole = roleRef.current;
+      if (roleRaw === 'xiaoji' || roleRaw === 'deepy' || roleRaw === 'maid') {
+        resolvedRole = roleRaw;
+        setRole(roleRaw);
+      }
+      if (chatModeRaw === 'full' || chatModeRaw === 'pill' || chatModeRaw === 'homeOnly') {
+        setInChatMode(chatModeRaw);
+      }
+      if (status) {
+        if (status.isShowing && status.allowed) {
+          setFloatingActive(true);
+        } else if (floatRaw === '1' && status.allowed) {
+          const ok = await setFloatingPetEnabled(true, resolvedRole, petStateRef.current);
+          setFloatingActive(ok);
+        } else {
+          setFloatingActive(false);
+        }
+      }
+    });
   }, [pan]);
+
+  // 从系统悬浮窗权限设置页返回时自动同步并完成开启
+  React.useEffect(() => {
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState !== 'active') return;
+      void getFloatingPetStatus()
+        .then(async (status) => {
+          if (!status) return;
+          if (pendingOverlayEnableRef.current) {
+            pendingOverlayEnableRef.current = false;
+            if (status.allowed) {
+              const ok = await setFloatingPetEnabled(true, roleRef.current, petStateRef.current);
+              if (ok) {
+                setFloatingActive(true);
+                void SecureStore.setItemAsync(KEY_FLOATING_ENABLED, '1').catch(() => undefined);
+                return;
+              }
+            }
+            setFloatingActive(false);
+            Alert.alert('仍未开启悬浮窗权限', '请确认已在系统设置中允许 Crabstack「在其他应用上层显示」。');
+            return;
+          }
+          setFloatingActive(Boolean(status.isShowing && status.allowed));
+        })
+        .catch(() => undefined);
+    });
+    return () => sub.remove();
+  }, []);
+
+  // 根据 JumpButton 显示自动避让
+  React.useEffect(() => {
+    const targetY =
+      mode === 'chat' && inChatMode === 'full'
+        ? computePetAvoidOffset({
+            avoidBottom,
+            panOffset: dragLast.current,
+            petSize: PET_SIZE,
+          })
+        : 0;
+    Animated.timing(avoidAnim, {
+      toValue: targetY,
+      duration: 180,
+      useNativeDriver: true,
+    }).start();
+  }, [avoidBottom, avoidAnim, inChatMode, mode]);
 
   const panResponder = React.useRef(
     PanResponder.create({
@@ -76,21 +272,20 @@ export function CompanionPet(): React.ReactElement | null {
         dragStart.current = dragLast.current;
       },
       onPanResponderMove: (_evt, gesture) => {
-        const next = {
-          x: dragStart.current.x + gesture.dx,
-          y: dragStart.current.y + gesture.dy,
-        };
-        dragLast.current = next;
-        pan.setValue(next);
+        const clamped = clampPetPosition(
+          {
+            x: dragStart.current.x + gesture.dx,
+            y: dragStart.current.y + gesture.dy,
+          },
+          currentBounds(),
+        );
+        dragLast.current = clamped;
+        pan.setValue(clamped);
       },
       onPanResponderRelease: () => {
-        const { width, height } = Dimensions.get('window');
-        const clamped = {
-          x: Math.max(-width * 0.42, Math.min(width * 0.42, dragLast.current.x)),
-          y: Math.max(-height * 0.42, Math.min(height * 0.42, dragLast.current.y)),
-        };
+        const clamped = clampPetPosition(dragLast.current, currentBounds());
         dragLast.current = clamped;
-        void SecureStore.setItemAsync('dsh-palm.pet.position', JSON.stringify(clamped)).catch(
+        void SecureStore.setItemAsync(KEY_POSITION, JSON.stringify(clamped)).catch(
           () => undefined,
         );
         Animated.spring(pan, {
@@ -106,13 +301,11 @@ export function CompanionPet(): React.ReactElement | null {
     }),
   ).current;
 
-  // 状态机实例
   const smRef = React.useRef<PetStateMachine | null>(null);
   if (!smRef.current) {
     smRef.current = new PetStateMachine(getPetPack(role));
   }
 
-  // 订阅状态机变化
   React.useEffect(() => {
     const sm = smRef.current;
     if (!sm) return;
@@ -123,81 +316,38 @@ export function CompanionPet(): React.ReactElement | null {
     });
   }, []);
 
-  // 角色切换同步到状态机
   React.useEffect(() => {
     smRef.current?.setPack(getPetPack(role));
   }, [role]);
 
-  // 根据当前 App 状态计算伴侣状态并推入状态机。
-  // 注意：state.sessions 里已经包含当前会话，不能再把 detail 加一次；
-  // 逻辑会话和物理会话也要按 link.id 去重，否则 1 个任务会显示成 2 个。
-  const canonicalSessionId = (id: string): string => {
-    const link = state.links.find(
-      (item) => item.id === id || item.lightSessionId === id || item.fullSessionId === id,
-    );
-    return link?.id ?? id;
-  };
-  const runningIds = new Set<string>();
-  const waitingIds = new Set<string>();
-  const runningRows: typeof state.sessions = [];
-  const waitingRows: typeof state.sessions = [];
-  const addRow = (
-    item: (typeof state.sessions)[number],
-    status: 'running' | 'waiting_approval',
-  ): void => {
-    const id = canonicalSessionId(item.id);
-    const ids = status === 'running' ? runningIds : waitingIds;
-    if (ids.has(id)) return;
-    ids.add(id);
-    (status === 'running' ? runningRows : waitingRows).push(item);
-  };
-  for (const item of state.sessions) {
-    if (item.status === 'running') addRow(item, 'running');
-    if (item.status === 'waiting_approval') addRow(item, 'waiting_approval');
-  }
-  if (state.detail) {
-    if (state.detail.status === 'running') addRow(state.detail, 'running');
-    if (state.detail.status === 'waiting_approval') addRow(state.detail, 'waiting_approval');
-  }
-  const runningCount = runningRows.length;
-  const waitingCount = waitingRows.length;
+  const runningCount = snap.runningRows.length;
+  const waitingCount = snap.waitingRows.length;
   const activeCount = runningCount + waitingCount;
 
   React.useEffect(() => {
-    const latestTurn = state.detail?.turns?.slice(-1)[0];
-    const isThinking = latestTurn?.blocks?.some((b) => b.kind === 'thinking');
     smRef.current?.updateContext({
       runningCount,
       waitingApprovalCount: waitingCount,
-      hasError: Boolean(state.error),
-      thinking: isThinking,
-      latestTurnTitle: state.detail?.title,
+      hasError: snap.hasError,
+      thinking: snap.isThinking,
+      latestTurnTitle: snap.detailTitle,
     });
-  }, [
-    runningCount,
-    waitingCount,
-    state.error,
-    state.detail?.title,
-    state.detail?.turns,
-  ]);
+  }, [runningCount, waitingCount, snap.hasError, snap.isThinking, snap.detailTitle]);
 
-  // 检查系统桌面悬浮窗状态
-  React.useEffect(() => {
-    void getFloatingPetStatus().then((st) => {
-      if (st) setFloatingActive(st.isShowing);
-    });
-  }, []);
-
-  // 当任务从 working 变为 done 时的空翻动作
   const prevPetState = React.useRef<PetState>(petState);
   React.useEffect(() => {
-    if ((prevPetState.current === 'working' || prevPetState.current === 'juggling' || prevPetState.current === 'sweeping') && petState === 'idle') {
+    if (
+      (prevPetState.current === 'working' ||
+        prevPetState.current === 'juggling' ||
+        prevPetState.current === 'sweeping') &&
+      petState === 'idle'
+    ) {
       flipAnim.setValue(0);
       Animated.sequence([
-        Animated.timing(bounceAnim, { toValue: -14, duration: 250, useNativeDriver: true }),
+        Animated.timing(bounceAnim, { toValue: -12, duration: 220, useNativeDriver: true }),
         Animated.parallel([
-          Animated.timing(flipAnim, { toValue: 1, duration: 450, useNativeDriver: true }),
-          Animated.timing(bounceAnim, { toValue: 0, duration: 450, useNativeDriver: true }),
+          Animated.timing(flipAnim, { toValue: 1, duration: 420, useNativeDriver: true }),
+          Animated.timing(bounceAnim, { toValue: 0, duration: 420, useNativeDriver: true }),
         ]),
       ]).start();
     }
@@ -213,236 +363,320 @@ export function CompanionPet(): React.ReactElement | null {
     outputRange: ['0deg', '360deg'],
   });
 
-  // 开启 / 关闭「App 外显示」系统桌面悬浮窗
-  const handleToggleFloating = async (val: boolean) => {
+  const switchRole = (nextRole: PetRole): void => {
+    setRole(nextRole);
+    void SecureStore.setItemAsync(KEY_ROLE, nextRole).catch(() => undefined);
+    if (floatingActive) void setFloatingPetEnabled(true, nextRole, petState);
+  };
+
+  const switchInChatMode = (nextMode: PetInChatMode): void => {
+    setInChatMode(nextMode);
+    void SecureStore.setItemAsync(KEY_IN_CHAT_MODE, nextMode).catch(() => undefined);
+  };
+
+  const handleToggleFloating = async (val: boolean): Promise<void> => {
     if (val) {
-      // 原生服务自己判断 App 是否在前台：前台隐藏、后台显示；
-      // 所以这里可以立即启动，不会和 App 内宠物同时出现。
+      const granted = await isOverlayPermissionGranted();
+      if (!granted) {
+        Alert.alert(
+          '需要开启「悬浮窗」权限',
+          '要在切出 Crabstack 后把桌宠悬浮在手机桌面或其他应用上方，请先在系统设置里允许「显示在其他应用上层 / 悬浮窗」。',
+          [
+            { text: '取消', style: 'cancel' },
+            {
+              text: '去设置开启',
+              onPress: () => {
+                pendingOverlayEnableRef.current = true;
+                void requestOverlayPermission().then((opened) => {
+                  if (!opened) {
+                    pendingOverlayEnableRef.current = false;
+                    Alert.alert('无法打开设置', '请手动前往 系统设置 → 应用 → Crabstack → 悬浮窗 开启权限。');
+                  }
+                });
+              },
+            },
+          ],
+        );
+        return;
+      }
+      // 原生服务根据 AppVisibility 自动决定前台隐藏、后台显示；
+      // App 内宠物始终保持可见，避免开关后原地消失只剩按钮。
       const ok = await setFloatingPetEnabled(true, role, petState);
-      if (ok) setFloatingActive(true);
-      else {
+      if (ok) {
+        setFloatingActive(true);
+        void SecureStore.setItemAsync(KEY_FLOATING_ENABLED, '1').catch(() => undefined);
+      } else {
+        setFloatingActive(false);
         Alert.alert(
           '开启「App 外显示」失败',
           '请到系统设置里允许「悬浮窗 / 在其他应用上层显示」，再试一次。',
         );
       }
     } else {
+      pendingOverlayEnableRef.current = false;
       const ok = await setFloatingPetEnabled(false);
-      if (ok) setFloatingActive(false);
+      if (ok) {
+        setFloatingActive(false);
+        void SecureStore.setItemAsync(KEY_FLOATING_ENABLED, '0').catch(() => undefined);
+      }
     }
   };
 
+  // 会话内设为「仅首页显示」时，在详情页完全隐身不遮挡阅读和底部按钮
+  if (mode === 'chat' && inChatMode === 'homeOnly') {
+    return null;
+  }
+
+  const combinedTranslateY = Animated.add(pan.y, avoidAnim);
+  const pillStatusLabel =
+    petState === 'attention'
+      ? '待确认'
+      : petState === 'working' || petState === 'juggling' || petState === 'sweeping'
+        ? activeCount > 1
+          ? `${activeCount} 个任务`
+          : '干活中'
+        : petState === 'thinking'
+          ? '思考中'
+          : '小憩';
+
   return (
     <>
-      <Animated.View
-        {...panResponder.panHandlers}
-        style={[
-          styles.container,
-          { transform: [{ translateX: pan.x }, { translateY: pan.y }] },
-        ]}
-        pointerEvents="box-none"
-      >
-        {!floatingActive ? (
-          <>
-            {bubbleText ? (
-              <View style={styles.bubble}>
-                <Text style={styles.bubbleText} numberOfLines={2}>
-                  {bubbleText}
-                </Text>
-              </View>
-            ) : null}
-
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="伴侣宠物与任务监控"
-          onPress={() => {
-            const now = Date.now();
-            if (now - lastTapRef.current < 320) {
-              lastTapRef.current = 0;
-              setHudOpen(true);
-              return;
-            }
-            lastTapRef.current = now;
-            const reactions = ['tapLeft', 'tapRight', 'tickle'] as const;
-            const chosen = reactions[Math.floor(Math.random() * reactions.length)]!;
-            smRef.current?.triggerReaction(chosen);
-          }}
-          onLongPress={() => setHudOpen(true)}
-          style={styles.petTouch}
-          hitSlop={8}
+      {mode === 'chat' && inChatMode === 'pill' ? (
+        <View
+          style={[
+            styles.pillAnchor,
+            avoidBottom > 0 && { transform: [{ translateY: -avoidBottom }] },
+          ]}
+          pointerEvents="box-none"
         >
-          <Animated.View
-            style={{
-              transform: [{ translateY: bounceAnim }, { rotate: spin }],
-            }}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="打开桌宠面板"
+            onPress={() => setHudOpen(true)}
+            style={({ pressed }) => [styles.miniPill, pressed && { opacity: 0.78 }]}
           >
-            <PetCanvas role={role} animation={currentAnim} size={64} />
-          </Animated.View>
-
-          {/* 并行任务数角标 */}
-          {activeCount > 1 ? (
-            <View style={styles.badge}>
-              <Text style={styles.badgeText}>{activeCount}</Text>
+            <PetCanvas role={role} animation={currentAnim} size={20} />
+            <Text style={styles.miniPillText}>{pillStatusLabel}</Text>
+          </Pressable>
+        </View>
+      ) : (
+        <Animated.View
+          {...panResponder.panHandlers}
+          style={[
+            styles.container,
+            { transform: [{ translateX: pan.x }, { translateY: combinedTranslateY }] },
+          ]}
+          pointerEvents="box-none"
+        >
+          {bubbleText ? (
+            <View style={styles.bubble}>
+              <Text style={styles.bubbleText} numberOfLines={2}>
+                {bubbleText}
+              </Text>
             </View>
           ) : null}
-        </Pressable>
-          </>
-        ) : null}
 
-        {/* 小齿轮：点击打开 HUD（长按被拖动/滚动干扰时的兜底入口） */}
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="打开桌宠面板"
-          onPress={() => setHudOpen(true)}
-          style={styles.hudOpen}
-          hitSlop={6}
-        >
-          <BrandIcon name="settings" size={11} color={palette.textFaint} />
-        </Pressable>
-      </Animated.View>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="伴侣宠物与任务监控，轻点互动，长按或双击打开设置"
+            onPress={() => {
+              const now = Date.now();
+              if (now - lastTapRef.current < 300) {
+                lastTapRef.current = 0;
+                setHudOpen(true);
+                return;
+              }
+              lastTapRef.current = now;
+              const reactions = ['tapLeft', 'tapRight', 'tickle'] as const;
+              const chosen = reactions[Math.floor(Math.random() * reactions.length)]!;
+              smRef.current?.triggerReaction(chosen);
+            }}
+            onLongPress={() => setHudOpen(true)}
+            delayLongPress={320}
+            style={styles.petTouch}
+            hitSlop={6}
+          >
+            <Animated.View
+              style={{
+                transform: [{ translateY: bounceAnim }, { rotate: spin }],
+              }}
+            >
+              <PetCanvas role={role} animation={currentAnim} size={PET_SIZE} />
+            </Animated.View>
 
-      {/* 工作汇报与用量面板 (HUD) */}
-      <Modal visible={hudOpen} transparent animationType="fade" onRequestClose={() => setHudOpen(false)}>
-        <Pressable style={styles.modalBackdrop} onPress={() => setHudOpen(false)}>
-          <Pressable style={styles.hudCard} onPress={(e) => e.stopPropagation()}>
-            <View style={styles.hudHeader}>
-              <View style={styles.hudTitleRow}>
-                <PetCanvas role={role} animation={currentAnim} size={48} />
-                <View>
-                  <Text style={styles.hudName}>
-                    {role === 'xiaoji' ? '小寄（寄居蟹）' : role === 'deepy' ? 'Deepy (小蓝鲸)' : '鲸娘'}
-                  </Text>
-                  <Text style={styles.hudStatus}>
-                    {petState === 'working' || petState === 'juggling' || petState === 'sweeping'
-                      ? `正在全力干活（${Math.max(1, activeCount)} 个任务执行中）…`
-                      : petState === 'attention'
-                        ? '有任务在等你确认哦！'
-                        : petState === 'thinking'
-                          ? '正在认真思考…'
-                          : '目前没有进行中的任务，小憩中 Zzz'}
-                  </Text>
-                </View>
+            {activeCount > 1 ? (
+              <View style={styles.badge}>
+                <Text style={styles.badgeText}>{activeCount}</Text>
               </View>
-              <Pressable onPress={() => setHudOpen(false)} style={styles.hudClose}>
-                <BrandIcon name="close" size={16} color={palette.textDim} />
-              </Pressable>
-            </View>
-
-            {/* 切换角色按钮 */}
-            <View style={styles.roleSwitchRow}>
-              <Pressable
-                onPress={() => {
-                  setRole('xiaoji');
-                  if (floatingActive) void setFloatingPetEnabled(true, 'xiaoji', petState);
-                }}
-                style={[styles.roleBtn, role === 'xiaoji' && styles.roleBtnActive]}
-              >
-                <Text style={[styles.roleBtnText, role === 'xiaoji' && styles.roleBtnTextActive]}>
-                  小寄
-                </Text>
-              </Pressable>
-              <Pressable
-                onPress={() => {
-                  setRole('deepy');
-                  if (floatingActive) void setFloatingPetEnabled(true, 'deepy', petState);
-                }}
-                style={[styles.roleBtn, role === 'deepy' && styles.roleBtnActive]}
-              >
-                <Text style={[styles.roleBtnText, role === 'deepy' && styles.roleBtnTextActive]}>
-                  小鲸鱼 Deepy
-                </Text>
-              </Pressable>
-              <Pressable
-                onPress={() => {
-                  setRole('maid');
-                  if (floatingActive) void setFloatingPetEnabled(true, 'maid', petState);
-                }}
-                style={[styles.roleBtn, role === 'maid' && styles.roleBtnActive]}
-              >
-                <Text style={[styles.roleBtnText, role === 'maid' && styles.roleBtnTextActive]}>
-                  鲸娘
-                </Text>
-              </Pressable>
-            </View>
-
-            {/* 「App 外显示」系统悬浮窗常驻开关 */}
-            <View style={styles.overlaySettingCard}>
-              <View style={styles.overlayInfo}>
-                <Text style={styles.overlayTitle}>App 外显示（桌面常驻）</Text>
-                <Text style={styles.overlaySub}>
-                  离开 App 后桌宠依然在手机桌面，可自由拖动，点击直达会话。
-                </Text>
-              </View>
-              <Switch
-                value={floatingActive}
-                onValueChange={(val) => void handleToggleFloating(val)}
-                trackColor={{ false: palette.border, true: palette.blue }}
-                thumbColor="#FFFFFF"
-              />
-            </View>
-
-            {/* 多任务并行汇报列表 */}
-            <ScrollView style={styles.taskList} showsVerticalScrollIndicator={false}>
-              <Text style={styles.sectionTitle}>正在执行或待确认的任务</Text>
-              {runningRows.length === 0 && waitingRows.length === 0 ? (
-                <Text style={styles.emptyTasks}>暂无后台正在执行的并行任务</Text>
-              ) : (
-                [...waitingRows, ...runningRows].map((s) => (
-                  <Pressable
-                    key={s.id}
-                    onPress={() => {
-                      setHudOpen(false);
-                      void store.openSessionRow(
-                        s.id,
-                        state.engineKind === 'remote'
-                          ? 'computer'
-                          : state.engineKind === 'proot'
-                            ? 'phone-proot'
-                            : 'phone-light',
-                      );
-                    }}
-                    style={styles.taskRow}
-                  >
-                    <View style={styles.taskInfo}>
-                      <Text style={styles.taskTitle} numberOfLines={1}>
-                        {s.title}
-                      </Text>
-                      <Text style={styles.taskSub} numberOfLines={1}>
-                        {s.status === 'waiting_approval' ? '✋ 等你确认操作' : '⚡ 正在生成回复…'}
-                      </Text>
-                    </View>
-                    <View style={styles.taskJumpBtn}>
-                      <Text style={styles.taskJumpText}>前往 ›</Text>
-                    </View>
-                  </Pressable>
-                ))
-              )}
-
-              {/* 资源用量与余额提示 */}
-              <View style={styles.usageCard}>
-                <View style={styles.usageRow}>
-                  <Text style={styles.usageLabel}>当前模型渠道：</Text>
-                  <Text style={styles.usageVal}>
-                    {state.engineKind === 'remote'
-                      ? '电脑宿主 (远程连接)'
-                      : state.engineKind === 'proot'
-                        ? '完整引擎 (Proot 本地容器)'
-                        : '轻引擎 (云端 API 直连)'}
-                  </Text>
-                </View>
-                <View style={styles.usageRow}>
-                  <Text style={styles.usageLabel}>账号状态：</Text>
-                  <Text style={[styles.usageVal, { color: palette.ok }]}>
-                    {state.account?.user?.email || state.account?.user?.maskedPhone
-                      ? `已登录 · ${state.account.user.email || state.account.user.maskedPhone}`
-                      : '正常可用'}
-                  </Text>
-                </View>
-              </View>
-            </ScrollView>
+            ) : null}
           </Pressable>
-        </Pressable>
-      </Modal>
+        </Animated.View>
+      )}
+
+      {/* 桌宠工作汇报与设置面板 (BottomSheet) */}
+      <BottomSheet visible={hudOpen} onClose={() => setHudOpen(false)} sheetStyle={styles.hudSheet}>
+        <View style={styles.hudHeader}>
+          <View style={styles.hudTitleRow}>
+            <PetCanvas role={role} animation={currentAnim} size={46} />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.hudName}>
+                {role === 'xiaoji'
+                  ? '小寄（寄居蟹）'
+                  : role === 'deepy'
+                    ? 'Deepy（小蓝鲸）'
+                    : '鲸娘'}
+              </Text>
+              <Text style={styles.hudStatus} numberOfLines={2}>
+                {petState === 'working' || petState === 'juggling' || petState === 'sweeping'
+                  ? `正在全力干活（${Math.max(1, activeCount)} 个任务执行中）…`
+                  : petState === 'attention'
+                    ? '有任务在等你确认哦！'
+                    : petState === 'thinking'
+                      ? '正在认真思考…'
+                      : '当前没有运行中的任务 · 轻点互动，长按或双击呼出面板'}
+              </Text>
+            </View>
+          </View>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="关闭桌宠面板"
+            onPress={() => setHudOpen(false)}
+            style={styles.hudClose}
+          >
+            <BrandIcon name="close" size={16} color={palette.textDim} />
+          </Pressable>
+        </View>
+
+        {/* 切换角色 */}
+        <View style={styles.roleSwitchRow}>
+          <Pressable
+            onPress={() => switchRole('xiaoji')}
+            style={[styles.roleBtn, role === 'xiaoji' && styles.roleBtnActive]}
+          >
+            <Text style={[styles.roleBtnText, role === 'xiaoji' && styles.roleBtnTextActive]}>
+              小寄
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={() => switchRole('deepy')}
+            style={[styles.roleBtn, role === 'deepy' && styles.roleBtnActive]}
+          >
+            <Text style={[styles.roleBtnText, role === 'deepy' && styles.roleBtnTextActive]}>
+              小蓝鲸 Deepy
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={() => switchRole('maid')}
+            style={[styles.roleBtn, role === 'maid' && styles.roleBtnActive]}
+          >
+            <Text style={[styles.roleBtnText, role === 'maid' && styles.roleBtnTextActive]}>
+              鲸娘
+            </Text>
+          </Pressable>
+        </View>
+
+        {/* 会话内显示方式 */}
+        <View style={styles.modeSection}>
+          <Text style={styles.modeTitle}>会话内展示方式</Text>
+          <View style={styles.roleSwitchRow}>
+            {(
+              [
+                { id: 'full', label: '完整桌宠' },
+                { id: 'pill', label: '小胶囊' },
+                { id: 'homeOnly', label: '仅首页显示' },
+              ] as const
+            ).map((opt) => (
+              <Pressable
+                key={opt.id}
+                onPress={() => switchInChatMode(opt.id)}
+                style={[styles.roleBtn, inChatMode === opt.id && styles.roleBtnActive]}
+              >
+                <Text
+                  style={[
+                    styles.roleBtnText,
+                    inChatMode === opt.id && styles.roleBtnTextActive,
+                  ]}
+                >
+                  {opt.label}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+        </View>
+
+        {/* 「App 外显示」系统悬浮窗常驻开关 */}
+        <View style={styles.overlaySettingCard}>
+          <View style={styles.overlayInfo}>
+            <Text style={styles.overlayTitle}>App 外显示（桌面悬浮）</Text>
+            <Text style={styles.overlaySub}>
+              切到手机桌面或其他应用时自动浮出，回到 App 后自动交给应用内桌宠。
+            </Text>
+          </View>
+          <Switch
+            value={floatingActive}
+            onValueChange={(val) => void handleToggleFloating(val)}
+            trackColor={{ false: palette.border, true: palette.blue }}
+            thumbColor="#FFFFFF"
+          />
+        </View>
+
+        {/* 多任务并行汇报列表 */}
+        <ScrollView style={styles.taskList} showsVerticalScrollIndicator={false}>
+          <Text style={styles.sectionTitle}>正在执行或待确认的任务</Text>
+          {snap.runningRows.length === 0 && snap.waitingRows.length === 0 ? (
+            <Text style={styles.emptyTasks}>暂无后台正在执行的并行任务</Text>
+          ) : (
+            [...snap.waitingRows, ...snap.runningRows].map((s) => (
+              <Pressable
+                key={s.id}
+                onPress={() => {
+                  setHudOpen(false);
+                  void store.openSessionRow(
+                    s.id,
+                    snap.engineKind === 'remote'
+                      ? 'computer'
+                      : snap.engineKind === 'proot'
+                        ? 'phone-proot'
+                        : 'phone-light',
+                  );
+                }}
+                style={styles.taskRow}
+              >
+                <View style={styles.taskInfo}>
+                  <Text style={styles.taskTitle} numberOfLines={1}>
+                    {s.title}
+                  </Text>
+                  <Text style={styles.taskSub} numberOfLines={1}>
+                    {s.status === 'waiting_approval' ? '✋ 等你确认操作' : '⚡ 正在生成回复…'}
+                  </Text>
+                </View>
+                <View style={styles.taskJumpBtn}>
+                  <Text style={styles.taskJumpText}>前往 ›</Text>
+                </View>
+              </Pressable>
+            ))
+          )}
+
+          <View style={styles.usageCard}>
+            <View style={styles.usageRow}>
+              <Text style={styles.usageLabel}>当前模型渠道：</Text>
+              <Text style={styles.usageVal}>
+                {snap.engineKind === 'remote'
+                  ? '电脑宿主 (远程连接)'
+                  : snap.engineKind === 'proot'
+                    ? '完整引擎 (Proot 本地容器)'
+                    : '轻引擎 (云端 API 直连)'}
+              </Text>
+            </View>
+            <View style={styles.usageRow}>
+              <Text style={styles.usageLabel}>账号状态：</Text>
+              <Text style={[styles.usageVal, { color: palette.ok }]}>
+                {snap.accountLabel ? `已登录 · ${snap.accountLabel}` : '正常可用'}
+              </Text>
+            </View>
+          </View>
+        </ScrollView>
+      </BottomSheet>
     </>
   );
 }
@@ -452,15 +686,42 @@ const createStyles = ({ palette: c }: Theme) =>
     container: {
       position: 'absolute',
       right: 14,
-      top: -78,
+      top: -(PET_SIZE + 10),
       zIndex: 35,
       alignItems: 'flex-end',
     },
+    pillAnchor: {
+      position: 'absolute',
+      right: 14,
+      top: -36,
+      zIndex: 35,
+    },
+    miniPill: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+      paddingHorizontal: 8,
+      paddingVertical: 3,
+      borderRadius: radius.pill,
+      backgroundColor: c.glassStrong,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: c.borderStrong,
+      shadowColor: c.shadow,
+      shadowOpacity: 0.1,
+      shadowRadius: 4,
+      shadowOffset: { width: 0, height: 2 },
+      elevation: 4,
+    },
+    miniPillText: {
+      color: c.textDim,
+      fontSize: 11,
+      fontWeight: '600',
+    },
     bubble: {
       position: 'absolute',
-      bottom: 66,
+      bottom: PET_SIZE + 4,
       right: 0,
-      maxWidth: 160,
+      maxWidth: 168,
       backgroundColor: c.glassStrong,
       borderColor: c.border,
       borderWidth: StyleSheet.hairlineWidth,
@@ -482,19 +743,6 @@ const createStyles = ({ palette: c }: Theme) =>
       alignItems: 'center',
       justifyContent: 'center',
     },
-    hudOpen: {
-      position: 'absolute',
-      top: 0,
-      right: 0,
-      width: 20,
-      height: 20,
-      borderRadius: 10,
-      alignItems: 'center',
-      justifyContent: 'center',
-      backgroundColor: c.glassStrong,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: c.border,
-    },
     badge: {
       position: 'absolute',
       top: -2,
@@ -512,33 +760,16 @@ const createStyles = ({ palette: c }: Theme) =>
       fontSize: 9.5,
       fontWeight: 'bold',
     },
-    modalBackdrop: {
-      flex: 1,
-      backgroundColor: c.backdrop,
-      justifyContent: 'center',
-      alignItems: 'center',
-      paddingHorizontal: space.lg,
-    },
-    hudCard: {
-      width: '100%',
-      maxWidth: 380,
-      maxHeight: 520,
+    hudSheet: {
       backgroundColor: c.bg,
-      borderRadius: radius.xl,
-      borderWidth: 1,
-      borderColor: c.borderStrong,
-      padding: space.lg,
+      maxHeight: '78%',
       gap: 12,
-      elevation: 12,
-      shadowColor: c.shadow,
-      shadowOpacity: 0.15,
-      shadowRadius: 16,
-      shadowOffset: { width: 0, height: 6 },
     },
     hudHeader: {
       flexDirection: 'row',
       alignItems: 'flex-start',
       justifyContent: 'space-between',
+      gap: 8,
     },
     hudTitleRow: {
       flexDirection: 'row',
@@ -554,8 +785,8 @@ const createStyles = ({ palette: c }: Theme) =>
     hudStatus: {
       color: c.textDim,
       fontSize: 11.5,
+      lineHeight: 16,
       marginTop: 2,
-      maxWidth: 240,
     },
     hudClose: {
       width: 28,
@@ -564,6 +795,14 @@ const createStyles = ({ palette: c }: Theme) =>
       backgroundColor: c.glassStrong,
       alignItems: 'center',
       justifyContent: 'center',
+    },
+    modeSection: {
+      gap: 6,
+    },
+    modeTitle: {
+      color: c.textDim,
+      fontSize: 11.5,
+      fontWeight: '600',
     },
     roleSwitchRow: {
       flexDirection: 'row',
@@ -616,7 +855,7 @@ const createStyles = ({ palette: c }: Theme) =>
       lineHeight: 15,
     },
     taskList: {
-      maxHeight: 220,
+      maxHeight: 210,
     },
     sectionTitle: {
       color: c.textDim,

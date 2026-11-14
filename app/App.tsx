@@ -15,7 +15,7 @@ import { ScreenStack } from './src/ui/components/ScreenStack';
 import { TopNoticeBanner, InAppBrowserModal, AccountAuthModal } from './src/ui/components';
 import { store, useStore } from './src/ui/useStore';
 import { ThemeProvider, useTheme, useThemedStyles, type Theme } from './src/ui/theme';
-import { hostAvailable } from './src/lib/host';
+import { hostAvailable, setFloatingPetVisible } from './src/lib/host';
 import { parseDeepLink } from './src/lib/lightLink';
 import { parseWebSessionDeepLink } from './src/lib/webFrontend';
 import type { AppState as DshAppState } from './src/state/store';
@@ -55,10 +55,12 @@ function AppShell({ state }: { state: DshAppState }): React.ReactElement {
     void store.checkNotificationNavigation();
     const sub = AppState.addEventListener('change', (next) => {
       if (next === 'active') {
+        void setFloatingPetVisible(false);
         void store.consumeShare();
         void store.checkNotificationNavigation();
         void store.onAppForeground().catch(() => undefined);
       } else if (next === 'background') {
+        void setFloatingPetVisible(true);
         // 后台期间无法点审批：完整引擎的活跃回合先自动放行 danger-full-access
         void store.onAppBackground().catch(() => undefined);
       }
@@ -69,20 +71,7 @@ function AppShell({ state }: { state: DshAppState }): React.ReactElement {
   React.useEffect(() => {
     const handle = (url: string | null): void => {
       if (url?.includes('source=widget') || url?.includes('source=shortcut') || url?.includes('source=pet_float')) {
-        const draftMatch = url.match(/[?&]draft=([^&]+)/);
-        const draftText = draftMatch?.[1] ? decodeURIComponent(draftMatch[1]) : '';
-        const autoSend = url.includes('autoSend=true');
-
-        if (url.includes('newChat=true') || state.currentId || draftText) {
-          store.closeSession();
-        }
-        if (draftText) {
-          if (autoSend) {
-            void store.startWith(draftText);
-          } else {
-            store.setPendingShareText(draftText);
-          }
-        }
+        void store.handleWidgetDeepLink(url);
         return;
       }
       // dshpalm://session?id=…&engine=full —— WebView / 外部把官方会话带回 RN（M2.1）

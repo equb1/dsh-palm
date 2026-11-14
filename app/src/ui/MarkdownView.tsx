@@ -1,6 +1,5 @@
 import React from 'react';
 import {
-  Animated,
   Clipboard,
   findNodeHandle,
   Image,
@@ -81,38 +80,10 @@ async function copyToClipboard(text: string): Promise<boolean> {
 }
 
 /* ------------------------------------------------------------------ *
- * 流式光标
+ * 流式输出采用“无字符光标”渐进排版：不再向行内插入物理光标字符，
+ * 避免中文换行时标点/光标抢行导致“光标跑在前面”的卡顿感；
+ * 生成状态由 TurnView 底部呼吸指示条统一提示。
  * ------------------------------------------------------------------ */
-
-function StreamingCursor(): React.ReactElement {
-  const { styles } = useMarkdownStyles();
-  const opacity = React.useRef(new Animated.Value(1)).current;
-
-  React.useEffect(() => {
-    const anim = Animated.loop(
-      Animated.sequence([
-        Animated.timing(opacity, {
-          toValue: 0.15,
-          duration: 450,
-          useNativeDriver: true,
-        }),
-        Animated.timing(opacity, {
-          toValue: 1,
-          duration: 450,
-          useNativeDriver: true,
-        }),
-      ])
-    );
-    anim.start();
-    return () => anim.stop();
-  }, [opacity]);
-
-  return (
-    <Animated.Text style={[styles.cursorText, { opacity }]}>
-      {' ▎'}
-    </Animated.Text>
-  );
-}
 
 /* ------------------------------------------------------------------ *
  * 行内词法解析
@@ -276,7 +247,6 @@ function InlineTokenSpans({
             return <Text key={idx}>{token.content}</Text>;
         }
       })}
-      {trailingCursor ? <StreamingCursor /> : null}
     </Text>
   );
 }
@@ -291,7 +261,7 @@ function InlineText({
   trailingCursor?: boolean;
 }): React.ReactElement {
   return (
-    <Text style={baseStyle} selectable>
+    <Text style={baseStyle}>
       <InlineTokenSpans text={text} trailingCursor={trailingCursor} />
     </Text>
   );
@@ -824,6 +794,8 @@ export interface MarkdownViewProps {
   fontScale?: number;
   /** 选中重置标识：改变时强制卸载原生选择器，快速取消选中 */
   selectionResetKey?: number;
+  /** 允许覆盖原生可选中态（默认仅在流式结束后开启行内自由选择） */
+  selectable?: boolean;
 }
 
 type ProseBlockItem = Extract<BlockItem, { type: 'h1' | 'h2' | 'h3' | 'quote' | 'ul' | 'ol' | 'p' }>;
@@ -872,16 +844,17 @@ function groupBlocksForContinuousSelection(
 
 function ContinuousProseText({
   items,
-  selectionResetKey,
+  selectable = false,
 }: {
   items: Array<{ block: ProseBlockItem; trailingCursor?: boolean }>;
   selectionResetKey?: number;
+  selectable?: boolean;
 }): React.ReactElement {
   const { styles } = useMarkdownStyles();
 
   return (
     <View style={styles.proseContainer}>
-      <Text key={selectionResetKey ? `sel-${selectionResetKey}` : undefined} style={styles.proseRootText} selectable>
+      <Text selectable={selectable} style={styles.proseRootText}>
         {items.map((item, idx) => {
           const { block, trailingCursor } = item;
           const isNotFirst = idx > 0;
@@ -1052,6 +1025,7 @@ function MarkdownViewImpl({
   isStreaming,
   fontScale = 1,
   selectionResetKey,
+  selectable,
 }: MarkdownViewProps): React.ReactElement {
   const theme = useTheme();
   const baseStyles = useThemedStyles(createStyles);
@@ -1059,67 +1033,36 @@ function MarkdownViewImpl({
   const syntax = React.useMemo(() => syntaxStyles(theme.palette), [theme.palette]);
   const activeStreaming = Boolean(streaming || isStreaming);
   const visibleText = useSmoothedText(text, activeStreaming);
+  const allowSelection = selectable ?? !activeStreaming;
 
-  // 流式时只重解析 stable 之后的 tail；stable 在空行边界不变时不重新解析。
-  const split = React.useMemo(
-    () => (activeStreaming ? splitStableMarkdown(visibleText) : { stable: '', tail: visibleText }),
-    [activeStreaming, visibleText],
-  );
-  const stableBlocks = React.useMemo(() => parseMarkdownBlocks(split.stable), [split.stable]);
-  const tailBlocks = React.useMemo(() => parseMarkdownBlocks(split.tail), [split.tail]);
-  const blocks = React.useMemo(
-    () => (activeStreaming ? [] : parseMarkdownBlocks(visibleText)),
-    [activeStreaming, visibleText],
-  );
+  // 流式与完成态统一走连续段落骨架；完成后原地打开 native selectable，
+  // 实现 WorkBuddy 式行内跨段自由选区，且输出结束瞬间不换组件树、零闪烁。
+  const blocks = React.useMemo(() => parseMarkdownBlocks(visibleText), [visibleText]);
   const sections = React.useMemo(
     () => groupBlocksForContinuousSelection(blocks, false),
     [blocks],
   );
-  // 关键：Provider value 不能每帧新建，否则 memo 的 MarkdownBlock 全部重渲染。
+  // 关键：Provider value 不能每帧新建，否则内部消费方全部重渲染。
   const markdownContext = React.useMemo(() => ({ styles, syntax }), [styles, syntax]);
 
   return (
     <MarkdownStylesContext.Provider value={markdownContext}>
       <View style={[styles.root, style]}>
-        {activeStreaming
-          ? (
-              <>
-                {stableBlocks.map((block, idx) => (
-                  <MarkdownBlock
-                    key={`s-${idx}-${block.type}`}
-                    block={block}
-                    fontScale={fontScale}
-                  />
-                ))}
-                {tailBlocks.map((block, idx) => (
-                  <MarkdownBlock
-                    key={`t-${idx}-${block.type}`}
-                    block={block}
-                    trailingCursor={idx === tailBlocks.length - 1}
-                    fontScale={fontScale}
-                  />
-                ))}
-              </>
-            )
-          : sections.map((section, idx) => {
-              if (section.kind === 'prose') {
-                return (
-                  <ContinuousProseText
-                    key={`prose-${idx}`}
-                    items={section.items}
-                    selectionResetKey={selectionResetKey}
-                  />
-                );
-              }
-              return (
-                <MarkdownBlock
-                  key={`block-${idx}`}
-                  block={section.block}
-                  trailingCursor={section.trailingCursor}
-                  fontScale={fontScale}
-                />
-              );
-            })}
+        {sections.map((section, idx) =>
+          section.kind === 'prose' ? (
+            <ContinuousProseText
+              key={`prose-${idx}-${selectionResetKey ?? 0}`}
+              items={section.items}
+              selectable={allowSelection}
+            />
+          ) : (
+            <MarkdownBlock
+              key={`block-${idx}-${section.block.type}`}
+              block={section.block}
+              fontScale={fontScale}
+            />
+          ),
+        )}
       </View>
     </MarkdownStylesContext.Provider>
   );
@@ -1132,9 +1075,12 @@ const createStyles = ({ palette: c, semantic: s }: Theme) =>
   root: { gap: space.sm },
   proseContainer: {
     marginVertical: 1,
+    paddingBottom: 6,
   },
   proseRootText: {
     color: c.text,
+    lineHeight: 22,
+    includeFontPadding: false,
   },
   quoteBar: {
     color: c.borderStrong,
@@ -1161,7 +1107,9 @@ const createStyles = ({ palette: c, semantic: s }: Theme) =>
     fontFamily: font.mono,
     color: c.blue,
     fontSize: 14,
+    lineHeight: 22,
     fontWeight: '700',
+    includeFontPadding: false,
   },
   trailingCursorWrap: {
     paddingVertical: 2,
@@ -1172,7 +1120,7 @@ const createStyles = ({ palette: c, semantic: s }: Theme) =>
   h2Text: { fontSize: 19, lineHeight: 28, fontWeight: '700', color: c.text },
   h3Wrap: { marginTop: 4, marginBottom: 1 },
   h3Text: { fontSize: 17, lineHeight: 24, fontWeight: '600', color: c.text },
-  pWrap: { marginVertical: 1 },
+  pWrap: { marginVertical: 1, paddingBottom: 4 },
   paragraph: {
     fontSize: 14,
     lineHeight: 22,

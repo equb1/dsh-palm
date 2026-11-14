@@ -26,7 +26,18 @@ import { SmoothKeyboardAvoid } from './SmoothKeyboardAvoid';
 import { ModelSheet } from './ModelSheet';
 import { GeneratedFilesSheet } from './GeneratedFilesSheet';
 import { looksLikeCommand, parseSlashCommand, UNKNOWN_COMMAND_HINT, type CommandDef } from '../lib/commands';
-import { PLAN_UNENFORCED_LABEL, resolvePlanModePermissionForEngine } from '../lib/planMode';
+import {
+  buildPlanPrompt,
+  consumeNextStartPlan,
+  consumeSessionNextTurnPlan,
+  isPlanTurnApprovedMetaOrText,
+  isPlanTurnMetaOrText,
+  markPlanTurnApprovedId,
+  PLAN_EXECUTE_PROMPT,
+  PLAN_UNENFORCED_LABEL,
+  recordPlanTurnId,
+  resolvePlanModePermissionForEngine,
+} from '../lib/planMode';
 import { buildTranscriptMarkdown, exportTranscriptZip } from '../lib/transcriptExport';
 import {
   collectGeneratedFiles,
@@ -63,6 +74,9 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
   const [planEnforced, setPlanEnforced] = React.useState(true);
   /** 进入计划模式前的权限：退出/切会话/切引擎时恢复 */
   const planRestore = React.useRef<{ sessionId: string; permission: string } | null>(null);
+  const [planTurnIds, setPlanTurnIds] = React.useState<Record<string, boolean>>({});
+  const [approvedPlanTurnIds, setApprovedPlanTurnIds] = React.useState<Record<string, boolean>>({});
+  const planPendingAfterCountRef = React.useRef<number | null>(null);
   const [selectionResetKey, setSelectionResetKey] = React.useState(0);
   const [initialPositioned, setInitialPositioned] = React.useState(false);
   // 浮动顶栏：先量高度给正文留位，列表滚起来再加底色/描边（玻璃感用半透明近似，不引原生 blur）
@@ -272,9 +286,8 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
       scrollScheduled.current = false;
       scrollFrame.current = null;
       if (!force && !following.current) return;
-      const offset = Math.max(0, contentHeight.current - viewportHeight.current);
       programmaticUntil.current = Date.now() + (animated ? 700 : 150);
-      listRef.current?.scrollToOffset({ offset, animated });
+      listRef.current?.scrollToEnd({ animated });
     });
   }, []);
 
@@ -294,6 +307,16 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
       settleScrollTimers.current = [];
     };
   }, []);
+
+  const prevRunning = React.useRef(running);
+  React.useEffect(() => {
+    const wasRunning = prevRunning.current;
+    prevRunning.current = running;
+    if (wasRunning && !running && following.current) {
+      // 回合刚结束时汇总栏与按钮展开，补一次贴底避免最后一行只露半截
+      scheduleSettleScroll([60, 220], false);
+    }
+  }, [running, scheduleSettleScroll]);
 
   // 重新打开会话时，内容可能一次性铺开；多等几帧再贴底，避免最后一行被裁掉
   React.useEffect(() => {
@@ -487,6 +510,42 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
     state.permissions,
   ]);
 
+  React.useEffect(() => {
+    setPlanTurnIds({});
+    setApprovedPlanTurnIds({});
+    planPendingAfterCountRef.current =
+      consumeNextStartPlan() || consumeSessionNextTurnPlan(session.id) ? 0 : null;
+  }, [session.id]);
+
+  React.useEffect(() => {
+    const afterCount = planPendingAfterCountRef.current;
+    if (afterCount === null) return;
+    for (let i = session.turns.length - 1; i >= afterCount; i--) {
+      const candidate = session.turns[i];
+      if (candidate?.role === 'assistant') {
+        planPendingAfterCountRef.current = null;
+        recordPlanTurnId(candidate.id);
+        setPlanTurnIds((prev) => (prev[candidate.id] ? prev : { ...prev, [candidate.id]: true }));
+        break;
+      }
+    }
+  }, [session.turns]);
+
+  const approvePlanTurn = React.useCallback(
+    (turnId: string): void => {
+      markPlanTurnApprovedId(turnId);
+      setApprovedPlanTurnIds((prev) => (prev[turnId] ? prev : { ...prev, [turnId]: true }));
+      exitPlanMode();
+      void store.send(PLAN_EXECUTE_PROMPT);
+    },
+    [exitPlanMode],
+  );
+
+  const revisePlanTurn = React.useCallback((): void => {
+    if (!planMode) enterPlanMode();
+    setDraft('按我的意见调整计划：');
+  }, [enterPlanMode, planMode]);
+
   const executeCommand = React.useCallback(
     (command: CommandDef): void => {
       switch (command.id) {
@@ -540,6 +599,26 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
     ],
   );
 
+  const sendPlanPrompt = (rawText: string): void => {
+    const planText =
+      state.engineKind === 'light'
+        ? rawText
+        : buildPlanPrompt(rawText);
+    planPendingAfterCountRef.current = session.turns.length;
+    void store
+      .send(planText, {
+        ...(state.engineKind === 'light' ? { planOnly: true, skipRoute: true } : {}),
+      })
+      .then((sent) => {
+        if (sent) {
+          setDraft((current) => (current === draft ? '' : current));
+        } else {
+          planPendingAfterCountRef.current = null;
+          setDraft((current) => (current.trim().length > 0 ? current : rawText));
+        }
+      });
+  };
+
   const send = (): void => {
     const raw = draft.trim();
     if (looksLikeCommand(raw)) {
@@ -550,6 +629,12 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
       }
       if (parsed.command.disabled) {
         store.setError(parsed.command.hint ?? '这个命令还没开放');
+        return;
+      }
+      if (parsed.command.id === 'plan' && parsed.args) {
+        if (!planMode) enterPlanMode();
+        Keyboard.dismiss();
+        sendPlanPrompt(parsed.args);
         return;
       }
       executeCommand(parsed.command);
@@ -600,13 +685,7 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
       return;
     }
     if (planMode) {
-      const planText =
-        state.engineKind === 'light'
-          ? text
-          : `【计划模式】这一轮只输出可执行计划，不要调用任何工具，也不要假装已经执行。\n\n${text}`;
-      void store.send(planText, { planOnly: state.engineKind === 'light' }).then((sent) => {
-        if (sent) setDraft((current) => (current === draft ? '' : current));
-      });
+      sendPlanPrompt(text);
       return;
     }
     const rewind = pendingRewind.current;
@@ -632,11 +711,24 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
   const renderTurn = React.useCallback(
     ({ item, index }: { item: Turn; index: number }): React.ReactElement => {
       let previousUserText: string | undefined;
+      let previousUserTurnId: string | undefined;
+      let nextUserText: string | undefined;
       if (item.role === 'assistant') {
         for (let i = index - 1; i >= 0; i--) {
           const t = session.turns[i];
           if (t && t.role === 'user') {
+            previousUserTurnId = t.id;
             previousUserText = t.blocks
+              .map((b) => (b.kind === 'text' ? b.text : ''))
+              .join('')
+              .trim();
+            break;
+          }
+        }
+        for (let i = index + 1; i < session.turns.length; i++) {
+          const t = session.turns[i];
+          if (t && t.role === 'user') {
+            nextUserText = t.blocks
               .map((b) => (b.kind === 'text' ? b.text : ''))
               .join('')
               .trim();
@@ -655,6 +747,18 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
           selectionResetKey={selectionResetKey}
           previousUserText={previousUserText}
           sessionTitle={session.title}
+          isPlanTurn={Boolean(planTurnIds[item.id]) || isPlanTurnMetaOrText(item, previousUserText)}
+          planApproved={
+            Boolean(approvedPlanTurnIds[item.id]) ||
+            isPlanTurnApprovedMetaOrText(item, nextUserText)
+          }
+          onApprovePlan={!running ? () => approvePlanTurn(item.id) : undefined}
+          onRevisePlan={!running ? revisePlanTurn : undefined}
+          onRegenerate={
+            previousUserTurnId && previousUserText && item.status !== 'streaming' && !running
+              ? () => void store.rewindAndRerun(previousUserTurnId, previousUserText)
+              : undefined
+          }
           fallbackDurationMs={
             index === lastAssistantIndex && item.status !== 'streaming' && session.updatedAt > item.createdAt
               ? session.updatedAt - item.createdAt
@@ -663,7 +767,7 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
         />
       );
     },
-    [handlePressUserTurn, handleToggleThinking, lastAssistantIndex, selectionResetKey, session.turns, session.updatedAt, session.title, state.approvals, state.chatFontScale, state.collapseProcess],
+    [approvePlanTurn, approvedPlanTurnIds, handlePressUserTurn, handleToggleThinking, lastAssistantIndex, planTurnIds, revisePlanTurn, running, selectionResetKey, session.turns, session.updatedAt, session.title, state.approvals, state.chatFontScale, state.collapseProcess],
   );
 
   const renderEmpty = React.useCallback(
@@ -683,6 +787,15 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
       </View>
     ),
     [preset?.name, preset?.tagline, state.detailLoading, styles],
+  );
+
+  const listExtraData = React.useMemo(
+    () => ({
+      approvals: state.approvals,
+      planTurnIds,
+      approvedPlanTurnIds,
+    }),
+    [approvedPlanTurnIds, planTurnIds, state.approvals],
   );
 
   return (
@@ -891,7 +1004,7 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
               data={turns}
               renderItem={renderTurn}
               keyExtractor={(turn, index) => `${turn.id ?? turn.runId ?? 'turn'}#${index}`}
-              extraData={state.approvals}
+              extraData={listExtraData}
               ItemSeparatorComponent={TurnSeparator}
               ListEmptyComponent={renderEmpty}
               contentContainerStyle={styles.listContent}
@@ -912,7 +1025,8 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
               windowSize={7}
               updateCellsBatchingPeriod={32}
               removeClippedSubviews={false}
-              maintainVisibleContentPosition={initialPositioned ? { minIndexForVisible: 0 } : undefined}
+              ListFooterComponent={<View style={styles.listFooter} />}
+              maintainVisibleContentPosition={initialPositioned && showJump ? { minIndexForVisible: 0 } : undefined}
             />
           )}
 
@@ -978,6 +1092,9 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
           canSteer={state.caps?.actions.includes('steer') ?? false}
           steerMode={state.engineKind === 'light' ? 'interrupt' : 'next-step'}
           onCommand={executeCommand}
+          scope="chat"
+          planModeActive={planMode}
+          petAvoidBottom={showJump ? 52 : 0}
           placeholder={
             planMode
               ? '计划模式：描述任务，我只出计划、不动手…'
@@ -1113,6 +1230,7 @@ const createStyles = ({ palette: c }: Theme) =>
     paddingTop: space.md,
     paddingBottom: space.xxl + space.md,
   },
+  listFooter: { height: 44 },
   turnSeparator: { height: 14 },
   jumpWrap: { position: 'absolute', right: space.lg, bottom: space.lg },
 

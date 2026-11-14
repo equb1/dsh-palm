@@ -10,7 +10,7 @@ import {
   type ViewStyle,
 } from 'react-native';
 
-import { motion, useTheme } from '../theme';
+import { motion, radius, space, useTheme } from '../theme';
 
 /**
  * 底部弹层：遮罩原地淡入，面板单独从底部弹簧滑出。
@@ -85,6 +85,14 @@ export function BottomSheet({
         <Animated.View
           style={[
             styles.sheet,
+            {
+              backgroundColor: palette.bg,
+              borderTopLeftRadius: radius.xl,
+              borderTopRightRadius: radius.xl,
+              borderTopWidth: StyleSheet.hairlineWidth,
+              borderColor: palette.borderStrong,
+              padding: space.lg,
+            },
             sheetStyle,
             {
               transform: [

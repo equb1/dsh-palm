@@ -1,5 +1,6 @@
 package cool.cnb.dshpalm.system
 
+import android.app.ActivityOptions
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
@@ -7,6 +8,8 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.os.Bundle
 import android.widget.RemoteViews
 import cool.cnb.dshpalm.MainActivity
 import cool.cnb.dshpalm.R
@@ -20,6 +23,20 @@ import cool.cnb.dshpalm.host.HostRuntime
  * updatePeriodMillis 只是兜底。
  */
 class DshWidgetProvider : AppWidgetProvider() {
+    override fun onReceive(context: Context, intent: Intent) {
+        super.onReceive(context, intent)
+        when (intent.action) {
+            ACTION_WIDGET_PINNED,
+            Intent.ACTION_MY_PACKAGE_REPLACED,
+            AppWidgetManager.ACTION_APPWIDGET_ENABLED -> refresh(context)
+        }
+    }
+
+    override fun onEnabled(context: Context) {
+        super.onEnabled(context)
+        refresh(context)
+    }
+
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
         val status = HostRuntime.status()
         val text = statusText(status)
@@ -27,6 +44,14 @@ class DshWidgetProvider : AppWidgetProvider() {
     }
 
     companion object {
+        const val ACTION_WIDGET_PINNED = "cool.cnb.dshpalm.action.WIDGET_PINNED"
+
+        fun buildPreviewViews(context: Context): RemoteViews =
+            RemoteViews(context.packageName, R.layout.dsh_widget).apply {
+                setTextViewText(R.id.widget_title, "问问 Crabstack…")
+                setTextViewText(R.id.widget_status, "4×1 桌面搜索栏 · 点击直接提问")
+            }
+
         fun refresh(context: Context, text: String? = null) {
             val manager = AppWidgetManager.getInstance(context) ?: return
             val ids = manager.getAppWidgetIds(ComponentName(context, DshWidgetProvider::class.java))
@@ -46,21 +71,33 @@ class DshWidgetProvider : AppWidgetProvider() {
             RemoteViews(context.packageName, R.layout.dsh_widget).apply {
                 setTextViewText(R.id.widget_title, "问问 Crabstack… 搜索或输入问题")
                 setTextViewText(R.id.widget_status, text)
-                setOnClickPendingIntent(R.id.widget_root, openQuickSearch(context))
-                setOnClickPendingIntent(R.id.widget_search_box, openQuickSearch(context))
+                val quickSearchIntent = openQuickSearch(context)
+                setOnClickPendingIntent(R.id.widget_root, quickSearchIntent)
+                setOnClickPendingIntent(R.id.widget_logo, quickSearchIntent)
+                setOnClickPendingIntent(R.id.widget_search_box, quickSearchIntent)
                 setOnClickPendingIntent(R.id.widget_btn_new, openApp(context, newChat = true))
             }
+
+        private fun balAllowedOptions(): Bundle? {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return null
+            return ActivityOptions.makeBasic()
+                .setPendingIntentBackgroundActivityStartMode(
+                    ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED,
+                )
+                .toBundle()
+        }
 
         private fun openQuickSearch(context: Context): PendingIntent {
             val intent = Intent(context, QuickSearchActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             }
-            return PendingIntent.getActivity(
-                context,
-                4706,
-                intent,
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-            )
+            val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            val options = balAllowedOptions()
+            return if (options != null) {
+                PendingIntent.getActivity(context, 4706, intent, flags, options)
+            } else {
+                PendingIntent.getActivity(context, 4706, intent, flags)
+            }
         }
 
         private fun openApp(context: Context, newChat: Boolean = false): PendingIntent {
@@ -69,12 +106,14 @@ class DshWidgetProvider : AppWidgetProvider() {
                 data = Uri.parse("dshpalm://session?source=widget&newChat=$newChat&focus=true")
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             }
-            return PendingIntent.getActivity(
-                context,
-                if (newChat) 4706 else 4703,
-                intent,
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-            )
+            val requestCode = if (newChat) 4707 else 4708
+            val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            val options = balAllowedOptions()
+            return if (options != null) {
+                PendingIntent.getActivity(context, requestCode, intent, flags, options)
+            } else {
+                PendingIntent.getActivity(context, requestCode, intent, flags)
+            }
         }
     }
 }
