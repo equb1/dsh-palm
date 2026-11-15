@@ -15,10 +15,13 @@ interface PetContext {
 
 export function classifyToolHint(tool?: string): string | undefined {
   if (!tool) return undefined;
-  if (/search|fetch|web|browse/i.test(tool)) return '正在联网查资料…';
-  if (/bash|exec|terminal|command|shell/i.test(tool)) return '正在跑命令…';
-  if (/image|draw|paint|vision|canvas/i.test(tool)) return '正在绘制画面…';
-  if (/read|write|edit|patch|file|glob|grep/i.test(tool)) return '正在整理文件…';
+  if (/python|docx|xlsx|pptx|office/i.test(tool)) return '正在用 Python 处理文档表格…';
+  if (/search|fetch|web|browse/i.test(tool)) return '正在联网检索资料…';
+  if (/bash|exec|terminal|command|shell/i.test(tool)) return '正在终端运行命令检查…';
+  if (/write|edit|patch|create|save/i.test(tool)) return '正在修改并写入目标文件…';
+  if (/image|draw|paint|vision|canvas/i.test(tool)) return '正在构思并绘制画面…';
+  if (/read|file|glob|grep|list/i.test(tool)) return '正在翻阅工作区源码与文件…';
+  if (/agent|subagent|task/i.test(tool)) return '正在协调子任务协助处理…';
   return undefined;
 }
 
@@ -128,7 +131,7 @@ export class PetStateMachine {
 
     // 错误一旦出现，持续到 hasError 清除；之后由调用方 notifyDone/updateContext 恢复
     if (next.hasError) {
-      this.transitionTo('error', false, '出错了…需要检查一下');
+      this.transitionTo('error', false, this.pickBubble('error', '出错了，点开看看报错细节'));
       return;
     }
 
@@ -218,22 +221,26 @@ export class PetStateMachine {
   private applyBaseState(): void {
     if (this.transientState || this.reactionAnim) return;
     const next = this.baseState();
+    const countSuffix = this.context.runningCount > 1 ? ` (${this.context.runningCount} 线)` : '';
     const bubble =
       next === 'attention'
-        ? this.pickBubble('attention', '等待您的确认审批')
+        ? this.pickBubble('attention', '有关键操作等你拍板')
         : next === 'thinking'
-          ? this.pickBubble('thinking', '正在思考…')
+          ? this.pickBubble('thinking', '正在推演思路…')
           : next === 'working'
             ? classifyToolHint(this.context.activeTool) ??
-              this.context.latestTurnTitle ??
-              this.pickBubble('working', '正在执行任务…')
+              this.pickBubble('working', '正在按步骤执行任务…')
             : next === 'juggling'
-              ? `双任务并进 (${this.context.runningCount} 个)`
+              ? `${this.pickBubble('juggling', '双线同步推进中') ?? '双线同步推进中'}${countSuffix}`
               : next === 'sweeping'
-                ? `多任务全力推进中 (${this.context.runningCount} 个)`
-                : next === 'sleeping'
-                  ? this.pickBubble('sleeping', 'Zzz…')
-                  : undefined;
+                ? `${this.pickBubble('sweeping', '多路并发全力冲刺') ?? '多路并发全力冲刺'}${countSuffix}`
+                : next === 'carrying'
+                  ? this.pickBubble('carrying', '正在搬运整理文件…')
+                  : next === 'roam'
+                    ? this.pickBubble('roam', '到处巡逻看看…')
+                    : next === 'sleeping'
+                      ? this.pickBubble('sleeping', 'Zzz…有活叫我')
+                      : undefined;
     this.transitionTo(next, false, bubble);
   }
 

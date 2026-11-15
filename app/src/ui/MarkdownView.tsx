@@ -247,6 +247,7 @@ const InlineTokenSpans = React.memo(function InlineTokenSpans({
             return <Text key={idx}>{token.content}</Text>;
         }
       })}
+      {trailingCursor ? <Text style={styles.cursorText}>{' ▍'}</Text> : null}
     </Text>
   );
 });
@@ -821,7 +822,7 @@ function groupBlocksForContinuousSelection(
   for (let i = 0; i < blocks.length; i++) {
     const block = blocks[i]!;
     const isLast = i === blocks.length - 1;
-    const isTrailing = streaming && isLast && block.type === 'p';
+    const isTrailing = streaming && isLast;
 
     if (
       block.type === 'p' ||
@@ -863,7 +864,11 @@ const ContinuousProseText = React.memo(function ContinuousProseText({
                 <Text key={idx}>
                   {leadingNewlines}
                   <Text style={styles.quoteBar}>▌ </Text>
-                  <InlineTokenSpans text={block.text} baseStyle={styles.quoteText} />
+                  <InlineTokenSpans
+                    text={block.text}
+                    baseStyle={styles.quoteText}
+                    trailingCursor={trailingCursor}
+                  />
                 </Text>
               );
             case 'ul':
@@ -874,7 +879,11 @@ const ContinuousProseText = React.memo(function ContinuousProseText({
                     <Text key={lIdx}>
                       {lIdx > 0 ? '\n' : ''}
                       <Text style={styles.bullet}>• </Text>
-                      <InlineTokenSpans text={li} baseStyle={styles.paragraph} />
+                      <InlineTokenSpans
+                        text={li}
+                        baseStyle={styles.paragraph}
+                        trailingCursor={trailingCursor && lIdx === block.items.length - 1}
+                      />
                     </Text>
                   ))}
                 </Text>
@@ -887,7 +896,11 @@ const ContinuousProseText = React.memo(function ContinuousProseText({
                     <Text key={lIdx}>
                       {lIdx > 0 ? '\n' : ''}
                       <Text style={styles.orderNumber}>{`${lIdx + 1}. `}</Text>
-                      <InlineTokenSpans text={li} baseStyle={styles.paragraph} />
+                      <InlineTokenSpans
+                        text={li}
+                        baseStyle={styles.paragraph}
+                        trailingCursor={trailingCursor && lIdx === block.items.length - 1}
+                      />
                     </Text>
                   ))}
                 </Text>
@@ -925,19 +938,19 @@ const MarkdownBlock = React.memo(function MarkdownBlock({
     case 'h1':
       return (
         <View style={styles.h1Wrap}>
-          <InlineText text={block.text} baseStyle={styles.h1Text} />
+          <InlineText text={block.text} baseStyle={styles.h1Text} trailingCursor={trailingCursor} />
         </View>
       );
     case 'h2':
       return (
         <View style={styles.h2Wrap}>
-          <InlineText text={block.text} baseStyle={styles.h2Text} />
+          <InlineText text={block.text} baseStyle={styles.h2Text} trailingCursor={trailingCursor} />
         </View>
       );
     case 'h3':
       return (
         <View style={styles.h3Wrap}>
-          <InlineText text={block.text} baseStyle={styles.h3Text} />
+          <InlineText text={block.text} baseStyle={styles.h3Text} trailingCursor={trailingCursor} />
         </View>
       );
     case 'codeblock':
@@ -997,18 +1010,20 @@ const MarkdownBlock = React.memo(function MarkdownBlock({
 const MarkdownSectionList = React.memo(function MarkdownSectionList({
   text,
   selectable,
+  trailingCursor,
   fontScale,
   selectionResetKey,
 }: {
   text: string;
   selectable: boolean;
+  trailingCursor?: boolean;
   fontScale: number;
   selectionResetKey?: number;
 }): React.ReactElement | null {
   const blocks = React.useMemo(() => parseMarkdownBlocks(text), [text]);
   const sections = React.useMemo(
-    () => groupBlocksForContinuousSelection(blocks, false),
-    [blocks],
+    () => groupBlocksForContinuousSelection(blocks, Boolean(trailingCursor)),
+    [blocks, trailingCursor],
   );
   if (sections.length === 0) return null;
   return (
@@ -1024,6 +1039,7 @@ const MarkdownSectionList = React.memo(function MarkdownSectionList({
           <MarkdownBlock
             key={`block-${idx}-${section.block.type}`}
             block={section.block}
+            trailingCursor={section.trailingCursor}
             fontScale={fontScale}
           />
         ),
@@ -1047,7 +1063,8 @@ function MarkdownViewImpl({
   const syntax = React.useMemo(() => syntaxStyles(theme.palette), [theme.palette]);
   const activeStreaming = Boolean(streaming || isStreaming);
   const visibleText = useSmoothedText(text, activeStreaming);
-  const allowSelection = selectable ?? !activeStreaming;
+  const showCursor = activeStreaming || visibleText.length < text.length;
+  const allowSelection = selectable ?? !showCursor;
 
   // 流式阶段利用 splitStableMarkdown 把已闭合前缀段冻结在独立的 React.memo 子树中，
   // 仅重解析末尾正在生长的 tail；完成后切换为单棵完整树以保障跨段自由选区。
@@ -1075,14 +1092,20 @@ function MarkdownViewImpl({
               <MarkdownSectionList
                 text={split.tail}
                 selectable={false}
+                trailingCursor={showCursor}
                 fontScale={fontScale}
               />
+            ) : showCursor ? (
+              <View style={styles.trailingCursorWrap}>
+                <Text style={styles.cursorText}>▍</Text>
+              </View>
             ) : null}
           </>
         ) : (
           <MarkdownSectionList
             text={visibleText}
             selectable={allowSelection}
+            trailingCursor={showCursor}
             fontScale={fontScale}
             selectionResetKey={selectionResetKey}
           />

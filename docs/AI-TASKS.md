@@ -750,7 +750,10 @@ JS：`adb logcat -s ReactNativeJS`；端口：桥 8788 / dsh 8787。
 | 生成文件兼容 `/root/work` 与工作区兜底 | 已完成 | `generatedFiles.ts`、`GeneratedFilesSheet.tsx` |
 | 轻→完整不隐式发 seed、会话行归一 | 已完成 | `store.ts`、`sessionList.ts` |
 | 完整引擎跑过后热备 proot | 已完成 | `store.ts` `keepFullWarm` |
-| 命令面板 `/plan` `/compact` `/model` `/permission` `/export` | 0.2.8 主体完成（DSH 原生 plan mode 未接） | `commands.ts`、`planMode.ts`、`ChatScreen.tsx`、`transcriptExport*.ts` |
+| 命令面板 `/plan` `/compact` `/model` `/permission` `/export` | 0.2.8 主体完成（轻引擎 `/plan` 单轮闭环已修，DSH 原生 plan mode 待接） | `commands.ts`、`planMode.ts`、`ChatScreen.tsx`、`transcriptExport*.ts` |
+| 交互动效与键盘重构（SmoothKeyboardAvoid / AnchoredPopover / 骨架屏去闪） | 已完成 | `SmoothKeyboardAvoid.tsx`、`AnchoredPopover.tsx`、`ChatScreen.tsx`、`turnReconcile.ts` |
+| 桌宠（小寄/Deepy/鲸娘 12 态 + 2D JumpButton 避让 + 全量文案） | 已完成 | `app/src/pet/*`、`CompanionPet.tsx`、`app/assets/pets/*/pack.json` |
+| 正文流式揭示（60fps `useSmoothedText` + 尾部光标） | 已完成 | `app/src/ui/streaming/*`、`MarkdownView.tsx` |
 | 完整模式启动失败（payload 裁剪误删） | **已修复并真机验证** | `scripts/lib/prune-rules.mjs`、`RuntimeInstaller.kt` |
 | 运行时资产自检 | 已完成 | `scripts/verify-runtime.mjs`、`npm run runtime:verify` |
 | 完整引擎首解压 + Python/Office 真机 smoke | 已完成（payload 7s / Python 0s；docx 1.1.0 / openpyxl 3.1.2 / pptx 1.0.2） | `docs/OPEN-ITEMS-0.2.8.md` |
@@ -759,16 +762,15 @@ JS：`adb logcat -s ReactNativeJS`；端口：桥 8788 / dsh 8787。
 | 升级清理旧 runtime 与解压并发 | 已修 | `RuntimeInstaller.withLock` |
 | README 首次启动文案、STORAGE/PITFALLS 回写 | 已完成 | `README*.md`、`docs/STORAGE.md`、`docs/PITFALLS.md` |
 
-### 8.2 还没做（今晚继续）
+### 8.2 还没做（后续排期）
 
-- **发布（材料已备好，2026-11-12 晚）**：按 [RELEASE-RUNBOOK-0.2.8.md](RELEASE-RUNBOOK-0.2.8.md)
-  在 Mac 执行：`node scripts/upload-release.mjs payload --replace` → `sync-setup` → `apk`；
-  再跑 `write-release-meta` 更新 site release meta。Windows 工作区只有旧包（`ECD13F…`）
-  和坏 payload（`4ADF…`），不能在这里发；
-- 真机 UI 回归（第 6 项）：长流/jank、生成文件、会话行、命令面板键盘、
-  `/export` ZIP 系统分享、轻引擎插话、`pendingReturn` 重启重试；
-- Lite APK + runtime pack（第 3 项）；
-- `/plan` 接 DSH 原生 plan mode、`/skill` 后置；
-- 新 release 签名（`5D:07:32:30…`）不可覆盖旧 `50:DE:06…` 包，发布说明必须写清。
+- **T1（纯 JS / OTA 可热更）**：
+  - 弱网/切后台 `seq` 增量续传与断线状态一致性（减少重连断层感）；
+  - 真机 UI 回归（长流/jank、生成文件、会话行、命令面板键盘、`/export` ZIP 系统分享、轻引擎插话、`pendingReturn` 重启重试）；
+- **T2（含原生 / 下次 APK 发布）**：
+  - Android 前台服务常驻进度保活（补充 `WAKE_LOCK` 之上的系统 Doze 防护）；
+  - **发布（材料已备好）**：按 [RELEASE-RUNBOOK-0.2.8.md](RELEASE-RUNBOOK-0.2.8.md) 上传 payload/APK（含新 release 签名提示）；
+  - Lite APK + runtime pack 按需下载；`FloatPetService` 扇形转盘与截屏提问；
+  - `/plan` 接 DSH 原生 plan mode、移动端离线 ASR；`/skill` 与 PDF 解析按 [UNFINISHED-REQUIREMENTS](UNFINISHED-REQUIREMENTS.md) 顺延。
 
 > 操作清单见 `docs/HANDOFF-2026-11-12.md`；发布步骤见 `docs/RELEASE-RUNBOOK-0.2.8.md`。

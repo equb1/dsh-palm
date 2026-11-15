@@ -3,7 +3,7 @@ import { describe, it } from 'node:test';
 
 import { clampPetPosition, computePetAvoidOffset } from '../app/src/pet/layout';
 
-describe('桌宠位置钳制与 JumpButton 避让', () => {
+describe('桌宠位置钳制与 JumpButton 2D 避让', () => {
   const bounds = {
     screenWidth: 390,
     screenHeight: 844,
@@ -23,27 +23,33 @@ describe('桌宠位置钳制与 JumpButton 避让', () => {
     assert.equal(clamped.y, -(844 - 84 - 96 - 52));
   });
 
-  it('底部回到底部按钮(JumpButton)出现时自动上移避让，已移开时不重复偏移', () => {
+  it('底部 JumpButton 出现时在右下角水平向左让位，不挡按钮且不飘到半空', () => {
     const avoidRight = computePetAvoidOffset({
-      avoidBottom: 52,
+      avoidBottom: 54,
       panOffset: { x: 0, y: 0 },
       petSize: 52,
     });
-    assert.equal(avoidRight, -52);
+    assert.deepEqual(avoidRight, { x: -52, y: 0 });
+
+    const avoidPartialLeft = computePetAvoidOffset({
+      avoidBottom: 54,
+      panOffset: { x: -30, y: 0 },
+      petSize: 52,
+    });
+    assert.deepEqual(avoidPartialLeft, { x: -22, y: 0 });
 
     const avoidMovedLeft = computePetAvoidOffset({
-      avoidBottom: 52,
+      avoidBottom: 54,
       panOffset: { x: -120, y: 0 },
       petSize: 52,
     });
-    assert.equal(avoidMovedLeft, 0);
+    assert.deepEqual(avoidMovedLeft, { x: 0, y: 0 });
 
     const avoidAlreadyHigh = computePetAvoidOffset({
-      avoidBottom: 52,
+      avoidBottom: 54,
       panOffset: { x: 0, y: -80 },
       petSize: 52,
     });
-    assert.equal(avoidAlreadyHigh, 0);
+    assert.deepEqual(avoidAlreadyHigh, { x: 0, y: 0 });
   });
 });
-

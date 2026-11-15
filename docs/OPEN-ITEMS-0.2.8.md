@@ -297,3 +297,18 @@
 > 详细状态和已知边界见 [HANDOFF-2026-11-12.md](HANDOFF-2026-11-12.md)。
 
 > 技能/插件按约定放最后，不在 0.2.8 范围；会话插画不做（上次理解错了）。
+
+---
+
+## 9. 0.2.8 EAS OTA 增量交付记录（2026-11-12 ~ 2026-11-15）
+
+### 已下发 OTA（`production` runtime `0.2.8` / Update Group `5fd41dfa`）
+- **键盘避让与面板协同**：重写 `SmoothKeyboardAvoid`（`measureInWindow` 差值平滑推进 + `KeyboardAvoidContext`），打通 `BottomSheet`、`TerminalScreen` 与设置页聚焦输入滚动；附件 `+` 面板与 `/` 命令面板自动互斥并限高。
+- **轻量化交互弹窗**：工作权限与预设选择器由底部 `BottomSheet` 升级为精准锚定触发按钮的悬浮气泡菜单 `AnchoredPopover`。
+- **轻引擎 `/plan` 单轮闭环**：剥离污染后续轮次的 `[计划模式]` 前缀并对齐 `PLAN_EXECUTE_SYSTEM_HINT`，消除点击“批准并开始执行”后反复出第二份计划的循环。
+- **渲染与转场**：流式 store delta 64ms 攒批（首包 TTFT 即时刷新）、`splitStableMarkdown` + `React.memo` 冻结上文块、`ThinkingRow` 改用原生动画+切换态 `LayoutAnimation`，并新增会话详情 `ChatSkeleton` 占位。
+
+### 本轮精修中（纯 JS OTA + 原生悬浮窗同步对齐）
+- **流式 60fps 揭示**：重新启用 `useSmoothedText` + `reveal.ts` 帧平滑节奏，增加行内半截 Markdown 保护与尾部流式光标指示。
+- **桌宠避让与文案重制**：将 `<CompanionPet>` 锚点提至 `Composer` 顶部，升级为 2D 横向避让 `JumpButton`；重制「小寄 / Deepy / 鲸娘」全 12 态 + 4 互动及 HUD/快捷面板文案（Android 原生 `FloatPetService.kt` 同步改好待下次打 APK 生效）。
+- **骨架屏退场去闪烁**：修复详情页 140ms 抢跑计时，等待列表稳态贴底后再以 130ms 原生透明度交叉淡出骨架屏，并通过 `reconcileTurns` 复用未变化 `Turn` 引用消除异步回包微闪。

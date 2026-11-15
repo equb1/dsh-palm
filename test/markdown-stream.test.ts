@@ -2,7 +2,11 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import { splitStableMarkdown } from '../app/src/ui/markdown/split';
-import { nextRevealLength, safeRevealIndex } from '../app/src/ui/streaming/reveal';
+import {
+  nextRevealLength,
+  safeMarkdownRevealIndex,
+  safeRevealIndex,
+} from '../app/src/ui/streaming/reveal';
 
 describe('流式 Markdown · stable/tail', () => {
   it('没有空行时全部是 tail', () => {
@@ -60,5 +64,13 @@ describe('流式 Markdown · reveal', () => {
     // 😀 占两个 code unit；切在它中间时退回到 a
     assert.equal(safeRevealIndex(text, 2), 1);
     assert.equal(safeRevealIndex(text, 3), 3);
+  });
+
+  it('流式揭示尾部避开孤立的半截 Markdown 符号，并保证不倒退停滞', () => {
+    const text = '查看 **重点** 内容';
+    // index=5 落在第二个 '*' 上，回退避开连续 '**' 前缀，减少星号闪现
+    assert.equal(safeMarkdownRevealIndex(text, 5, 0), 3);
+    // 若已推进到星号之后且无可回退空间，直接向前推进防止卡死
+    assert.equal(safeMarkdownRevealIndex(text, 5, 4), 5);
   });
 });

@@ -13,6 +13,7 @@ import {
   sameBlock,
 } from '../app/src/protocol/turns';
 import { Store } from '../app/src/state/store';
+import { reconcileTurns } from '../app/src/state/turnReconcile';
 import { projectRecords, type RealRecord } from '../engine/src/real/project';
 
 function assistant(overrides: Partial<Turn> = {}): Turn {
@@ -474,4 +475,38 @@ test('block.delta 遇到尚未初始化的 block 时自愈补齐', async () => {
   assert.ok(block);
   assert.equal(block.kind, 'thinking');
   assert.equal(block.text, '正在深入思考...');
+});
+
+test('reconcileTurns 复用未变动历史轮次引用，消除异步重拉列表闪跳', () => {
+  const cachedTurns: Turn[] = [
+    {
+      id: 't1',
+      role: 'user',
+      createdAt: 1,
+      status: 'done',
+      blocks: [{ kind: 'text', id: 'b1', text: '问题一' }],
+    },
+    {
+      id: 't2',
+      role: 'assistant',
+      createdAt: 2,
+      status: 'done',
+      blocks: [{ kind: 'text', id: 'b2', text: '回答一' }],
+    },
+  ];
+  const identicalCopy = JSON.parse(JSON.stringify(cachedTurns)) as Turn[];
+  const reconciledSame = reconcileTurns(cachedTurns, identicalCopy);
+  assert.equal(reconciledSame, cachedTurns);
+
+  const updatedTail = [
+    JSON.parse(JSON.stringify(cachedTurns[0])) as Turn,
+    {
+      ...JSON.parse(JSON.stringify(cachedTurns[1])) as Turn,
+      blocks: [{ kind: 'text' as const, id: 'b2', text: '回答一（增量追加）' }],
+    },
+  ];
+  const reconciledPartial = reconcileTurns(cachedTurns, updatedTail);
+  assert.notEqual(reconciledPartial, cachedTurns);
+  assert.equal(reconciledPartial[0], cachedTurns[0]);
+  assert.notEqual(reconciledPartial[1], cachedTurns[1]);
 });

@@ -1,6 +1,6 @@
-# 桌宠插件实施方案（待确认）
+# 桌宠插件实施方案与进度（2026-11-15 更新）
 
-> 状态：**方案稿，等确认后再写代码**。  
+> 状态：**M0 / M1 主体已落地（小寄 / Deepy / 鲸娘三角色 + 12 态状态机 + App 快捷菜单/HUD + 2D `JumpButton` 避让 + 全套人设文案已实装）**；后续重点转向插件化导入（M2）与悬浮窗转盘/截屏（M3）。  
 > 关联：[PET-SPECIFICATION](PET-SPECIFICATION.md)（数据格式与 12 态定义）、
 > [UNFINISHED-REQUIREMENTS](UNFINISHED-REQUIREMENTS.md)（悬浮窗转盘/截图等后续需求）。  
 > 目标不是兼容 DSH Web 插件，而是先做**锦囊自己的桌宠插件体系**。

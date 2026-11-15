@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { BUILTIN_PACKS } from '../app/src/pet';
 import { PetStateMachine } from '../app/src/pet/PetStateMachine';
 import type { PetAnimation, PetPack, PetState } from '../app/src/pet/types';
 
@@ -105,10 +106,45 @@ test('工具上下文 activeTool 映射细分状态气泡', () => {
   });
   sm.updateContext({ runningCount: 1, waitingApprovalCount: 0, activeTool: 'web_search' });
   assert.equal(sm.state, 'working');
-  assert.equal(bubbles[bubbles.length - 1], '正在联网查资料…');
+  assert.equal(bubbles[bubbles.length - 1], '正在联网检索资料…');
   sm.updateContext({ runningCount: 1, waitingApprovalCount: 0, activeTool: 'bash_exec' });
-  assert.equal(bubbles[bubbles.length - 1], '正在跑命令…');
+  assert.equal(bubbles[bubbles.length - 1], '正在终端运行命令检查…');
   sm.updateContext({ runningCount: 1, waitingApprovalCount: 0, activeTool: 'generate_image' });
-  assert.equal(bubbles[bubbles.length - 1], '正在绘制画面…');
+  assert.equal(bubbles[bubbles.length - 1], '正在构思并绘制画面…');
+  sm.updateContext({ runningCount: 1, waitingApprovalCount: 0, activeTool: 'python_docx' });
+  assert.equal(bubbles[bubbles.length - 1], '正在用 Python 处理文档表格…');
   sm.destroy();
+});
+
+test('内置三角色 pack 具备完整 12 态+交互文案且各自独立不雷同', () => {
+  const requiredKeys = [
+    'idle',
+    'thinking',
+    'working',
+    'juggling',
+    'sweeping',
+    'attention',
+    'error',
+    'done',
+    'carrying',
+    'sleeping',
+    'waking',
+    'roam',
+    'tapLeft',
+    'tapRight',
+    'tickle',
+    'drag',
+  ];
+  for (const role of ['xiaoji', 'deepy', 'maid'] as const) {
+    const p = BUILTIN_PACKS[role]!;
+    for (const key of requiredKeys) {
+      const list = p.bubbles?.[key];
+      assert.ok(Array.isArray(list) && list.length >= 2, `${role}.bubbles.${key} 至少 2 条文案`);
+      for (const line of list) {
+        assert.ok(line.trim().length >= 4 && line.length <= 36, `${role}.${key} 文案长度异常: ${line}`);
+      }
+    }
+  }
+  assert.notDeepEqual(BUILTIN_PACKS.deepy!.bubbles, BUILTIN_PACKS.maid!.bubbles);
+  assert.notDeepEqual(BUILTIN_PACKS.xiaoji!.bubbles, BUILTIN_PACKS.deepy!.bubbles);
 });

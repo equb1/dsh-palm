@@ -156,7 +156,7 @@ class FloatPetService : Service() {
         val longPressRunnable = Runnable {
             longPressTriggered = true
             triggerHaptic(30)
-            showBubble("打开快速提问…", 1500)
+            showBubble("正在呼出跨应用快捷提问…", 1500)
             val quickIntent = Intent(this, QuickSearchActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             }
@@ -198,7 +198,7 @@ class FloatPetService : Service() {
                     if (!isDragging && !longPressTriggered) {
                         // 单击：唤起 App 或展示气泡
                         triggerHaptic(15)
-                        showBubble("回到会话中…", 1500)
+                        showBubble("这就带你回当前对话～", 1500)
                         val appIntent = Intent(this, MainActivity::class.java).apply {
                             action = Intent.ACTION_VIEW
                             data = Uri.parse("dshpalm://session?source=pet_float")
@@ -392,15 +392,39 @@ class FloatPetService : Service() {
     }
 
     private fun showStatusBubble(state: String) {
-        val statusHint = when (state) {
-            "working", "coding" -> "正在全力执行中…"
-            "juggling" -> "双任务并进 🤹"
-            "sweeping" -> "多任务全力冲刺 🔥"
-            "attention", "waiting" -> "有任务等待确认 ⚠️"
-            "thinking" -> "正在深思熟虑…"
-            else -> null
+        val statusHint = when (currentRole) {
+            "deepy" -> when (state) {
+                "working", "coding" -> "深潜航行中，正在逐段吐出结果…"
+                "juggling" -> "左鳍一单、右鳍一单，双线稳步推进"
+                "sweeping" -> "多股洋流同时开跑，全速冲刺！"
+                "attention", "waiting" -> "雷达亮黄灯了，等你点头放行"
+                "thinking" -> "打开声呐，顺着上下文推演中…"
+                "error" -> "遇到暗礁了，回应用看看报错细节"
+                "done", "notification" -> "顺利浮出水面，这轮汇报已完成！"
+                else -> null
+            }
+            "maid" -> when (state) {
+                "working", "coding" -> "正在认真替你打理这一步，请稍候"
+                "juggling" -> "两件事同时在办，都照看得妥妥的"
+                "sweeping" -> "多件任务齐头并进，效率全开！"
+                "attention", "waiting" -> "有关键授权在等你亲自确认哦"
+                "thinking" -> "正在斟酌最稳妥的做法，马上就好"
+                "error" -> "好像遇到点小意外，一起回去排查下"
+                "done", "notification" -> "完成啦！结果已经整理好放在对话里"
+                else -> null
+            }
+            else -> when (state) {
+                "working", "coding" -> "小钳子咔哒推进中，结果马上出炉"
+                "juggling" -> "两只钳子左右开弓，双线都不耽误"
+                "sweeping" -> "多路并发全速狂飙！全钳满载运转"
+                "attention", "waiting" -> "卡在这里等你拍板，不敢擅自点哦"
+                "thinking" -> "钳子托腮推演中…先理一理头绪"
+                "error" -> "壳撞了个包，点回对话看看具体报错"
+                "done", "notification" -> "收钳完工，这轮成果已经放好啦！"
+                else -> null
+            }
         }
-        if (statusHint != null) showBubble(statusHint, 3000)
+        if (statusHint != null) showBubble(statusHint, 3200)
     }
 
     override fun onDestroy() {

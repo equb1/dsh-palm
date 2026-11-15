@@ -208,7 +208,8 @@ export function CompanionPet({
   const pressScaleAnim = React.useRef(new Animated.Value(1)).current;
   const peekAnim = React.useRef(new Animated.Value(0)).current;
   const quickMenuAnim = React.useRef(new Animated.Value(0)).current;
-  const avoidAnim = React.useRef(new Animated.Value(0)).current;
+  const avoidAnimX = React.useRef(new Animated.Value(0)).current;
+  const avoidAnimY = React.useRef(new Animated.Value(0)).current;
 
   const pan = React.useRef(new Animated.ValueXY()).current;
   const lastTapRef = React.useRef(0);
@@ -217,8 +218,40 @@ export function CompanionPet({
   const pendingOverlayEnableRef = React.useRef(false);
   const roleRef = React.useRef<PetRole>(role);
   const petStateRef = React.useRef<PetState>(petState);
+  const avoidBottomRef = React.useRef(avoidBottom);
+  const modeRef = React.useRef(mode);
+  const inChatModeRef = React.useRef(inChatMode);
   roleRef.current = role;
   petStateRef.current = petState;
+  avoidBottomRef.current = avoidBottom;
+  modeRef.current = mode;
+  inChatModeRef.current = inChatMode;
+
+  const syncAvoidOffset = React.useCallback(
+    (offset: { x: number; y: number }): void => {
+      const target =
+        modeRef.current === 'chat' && inChatModeRef.current !== 'homeOnly'
+          ? computePetAvoidOffset({
+              avoidBottom: avoidBottomRef.current,
+              panOffset: inChatModeRef.current === 'pill' ? { x: 0, y: 0 } : offset,
+              petSize: PET_SIZE,
+            })
+          : { x: 0, y: 0 };
+      Animated.parallel([
+        Animated.timing(avoidAnimX, {
+          toValue: target.x,
+          duration: 180,
+          useNativeDriver: true,
+        }),
+        Animated.timing(avoidAnimY, {
+          toValue: target.y,
+          duration: 180,
+          useNativeDriver: true,
+        }),
+      ]).start();
+    },
+    [avoidAnimX, avoidAnimY],
+  );
 
   // 恢复位置、角色、会话内显示模式和 App 外显示开关
   React.useEffect(() => {
@@ -239,6 +272,7 @@ export function CompanionPet({
             dragLast.current = snapped.pos;
             setEdgeSide(snapped.edge);
             pan.setValue(snapped.pos);
+            syncAvoidOffset(snapped.pos);
           }
         } catch {
           // ignore
@@ -293,22 +327,10 @@ export function CompanionPet({
     return () => sub.remove();
   }, []);
 
-  // 根据 JumpButton 显示自动避让
+  // 根据 JumpButton 显示自动 2D 避让
   React.useEffect(() => {
-    const targetY =
-      mode === 'chat' && inChatMode === 'full'
-        ? computePetAvoidOffset({
-            avoidBottom,
-            panOffset: dragLast.current,
-            petSize: PET_SIZE,
-          })
-        : 0;
-    Animated.timing(avoidAnim, {
-      toValue: targetY,
-      duration: 180,
-      useNativeDriver: true,
-    }).start();
-  }, [avoidBottom, avoidAnim, inChatMode, mode]);
+    syncAvoidOffset(dragLast.current);
+  }, [avoidBottom, inChatMode, mode, syncAvoidOffset]);
 
   const panResponder = React.useRef(
     PanResponder.create({
@@ -341,6 +363,7 @@ export function CompanionPet({
         const snapped = resolveEdgeSnap(clamped, bounds);
         dragLast.current = snapped.pos;
         setEdgeSide(snapped.edge);
+        syncAvoidOffset(snapped.pos);
         void SecureStore.setItemAsync(KEY_POSITION, JSON.stringify(snapped.pos)).catch(
           () => undefined,
         );
@@ -510,8 +533,8 @@ export function CompanionPet({
     return null;
   }
 
-  const combinedTranslateX = Animated.add(pan.x, peekAnim);
-  const combinedTranslateY = Animated.add(pan.y, avoidAnim);
+  const combinedTranslateX = Animated.add(pan.x, Animated.add(peekAnim, avoidAnimX));
+  const combinedTranslateY = Animated.add(pan.y, avoidAnimY);
   const toolGlyph =
     petState === 'working' || petState === 'juggling' || petState === 'sweeping'
       ? toolBadgeIcon(snap.activeTool)
@@ -539,24 +562,57 @@ export function CompanionPet({
     const idx = order.indexOf(role);
     switchRole(order[(idx + 1) % order.length]!);
   };
+  const roleDisplayName =
+    role === 'xiaoji'
+      ? '小寄 · 工具壳寄居蟹'
+      : role === 'deepy'
+        ? 'Deepy · 深海小蓝鲸'
+        : '鲸娘 · 轻快效率管家';
+  const roleShortName = role === 'xiaoji' ? '小寄' : role === 'deepy' ? 'Deepy' : '鲸娘';
+  const roleBio =
+    role === 'xiaoji'
+      ? '背着整套工具壳的随行伙伴 · 轻点互动，双击看面板'
+      : role === 'deepy'
+        ? '沉稳专注的深海领航员 · 擅长陪跑长代码与复杂推演'
+        : '细心轻快的贴身管家 · 帮你盯紧多任务与授权确认';
   const pillStatusLabel =
     petState === 'attention'
-      ? '待确认'
-      : petState === 'working' || petState === 'juggling' || petState === 'sweeping'
-        ? activeCount > 1
-          ? `${activeCount} 个任务`
-          : '干活中'
-        : petState === 'thinking'
-          ? '思考中'
-          : '小憩';
+      ? '等你拍板'
+      : petState === 'error'
+        ? '需排查报错'
+        : petState === 'working' || petState === 'juggling' || petState === 'sweeping'
+          ? activeCount > 1
+            ? `${activeCount} 线并行`
+            : '专心干活'
+          : petState === 'thinking'
+            ? '深思推演'
+            : petState === 'sleeping'
+              ? '打盹待命'
+              : '随时开工';
+  const hudStatusText =
+    petState === 'attention'
+      ? `有 ${Math.max(1, waitingCount)} 项重要操作正等你点头确认`
+      : petState === 'error'
+        ? '刚收到一条异常状态，点开下方或聊天错误卡即可查看'
+        : petState === 'working' || petState === 'juggling' || petState === 'sweeping'
+          ? activeCount > 1
+            ? `正在多线并发处理 ${activeCount} 个会话，各自稳步推进中`
+            : snap.activeTool
+              ? `正在盯紧工具执行（${snap.activeTool}）…`
+              : '正在全力推进当前回复，结果马上就位'
+          : petState === 'thinking'
+            ? '正在结合上下文仔细推演方案，马上动笔'
+            : petState === 'sleeping'
+              ? '暂时没有任务，正在省电小憩 · 轻点我就能唤醒互动'
+              : roleBio;
 
   return (
     <>
       {mode === 'chat' && inChatMode === 'pill' ? (
-        <View
+        <Animated.View
           style={[
             styles.pillAnchor,
-            avoidBottom > 0 && { transform: [{ translateY: -avoidBottom }] },
+            { transform: [{ translateX: avoidAnimX }, { translateY: avoidAnimY }] },
           ]}
           pointerEvents="box-none"
         >
@@ -569,7 +625,7 @@ export function CompanionPet({
             <PetCanvas role={role} animation={currentAnim} size={20} />
             <Text style={styles.miniPillText}>{pillStatusLabel}</Text>
           </Pressable>
-        </View>
+        </Animated.View>
       ) : (
         <Animated.View
           {...panResponder.panHandlers}
@@ -674,7 +730,7 @@ export function CompanionPet({
             ]}
           >
             <Text style={styles.quickTitle}>
-              {role === 'xiaoji' ? '小寄' : role === 'deepy' ? 'Deepy' : '鲸娘'} · 快捷操作
+              {roleShortName} · 随行快捷台
             </Text>
             <View style={styles.quickGrid}>
               <Pressable
@@ -693,7 +749,7 @@ export function CompanionPet({
               >
                 <Text style={styles.quickBtnGlyph}>{quickTargetTask ? '⚡' : '💤'}</Text>
                 <Text style={styles.quickBtnLabel} numberOfLines={1}>
-                  {quickTargetTask ? '跳任务' : '空闲中'}
+                  {quickTargetTask ? '直达任务' : '当前空闲'}
                 </Text>
               </Pressable>
 
@@ -708,7 +764,7 @@ export function CompanionPet({
               >
                 <Text style={styles.quickBtnGlyph}>{inChatMode === 'pill' ? '🫧' : '💊'}</Text>
                 <Text style={styles.quickBtnLabel}>
-                  {inChatMode === 'pill' ? '展开宠' : '变胶囊'}
+                  {inChatMode === 'pill' ? '展开桌宠' : '变小胶囊'}
                 </Text>
               </Pressable>
 
@@ -721,7 +777,7 @@ export function CompanionPet({
                 style={({ pressed }) => [styles.quickBtn, pressed && { opacity: 0.72 }]}
               >
                 <Text style={styles.quickBtnGlyph}>🎭</Text>
-                <Text style={styles.quickBtnLabel}>换角色</Text>
+                <Text style={styles.quickBtnLabel}>切换伙伴</Text>
               </Pressable>
 
               <Pressable
@@ -734,7 +790,7 @@ export function CompanionPet({
                 style={({ pressed }) => [styles.quickBtn, pressed && { opacity: 0.72 }]}
               >
                 <Text style={styles.quickBtnGlyph}>🛠️</Text>
-                <Text style={styles.quickBtnLabel}>面板 ›</Text>
+                <Text style={styles.quickBtnLabel}>状态面板 ›</Text>
               </Pressable>
             </View>
           </Animated.View>
@@ -747,21 +803,9 @@ export function CompanionPet({
           <View style={styles.hudTitleRow}>
             <PetCanvas role={role} animation={currentAnim} size={46} />
             <View style={{ flex: 1 }}>
-              <Text style={styles.hudName}>
-                {role === 'xiaoji'
-                  ? '小寄（寄居蟹）'
-                  : role === 'deepy'
-                    ? 'Deepy（小蓝鲸）'
-                    : '鲸娘'}
-              </Text>
+              <Text style={styles.hudName}>{roleDisplayName}</Text>
               <Text style={styles.hudStatus} numberOfLines={2}>
-                {petState === 'working' || petState === 'juggling' || petState === 'sweeping'
-                  ? `正在全力干活（${Math.max(1, activeCount)} 个任务执行中）…`
-                  : petState === 'attention'
-                    ? '有任务在等你确认哦！'
-                    : petState === 'thinking'
-                      ? '正在认真思考…'
-                      : '当前没有运行中的任务 · 轻点互动，长按或双击呼出面板'}
+                {hudStatusText}
               </Text>
             </View>
           </View>
@@ -914,7 +958,7 @@ const createStyles = ({ palette: c }: Theme) =>
     container: {
       position: 'absolute',
       right: 14,
-      top: -(PET_SIZE + 10),
+      top: -(PET_SIZE + 8),
       zIndex: 35,
       alignItems: 'flex-end',
     },

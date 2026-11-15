@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   Alert,
+  Animated,
   AppState,
   FlatList,
   Keyboard,
@@ -82,6 +83,10 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
   const planPendingAfterCountRef = React.useRef<number | null>(null);
   const [selectionResetKey, setSelectionResetKey] = React.useState(0);
   const [initialPositioned, setInitialPositioned] = React.useState(false);
+  const [skeletonMounted, setSkeletonMounted] = React.useState(false);
+  const skeletonOpacity = React.useRef(new Animated.Value(1)).current;
+  const positionSettleTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const positionFallbackTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   // 浮动顶栏：先量高度给正文留位，列表滚起来再加底色/描边（玻璃感用半透明近似，不引原生 blur）
   // 先给顶栏一个稳定高度，避免首帧 onLayout 后列表整体下跳；实际高度仍以 onLayout 为准。
   const [headerH, setHeaderH] = React.useState(Math.round(topInset + 52));
@@ -252,15 +257,16 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
     }
     setTransitionReady(false);
     let active = true;
+    let timer: ReturnType<typeof setTimeout> | null = null;
     const frame = requestAnimationFrame(() => {
-      const timer = setTimeout(() => {
+      timer = setTimeout(() => {
         if (active) setTransitionReady(true);
       }, 120);
-      return () => clearTimeout(timer);
     });
     return () => {
       active = false;
       cancelAnimationFrame(frame);
+      if (timer) clearTimeout(timer);
     };
   }, [session.id, isHeavySession]);
 
@@ -326,13 +332,14 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
     }
   }, [running, scheduleSettleScroll]);
 
-  // 重新打开会话时，内容可能一次性铺开；多等几帧再贴底，避免最后一行被裁掉
+  // 打开会话时先由骨架遮罩接管并在底层完成贴底定位，避免 160ms/420ms 在可见状态下二次抢跳
   React.useEffect(() => {
     following.current = true;
     distanceFromAnswers.current = 0;
+    contentHeight.current = 0;
+    viewportHeight.current = 0;
     setShowJump(false);
-    scheduleSettleScroll([0, 160, 420]);
-  }, [session.id, scheduleSettleScroll]);
+  }, [session.id]);
 
   // App 从后台回来时，如果原本就在追底，再贴一次
   React.useEffect(() => {
@@ -369,54 +376,107 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
 
   React.useEffect(() => {
     setInitialPositioned(false);
+    if (positionSettleTimer.current) {
+      clearTimeout(positionSettleTimer.current);
+      positionSettleTimer.current = null;
+    }
+    if (positionFallbackTimer.current) {
+      clearTimeout(positionFallbackTimer.current);
+      positionFallbackTimer.current = null;
+    }
   }, [session.id]);
 
-  // 当同一会话从 turns=[] 异步变为有内容、或列表布局已完成但未触发 onContentSizeChange 时，兜底解锁显示
-  React.useEffect(() => {
-    if (initialPositioned || state.detailLoading || turns.length === 0) return;
-    if (contentHeight.current > 0 && viewportHeight.current > 0) {
-      const offset = Math.max(0, contentHeight.current - viewportHeight.current);
-      listRef.current?.scrollToOffset({ offset, animated: false });
+  const schedulePositionCommit = React.useCallback((): void => {
+    if (initialPositioned || !transitionReady || state.detailLoading || turns.length === 0) return;
+    if (contentHeight.current <= 0 || viewportHeight.current <= 0) return;
+    const offset = Math.max(0, contentHeight.current - viewportHeight.current);
+    listRef.current?.scrollToOffset({ offset, animated: false });
+    if (positionSettleTimer.current) clearTimeout(positionSettleTimer.current);
+    // 等待短稳定窗口，让连续 batch 渲染导致的高度增长在骨架罩底下一次对齐，揭开后不二次跳动
+    positionSettleTimer.current = setTimeout(() => {
+      positionSettleTimer.current = null;
+      const finalOffset = Math.max(0, contentHeight.current - viewportHeight.current);
+      listRef.current?.scrollToOffset({ offset: finalOffset, animated: false });
       setInitialPositioned(true);
+    }, 48);
+  }, [initialPositioned, transitionReady, state.detailLoading, turns.length]);
+
+  // 仅在 FlatList 已真实挂载且不再 detailLoading 后才启动兜底超时，彻底消除挂载瞬间抢跑闪烁
+  React.useEffect(() => {
+    if (initialPositioned || !transitionReady || state.detailLoading || turns.length === 0) return;
+    schedulePositionCommit();
+    positionFallbackTimer.current = setTimeout(() => {
+      positionFallbackTimer.current = null;
+      if (positionSettleTimer.current) {
+        clearTimeout(positionSettleTimer.current);
+        positionSettleTimer.current = null;
+      }
+      if (contentHeight.current > 0 && viewportHeight.current > 0) {
+        const finalOffset = Math.max(0, contentHeight.current - viewportHeight.current);
+        listRef.current?.scrollToOffset({ offset: finalOffset, animated: false });
+      } else {
+        listRef.current?.scrollToEnd({ animated: false });
+      }
+      setInitialPositioned(true);
+    }, 260);
+    return () => {
+      if (positionFallbackTimer.current) {
+        clearTimeout(positionFallbackTimer.current);
+        positionFallbackTimer.current = null;
+      }
+      if (positionSettleTimer.current) {
+        clearTimeout(positionSettleTimer.current);
+        positionSettleTimer.current = null;
+      }
+    };
+  }, [initialPositioned, transitionReady, session.id, state.detailLoading, turns.length, schedulePositionCommit]);
+
+  const skeletonShouldCover =
+    !transitionReady ||
+    (state.detailLoading && turns.length === 0) ||
+    (turns.length > 0 && !initialPositioned);
+
+  React.useEffect(() => {
+    if (skeletonShouldCover) {
+      skeletonOpacity.stopAnimation();
+      skeletonOpacity.setValue(1);
+      setSkeletonMounted(true);
       return;
     }
-    const timer = setTimeout(() => {
-      listRef.current?.scrollToEnd({ animated: false });
-      setInitialPositioned(true);
-    }, 140);
-    return () => clearTimeout(timer);
-  }, [initialPositioned, session.id, state.detailLoading, turns.length]);
+    if (!skeletonMounted) return;
+    const anim = Animated.timing(skeletonOpacity, {
+      toValue: 0,
+      duration: 130,
+      useNativeDriver: true,
+    });
+    anim.start(({ finished }) => {
+      if (finished) setSkeletonMounted(false);
+    });
+    return () => anim.stop();
+  }, [skeletonShouldCover, skeletonMounted, skeletonOpacity]);
 
   const handleListLayout = React.useCallback(
     (event: LayoutChangeEvent): void => {
       viewportHeight.current = event.nativeEvent.layout.height;
       if (!initialPositioned) {
-        if (!state.detailLoading && turns.length > 0 && contentHeight.current > 0 && viewportHeight.current > 0) {
-          const offset = Math.max(0, contentHeight.current - viewportHeight.current);
-          listRef.current?.scrollToOffset({ offset, animated: false });
-          setInitialPositioned(true);
-        }
+        schedulePositionCommit();
       } else {
         scrollToLatest(false);
       }
     },
-    [initialPositioned, scrollToLatest, state.detailLoading, turns.length],
+    [initialPositioned, schedulePositionCommit, scrollToLatest],
   );
 
   const handleContentSizeChange = React.useCallback(
     (_width: number, height: number): void => {
       contentHeight.current = height;
       if (!initialPositioned) {
-        if (!state.detailLoading && turns.length > 0 && contentHeight.current > 0 && viewportHeight.current > 0) {
-          const offset = Math.max(0, contentHeight.current - viewportHeight.current);
-          listRef.current?.scrollToOffset({ offset, animated: false });
-          setInitialPositioned(true);
-        }
+        schedulePositionCommit();
       } else {
         scrollToLatest(false);
       }
     },
-    [initialPositioned, scrollToLatest, state.detailLoading, turns.length],
+    [initialPositioned, schedulePositionCommit, scrollToLatest],
   );
 
   const handleScroll = React.useCallback(
@@ -1109,22 +1169,23 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
               scrollEventThrottle={16}
               keyboardShouldPersistTaps="handled"
               keyboardDismissMode="on-drag"
-              initialNumToRender={6}
-              maxToRenderPerBatch={6}
+              initialNumToRender={Math.max(8, Math.min(turns.length, 16))}
+              maxToRenderPerBatch={8}
               windowSize={7}
-              updateCellsBatchingPeriod={32}
+              updateCellsBatchingPeriod={24}
               removeClippedSubviews={false}
               ListFooterComponent={<View style={styles.listFooter} />}
               maintainVisibleContentPosition={initialPositioned && showJump ? { minIndexForVisible: 0 } : undefined}
             />
           ) : null}
 
-          {!transitionReady ||
-          (state.detailLoading && turns.length === 0) ||
-          (turns.length > 0 && !initialPositioned) ? (
-            <View style={styles.skeletonOverlay} pointerEvents="none">
+          {skeletonShouldCover || skeletonMounted ? (
+            <Animated.View
+              style={[styles.skeletonOverlay, { opacity: skeletonOpacity }]}
+              pointerEvents="none"
+            >
               <ChatSkeleton />
-            </View>
+            </Animated.View>
           ) : null}
 
           <View style={styles.jumpWrap} pointerEvents="box-none">
@@ -1216,7 +1277,7 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
           onCommand={executeCommand}
           scope="chat"
           planModeActive={planMode}
-          petAvoidBottom={showJump ? 52 : 0}
+          petAvoidBottom={showJump ? 54 : 0}
           placeholder={
             planMode
               ? '计划模式：描述任务，我只出计划、不动手…'

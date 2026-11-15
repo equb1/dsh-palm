@@ -48,18 +48,44 @@ export function clampPetPosition(
   };
 }
 
+/**
+ * 计算桌宠相对「回到底部」按钮（JumpButton）的 2D 避让位移：
+ * - 桌宠默认停靠在 Composer 顶部上方 `petBaseBottom`（8dp）处；
+ * - JumpButton 固定在聊天列表右下角（right: 16, bottom: 16, size: 38）；
+ * - 仅当桌宠处于右下角可能遮挡 JumpButton 的矩形域时，优雅地水平向左让位，
+ *   让盲操按钮始终露在原位且不被挡住，避免把宠物顶到半空遮挡聊天正文。
+ */
 export function computePetAvoidOffset(params: {
   avoidBottom: number;
   panOffset: PetPosition;
   petSize: number;
-}): number {
-  const { avoidBottom, panOffset, petSize } = params;
-  if (avoidBottom <= 0) return 0;
-  // 只有当宠物还在右下角 JumpButton 附近时才自动上移避让；
-  // 如果用户已经把它拖到左侧或更高处，就不再额外偏移。
-  const nearRightEdge = Math.abs(panOffset.x) < petSize + 24;
-  if (!nearRightEdge) return 0;
-  const needed = avoidBottom - Math.max(0, -panOffset.y);
-  return needed > 0 ? -needed : 0;
-}
+  anchorRight?: number;
+  petBaseBottom?: number;
+  jumpSize?: number;
+  jumpRight?: number;
+  jumpBottom?: number;
+  gap?: number;
+}): PetPosition {
+  const {
+    avoidBottom,
+    panOffset,
+    petSize: _petSize,
+    anchorRight = 14,
+    petBaseBottom = 8,
+    jumpSize = 38,
+    jumpRight = 16,
+    jumpBottom = 16,
+    gap = 12,
+  } = params;
+  if (avoidBottom <= 0) return { x: 0, y: 0 };
 
+  const petBottom = petBaseBottom + Math.max(0, -panOffset.y);
+  const jumpClearTop = Math.max(jumpBottom + jumpSize, avoidBottom) + gap;
+  if (petBottom >= jumpClearTop) return { x: 0, y: 0 };
+
+  const currentRightEdge = anchorRight - panOffset.x;
+  const safeRightEdge = jumpRight + jumpSize + gap;
+  if (currentRightEdge >= safeRightEdge) return { x: 0, y: 0 };
+
+  return { x: currentRightEdge - safeRightEdge, y: 0 };
+}

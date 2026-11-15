@@ -74,6 +74,7 @@ import {
   type SessionRow,
   type SessionSource,
 } from './sessionList';
+import { reconcileTurns } from './turnReconcile';
 import type { ThemeMode } from '../ui/theme/palette';
 import type { AttachmentEngine, AttachmentKind, IntakeSource } from '../lib/attachments/types';
 import {
@@ -2423,7 +2424,9 @@ export class Store {
           turns = retryTurns;
         }
       }
-      const nextDetail = { ...session, turns };
+      const baseTurns = this.state.currentId === id ? (this.state.detail?.turns ?? []) : [];
+      const stableTurns = reconcileTurns(baseTurns, turns);
+      const nextDetail = { ...session, turns: stableTurns };
       this.rememberDetail(id, nextDetail);
       this.persistUiCache();
       this.patch({ detail: nextDetail, currentId: id, busy: false, detailLoading: false });
@@ -2464,7 +2467,13 @@ export class Store {
           });
           if (seq !== undefined && this.openSessionSeq !== seq) return;
           const merged = mergeDetail(link, base, session);
-          const resolved = merged ?? session;
+          const rawResolved = merged ?? session;
+          const prevTurns =
+            this.state.currentId === logicalId ? (this.state.detail?.turns ?? []) : [];
+          const resolved = {
+            ...rawResolved,
+            turns: reconcileTurns(prevTurns, rawResolved.turns),
+          };
           this.rememberDetail(logicalId, resolved);
           this.persistUiCache();
           this.patch({ detail: resolved, currentId: logicalId, busy: false });
@@ -2507,7 +2516,13 @@ export class Store {
         if (!active) {
           turns = turns.map((t) => (t.status === 'streaming' ? { ...t, status: 'done' as const } : t));
         }
-        const detail = mergeDetail(link, { ...session, turns }, null) ?? session;
+        const rawDetail = mergeDetail(link, { ...session, turns }, null) ?? session;
+        const prevTurns =
+          this.state.currentId === logicalId ? (this.state.detail?.turns ?? []) : [];
+        const detail = {
+          ...rawDetail,
+          turns: reconcileTurns(prevTurns, rawDetail.turns),
+        };
         this.rememberDetail(logicalId, detail);
         this.rememberBaseDetail(logicalId, detail);
         this.persistUiCache();

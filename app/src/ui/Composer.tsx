@@ -268,6 +268,10 @@ export function Composer({
         keyboardVisible && availableHeight > 0 ? { maxHeight: availableHeight } : undefined,
       ]}
     >
+      <View style={styles.petAnchor} pointerEvents="box-none">
+        <CompanionPet mode={petMode ?? scope} avoidBottom={petAvoidBottom} />
+      </View>
+
       {attachments.length > 0 || hints.length > 0 ? (
         <View style={styles.tray}>
           {attachments.length > 0 ? (
@@ -371,8 +375,6 @@ export function Composer({
       ) : null}
 
       <View style={styles.inputAreaWrapper}>
-        <CompanionPet mode={petMode ?? scope} avoidBottom={petAvoidBottom} />
-
         {commandOpen ? (
           <CommandPalette
             visible={commandOpen}
@@ -560,10 +562,18 @@ export function Composer({
 const createStyles = ({ palette: c }: Theme) =>
   StyleSheet.create({
   wrap: {
+    position: 'relative',
     paddingHorizontal: space.md,
     paddingTop: space.sm,
     paddingBottom: space.md,
     gap: 6,
+  },
+  petAnchor: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    zIndex: 40,
   },
   tray: { gap: 4 },
   attachHint: { color: c.textDim, fontSize: 11.5, lineHeight: 16, paddingHorizontal: 4 },
