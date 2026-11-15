@@ -1,15 +1,19 @@
 import React from 'react';
 import {
   Animated,
+  Keyboard,
   Modal,
+  Platform,
   Pressable,
   StyleSheet,
   View,
   useWindowDimensions,
+  type KeyboardEvent,
   type StyleProp,
   type ViewStyle,
 } from 'react-native';
 
+import { getBottomInsetDp } from '../../lib/host';
 import { motion, radius, space, useTheme } from '../theme';
 
 /**
@@ -23,19 +27,52 @@ export function BottomSheet({
   onClose,
   children,
   sheetStyle,
+  showHandle = true,
 }: {
   visible: boolean;
   onClose: () => void;
   children: React.ReactNode;
   sheetStyle?: StyleProp<ViewStyle>;
+  showHandle?: boolean;
 }): React.ReactElement | null {
   const { height } = useWindowDimensions();
   const { palette } = useTheme();
   const [render, setRender] = React.useState(visible);
+  const [bottomInset, setBottomInset] = React.useState(0);
+  const [keyboardHeight, setKeyboardHeight] = React.useState(0);
   const renderRef = React.useRef(render);
   renderRef.current = render;
   const progress = React.useRef(new Animated.Value(visible ? 1 : 0)).current;
   const animationRef = React.useRef<Animated.CompositeAnimation | null>(null);
+
+  React.useEffect(() => {
+    if (!visible) {
+      setKeyboardHeight(0);
+      return;
+    }
+    const onShow = (e: KeyboardEvent): void => {
+      setKeyboardHeight(Math.max(0, Math.round(e.endCoordinates.height)));
+    };
+    const onHide = (): void => setKeyboardHeight(0);
+    const showEv = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEv = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const s1 = Keyboard.addListener(showEv, onShow);
+    const s2 = Keyboard.addListener(hideEv, onHide);
+    return () => {
+      s1.remove();
+      s2.remove();
+    };
+  }, [visible]);
+
+  React.useEffect(() => {
+    let alive = true;
+    void getBottomInsetDp().then((inset) => {
+      if (alive && inset > 0) setBottomInset(inset);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   React.useEffect(() => {
     if (visible) {
@@ -92,6 +129,8 @@ export function BottomSheet({
               borderTopWidth: StyleSheet.hairlineWidth,
               borderColor: palette.borderStrong,
               padding: space.lg,
+              paddingBottom: Math.max(space.lg + bottomInset, space.md + keyboardHeight),
+              maxHeight: keyboardHeight > 0 ? Math.max(220, height - 48) : undefined,
             },
             sheetStyle,
             {
@@ -106,6 +145,9 @@ export function BottomSheet({
             },
           ]}
         >
+          {showHandle ? (
+            <View style={[styles.handle, { backgroundColor: palette.borderStrong }]} />
+          ) : null}
           {children}
         </Animated.View>
       </View>
@@ -120,5 +162,13 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     bottom: 0,
+  },
+  handle: {
+    width: 36,
+    height: 4,
+    borderRadius: 2,
+    alignSelf: 'center',
+    marginTop: -4,
+    marginBottom: space.sm,
   },
 });

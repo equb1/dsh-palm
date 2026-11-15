@@ -5,6 +5,7 @@ import {
   Animated,
   AppState,
   Dimensions,
+  Modal,
   PanResponder,
   Pressable,
   ScrollView,
@@ -25,7 +26,7 @@ import {
   requestOverlayPermission,
   setFloatingPetEnabled,
 } from '../../lib/host';
-import { radius, space, useTheme, useThemedStyles, type Theme } from '../theme';
+import { motion, radius, space, useTheme, useThemedStyles, type Theme } from '../theme';
 import {
   clampPetPosition,
   computePetAvoidOffset,
@@ -48,10 +49,38 @@ interface PetSnapshot {
   runningRows: Array<{ id: string; title: string; status: string }>;
   waitingRows: Array<{ id: string; title: string; status: string }>;
   isThinking: boolean;
+  activeTool?: string;
   hasError: boolean;
   detailTitle?: string;
   engineKind: StoreAppState['engineKind'];
   accountLabel?: string;
+}
+
+function toolBadgeIcon(tool?: string): string | null {
+  if (!tool) return null;
+  if (/search|fetch|web|browse/i.test(tool)) return '🔍';
+  if (/bash|exec|terminal|command|shell/i.test(tool)) return '💻';
+  if (/image|draw|paint|vision|canvas/i.test(tool)) return '🎨';
+  if (/read|write|edit|patch|file|glob|grep/i.test(tool)) return '📄';
+  return '⚙️';
+}
+
+function resolveEdgeSnap(
+  pos: { x: number; y: number },
+  bounds: { screenWidth: number; screenHeight: number; petSize: number },
+): { pos: { x: number; y: number }; edge: 'left' | 'right' | null } {
+  const anchorLeft = Math.max(10, bounds.screenWidth - 14 - bounds.petSize);
+  const rawMinX = 10 - anchorLeft;
+  const rawMaxX = bounds.screenWidth - 10 - bounds.petSize - anchorLeft;
+  const minX = Math.min(rawMinX, rawMaxX);
+  const maxX = Math.max(rawMinX, rawMaxX);
+  if (Math.abs(pos.x - minX) <= 38) {
+    return { pos: { ...pos, x: minX }, edge: 'left' };
+  }
+  if (Math.abs(pos.x - maxX) <= 38) {
+    return { pos: { ...pos, x: maxX }, edge: 'right' };
+  }
+  return { pos, edge: null };
 }
 
 function selectPetSnapshot(state: StoreAppState): PetSnapshot {
@@ -92,11 +121,22 @@ function selectPetSnapshot(state: StoreAppState): PetSnapshot {
     latestTurn?.status === 'streaming' &&
       latestTurn.blocks?.some((b) => b.kind === 'thinking'),
   );
+  let activeTool: string | undefined;
+  if (latestTurn?.blocks) {
+    for (let i = latestTurn.blocks.length - 1; i >= 0; i -= 1) {
+      const b = latestTurn.blocks[i]!;
+      if (b.kind === 'tool' && (b.state === 'running' || latestTurn.status === 'streaming')) {
+        activeTool = b.name;
+        break;
+      }
+    }
+  }
   const accountLabel = state.account?.user?.email || state.account?.user?.maskedPhone || undefined;
   return {
     runningRows,
     waitingRows,
     isThinking,
+    activeTool,
     hasError: Boolean(state.error),
     detailTitle: state.detail?.title,
     engineKind: state.engineKind,
@@ -107,6 +147,7 @@ function selectPetSnapshot(state: StoreAppState): PetSnapshot {
 function petSnapshotEqual(a: PetSnapshot, b: PetSnapshot): boolean {
   if (
     a.isThinking !== b.isThinking ||
+    a.activeTool !== b.activeTool ||
     a.hasError !== b.hasError ||
     a.detailTitle !== b.detailTitle ||
     a.engineKind !== b.engineKind ||
@@ -155,13 +196,18 @@ export function CompanionPet({
   const [role, setRole] = React.useState<PetRole>('xiaoji');
   const [inChatMode, setInChatMode] = React.useState<PetInChatMode>('full');
   const [hudOpen, setHudOpen] = React.useState(false);
+  const [quickMenuOpen, setQuickMenuOpen] = React.useState(false);
   const [floatingActive, setFloatingActive] = React.useState(false);
   const [petState, setPetState] = React.useState<PetState>('idle');
   const [currentAnim, setCurrentAnim] = React.useState<string>('idle');
   const [bubbleText, setBubbleText] = React.useState<string | undefined>(undefined);
+  const [edgeSide, setEdgeSide] = React.useState<'left' | 'right' | null>(null);
 
   const flipAnim = React.useRef(new Animated.Value(0)).current;
   const bounceAnim = React.useRef(new Animated.Value(0)).current;
+  const pressScaleAnim = React.useRef(new Animated.Value(1)).current;
+  const peekAnim = React.useRef(new Animated.Value(0)).current;
+  const quickMenuAnim = React.useRef(new Animated.Value(0)).current;
   const avoidAnim = React.useRef(new Animated.Value(0)).current;
 
   const pan = React.useRef(new Animated.ValueXY()).current;
@@ -187,9 +233,12 @@ export function CompanionPet({
         try {
           const parsed = JSON.parse(posRaw) as { x?: number; y?: number };
           if (typeof parsed.x === 'number' && typeof parsed.y === 'number') {
-            const clamped = clampPetPosition({ x: parsed.x, y: parsed.y }, currentBounds());
-            dragLast.current = clamped;
-            pan.setValue(clamped);
+            const bounds = currentBounds();
+            const clamped = clampPetPosition({ x: parsed.x, y: parsed.y }, bounds);
+            const snapped = resolveEdgeSnap(clamped, bounds);
+            dragLast.current = snapped.pos;
+            setEdgeSide(snapped.edge);
+            pan.setValue(snapped.pos);
           }
         } catch {
           // ignore
@@ -270,6 +319,10 @@ export function CompanionPet({
       onPanResponderTerminationRequest: () => false,
       onPanResponderGrant: () => {
         dragStart.current = dragLast.current;
+        setQuickMenuOpen(false);
+        setEdgeSide(null);
+        smRef.current?.notifyActivity();
+        smRef.current?.triggerReaction('drag');
       },
       onPanResponderMove: (_evt, gesture) => {
         const clamped = clampPetPosition(
@@ -283,13 +336,16 @@ export function CompanionPet({
         pan.setValue(clamped);
       },
       onPanResponderRelease: () => {
-        const clamped = clampPetPosition(dragLast.current, currentBounds());
-        dragLast.current = clamped;
-        void SecureStore.setItemAsync(KEY_POSITION, JSON.stringify(clamped)).catch(
+        const bounds = currentBounds();
+        const clamped = clampPetPosition(dragLast.current, bounds);
+        const snapped = resolveEdgeSnap(clamped, bounds);
+        dragLast.current = snapped.pos;
+        setEdgeSide(snapped.edge);
+        void SecureStore.setItemAsync(KEY_POSITION, JSON.stringify(snapped.pos)).catch(
           () => undefined,
         );
         Animated.spring(pan, {
-          toValue: clamped,
+          toValue: snapped.pos,
           useNativeDriver: true,
           friction: 7,
           tension: 90,
@@ -331,8 +387,35 @@ export function CompanionPet({
       hasError: snap.hasError,
       thinking: snap.isThinking,
       latestTurnTitle: snap.detailTitle,
+      activeTool: snap.activeTool,
     });
-  }, [runningCount, waitingCount, snap.hasError, snap.isThinking, snap.detailTitle]);
+  }, [runningCount, waitingCount, snap.hasError, snap.isThinking, snap.detailTitle, snap.activeTool]);
+
+  // 贴边睡眠时轻微探头（Peek），有新活动/唤醒时立刻回正
+  React.useEffect(() => {
+    const shouldPeek =
+      petState === 'sleeping' && edgeSide !== null && !quickMenuOpen && !hudOpen && mode === 'home';
+    const target = shouldPeek ? (edgeSide === 'left' ? -14 : 14) : 0;
+    Animated.spring(peekAnim, {
+      toValue: target,
+      useNativeDriver: true,
+      friction: 8,
+      tension: 80,
+    }).start();
+  }, [petState, edgeSide, quickMenuOpen, hudOpen, mode, peekAnim]);
+
+  React.useEffect(() => {
+    if (!quickMenuOpen) {
+      quickMenuAnim.setValue(0);
+      return;
+    }
+    quickMenuAnim.setValue(0);
+    Animated.spring(quickMenuAnim, {
+      toValue: 1,
+      ...motion.spring.sheet,
+      useNativeDriver: true,
+    }).start();
+  }, [quickMenuOpen, quickMenuAnim]);
 
   const prevPetState = React.useRef<PetState>(petState);
   React.useEffect(() => {
@@ -427,7 +510,35 @@ export function CompanionPet({
     return null;
   }
 
+  const combinedTranslateX = Animated.add(pan.x, peekAnim);
   const combinedTranslateY = Animated.add(pan.y, avoidAnim);
+  const toolGlyph =
+    petState === 'working' || petState === 'juggling' || petState === 'sweeping'
+      ? toolBadgeIcon(snap.activeTool)
+      : null;
+  const quickTargetTask = snap.waitingRows[0] ?? snap.runningRows[0] ?? null;
+  const triggerSquashBounce = (): void => {
+    pressScaleAnim.setValue(0.88);
+    Animated.sequence([
+      Animated.spring(pressScaleAnim, {
+        toValue: 1.07,
+        friction: 5,
+        tension: 180,
+        useNativeDriver: true,
+      }),
+      Animated.spring(pressScaleAnim, {
+        toValue: 1,
+        friction: 6,
+        tension: 140,
+        useNativeDriver: true,
+      }),
+    ]).start();
+  };
+  const cycleNextRole = (): void => {
+    const order: PetRole[] = ['xiaoji', 'deepy', 'maid'];
+    const idx = order.indexOf(role);
+    switchRole(order[(idx + 1) % order.length]!);
+  };
   const pillStatusLabel =
     petState === 'attention'
       ? '待确认'
@@ -464,7 +575,7 @@ export function CompanionPet({
           {...panResponder.panHandlers}
           style={[
             styles.container,
-            { transform: [{ translateX: pan.x }, { translateY: combinedTranslateY }] },
+            { transform: [{ translateX: combinedTranslateX }, { translateY: combinedTranslateY }] },
           ]}
           pointerEvents="box-none"
         >
@@ -478,8 +589,9 @@ export function CompanionPet({
 
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="伴侣宠物与任务监控，轻点互动，长按或双击打开设置"
+            accessibilityLabel="伴侣宠物与任务监控，轻点互动，长按打开快捷菜单，双击打开面板"
             onPress={() => {
+              smRef.current?.notifyActivity();
               const now = Date.now();
               if (now - lastTapRef.current < 300) {
                 lastTapRef.current = 0;
@@ -487,22 +599,41 @@ export function CompanionPet({
                 return;
               }
               lastTapRef.current = now;
+              triggerSquashBounce();
               const reactions = ['tapLeft', 'tapRight', 'tickle'] as const;
               const chosen = reactions[Math.floor(Math.random() * reactions.length)]!;
               smRef.current?.triggerReaction(chosen);
             }}
-            onLongPress={() => setHudOpen(true)}
+            onLongPress={() => {
+              smRef.current?.notifyActivity();
+              triggerSquashBounce();
+              setQuickMenuOpen(true);
+            }}
             delayLongPress={320}
             style={styles.petTouch}
             hitSlop={6}
           >
             <Animated.View
               style={{
-                transform: [{ translateY: bounceAnim }, { rotate: spin }],
+                transform: [
+                  { translateY: bounceAnim },
+                  { scale: pressScaleAnim },
+                  { rotate: spin },
+                ],
               }}
             >
-              <PetCanvas role={role} animation={currentAnim} size={PET_SIZE} />
+              <PetCanvas role={role} animation={currentAnim} size={PET_SIZE} petState={petState} />
             </Animated.View>
+
+            {toolGlyph ? (
+              <View style={styles.toolPropBadge}>
+                <Text style={styles.toolPropText}>{toolGlyph}</Text>
+              </View>
+            ) : petState === 'sleeping' ? (
+              <View style={styles.sleepBadge}>
+                <Text style={styles.sleepBadgeText}>Zzz</Text>
+              </View>
+            ) : null}
 
             {activeCount > 1 ? (
               <View style={styles.badge}>
@@ -512,6 +643,103 @@ export function CompanionPet({
           </Pressable>
         </Animated.View>
       )}
+
+      {/* 长按环形快捷菜单 */}
+      <Modal
+        visible={quickMenuOpen}
+        transparent
+        animationType="none"
+        onRequestClose={() => setQuickMenuOpen(false)}
+      >
+        <Animated.View style={[styles.quickBackdrop, { opacity: quickMenuAnim }]}>
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            accessibilityLabel="关闭桌宠快捷菜单"
+            onPress={() => setQuickMenuOpen(false)}
+          />
+          <Animated.View
+            style={[
+              styles.quickCard,
+              {
+                opacity: quickMenuAnim,
+                transform: [
+                  {
+                    scale: quickMenuAnim.interpolate({
+                      inputRange: [0, 1],
+                      outputRange: [0.88, 1],
+                    }),
+                  },
+                ],
+              },
+            ]}
+          >
+            <Text style={styles.quickTitle}>
+              {role === 'xiaoji' ? '小寄' : role === 'deepy' ? 'Deepy' : '鲸娘'} · 快捷操作
+            </Text>
+            <View style={styles.quickGrid}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={quickTargetTask ? `跳转到${quickTargetTask.title}` : '暂无活跃任务'}
+                disabled={!quickTargetTask}
+                onPress={() => {
+                  setQuickMenuOpen(false);
+                  if (quickTargetTask) void store.openSession(quickTargetTask.id);
+                }}
+                style={({ pressed }) => [
+                  styles.quickBtn,
+                  !quickTargetTask && { opacity: 0.45 },
+                  pressed && quickTargetTask && { opacity: 0.72 },
+                ]}
+              >
+                <Text style={styles.quickBtnGlyph}>{quickTargetTask ? '⚡' : '💤'}</Text>
+                <Text style={styles.quickBtnLabel} numberOfLines={1}>
+                  {quickTargetTask ? '跳任务' : '空闲中'}
+                </Text>
+              </Pressable>
+
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="切换会话显示模式"
+                onPress={() => {
+                  setQuickMenuOpen(false);
+                  switchInChatMode(inChatMode === 'pill' ? 'full' : 'pill');
+                }}
+                style={({ pressed }) => [styles.quickBtn, pressed && { opacity: 0.72 }]}
+              >
+                <Text style={styles.quickBtnGlyph}>{inChatMode === 'pill' ? '🫧' : '💊'}</Text>
+                <Text style={styles.quickBtnLabel}>
+                  {inChatMode === 'pill' ? '展开宠' : '变胶囊'}
+                </Text>
+              </Pressable>
+
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="切换桌宠角色"
+                onPress={() => {
+                  cycleNextRole();
+                }}
+                style={({ pressed }) => [styles.quickBtn, pressed && { opacity: 0.72 }]}
+              >
+                <Text style={styles.quickBtnGlyph}>🎭</Text>
+                <Text style={styles.quickBtnLabel}>换角色</Text>
+              </Pressable>
+
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="打开完整桌宠面板"
+                onPress={() => {
+                  setQuickMenuOpen(false);
+                  setHudOpen(true);
+                }}
+                style={({ pressed }) => [styles.quickBtn, pressed && { opacity: 0.72 }]}
+              >
+                <Text style={styles.quickBtnGlyph}>🛠️</Text>
+                <Text style={styles.quickBtnLabel}>面板 ›</Text>
+              </Pressable>
+            </View>
+          </Animated.View>
+        </Animated.View>
+      </Modal>
 
       {/* 桌宠工作汇报与设置面板 (BottomSheet) */}
       <BottomSheet visible={hudOpen} onClose={() => setHudOpen(false)} sheetStyle={styles.hudSheet}>
@@ -759,6 +987,94 @@ const createStyles = ({ palette: c }: Theme) =>
       color: '#FFFFFF',
       fontSize: 9.5,
       fontWeight: 'bold',
+    },
+    toolPropBadge: {
+      position: 'absolute',
+      bottom: -2,
+      left: -4,
+      minWidth: 18,
+      height: 18,
+      borderRadius: 9,
+      backgroundColor: c.glassStrong,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: c.borderStrong,
+      alignItems: 'center',
+      justifyContent: 'center',
+      paddingHorizontal: 3,
+      elevation: 3,
+    },
+    toolPropText: {
+      fontSize: 10,
+      lineHeight: 13,
+    },
+    sleepBadge: {
+      position: 'absolute',
+      top: -4,
+      right: -6,
+      paddingHorizontal: 5,
+      paddingVertical: 1,
+      borderRadius: radius.pill,
+      backgroundColor: c.glassStrong,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: c.border,
+    },
+    sleepBadgeText: {
+      color: c.textDim,
+      fontSize: 9,
+      fontWeight: '700',
+    },
+    quickBackdrop: {
+      flex: 1,
+      backgroundColor: 'rgba(15, 17, 21, 0.22)',
+      justifyContent: 'flex-end',
+      alignItems: 'center',
+      paddingBottom: 112,
+      paddingHorizontal: space.lg,
+    },
+    quickCard: {
+      width: '100%',
+      maxWidth: 320,
+      backgroundColor: c.bgElevated,
+      borderRadius: radius.xl,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: c.borderStrong,
+      padding: space.md,
+      gap: space.sm,
+      shadowColor: c.shadow,
+      shadowOpacity: 0.16,
+      shadowRadius: 12,
+      shadowOffset: { width: 0, height: 6 },
+      elevation: 10,
+    },
+    quickTitle: {
+      color: c.textDim,
+      fontSize: 11.5,
+      fontWeight: '600',
+      textAlign: 'center',
+    },
+    quickGrid: {
+      flexDirection: 'row',
+      gap: 8,
+    },
+    quickBtn: {
+      flex: 1,
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 4,
+      paddingVertical: 10,
+      paddingHorizontal: 4,
+      borderRadius: radius.md,
+      backgroundColor: c.glassStrong,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: c.border,
+    },
+    quickBtnGlyph: {
+      fontSize: 17,
+    },
+    quickBtnLabel: {
+      color: c.text,
+      fontSize: 11,
+      fontWeight: '600',
     },
     hudSheet: {
       backgroundColor: c.bg,

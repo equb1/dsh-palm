@@ -10,6 +10,16 @@ interface PetContext {
   hasError: boolean;
   thinking: boolean;
   latestTurnTitle?: string;
+  activeTool?: string;
+}
+
+export function classifyToolHint(tool?: string): string | undefined {
+  if (!tool) return undefined;
+  if (/search|fetch|web|browse/i.test(tool)) return '正在联网查资料…';
+  if (/bash|exec|terminal|command|shell/i.test(tool)) return '正在跑命令…';
+  if (/image|draw|paint|vision|canvas/i.test(tool)) return '正在绘制画面…';
+  if (/read|write|edit|patch|file|glob|grep/i.test(tool)) return '正在整理文件…';
+  return undefined;
 }
 
 type Timer = ReturnType<typeof setTimeout>;
@@ -90,6 +100,7 @@ export class PetStateMachine {
     hasError?: boolean;
     thinking?: boolean;
     latestTurnTitle?: string;
+    activeTool?: string;
   }): void {
     const next: PetContext = {
       runningCount: Math.max(0, params.runningCount),
@@ -97,6 +108,7 @@ export class PetStateMachine {
       hasError: Boolean(params.hasError),
       thinking: Boolean(params.thinking),
       latestTurnTitle: params.latestTurnTitle,
+      activeTool: params.activeTool,
     };
     const wasActive =
       this.context.runningCount > 0 ||
@@ -212,7 +224,9 @@ export class PetStateMachine {
         : next === 'thinking'
           ? this.pickBubble('thinking', '正在思考…')
           : next === 'working'
-            ? this.context.latestTurnTitle || this.pickBubble('working', '正在执行任务…')
+            ? classifyToolHint(this.context.activeTool) ??
+              this.context.latestTurnTitle ??
+              this.pickBubble('working', '正在执行任务…')
             : next === 'juggling'
               ? `双任务并进 (${this.context.runningCount} 个)`
               : next === 'sweeping'

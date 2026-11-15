@@ -1,7 +1,6 @@
 import React from 'react';
 import {
   Clipboard,
-  Modal,
   Platform,
   Pressable,
   StyleSheet,
@@ -10,6 +9,7 @@ import {
   View,
 } from 'react-native';
 
+import { BottomSheet } from '../components/BottomSheet';
 import { BrandIcon } from '../components/BrandIcon';
 import { radius, space, useTheme, useThemedStyles, type Theme } from '../theme';
 
@@ -43,76 +43,62 @@ export function ExcerptSheet({
   };
 
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
-      <View style={styles.backdrop}>
-        <View style={styles.sheet}>
-          <View style={styles.header}>
-            <View style={styles.headerText}>
-              <Text style={styles.title}>{title}</Text>
-              <Text style={styles.sub}>长按文本可拖动滑块自由选择需要的片段</Text>
-            </View>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="复制全部"
-              onPress={copyAll}
-              style={({ pressed }) => [styles.copyAllBtn, pressed && { opacity: 0.7 }]}
-            >
-              <BrandIcon
-                name={copiedAll ? 'check' : 'copy'}
-                size={13}
-                color={copiedAll ? palette.ok : palette.blue}
-              />
-              <Text style={[styles.copyAllText, copiedAll && { color: palette.ok }]}>
-                {copiedAll ? '已复制' : '复制全部'}
-              </Text>
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="关闭节选复制"
-              onPress={onClose}
-              style={({ pressed }) => [styles.closeBtn, pressed && { opacity: 0.7 }]}
-            >
-              <BrandIcon name="close" size={16} color={palette.textDim} />
-            </Pressable>
-          </View>
-
-          <View style={styles.body}>
-            {Platform.OS === 'web' ? (
-              <Text style={styles.textInput} selectable>
-                {text}
-              </Text>
-            ) : (
-              <TextInput
-                style={styles.textInput}
-                value={text}
-                multiline
-                editable={false}
-                scrollEnabled
-                textAlignVertical="top"
-                contextMenuHidden={false}
-              />
-            )}
-          </View>
+    <BottomSheet visible={visible} onClose={onClose} sheetStyle={styles.sheet}>
+      <View style={styles.header}>
+        <View style={styles.headerText}>
+          <Text style={styles.title}>{title}</Text>
+          <Text style={styles.sub}>长按文本可拖动滑块自由选择需要的片段</Text>
         </View>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="复制全部"
+          onPress={copyAll}
+          style={({ pressed }) => [styles.copyAllBtn, pressed && { opacity: 0.7 }]}
+        >
+          <BrandIcon
+            name={copiedAll ? 'check' : 'copy'}
+            size={13}
+            color={copiedAll ? palette.ok : palette.blue}
+          />
+          <Text style={[styles.copyAllText, copiedAll && { color: palette.ok }]}>
+            {copiedAll ? '已复制' : '复制全部'}
+          </Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="关闭节选复制"
+          onPress={onClose}
+          style={({ pressed }) => [styles.closeBtn, pressed && { opacity: 0.7 }]}
+        >
+          <BrandIcon name="close" size={16} color={palette.textDim} />
+        </Pressable>
       </View>
-    </Modal>
+
+      <View style={styles.body}>
+        {Platform.OS === 'web' ? (
+          <Text style={styles.textInput} selectable>
+            {text}
+          </Text>
+        ) : (
+          <TextInput
+            style={styles.textInput}
+            value={text}
+            multiline
+            editable={false}
+            scrollEnabled
+            textAlignVertical="top"
+            contextMenuHidden={false}
+          />
+        )}
+      </View>
+    </BottomSheet>
   );
 }
 
 const createStyles = ({ palette: c }: Theme) =>
   StyleSheet.create({
-    backdrop: {
-      flex: 1,
-      backgroundColor: c.backdrop,
-      justifyContent: 'flex-end',
-    },
     sheet: {
       height: '76%',
-      backgroundColor: c.bg,
-      borderTopLeftRadius: radius.xl,
-      borderTopRightRadius: radius.xl,
-      borderTopWidth: StyleSheet.hairlineWidth,
-      borderColor: c.borderStrong,
       paddingTop: space.md,
       paddingHorizontal: space.lg,
       paddingBottom: space.xl,

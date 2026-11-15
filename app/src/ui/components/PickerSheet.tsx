@@ -1,7 +1,8 @@
 import React from 'react';
-import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { radius, space, useTheme, useThemedStyles, type Theme } from '../theme';
+import { BottomSheet } from './BottomSheet';
 import { BrandIcon, type BrandIconName } from './BrandIcon';
 
 export interface PickerOption {
@@ -33,64 +34,56 @@ export function PickerSheet({
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
-      <Pressable style={styles.backdrop} onPress={onClose}>
-        <Pressable style={styles.sheet} onPress={() => undefined}>
-          <Text style={styles.title}>{title}</Text>
-          {options.map((option) => {
-            const active = option.id === activeId;
-            return (
-              <Pressable
-                key={option.id}
-                accessibilityRole="button"
-                accessibilityLabel={option.label}
-                onPress={() => {
-                  onSelect(option.id);
-                  onClose();
-                }}
-                style={({ pressed }) => [
-                  styles.item,
-                  active && styles.itemActive,
-                  pressed && { opacity: 0.75 },
-                ]}
-              >
-                {option.icon ? (
-                  <BrandIcon
-                    name={option.icon}
-                    size={17}
-                    color={active ? palette.blue : palette.textDim}
-                    strokeWidth={1.8}
-                  />
-                ) : option.glyph ? (
-                  <Text style={styles.glyph}>{option.glyph}</Text>
-                ) : null}
-                <View style={{ flex: 1, gap: 2 }}>
-                  <Text style={[styles.label, active && styles.labelActive]} numberOfLines={1}>
-                    {option.label}
-                  </Text>
-                  {option.hint ? (
-                    <Text style={{ fontSize: 11, color: palette.textFaint }} numberOfLines={1}>
-                      {option.hint}
-                    </Text>
-                  ) : null}
-                </View>
-                {active ? <BrandIcon name="check" size={16} color={palette.blue} strokeWidth={2.2} /> : null}
-              </Pressable>
-            );
-          })}
-        </Pressable>
-      </Pressable>
-    </Modal>
+    <BottomSheet visible={visible} onClose={onClose} sheetStyle={styles.sheet}>
+      <Text style={styles.title}>{title}</Text>
+      {options.map((option) => {
+        const active = option.id === activeId;
+        return (
+          <Pressable
+            key={option.id}
+            accessibilityRole="button"
+            accessibilityLabel={option.label}
+            onPress={() => {
+              onSelect(option.id);
+              onClose();
+            }}
+            style={({ pressed }) => [
+              styles.item,
+              active && styles.itemActive,
+              pressed && { opacity: 0.75 },
+            ]}
+          >
+            {option.icon ? (
+              <BrandIcon
+                name={option.icon}
+                size={17}
+                color={active ? palette.blue : palette.textDim}
+                strokeWidth={1.8}
+              />
+            ) : option.glyph ? (
+              <Text style={styles.glyph}>{option.glyph}</Text>
+            ) : null}
+            <View style={{ flex: 1, gap: 2 }}>
+              <Text style={[styles.label, active && styles.labelActive]} numberOfLines={1}>
+                {option.label}
+              </Text>
+              {option.hint ? (
+                <Text style={{ fontSize: 11, color: palette.textFaint }} numberOfLines={1}>
+                  {option.hint}
+                </Text>
+              ) : null}
+            </View>
+            {active ? <BrandIcon name="check" size={16} color={palette.blue} strokeWidth={2.2} /> : null}
+          </Pressable>
+        );
+      })}
+    </BottomSheet>
   );
 }
 
 const createStyles = ({ palette: c }: Theme) =>
   StyleSheet.create({
-    backdrop: { flex: 1, backgroundColor: c.backdrop, justifyContent: 'flex-end' },
     sheet: {
-      backgroundColor: c.bg,
-      borderTopLeftRadius: radius.xl,
-      borderTopRightRadius: radius.xl,
       paddingHorizontal: space.lg,
       paddingTop: space.md,
       paddingBottom: space.xxl,

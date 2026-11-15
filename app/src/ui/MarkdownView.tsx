@@ -183,7 +183,7 @@ function handleOpenUrl(url?: string): void {
     });
 }
 
-function InlineTokenSpans({
+const InlineTokenSpans = React.memo(function InlineTokenSpans({
   text,
   baseStyle,
   trailingCursor,
@@ -249,9 +249,9 @@ function InlineTokenSpans({
       })}
     </Text>
   );
-}
+});
 
-function InlineText({
+const InlineText = React.memo(function InlineText({
   text,
   baseStyle,
   trailingCursor,
@@ -265,7 +265,7 @@ function InlineText({
       <InlineTokenSpans text={text} trailingCursor={trailingCursor} />
     </Text>
   );
-}
+});
 
 /* ------------------------------------------------------------------ *
  * 块级解析（流式容错）
@@ -839,7 +839,7 @@ function groupBlocksForContinuousSelection(
   return sections;
 }
 
-function ContinuousProseText({
+const ContinuousProseText = React.memo(function ContinuousProseText({
   items,
   selectable = false,
 }: {
@@ -909,7 +909,7 @@ function ContinuousProseText({
       </Text>
     </View>
   );
-}
+});
 
 const MarkdownBlock = React.memo(function MarkdownBlock({
   block,
@@ -994,6 +994,44 @@ const MarkdownBlock = React.memo(function MarkdownBlock({
   }
 });
 
+const MarkdownSectionList = React.memo(function MarkdownSectionList({
+  text,
+  selectable,
+  fontScale,
+  selectionResetKey,
+}: {
+  text: string;
+  selectable: boolean;
+  fontScale: number;
+  selectionResetKey?: number;
+}): React.ReactElement | null {
+  const blocks = React.useMemo(() => parseMarkdownBlocks(text), [text]);
+  const sections = React.useMemo(
+    () => groupBlocksForContinuousSelection(blocks, false),
+    [blocks],
+  );
+  if (sections.length === 0) return null;
+  return (
+    <>
+      {sections.map((section, idx) =>
+        section.kind === 'prose' ? (
+          <ContinuousProseText
+            key={`prose-${idx}-${selectionResetKey ?? 0}`}
+            items={section.items}
+            selectable={selectable}
+          />
+        ) : (
+          <MarkdownBlock
+            key={`block-${idx}-${section.block.type}`}
+            block={section.block}
+            fontScale={fontScale}
+          />
+        ),
+      )}
+    </>
+  );
+});
+
 function MarkdownViewImpl({
   text,
   style,
@@ -1011,12 +1049,14 @@ function MarkdownViewImpl({
   const visibleText = useSmoothedText(text, activeStreaming);
   const allowSelection = selectable ?? !activeStreaming;
 
-  // 流式与完成态统一走连续段落骨架；完成后原地打开 native selectable，
-  // 实现 WorkBuddy 式行内跨段自由选区，且输出结束瞬间不换组件树、零闪烁。
-  const blocks = React.useMemo(() => parseMarkdownBlocks(visibleText), [visibleText]);
-  const sections = React.useMemo(
-    () => groupBlocksForContinuousSelection(blocks, false),
-    [blocks],
+  // 流式阶段利用 splitStableMarkdown 把已闭合前缀段冻结在独立的 React.memo 子树中，
+  // 仅重解析末尾正在生长的 tail；完成后切换为单棵完整树以保障跨段自由选区。
+  const split = React.useMemo(
+    () =>
+      activeStreaming && visibleText.length > 200
+        ? splitStableMarkdown(visibleText)
+        : null,
+    [activeStreaming, visibleText],
   );
   // 关键：Provider value 不能每帧新建，否则内部消费方全部重渲染。
   const markdownContext = React.useMemo(() => ({ styles, syntax }), [styles, syntax]);
@@ -1024,20 +1064,28 @@ function MarkdownViewImpl({
   return (
     <MarkdownStylesContext.Provider value={markdownContext}>
       <View style={[styles.root, style]}>
-        {sections.map((section, idx) =>
-          section.kind === 'prose' ? (
-            <ContinuousProseText
-              key={`prose-${idx}-${selectionResetKey ?? 0}`}
-              items={section.items}
-              selectable={allowSelection}
-            />
-          ) : (
-            <MarkdownBlock
-              key={`block-${idx}-${section.block.type}`}
-              block={section.block}
+        {split && split.stable.length > 0 ? (
+          <>
+            <MarkdownSectionList
+              text={split.stable}
+              selectable={false}
               fontScale={fontScale}
             />
-          ),
+            {split.tail.length > 0 ? (
+              <MarkdownSectionList
+                text={split.tail}
+                selectable={false}
+                fontScale={fontScale}
+              />
+            ) : null}
+          </>
+        ) : (
+          <MarkdownSectionList
+            text={visibleText}
+            selectable={allowSelection}
+            fontScale={fontScale}
+            selectionResetKey={selectionResetKey}
+          />
         )}
       </View>
     </MarkdownStylesContext.Provider>

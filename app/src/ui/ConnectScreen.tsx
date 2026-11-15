@@ -10,7 +10,7 @@ import {
 import { store, useStore } from './useStore';
 import { Btn, IconButton, Pill } from './parts';
 import { BrandIcon, type BrandIconName } from './components/BrandIcon';
-import { SmoothKeyboardAvoid } from './SmoothKeyboardAvoid';
+import { SmoothKeyboardAvoid, useKeyboardScrollAssist } from './SmoothKeyboardAvoid';
 import { font, radius, space, topInset, useTheme, useThemedStyles, type Theme } from './theme';
 
 type Tab = 'lan' | 'pair' | 'ssh';
@@ -19,6 +19,7 @@ export function ConnectScreen(): React.ReactElement {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
   const state = useStore();
+  const kbScroll = useKeyboardScrollAssist();
   const host = state.host;
   const engine = state.engine;
   const booting = hostAvailable && engine.mode === 'starting-proot';
@@ -95,8 +96,18 @@ export function ConnectScreen(): React.ReactElement {
 
   return (
     <View style={styles.root}>
-      <SmoothKeyboardAvoid style={{ flex: 1 }}>
-        <ScrollView contentContainerStyle={styles.scrollOuter} keyboardShouldPersistTaps="handled">
+      <SmoothKeyboardAvoid
+        style={{ flex: 1 }}
+        scrollRef={kbScroll.scrollRef}
+        scrollOffsetY={kbScroll.scrollOffsetY}
+      >
+        <ScrollView
+          ref={kbScroll.scrollRef}
+          onScroll={kbScroll.onScroll}
+          scrollEventThrottle={16}
+          contentContainerStyle={styles.scrollOuter}
+          keyboardShouldPersistTaps="handled"
+        >
           <View style={styles.content}>
             <View style={styles.headerRow}>
               {state.connectModalOpen ? (

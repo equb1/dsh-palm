@@ -494,9 +494,12 @@ function finalizeDetailTurn(detail: SessionDetail, at?: number): SessionDetail {
 }
 
 export class Store {
-  /** 流式增量在当前 JS 事件栈结束后立即提交；同一 tick 内的多个 token 才合并 */
+  /** 流式增量按节流窗口合批提交，降低全树重渲染频率同时保留首字低延迟 */
   private pendingDelta = new Map<string, string[]>();
   private deltaScheduled = false;
+  private deltaTimer: ReturnType<typeof setTimeout> | null = null;
+  private deltaFrame: number | null = null;
+  private lastDeltaFlushAt = 0;
   /** 客户端兜底计时：宿主没带 durationMs 时，run.started 到 run.finished 的耗时 */
   private runStartedAt: number | null = null;
   /** 当前会话在跑的 run；插话后的新 run 先到时，旧 run 的 finished 不能把界面收成 idle */
@@ -735,11 +738,23 @@ export class Store {
     this.deltaScheduled = true;
     const run = (): void => {
       this.deltaScheduled = false;
+      this.deltaTimer = null;
+      this.deltaFrame = null;
+      this.lastDeltaFlushAt = Date.now();
       this.flushDeltas();
     };
-    // 官方 DSH 的实时 delta/推理是按帧合并的；一帧内到达的 token 一次提交
-    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
-    else setTimeout(run, 0);
+    const elapsed = Date.now() - this.lastDeltaFlushAt;
+    // 首包及安静期后首帧即刻响应（<16ms TTFT）；持续流式期间按 ~64ms (~15fps) 合并批次，
+    // 兼顾跟手度并减少 Markdown 重解析与列表布局抖动。
+    if (elapsed >= 64) {
+      if (typeof requestAnimationFrame === 'function') {
+        this.deltaFrame = requestAnimationFrame(run);
+      } else {
+        this.deltaTimer = setTimeout(run, 0);
+      }
+    } else {
+      this.deltaTimer = setTimeout(run, 64 - elapsed);
+    }
   }
 
   /**
@@ -747,6 +762,15 @@ export class Store {
    * 只替换活跃 turn/block 的引用，历史块保持原引用供 React.memo 跳过。
    */
   private flushDeltas(): void {
+    if (this.deltaTimer !== null) {
+      clearTimeout(this.deltaTimer);
+      this.deltaTimer = null;
+    }
+    if (this.deltaFrame !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this.deltaFrame);
+      this.deltaFrame = null;
+    }
+    this.deltaScheduled = false;
     if (this.pendingDelta.size === 0) return;
     const pending = this.pendingDelta;
     this.pendingDelta = new Map();
@@ -990,32 +1014,80 @@ export class Store {
    * 当前会话永远保留；其余最多 6 条（base 4 条）。
    */
   private rememberDetail(id: string, detail: SessionDetail): void {
+    // 绝不用空壳详情覆盖已经缓存的真实对话记录，也不要缓存只读空壳
+    if (detail.turns.length === 0) {
+      const existing = this.detailCache.get(id);
+      if (existing && existing.turns.length > 0) return;
+      if (this.state.detailReadOnlyEngine) return;
+    }
+    // LRU：先删再插，让最近看过的保留在末尾不被淘汰
+    this.detailCache.delete(id);
     this.detailCache.set(id, detail);
     for (const key of this.detailCache.keys()) {
-      if (this.detailCache.size <= 6) break;
+      if (this.detailCache.size <= 8) break;
       if (key === this.state.currentId) continue;
       this.detailCache.delete(key);
     }
   }
 
   private rememberBaseDetail(id: string, detail: SessionDetail): void {
+    if (detail.turns.length === 0) {
+      const existing = this.baseDetails.get(id);
+      if (existing && existing.turns.length > 0) return;
+      if (this.state.detailReadOnlyEngine) return;
+    }
+    this.baseDetails.delete(id);
     this.baseDetails.set(id, detail);
     for (const key of this.baseDetails.keys()) {
-      if (this.baseDetails.size <= 4) break;
+      if (this.baseDetails.size <= 6) break;
       if (key === this.state.currentId) continue;
       this.baseDetails.delete(key);
     }
   }
 
-  /** App 进后台时只留当前会话详情，回来再按需拉取 */
+  /** App 进后台时裁剪内存详情缓存，但保留当前与最近几条非空快照供跨引擎只读秒开 */
   trimCaches(): void {
     const current = this.state.currentId;
+    const keepDetails = new Set<string>();
+    const detailKeys = [...this.detailCache.keys()].reverse();
+    if (current && this.detailCache.has(current)) keepDetails.add(current);
+    for (const key of detailKeys) {
+      if (keepDetails.size >= 5) break;
+      const entry = this.detailCache.get(key);
+      if (entry && entry.turns.length > 0) keepDetails.add(key);
+    }
     for (const key of [...this.detailCache.keys()]) {
-      if (key !== current) this.detailCache.delete(key);
+      if (!keepDetails.has(key)) this.detailCache.delete(key);
+    }
+    const keepBases = new Set<string>();
+    const baseKeys = [...this.baseDetails.keys()].reverse();
+    if (current && this.baseDetails.has(current)) keepBases.add(current);
+    for (const key of baseKeys) {
+      if (keepBases.size >= 5) break;
+      const entry = this.baseDetails.get(key);
+      if (entry && entry.turns.length > 0) keepBases.add(key);
     }
     for (const key of [...this.baseDetails.keys()]) {
-      if (key !== current) this.baseDetails.delete(key);
+      if (!keepBases.has(key)) this.baseDetails.delete(key);
     }
+  }
+
+  private collectDetailSnapshots(): Record<string, SessionDetail> {
+    const out: Record<string, SessionDetail> = {};
+    const entries: Array<[string, SessionDetail]> = [...this.detailCache.entries()];
+    if (this.state.currentId && this.state.detail && this.state.detail.turns.length > 0) {
+      entries.push([this.state.currentId, this.state.detail]);
+    }
+    // 仅持久化最近 8 个非空会话的最后 24 个回合，避免本地缓存膨胀
+    const recent = entries.slice(-8);
+    for (const [id, d] of recent) {
+      if (!id || !Array.isArray(d?.turns) || d.turns.length === 0) continue;
+      out[id] = {
+        ...d,
+        turns: d.turns.slice(-24),
+      };
+    }
+    return out;
   }
 
   private persistUiCache(): void {
@@ -1027,6 +1099,7 @@ export class Store {
           'phone-proot': this.state.sessionCache['phone-proot'].slice(0, 60),
           computer: this.state.sessionCache.computer.slice(0, 60),
         },
+        detailSnapshots: this.collectDetailSnapshots(),
         workspaceCache: this.state.workspaceCache,
         draftPresetId: this.state.draftPresetId,
         draftWorkspaceId: this.state.draftWorkspaceId,
@@ -1062,6 +1135,7 @@ export class Store {
           sessionCache?: Partial<
             Record<SessionSource | 'light' | 'full', SessionSummary[]>
           >;
+          detailSnapshots?: Record<string, SessionDetail>;
           workspaceCache?: Partial<Record<SessionSource, Workspace[]>>;
           draftPresetId?: string | null;
           draftWorkspaceId?: string | null;
@@ -1079,6 +1153,19 @@ export class Store {
           themeMode?: ThemeMode;
           remoteHost?: { url: string; name: string; hostId: string; lastSeenAt: number } | null;
         };
+        if (parsed.detailSnapshots && typeof parsed.detailSnapshots === 'object') {
+          for (const [id, snapshot] of Object.entries(parsed.detailSnapshots)) {
+            if (
+              id &&
+              snapshot &&
+              Array.isArray(snapshot.turns) &&
+              snapshot.turns.length > 0 &&
+              !this.detailCache.has(id)
+            ) {
+              this.detailCache.set(id, { ...snapshot, turns: normalizeTurns(snapshot.turns) });
+            }
+          }
+        }
         if (Array.isArray(parsed.sessions) && this.state.sessions.length === 0) {
           nextPatch.sessions = parsed.sessions;
         }
@@ -1296,14 +1383,21 @@ export class Store {
       if (!attached) throw new Error(this.state.error ?? '完整引擎握手失败');
       // 不再清空 currentId：切换引擎后会话页要能继续显示原会话，
       // 由 detailReadOnlyEngine / link.activeSide 决定是否只读。
-      if (this.state.currentId && !this.linkForSession(this.state.currentId)) {
+      if (this.state.currentId && !this.handoffInFlight) {
+        const link = this.linkForSession(this.state.currentId);
         const marker = this.state.detailReadOnlyEngine;
-        if (marker === 'full') {
-          // 这个会话本来就属于完整引擎，切过来就恢复可写
+        if (!link) {
+          if (marker === 'full') {
+            // 这个会话本来就属于完整引擎，切过来就恢复可写并立刻拉取最新对话
+            this.patch({ detailReadOnlyEngine: null });
+            await this.openSession(this.state.currentId);
+          } else if (marker === null) {
+            // 当前是轻引擎会话：先标记只读，用户可点「用完整模式继续」
+            this.patch({ detailReadOnlyEngine: 'light' });
+          }
+        } else if (link.activeSide === 'full' && marker === 'full') {
           this.patch({ detailReadOnlyEngine: null });
-        } else if (marker === null && !this.handoffInFlight) {
-          // 当前是轻引擎会话：先标记只读，用户可点「用完整模式继续」
-          this.patch({ detailReadOnlyEngine: 'light' });
+          await this.openSession(this.state.currentId);
         }
       }
       return true;
@@ -1383,14 +1477,21 @@ export class Store {
       const ok = await this.attach(client, 'light', 'light', caps);
       this.suppressAutoOpen = false;
       if (ok) {
-        if (this.state.currentId && !this.linkForSession(this.state.currentId)) {
+        if (this.state.currentId && !this.handoffInFlight) {
+          const link = this.linkForSession(this.state.currentId);
           const marker = this.state.detailReadOnlyEngine;
-          if (marker === 'light') {
-            // 这个会话本来就属于轻引擎，切回来就恢复可写
+          if (!link) {
+            if (marker === 'light') {
+              // 这个会话本来就属于轻引擎，切回来就恢复可写并立刻刷新正文
+              this.patch({ detailReadOnlyEngine: null });
+              await this.openSession(this.state.currentId);
+            } else if (marker === null && previousKind !== null && previousKind !== 'light') {
+              // 当前是完整引擎会话：在轻引擎里只读
+              this.patch({ detailReadOnlyEngine: 'full' });
+            }
+          } else if (link.activeSide === 'light' && marker === 'light') {
             this.patch({ detailReadOnlyEngine: null });
-          } else if (marker === null && previousKind !== null && previousKind !== 'light') {
-            // 当前是完整引擎会话：在轻引擎里只读
-            this.patch({ detailReadOnlyEngine: 'full' });
+            await this.openSession(this.state.currentId);
           }
         }
         await saveLightConfig(setup);
@@ -1728,7 +1829,29 @@ export class Store {
   ): Promise<void> {
     this.flushDeltas();
     this.pendingDelta.clear();
-    const cached = this.detailCache.get(id) ?? this.baseDetails.get(id);
+    const previousDetail = this.state.detail;
+    const previousId = this.state.currentId;
+    if (
+      previousDetail &&
+      previousId &&
+      previousId !== id &&
+      (!this.state.detailReadOnlyEngine || previousDetail.turns.length > 0)
+    ) {
+      this.rememberDetail(previousId, previousDetail);
+      const prevLink = this.linkForSession(previousId);
+      if (!prevLink || prevLink.activeSide === 'light') {
+        this.rememberBaseDetail(previousId, previousDetail);
+      }
+    }
+
+    const link = this.linkForSession(id);
+    const candidates = [
+      this.detailCache.get(id),
+      link?.fullSessionId ? this.detailCache.get(link.fullSessionId) : undefined,
+      link?.lightSessionId ? this.detailCache.get(link.lightSessionId) : undefined,
+      this.baseDetails.get(id),
+    ];
+    const cached = candidates.find((c) => c && c.turns.length > 0) ?? candidates.find(Boolean);
     const summary =
       summaryHint ??
       this.state.sessionCache[source].find((session) => session.id === id) ??
@@ -1750,14 +1873,87 @@ export class Store {
             turns: [],
             contract: { tools: [], net: 'allow' },
           });
+    const seq = ++this.openSessionSeq;
+    const canFetchProot =
+      source === 'phone-proot' &&
+      this.state.engine.prootWarm &&
+      (!cached || cached.turns.length === 0);
+    const canFallbackLight =
+      source === 'phone-proot' &&
+      Boolean(link?.lightSessionId) &&
+      this.state.engineKind === 'light' &&
+      Boolean(this.client) &&
+      (!cached || cached.turns.length === 0) &&
+      !canFetchProot;
+
     this.patch({
       currentId: id,
       detail,
       detailReadOnlyEngine: source === 'phone-light' ? 'light' : 'full',
-      detailLoading: false,
+      detailLoading: canFetchProot || canFallbackLight,
       busy: false,
       error: null,
     });
+
+    if (canFetchProot) {
+      void this.fetchForeignProotDetail(id, link ?? null, seq);
+    } else if (canFallbackLight && link?.lightSessionId && this.client) {
+      void this.client
+        .request('sessions.get', { sessionId: link.lightSessionId })
+        .then(({ session }) => {
+          if (this.openSessionSeq !== seq || this.state.currentId !== id) return;
+          const merged = mergeDetail(link, { ...session, turns: normalizeTurns(session.turns) }, null) ?? session;
+          this.rememberDetail(id, merged);
+          this.persistUiCache();
+          this.patch({ detail: merged, detailLoading: false });
+        })
+        .catch(() => {
+          if (this.openSessionSeq === seq && this.state.currentId === id) {
+            this.patch({ detailLoading: false });
+          }
+        });
+    }
+  }
+
+  /** 当前在轻引擎但完整引擎已在后台保活时，静默通过本机 8788 拉取只读历史详情 */
+  private async fetchForeignProotDetail(
+    logicalId: string,
+    link: ConversationLink | null,
+    seq: number,
+  ): Promise<void> {
+    const targetSessionId = link?.fullSessionId ?? logicalId;
+    let client: EngineClient | null = null;
+    try {
+      client = new EngineClient({ url: this.authEndpoint(LOCAL_WS_URL), autoReconnect: false });
+      await withTimeout(client.connect(), 3000, 'proot detail connect');
+      const { session } = await withTimeout(
+        client.request('sessions.get', { sessionId: targetSessionId }),
+        3500,
+        'proot sessions.get',
+      );
+      if (this.openSessionSeq !== seq || this.state.currentId !== logicalId) return;
+      let turns = normalizeTurns(session.turns);
+      const active = session.status === 'running' || session.status === 'waiting_approval';
+      if (!active) {
+        turns = turns.map((t) => (t.status === 'streaming' ? { ...t, status: 'done' as const } : t));
+      }
+      let nextDetail: SessionDetail = { ...session, id: logicalId, turns };
+      if (link) {
+        const base = this.baseDetails.get(logicalId) ?? this.detailCache.get(link.lightSessionId) ?? null;
+        nextDetail = mergeDetail(link, base, { ...session, turns }) ?? nextDetail;
+      }
+      if (nextDetail.turns.length > 0) {
+        this.rememberDetail(logicalId, nextDetail);
+        this.persistUiCache();
+      }
+      this.patch({ detail: nextDetail, detailLoading: false });
+    } catch {
+      if (this.openSessionSeq === seq && this.state.currentId === logicalId) {
+        this.patch({ detailLoading: false });
+      }
+    } finally {
+      client?.close();
+    }
   }
 
   /**
@@ -2144,7 +2340,12 @@ export class Store {
     const logicalId = link?.id ?? id;
 
     // 如果之前有打开的会话且不是当前要打开的，保存旧详情到缓存
-    if (previousDetail && previousId && previousId !== logicalId) {
+    if (
+      previousDetail &&
+      previousId &&
+      previousId !== logicalId &&
+      (!this.state.detailReadOnlyEngine || previousDetail.turns.length > 0)
+    ) {
       this.rememberDetail(previousId, previousDetail);
       const prevLink = this.linkForSession(previousId);
       if (!prevLink || prevLink.activeSide === 'light') {
@@ -2153,12 +2354,16 @@ export class Store {
     }
 
     const cached = this.detailCache.get(logicalId);
-    this.detailCache.delete(logicalId);
     const seq = ++this.openSessionSeq;
 
     // 先推一个空壳详情：点击后右侧页面立刻滑入，标题/输入框先到位，
     // sessions.get 在转场动画期间并行拉取；不要让用户等 IPC 再开始转场。
-    const summary = this.state.sessions.find((s) => s.id === logicalId || s.id === id);
+    const currentSource = this.sessionSource();
+    const summary =
+      this.state.sessions.find((s) => s.id === logicalId || s.id === id) ??
+      (currentSource
+        ? this.state.sessionCache[currentSource].find((s) => s.id === logicalId || s.id === id)
+        : undefined);
     const fallback: SessionDetail = summary
       ? { ...summary, turns: [], contract: { tools: [], net: 'allow' } }
       : {
@@ -2192,14 +2397,36 @@ export class Store {
     }
 
     try {
-      const { session } = await this.client.request('sessions.get', { sessionId: id });
+      let { session } = await this.client.request('sessions.get', { sessionId: id });
       if (this.openSessionSeq !== seq) return;
       let turns = normalizeTurns(session.turns);
       const active = session.status === 'running' || session.status === 'waiting_approval';
       if (!active) {
         turns = turns.map((t) => (t.status === 'streaming' ? { ...t, status: 'done' as const } : t));
       }
-      this.patch({ detail: { ...session, turns }, currentId: id, busy: false, detailLoading: false });
+      if (turns.length === 0 && this.state.engineKind === 'proot' && summary?.preview?.trim()) {
+        // proot 刚拉起时会话文件可能仍在恢复，稍等 450ms 重试一次避免空白闪现
+        await new Promise<void>((resolve) => setTimeout(resolve, 450));
+        if (this.openSessionSeq !== seq || !this.client) return;
+        const retry = await this.client.request('sessions.get', { sessionId: id });
+        if (this.openSessionSeq !== seq) return;
+        let retryTurns = normalizeTurns(retry.session.turns);
+        const retryActive =
+          retry.session.status === 'running' || retry.session.status === 'waiting_approval';
+        if (!retryActive) {
+          retryTurns = retryTurns.map((t) =>
+            t.status === 'streaming' ? { ...t, status: 'done' as const } : t,
+          );
+        }
+        if (retryTurns.length > 0) {
+          session = retry.session;
+          turns = retryTurns;
+        }
+      }
+      const nextDetail = { ...session, turns };
+      this.rememberDetail(id, nextDetail);
+      this.persistUiCache();
+      this.patch({ detail: nextDetail, currentId: id, busy: false, detailLoading: false });
       // 重新打开会话时把还没回答的提问捞回来（真引擎那边由桥维护）
       const { approvals } = await this.client.request('approvals.list', { sessionId: id });
       if (this.openSessionSeq !== seq) return;
@@ -2237,8 +2464,10 @@ export class Store {
           });
           if (seq !== undefined && this.openSessionSeq !== seq) return;
           const merged = mergeDetail(link, base, session);
-          this.patch({ detail: merged ?? session, currentId: logicalId, busy: false });
-          if (merged) this.rememberDetail(logicalId, merged);
+          const resolved = merged ?? session;
+          this.rememberDetail(logicalId, resolved);
+          this.persistUiCache();
+          this.patch({ detail: resolved, currentId: logicalId, busy: false });
           if (link.fullSessionId) {
             const { approvals } = await this.client!.request('approvals.list', {
               sessionId: link.fullSessionId,
@@ -2279,6 +2508,9 @@ export class Store {
           turns = turns.map((t) => (t.status === 'streaming' ? { ...t, status: 'done' as const } : t));
         }
         const detail = mergeDetail(link, { ...session, turns }, null) ?? session;
+        this.rememberDetail(logicalId, detail);
+        this.rememberBaseDetail(logicalId, detail);
+        this.persistUiCache();
         this.patch({ detail, currentId: logicalId, busy: false });
         const { approvals } = await this.client!.request('approvals.list', {
           sessionId: link.lightSessionId,
@@ -2303,11 +2535,12 @@ export class Store {
     this.flushDeltas();
     this.pendingDelta.clear();
     const { detail, currentId } = this.state;
-    if (detail && currentId) {
+    if (detail && currentId && (!this.state.detailReadOnlyEngine || detail.turns.length > 0)) {
       this.rememberDetail(currentId, detail);
       const link = this.linkForSession(currentId);
       // 只有轻引擎侧的 detail 才值得作为 merge 基底；完整侧不要反向覆盖
       if (!link || link.activeSide === 'light') this.rememberBaseDetail(currentId, detail);
+      this.persistUiCache();
     }
     this.patch({ detail: null, currentId: null, detailLoading: false, detailReadOnlyEngine: null });
   }
@@ -5254,8 +5487,11 @@ export class Store {
       if (!active) {
         turns = turns.map((t) => (t.status === 'streaming' ? { ...t, status: 'done' as const } : t));
       }
+      const syncedDetail = { ...session, turns };
+      this.rememberDetail(currentId, syncedDetail);
+      this.persistUiCache();
       this.patch({
-        detail: { ...session, turns },
+        detail: syncedDetail,
         ...(active ? {} : { busy: false }),
       });
       const { approvals } = await this.client.request('approvals.list', { sessionId: currentId });
@@ -5893,6 +6129,10 @@ export class Store {
           ...(nextDetail ? { detail: nextDetail } : {}),
           ...banner,
         });
+        if (nextDetail && currentId && data.sessionId === currentId && nextDetail.turns.length > 0) {
+          this.rememberDetail(currentId, nextDetail);
+          this.persistUiCache();
+        }
         // 轻出身会话跑完一轮：满足条件就 append 回原轻会话并切回轻引擎。
         // stopped/error 不回；有审批/后台任务也不回（等下一个 turn 边界）。
         // 还有没确认的插话 = 下一轮已经排上，别在这个时候切引擎把它吞掉。

@@ -34,7 +34,12 @@ import {
   visionDataUrl,
 } from './vision';
 import { errorKindOf, errorStatusOf } from '../../lib/errors';
-import { PLAN_PROMPT_INSTRUCTION } from '../../lib/planMode';
+import {
+  PLAN_EXECUTE_PROMPT,
+  PLAN_EXECUTE_SYSTEM_HINT,
+  PLAN_PROMPT_INSTRUCTION,
+  stripPlanPromptPrefix,
+} from '../../lib/planMode';
 import type {
   AgentTool,
   AskAnswer,
@@ -298,18 +303,33 @@ export class Agent {
           return handle;
         };
 
-        const history = await attachVisionImages(
+        const rawHistory = await attachVisionImages(
           this.trimHistory(session.history),
           this.deps.workspace,
           this.visionEnabled(modelConfig),
           visionCache,
         );
+        // 执行阶段剥离早期用户消息上残留的「只出计划不调工具」前缀，防止小模型被历史第 1 句误导连续出计划
+        const history = planOnly
+          ? rawHistory
+          : rawHistory.map((msg) =>
+              msg.role === 'user' && typeof msg.content === 'string'
+                ? { ...msg, content: stripPlanPromptPrefix(msg.content) }
+                : msg,
+            );
+        const lastUser = [...history].reverse().find((msg) => msg.role === 'user');
+        const executingApprovedPlan =
+          !planOnly &&
+          typeof lastUser?.content === 'string' &&
+          lastUser.content.trim().startsWith(PLAN_EXECUTE_PROMPT);
         const messages = [
           {
             role: 'system' as const,
             content: planOnly
               ? [this.systemPrompt(session), '', PLAN_PROMPT_INSTRUCTION].join('\n')
-              : this.systemPrompt(session),
+              : executingApprovedPlan
+                ? [this.systemPrompt(session), '', PLAN_EXECUTE_SYSTEM_HINT].join('\n')
+                : this.systemPrompt(session),
           },
           ...sanitizeToolHistory(history),
         ];

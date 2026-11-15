@@ -23,7 +23,7 @@ import type { ImageResponseFormat } from '../engine/light/types';
 import { Btn, Card, IconButton, Mono, Pill } from './parts';
 import { font, radius, space, topInset, useTheme, useThemedStyles, type Theme } from './theme';
 import { useStore, store } from './useStore';
-import { SmoothKeyboardAvoid } from './SmoothKeyboardAvoid';
+import { SmoothKeyboardAvoid, useKeyboardScrollAssist } from './SmoothKeyboardAvoid';
 
 const RESPONSE_FORMATS: Array<{ value: ImageResponseFormat; label: string }> = [
   { value: 'auto', label: '自动' },
@@ -35,6 +35,7 @@ export function LightEngineScreen({ onClose }: { onClose: () => void }): React.R
   const state = useStore();
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
+  const kbScroll = useKeyboardScrollAssist();
   const [baseURL, setBaseURL] = React.useState(DEEPSEEK_DEFAULT.baseURL);
   const [model, setModel] = React.useState(DEEPSEEK_DEFAULT.model);
   const [apiKey, setApiKey] = React.useState('');
@@ -167,8 +168,18 @@ export function LightEngineScreen({ onClose }: { onClose: () => void }): React.R
         </Pill>
       </View>
 
-      <SmoothKeyboardAvoid style={{ flex: 1 }}>
-        <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
+      <SmoothKeyboardAvoid
+        style={{ flex: 1 }}
+        scrollRef={kbScroll.scrollRef}
+        scrollOffsetY={kbScroll.scrollOffsetY}
+      >
+        <ScrollView
+          ref={kbScroll.scrollRef}
+          onScroll={kbScroll.onScroll}
+          scrollEventThrottle={16}
+          contentContainerStyle={styles.scroll}
+          keyboardShouldPersistTaps="handled"
+        >
           {!connected ? (
             <Card>
               <View style={styles.rowTop}>

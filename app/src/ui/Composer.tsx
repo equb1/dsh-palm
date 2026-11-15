@@ -1,5 +1,5 @@
 import React from 'react';
-import { Alert, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Animated, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import type { AttachmentEngine, AttachmentKind } from '../lib/attachments/types';
 import type { PermissionOption, Preset } from '../protocol';
@@ -7,8 +7,15 @@ import { commandQueryForDraft, firstExecutableCommand, matchCommands, type Comma
 import { AttachmentChips } from './AttachmentChips';
 import { CommandPalette } from './CommandPalette';
 import { ComposerPlusPanel } from './ComposerPlusPanel';
-import { PickerSheet, BrandIcon, CompanionPet, type BrandIconName } from './components';
-import { radius, space, useTheme, useThemedStyles, type Theme } from './theme';
+import { useKeyboardAvoid } from './SmoothKeyboardAvoid';
+import {
+  AnchoredPopover,
+  BrandIcon,
+  CompanionPet,
+  type BrandIconName,
+  type PopoverAnchorRect,
+} from './components';
+import { motion, radius, space, useTheme, useThemedStyles, type Theme } from './theme';
 
 export interface ComposerAttachment {
   id: string;
@@ -130,7 +137,12 @@ export function Composer({
 }): React.ReactElement {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
+  const { keyboardVisible, availableHeight } = useKeyboardAvoid();
   const inputRef = React.useRef<React.ElementRef<typeof TextInput>>(null);
+  const permissionBtnRef = React.useRef<React.ElementRef<typeof View>>(null);
+  const presetBtnRef = React.useRef<React.ElementRef<typeof View>>(null);
+  const [permissionAnchor, setPermissionAnchor] = React.useState<PopoverAnchorRect | null>(null);
+  const [presetAnchor, setPresetAnchor] = React.useState<PopoverAnchorRect | null>(null);
   React.useEffect(() => {
     if (!focusSignal) return;
     const timer = setTimeout(() => {
@@ -147,12 +159,63 @@ export function Composer({
   const [presetMenuOpen, setPresetMenuOpen] = React.useState(false);
   const [permissionMenuOpen, setPermissionMenuOpen] = React.useState(false);
   const [pendingPermission, setPendingPermission] = React.useState<string | null>(null);
+  const riskProgress = React.useRef(new Animated.Value(0)).current;
+  React.useEffect(() => {
+    if (pendingPermission === null) {
+      riskProgress.setValue(0);
+      return;
+    }
+    riskProgress.setValue(0);
+    const frame = requestAnimationFrame(() => {
+      Animated.timing(riskProgress, {
+        toValue: 1,
+        duration: 180,
+        easing: motion.easing.decelerate,
+        useNativeDriver: true,
+      }).start();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [pendingPermission, riskProgress]);
   const commandQuery = commandQueryForDraft(draft);
   const commandOpen = Boolean(onCommand) && commandQuery !== null;
   const commandMatches = React.useMemo(
     () => matchCommands(commandQuery ?? ''),
     [commandQuery],
   );
+  // 呼出 / 命令面板时自动收起 + 附件面板，避免双面板叠加把输入框顶出可视区
+  React.useEffect(() => {
+    if (commandOpen && plusOpen) setPlusOpen(false);
+  }, [commandOpen, plusOpen]);
+
+  const maxPanelHeight =
+    keyboardVisible && availableHeight > 0
+      ? Math.max(108, availableHeight - 124)
+      : undefined;
+
+  const openAnchoredMenu = (
+    ref: React.RefObject<React.ElementRef<typeof View> | null>,
+    setAnchor: React.Dispatch<React.SetStateAction<PopoverAnchorRect | null>>,
+    setOpen: React.Dispatch<React.SetStateAction<boolean>>,
+  ): void => {
+    const node = ref.current as
+      | (React.ElementRef<typeof View> & {
+          measureInWindow?: (cb: (x: number, y: number, w: number, h: number) => void) => void;
+        })
+      | null;
+    if (node?.measureInWindow) {
+      node.measureInWindow((x, y, width, height) => {
+        if (Number.isFinite(x) && Number.isFinite(y) && height > 0) {
+          setAnchor({ x, y, width, height });
+        } else {
+          setAnchor(null);
+        }
+        setOpen(true);
+      });
+    } else {
+      setAnchor(null);
+      setOpen(true);
+    }
+  };
 
   const activePreset = presets.find((p) => p.id === activePresetId) ?? presets[0];
   const activePermissionOption =
@@ -199,7 +262,12 @@ export function Composer({
   };
 
   return (
-    <View style={styles.wrap}>
+    <View
+      style={[
+        styles.wrap,
+        keyboardVisible && availableHeight > 0 ? { maxHeight: availableHeight } : undefined,
+      ]}
+    >
       {attachments.length > 0 || hints.length > 0 ? (
         <View style={styles.tray}>
           {attachments.length > 0 ? (
@@ -227,6 +295,7 @@ export function Composer({
           scope={scope}
           planModeActive={planModeActive}
           canExecuteCommands={Boolean(onCommand)}
+          maxHeight={maxPanelHeight}
           onPickAttachment={(kind) => {
             setPlusOpen(false);
             onPickAttachment(kind);
@@ -234,7 +303,7 @@ export function Composer({
           onSelectCommand={(command) => {
             setPlusOpen(false);
             if (command.id === 'permission' && scope === 'home' && permissions.length > 0 && onPickPermission) {
-              setPermissionMenuOpen(true);
+              openAnchoredMenu(permissionBtnRef, setPermissionAnchor, setPermissionMenuOpen);
               return;
             }
             handleCommand(command);
@@ -250,47 +319,53 @@ export function Composer({
           keyboardShouldPersistTaps="handled"
         >
           {permissions.length > 0 && onPickPermission ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`工作权限：${activePermissionOption?.name ?? '默认'}`}
-              onPress={() => setPermissionMenuOpen(true)}
-              style={({ pressed }) => [styles.barPill, pressed && { opacity: 0.7 }]}
-            >
-              <BrandIcon
-                name={permissionMeta(activePermissionOption).icon}
-                size={13}
-                color={palette.textDim}
-              />
-              <Text style={styles.barPillText}>{permissionMeta(activePermissionOption).label}</Text>
-              <BrandIcon name="chevronDown" size={11} color={palette.textFaint} />
-            </Pressable>
+            <View ref={permissionBtnRef} collapsable={false}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`工作权限：${activePermissionOption?.name ?? '默认'}`}
+                onPress={() =>
+                  openAnchoredMenu(permissionBtnRef, setPermissionAnchor, setPermissionMenuOpen)
+                }
+                style={({ pressed }) => [styles.barPill, pressed && { opacity: 0.7 }]}
+              >
+                <BrandIcon
+                  name={permissionMeta(activePermissionOption).icon}
+                  size={13}
+                  color={palette.textDim}
+                />
+                <Text style={styles.barPillText}>{permissionMeta(activePermissionOption).label}</Text>
+                <BrandIcon name="chevronDown" size={11} color={palette.textFaint} />
+              </Pressable>
+            </View>
           ) : null}
 
           {showPresets && presets.length > 0 ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`当前预设：${activePreset?.name ?? '标准'}`}
-              onPress={() => {
-                if (presetsInteractive) {
-                  setPresetMenuOpen(true);
-                } else {
-                  Alert.alert(
-                    '预设已锁定',
-                    `当前会话已固定使用「${activePreset?.name ?? '标准'}」预设。预设决定了 AI 的运行角色与执行权限；如需换用其他预设，请开启新会话。`,
-                    [{ text: '知道了' }],
-                  );
-                }
-              }}
-              style={({ pressed }) => [styles.barPill, pressed && { opacity: 0.7 }]}
-            >
-              <BrandIcon name={presetIcon(activePreset?.id)} size={13} color={palette.textDim} />
-              <Text style={styles.barPillText} numberOfLines={1}>
-                {`预设 · ${activePreset?.name ?? '标准'}`}
-              </Text>
-              {presetsInteractive ? (
-                <BrandIcon name="chevronDown" size={11} color={palette.textFaint} />
-              ) : null}
-            </Pressable>
+            presetsInteractive ? (
+              <View ref={presetBtnRef} collapsable={false}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`当前预设：${activePreset?.name ?? '标准'}`}
+                  onPress={() => openAnchoredMenu(presetBtnRef, setPresetAnchor, setPresetMenuOpen)}
+                  style={({ pressed }) => [styles.barPill, pressed && { opacity: 0.7 }]}
+                >
+                  <BrandIcon name={presetIcon(activePreset?.id)} size={13} color={palette.textDim} />
+                  <Text style={styles.barPillText} numberOfLines={1}>
+                    {`预设 · ${activePreset?.name ?? '标准'}`}
+                  </Text>
+                  <BrandIcon name="chevronDown" size={11} color={palette.textFaint} />
+                </Pressable>
+              </View>
+            ) : (
+              <View
+                accessibilityLabel={`当前预设：${activePreset?.name ?? '标准'}（会话内固定）`}
+                style={[styles.barPill, styles.barPillStatic]}
+              >
+                <BrandIcon name={presetIcon(activePreset?.id)} size={13} color={palette.textFaint} />
+                <Text style={[styles.barPillText, styles.barPillTextStatic]} numberOfLines={1}>
+                  {`预设 · ${activePreset?.name ?? '标准'}`}
+                </Text>
+              </View>
+            )
           ) : null}
         </ScrollView>
       ) : null}
@@ -304,10 +379,11 @@ export function Composer({
             commands={commandMatches}
             scope={scope}
             activeIds={{ plan: planModeActive }}
+            maxListHeight={maxPanelHeight ? Math.max(96, maxPanelHeight - 36) : undefined}
             onSelect={(command) => {
               if (command.id === 'permission' && scope === 'home' && permissions.length > 0 && onPickPermission) {
                 onChangeDraft('');
-                setPermissionMenuOpen(true);
+                openAnchoredMenu(permissionBtnRef, setPermissionAnchor, setPermissionMenuOpen);
                 return;
               }
               handleCommand(command);
@@ -347,6 +423,9 @@ export function Composer({
             style={styles.input}
             value={draft}
             onChangeText={onChangeDraft}
+            onFocus={() => {
+              if (plusOpen) setPlusOpen(false);
+            }}
             placeholder={placeholder}
             placeholderTextColor={palette.textFaint}
             multiline
@@ -381,27 +460,38 @@ export function Composer({
         </View>
       </View>
 
-      <PickerSheet
+      <AnchoredPopover
         visible={presetMenuOpen}
-        title="选择对话预设"
+        anchor={presetAnchor}
+        title="对话预设"
         options={presets.map((p) => ({
           id: p.id,
           label: p.name,
           glyph: p.glyph,
           icon: presetIcon(p.id),
-          hint: p.tagline || (p.id === 'standard' ? '通用全能开发，具备完整的写代码、执行命令与工具调用能力' : p.id === 'minimal' ? '极速轻量问答，不调用重型工具' : p.id === 'reader' ? '代码与文件检视审阅，不修改任何文件' : undefined),
+          hint:
+            p.tagline ||
+            (p.id === 'standard'
+              ? '全能开发，支持写代码与工具调用'
+              : p.id === 'minimal'
+                ? '轻量快速问答'
+                : p.id === 'reader'
+                  ? '只读检视代码与文件'
+                  : undefined),
         }))}
         activeId={activePresetId}
         onSelect={onPickPreset}
         onClose={() => setPresetMenuOpen(false)}
       />
-      <PickerSheet
+      <AnchoredPopover
         visible={permissionMenuOpen}
+        anchor={permissionAnchor}
         title="工作权限"
         options={permissions.map((p) => ({
           id: p.value,
           label: permissionMeta(p).label,
           icon: permissionMeta(p).icon,
+          hint: permissionMeta(p).desc || undefined,
         }))}
         activeId={activePermission}
         onSelect={choosePermission}
@@ -411,11 +501,31 @@ export function Composer({
       <Modal
         visible={pendingPermission !== null}
         transparent
-        animationType="fade"
+        animationType="none"
         onRequestClose={() => setPendingPermission(null)}
       >
-        <View style={styles.riskBackdrop}>
-          <View style={styles.riskCard}>
+        <Animated.View style={[styles.riskBackdrop, { opacity: riskProgress }]}>
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            accessibilityLabel="关闭权限提示"
+            onPress={() => setPendingPermission(null)}
+          />
+          <Animated.View
+            style={[
+              styles.riskCard,
+              {
+                opacity: riskProgress,
+                transform: [
+                  {
+                    scale: riskProgress.interpolate({
+                      inputRange: [0, 1],
+                      outputRange: [0.94, 1],
+                    }),
+                  },
+                ],
+              },
+            ]}
+          >
             <Text style={styles.riskTitle}>完全权限</Text>
             <Text style={styles.riskText}>
               开启后 Agent 可以读写设备上的任意文件、执行命令，并且不再逐次弹审批。只在你信任当前任务时使用。
@@ -440,8 +550,8 @@ export function Composer({
                 <Text style={styles.riskConfirmText}>我了解风险，继续</Text>
               </Pressable>
             </View>
-          </View>
-        </View>
+          </Animated.View>
+        </Animated.View>
       </Modal>
     </View>
   );
@@ -493,8 +603,12 @@ const createStyles = ({ palette: c }: Theme) =>
     borderRadius: radius.pill,
     backgroundColor: c.glassStrong,
   },
+  barPillStatic: {
+    backgroundColor: c.glass,
+  },
   barPillGlyph: { color: c.textDim, fontSize: 11, fontWeight: '600' },
   barPillText: { color: c.text, fontSize: 12, flexShrink: 1 },
+  barPillTextStatic: { color: c.textFaint },
   barChevron: { color: c.textFaint, fontSize: 9 },
   inputAreaWrapper: {
     position: 'relative',
@@ -509,6 +623,7 @@ const createStyles = ({ palette: c }: Theme) =>
   box: {
     flexDirection: 'row',
     alignItems: 'flex-end',
+    flexShrink: 0,
     gap: 8,
     backgroundColor: c.glass,
     borderRadius: radius.panel,

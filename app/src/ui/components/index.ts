@@ -25,6 +25,8 @@ export { TypewriterText, RotatingHint } from './TypewriterText';
 
 export { PickerSheet } from './PickerSheet';
 export type { PickerOption, PickerSheetProps } from './PickerSheet';
+export { AnchoredPopover } from './AnchoredPopover';
+export type { AnchoredPopoverProps, PopoverAnchorRect } from './AnchoredPopover';
 
 export { TopNoticeBanner } from './TopNoticeBanner';
 export { CompanionPet } from './CompanionPet';

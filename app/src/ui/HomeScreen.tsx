@@ -35,7 +35,7 @@ import {
   UNKNOWN_COMMAND_HINT,
   type CommandDef,
 } from '../lib/commands';
-import { buildPlanPrompt, markNextStartPlan, markSessionNextTurnPlan } from '../lib/planMode';
+import { buildPlanPrompt, markNextStartPlan } from '../lib/planMode';
 import { motion, radius, space, topInset, useTheme, useThemedStyles, type Palette, type Theme } from './theme';
 import { DRAWER_WIDTH, drawerProgress, shouldOpenDrawer } from './drawerGeometry';
 
@@ -289,11 +289,11 @@ export function HomeScreen(): React.ReactElement {
     if (parsed) {
       if (parsed.command.id === 'plan' && parsed.args) {
         setPlanMode(true);
-        const planText = buildPlanPrompt(parsed.args);
+        const planText =
+          state.engineKind === 'light' ? parsed.args : buildPlanPrompt(parsed.args);
         markNextStartPlan(true);
         void store.startWith(planText, { planOnly: state.engineKind === 'light' }).then((ok) => {
           if (ok) {
-            markSessionNextTurnPlan(store.getSnapshot().currentId);
             setDraft((current) => (current === draft ? '' : current));
             setPlanMode(false);
           } else {
@@ -311,12 +311,12 @@ export function HomeScreen(): React.ReactElement {
       store.setError(UNKNOWN_COMMAND_HINT);
       return;
     }
-    const outgoing = planMode ? buildPlanPrompt(text) : text;
+    const outgoing =
+      planMode && state.engineKind !== 'light' ? buildPlanPrompt(text) : text;
     if (planMode) markNextStartPlan(true);
     // 发送成功才清空草稿：引擎没连上/切完整引擎失败时，用户这句话不能丢
     void store.startWith(outgoing, planMode && state.engineKind === 'light' ? { planOnly: true } : undefined).then((ok) => {
       if (ok) {
-        if (planMode) markSessionNextTurnPlan(store.getSnapshot().currentId);
         setDraft((current) => (current === draft ? '' : current));
         if (planMode) setPlanMode(false);
       } else {

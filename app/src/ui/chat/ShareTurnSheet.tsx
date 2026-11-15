@@ -3,7 +3,6 @@ import {
   Alert,
   Clipboard,
   findNodeHandle,
-  Modal,
   Pressable,
   ScrollView,
   Share,
@@ -13,6 +12,7 @@ import {
 } from 'react-native';
 
 import { BrandIcon, BrandMark } from '../components';
+import { BottomSheet } from '../components/BottomSheet';
 import { MarkdownView } from '../MarkdownView';
 import { captureAndShareView, captureAndSaveView } from '../../lib/host';
 import { radius, space, useTheme, useThemedStyles, type Theme } from '../theme';
@@ -89,18 +89,14 @@ export function ShareTurnSheet({
     }
   };
 
-  if (!visible) return null;
-
   return (
-    <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
-      <View style={styles.backdrop}>
-        <View style={styles.sheet}>
-          <View style={styles.header}>
-            <Text style={styles.headerTitle}>分享本轮对话</Text>
-            <Pressable onPress={onClose} style={styles.closeBtn}>
-              <BrandIcon name="close" size={16} color={palette.textDim} />
-            </Pressable>
-          </View>
+    <BottomSheet visible={visible} onClose={onClose} sheetStyle={styles.sheet}>
+      <View style={styles.header}>
+        <Text style={styles.headerTitle}>分享本轮对话</Text>
+        <Pressable onPress={onClose} style={styles.closeBtn}>
+          <BrandIcon name="close" size={16} color={palette.textDim} />
+        </Pressable>
+      </View>
 
           <View style={styles.tabs}>
             <Pressable
@@ -191,23 +187,15 @@ export function ShareTurnSheet({
               </Text>
             </Pressable>
           </View>
-        </View>
-      </View>
-    </Modal>
+    </BottomSheet>
   );
 }
 
 const createStyles = ({ palette: c }: Theme) =>
   StyleSheet.create({
-    backdrop: {
-      flex: 1,
-      backgroundColor: c.backdrop,
-      justifyContent: 'flex-end',
-    },
     sheet: {
-      backgroundColor: c.bg,
-      borderTopLeftRadius: radius.xl,
-      borderTopRightRadius: radius.xl,
+      padding: 0,
+      paddingTop: space.md,
       maxHeight: '88%',
       paddingBottom: 24,
     },

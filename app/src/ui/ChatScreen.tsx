@@ -28,6 +28,7 @@ import { GeneratedFilesSheet } from './GeneratedFilesSheet';
 import { looksLikeCommand, parseSlashCommand, UNKNOWN_COMMAND_HINT, type CommandDef } from '../lib/commands';
 import {
   buildPlanPrompt,
+  clearSessionPlanPending,
   consumeNextStartPlan,
   consumeSessionNextTurnPlan,
   isPlanTurnApprovedMetaOrText,
@@ -280,6 +281,7 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
     return found?.efforts?.find((e) => e.id === id)?.name ?? null;
   }, [activeModel, state.models]);
 
+  const lastAutoScrollAt = React.useRef(0);
   const scrollToLatest = React.useCallback((animated = false, force = false): void => {
     if (!force && !following.current) return;
     if (scrollScheduled.current) return;
@@ -288,7 +290,11 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
       scrollScheduled.current = false;
       scrollFrame.current = null;
       if (!force && !following.current) return;
-      programmaticUntil.current = Date.now() + (animated ? 700 : 150);
+      const now = Date.now();
+      // 流式阶段节流贴底滚动，避免每次文本或展开状态微变都抢占 UI 线程帧
+      if (!force && !animated && now - lastAutoScrollAt.current < 90) return;
+      lastAutoScrollAt.current = now;
+      programmaticUntil.current = now + (animated ? 700 : 150);
       listRef.current?.scrollToEnd({ animated });
     });
   }, []);
@@ -364,6 +370,22 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
   React.useEffect(() => {
     setInitialPositioned(false);
   }, [session.id]);
+
+  // 当同一会话从 turns=[] 异步变为有内容、或列表布局已完成但未触发 onContentSizeChange 时，兜底解锁显示
+  React.useEffect(() => {
+    if (initialPositioned || state.detailLoading || turns.length === 0) return;
+    if (contentHeight.current > 0 && viewportHeight.current > 0) {
+      const offset = Math.max(0, contentHeight.current - viewportHeight.current);
+      listRef.current?.scrollToOffset({ offset, animated: false });
+      setInitialPositioned(true);
+      return;
+    }
+    const timer = setTimeout(() => {
+      listRef.current?.scrollToEnd({ animated: false });
+      setInitialPositioned(true);
+    }, 140);
+    return () => clearTimeout(timer);
+  }, [initialPositioned, session.id, state.detailLoading, turns.length]);
 
   const handleListLayout = React.useCallback(
     (event: LayoutChangeEvent): void => {
@@ -485,10 +507,12 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
   const exitPlanMode = React.useCallback((): void => {
     const saved = planRestore.current;
     planRestore.current = null;
+    planPendingAfterCountRef.current = null;
+    clearSessionPlanPending(session.id);
     setPlanMode(false);
     setPlanEnforced(true);
     if (saved?.permission) void store.setPermission(saved.permission, saved.sessionId);
-  }, []);
+  }, [session.id]);
 
   const enterPlanMode = React.useCallback((): void => {
     // 轻引擎的 planOnly 已经真正不暴露工具，不碰权限，避免把轻会话改成只读
@@ -546,11 +570,18 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
   const approvePlanTurn = React.useCallback(
     (turnId: string): void => {
       markPlanTurnApprovedId(turnId);
-      setApprovedPlanTurnIds((prev) => (prev[turnId] ? prev : { ...prev, [turnId]: true }));
+      setApprovedPlanTurnIds((prev) => {
+        const next: Record<string, boolean> = { ...prev, [turnId]: true };
+        for (const t of session.turns) {
+          if (t.role === 'assistant' && planTurnIds[t.id]) next[t.id] = true;
+        }
+        return next;
+      });
+      setActivePlanTurnId(null);
       exitPlanMode();
-      void store.send(PLAN_EXECUTE_PROMPT);
+      void store.send(PLAN_EXECUTE_PROMPT, { planOnly: false });
     },
-    [exitPlanMode],
+    [exitPlanMode, planTurnIds, session.turns],
   );
 
   const revisePlanTurn = React.useCallback((): void => {
@@ -816,10 +847,30 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
   const renderEmpty = React.useCallback(
     (): React.ReactElement => (
       <View style={styles.emptyChat}>
-        {state.detailLoading ? (
+        {state.detailLoading ? null : foreignEngine ? (
           <>
-            <Text style={styles.emptyChatTitle}>正在打开会话…</Text>
-            <Text style={styles.emptyChatText}>消息马上到</Text>
+            <Text style={styles.emptyChatTitle}>
+              {foreignEngine === 'full' ? '该会话保存在完整引擎中' : '该会话保存在轻引擎中'}
+            </Text>
+            <Text style={styles.emptyChatText}>
+              当前暂无本地历史快照，切换到对应引擎即可拉取全部上下文并继续对话
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={
+                foreignEngine === 'full' ? '切换到完整引擎并查看' : '切换回轻引擎并查看'
+              }
+              onPress={resumeOnActiveSide}
+              style={({ pressed }) => [
+                styles.readOnlyAction,
+                { alignSelf: 'center', marginTop: 8, paddingHorizontal: 14, paddingVertical: 8 },
+                pressed && { opacity: 0.7 },
+              ]}
+            >
+              <Text style={styles.readOnlyActionText}>
+                {foreignEngine === 'full' ? '切换到完整引擎并加载 ›' : '切换回轻引擎并加载 ›'}
+              </Text>
+            </Pressable>
           </>
         ) : (
           <>
@@ -829,7 +880,7 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
         )}
       </View>
     ),
-    [preset?.name, preset?.tagline, state.detailLoading, styles],
+    [foreignEngine, preset?.name, preset?.tagline, resumeOnActiveSide, state.detailLoading, styles],
   );
 
   const listExtraData = React.useMemo(
@@ -930,16 +981,15 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
                       );
                       return;
                     }
-                    // 轻 → 完整：只切引擎，绝不在这里自动交接/发 seed。
-                    // 当前会话先只读；用户点只读横幅的「用完整模式继续」才交接。
+                    // 轻 → 完整：切引擎并在完整侧自动加载当前完整会话（若已是当前链路会话）
+                    // 轻出身会话则保持只读，等待用户点「用完整模式继续」。
                     if (state.engine.mode === 'light') {
-                      if (link?.activeSide === 'full' && link.fullSessionId) {
-                        void store.switchEngine('full').then((ok) => {
-                          if (ok) void store.openSession(link.id);
-                        });
-                      } else {
-                        void store.switchEngine('full');
-                      }
+                      const targetId = link?.id ?? (foreignEngine === 'full' ? session.id : null);
+                      void store.switchEngine('full').then((ok) => {
+                        if (ok && targetId && (store.getSnapshot().detail?.turns.length ?? 0) === 0) {
+                          void store.openSession(targetId);
+                        }
+                      });
                     }
                   }
                 : undefined
@@ -1036,11 +1086,7 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
           </View>
         ) : null}
         <View style={styles.listWrap}>
-          {!transitionReady ? (
-            <View style={{ paddingHorizontal: space.lg, paddingTop: space.md }}>
-              <ChatSkeleton />
-            </View>
-          ) : (
+          {transitionReady ? (
             <FlatList
               ref={listRef}
               style={[styles.list, turns.length > 0 && !initialPositioned && { opacity: 0 }]}
@@ -1071,7 +1117,15 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
               ListFooterComponent={<View style={styles.listFooter} />}
               maintainVisibleContentPosition={initialPositioned && showJump ? { minIndexForVisible: 0 } : undefined}
             />
-          )}
+          ) : null}
+
+          {!transitionReady ||
+          (state.detailLoading && turns.length === 0) ||
+          (turns.length > 0 && !initialPositioned) ? (
+            <View style={styles.skeletonOverlay} pointerEvents="none">
+              <ChatSkeleton />
+            </View>
+          ) : null}
 
           <View style={styles.jumpWrap} pointerEvents="box-none">
             <JumpButton
@@ -1292,6 +1346,16 @@ const createStyles = ({ palette: c }: Theme) =>
   planBannerBtnGhostText: { color: c.textDim, fontSize: 11 },
 
   listWrap: { flex: 1 },
+  skeletonOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: c.bg,
+    paddingTop: space.sm,
+    zIndex: 2,
+  },
   list: { flex: 1 },
   listContent: {
     paddingHorizontal: space.lg,

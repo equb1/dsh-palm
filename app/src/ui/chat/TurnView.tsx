@@ -3,6 +3,7 @@ import {
   Animated,
   Clipboard,
   Easing,
+  LayoutAnimation,
   Pressable,
   ScrollView,
   Share,
@@ -27,77 +28,53 @@ import { ReadonlyQaCard } from './ReadonlyQaCard';
 import { ShareTurnSheet } from './ShareTurnSheet';
 
 /**
- * 共享折叠动效：chevron 旋转走 native driver，容器 maxHeight + opacity 同步过渡。
- * 展开动画结束后释放 maxHeight 上限，防止内部嵌套二次展开（工具详情 / 思考块）被裁剪。
+ * 共享折叠动效：全部走 useNativeDriver: true（chevron 旋转 + 内容 opacity/translateY），
+ * 并只在用户主动切换展开/收起状态时触发一次原生 LayoutAnimation 过渡高度，
+ * 彻底消除旧 maxHeight JS 插值在流式期间每帧重排导致的掉帧卡顿。
  */
-function useCollapsibleMotion(open: boolean, defaultMaxHeight: number) {
+function useCollapsibleMotion(open: boolean, _defaultMaxHeight: number) {
   const expandAnim = React.useRef(new Animated.Value(open ? 1 : 0)).current;
-  const heightAnim = React.useRef(new Animated.Value(open ? 1 : 0)).current;
   const [renderBody, setRenderBody] = React.useState(open);
-  const [settledOpen, setSettledOpen] = React.useState(open);
-  const [maxHeight, setMaxHeight] = React.useState(defaultMaxHeight);
-  const measuredHeightRef = React.useRef(defaultMaxHeight);
+  const prevOpenRef = React.useRef(open);
 
   React.useEffect(() => {
-    if (open) {
-      setRenderBody(true);
-      setSettledOpen(false);
-    } else {
-      setSettledOpen(false);
-      setMaxHeight(Math.max(80, measuredHeightRef.current));
+    const toggled = prevOpenRef.current !== open;
+    prevOpenRef.current = open;
+    if (toggled) {
+      LayoutAnimation.configureNext({
+        duration: open ? 180 : 140,
+        create: { type: LayoutAnimation.Types.easeOut, property: LayoutAnimation.Properties.opacity },
+        update: { type: LayoutAnimation.Types.easeOut },
+      });
     }
-    Animated.parallel([
-      Animated.timing(expandAnim, {
-        toValue: open ? 1 : 0,
-        duration: open ? 200 : 160,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-      Animated.timing(heightAnim, {
-        toValue: open ? 1 : 0,
-        duration: open ? 200 : 160,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: false,
-      }),
-    ]).start(({ finished }) => {
-      if (!finished) return;
-      if (open) setSettledOpen(true);
-      else setRenderBody(false);
+    if (open) setRenderBody(true);
+    Animated.timing(expandAnim, {
+      toValue: open ? 1 : 0,
+      duration: open ? 180 : 140,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start(({ finished }) => {
+      if (finished && !open) setRenderBody(false);
     });
-  }, [expandAnim, heightAnim, open]);
+  }, [expandAnim, open]);
 
-  const onBodyLayout = React.useCallback(
-    (height: number) => {
-      if (!Number.isFinite(height) || height <= 0) return;
-      const padded = Math.ceil(height) + 12;
-      measuredHeightRef.current = padded;
-      if (!settledOpen) {
-        setMaxHeight((prev) => Math.max(prev, padded));
-      }
-    },
-    [settledOpen],
-  );
+  const onBodyLayout = React.useCallback((_height: number) => {}, []);
 
   const chevronRotate = expandAnim.interpolate({
     inputRange: [0, 1],
     outputRange: ['-90deg', '90deg'],
   });
-  const bodyMaxHeightAnim = heightAnim.interpolate({
-    inputRange: [0, 1],
-    outputRange: [0, maxHeight],
-  });
-  const bodyOpacityAnim = heightAnim.interpolate({
-    inputRange: [0, 0.25, 1],
-    outputRange: [0, 1, 1],
-  });
-
-  const bodyAnimatedStyle = settledOpen
-    ? { opacity: 1 as const }
-    : {
-        maxHeight: bodyMaxHeightAnim,
-        opacity: bodyOpacityAnim,
-        overflow: 'hidden' as const,
-      };
+  const bodyAnimatedStyle = {
+    opacity: expandAnim,
+    transform: [
+      {
+        translateY: expandAnim.interpolate({
+          inputRange: [0, 1],
+          outputRange: [-6, 0],
+        }),
+      },
+    ],
+  };
 
   return { renderBody, chevronRotate, bodyAnimatedStyle, onBodyLayout };
 }
@@ -189,7 +166,9 @@ const ThinkingRow = React.memo(function ThinkingRow({
   const styles = useThemedStyles(createStyles);
   const [copied, setCopied] = React.useState(false);
   const previewText = React.useMemo(() => (open ? '' : thinkingPreviewLines(text, live)), [open, text, live]);
-  const { renderBody, chevronRotate, bodyAnimatedStyle, onBodyLayout } = useCollapsibleMotion(open, 328);
+  const visibleThinking =
+    live && text.length > 6000 ? `……\n${text.slice(-6000)}` : text;
+  const { renderBody, chevronRotate, bodyAnimatedStyle } = useCollapsibleMotion(open, 328);
 
   const handleTogglePress = React.useCallback((): void => {
     onToggle();
@@ -256,13 +235,9 @@ const ThinkingRow = React.memo(function ThinkingRow({
             style={styles.thinkingScroll}
             nestedScrollEnabled
             showsVerticalScrollIndicator
-            onContentSizeChange={(_w, h) => {
-              const clamped = Math.min(328, Math.max(44, Math.ceil(h + 8)));
-              onBodyLayout(clamped);
-            }}
           >
             <Text selectable={!live} style={styles.thinkingBody}>
-              {text}
+              {visibleThinking}
             </Text>
             {live ? <Text style={styles.thinkingMore}>思考仍在输出…</Text> : null}
           </ScrollView>

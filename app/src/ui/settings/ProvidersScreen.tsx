@@ -4,7 +4,7 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { store, useStore } from '../useStore';
 import { IconButton } from '../parts';
 import { ProvidersCard } from '../ProvidersCard';
-import { SmoothKeyboardAvoid } from '../SmoothKeyboardAvoid';
+import { SmoothKeyboardAvoid, useKeyboardScrollAssist } from '../SmoothKeyboardAvoid';
 import { space, topInset, useThemedStyles, type Theme } from '../theme';
 
 /**
@@ -15,6 +15,7 @@ import { space, topInset, useThemedStyles, type Theme } from '../theme';
 export function ProvidersScreen({ onClose }: { onClose: () => void }): React.ReactElement {
   const state = useStore();
   const styles = useThemedStyles(createStyles);
+  const kbScroll = useKeyboardScrollAssist();
 
   return (
     <View style={styles.root}>
@@ -24,8 +25,18 @@ export function ProvidersScreen({ onClose }: { onClose: () => void }): React.Rea
         <View style={{ width: 36 }} />
       </View>
 
-      <SmoothKeyboardAvoid style={styles.body}>
-        <ScrollView contentContainerStyle={styles.scroll}>
+      <SmoothKeyboardAvoid
+        style={styles.body}
+        scrollRef={kbScroll.scrollRef}
+        scrollOffsetY={kbScroll.scrollOffsetY}
+      >
+        <ScrollView
+          ref={kbScroll.scrollRef}
+          onScroll={kbScroll.onScroll}
+          scrollEventThrottle={16}
+          contentContainerStyle={styles.scroll}
+          keyboardShouldPersistTaps="handled"
+        >
           <ProvidersCard />
           {Boolean(state.error) ? (
             <Pressable onPress={() => store.clearError()}>

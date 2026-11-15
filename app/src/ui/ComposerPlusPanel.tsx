@@ -1,10 +1,10 @@
 import React from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Animated, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import type { AttachmentKind } from '../lib/attachments/types';
 import { COMMANDS, type CommandDef, type CommandId } from '../lib/commands';
 import { BrandIcon, type BrandIconName } from './components/BrandIcon';
-import { radius, space, useTheme, useThemedStyles, type Theme } from './theme';
+import { motion, radius, space, useTheme, useThemedStyles, type Theme } from './theme';
 
 const ATTACHMENT_ITEMS: Array<{
   kind: AttachmentKind;
@@ -32,6 +32,7 @@ export function ComposerPlusPanel({
   scope = 'chat',
   planModeActive = false,
   canExecuteCommands = true,
+  maxHeight,
   onPickAttachment,
   onSelectCommand,
 }: {
@@ -39,16 +40,50 @@ export function ComposerPlusPanel({
   scope?: 'home' | 'chat';
   planModeActive?: boolean;
   canExecuteCommands?: boolean;
+  /** 键盘弹出时由 Composer 传入可用上限，保证底部输入框不被挤出可视区 */
+  maxHeight?: number;
   onPickAttachment: (kind: AttachmentKind) => void;
   onSelectCommand: (command: CommandDef) => void;
 }): React.ReactElement {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
+  const entrance = React.useRef(new Animated.Value(0)).current;
+
+  React.useEffect(() => {
+    Animated.timing(entrance, {
+      toValue: 1,
+      duration: 170,
+      easing: motion.easing.decelerate,
+      useNativeDriver: true,
+    }).start();
+  }, [entrance]);
 
   const visibleCommands = COMMANDS.filter((c) => !c.disabled);
 
   return (
-    <View style={styles.panel}>
+    <Animated.View
+      style={[
+        styles.panel,
+        maxHeight && maxHeight > 0 ? { maxHeight } : undefined,
+        {
+          opacity: entrance,
+          transform: [
+            {
+              translateY: entrance.interpolate({
+                inputRange: [0, 1],
+                outputRange: [10, 0],
+              }),
+            },
+          ],
+        },
+      ]}
+    >
+      <ScrollView
+        bounces={false}
+        showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={styles.panelContent}
+      >
       <View style={styles.section}>
         <View style={styles.sectionHead}>
           <Text style={styles.sectionTitle}>添加附件</Text>
@@ -142,7 +177,8 @@ export function ComposerPlusPanel({
           </View>
         </View>
       ) : null}
-    </View>
+      </ScrollView>
+    </Animated.View>
   );
 }
 
@@ -155,6 +191,9 @@ const createStyles = ({ palette: c }: Theme) =>
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: c.borderStrong,
       padding: space.md,
+      flexShrink: 1,
+    },
+    panelContent: {
       gap: 12,
     },
     section: {

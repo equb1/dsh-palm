@@ -25,6 +25,14 @@ import { setWebViewSearchHandler } from '../app/src/engine/light/webSearchBridge
 import { generateImage } from '../app/src/engine/light/image';
 import { streamChat } from '../app/src/engine/light/provider';
 import { setAppForeground } from '../app/src/lib/backgroundRecovery';
+import {
+  buildPlanPrompt,
+  clearSessionPlanPending,
+  consumeSessionNextTurnPlan,
+  markSessionNextTurnPlan,
+  PLAN_EXECUTE_PROMPT,
+  stripPlanPromptPrefix,
+} from '../app/src/lib/planMode';
 import type { LightModelConfig, ToolCall } from '../app/src/engine/light/types';
 import type { EngineEvent, FileRef } from '../app/src/protocol';
 import type { StreamHandlers, StreamOptions, StreamResult } from '../app/src/engine/light/provider';
@@ -207,6 +215,49 @@ describe('轻引擎 · 协议与流式', () => {
     const { session } = await harness.client.request('sessions.get', { sessionId });
     const assistantTurn = session.turns.find((t) => t.role === 'assistant');
     assert.equal(assistantTurn?.meta?.plan, true);
+  });
+
+  it('/plan 批准执行：剥离历史计划前缀、注入执行指令、恢复工具且不再标记为第二份计划', async () => {
+    markSessionNextTurnPlan('s-clear-test');
+    clearSessionPlanPending('s-clear-test');
+    assert.equal(consumeSessionNextTurnPlan('s-clear-test'), false);
+    assert.equal(stripPlanPromptPrefix(buildPlanPrompt('帮我写个脚本')), '帮我写个脚本');
+
+    const harness = await makeHost([
+      { text: '1. 先看工作区文件\n2. 再开始执行' },
+      { text: '已经按计划执行完成。' },
+    ]);
+    const sessionId = await createSession(harness);
+
+    const firstFinished = nextEvent(harness, 'run.finished');
+    await harness.client.request('sessions.send', {
+      sessionId,
+      text: buildPlanPrompt('帮我改这个脚本'),
+      planOnly: true,
+    });
+    await firstFinished;
+
+    const secondFinished = nextEvent(harness, 'run.finished');
+    await harness.client.request('sessions.send', {
+      sessionId,
+      text: PLAN_EXECUTE_PROMPT,
+      planOnly: false,
+    });
+    await secondFinished;
+
+    const secondCall = harness.stream.calls[1];
+    assert.ok(secondCall);
+    assert.ok((secondCall.tools?.length ?? 0) > 0, '批准执行后应恢复可用工具');
+    const secondSystem = secondCall.messages.find((m) => m.role === 'system');
+    assert.match(typeof secondSystem?.content === 'string' ? secondSystem.content : '', /用户已批准上述计划/);
+    const firstUser = secondCall.messages.find((m) => m.role === 'user');
+    assert.equal(firstUser?.content, '帮我改这个脚本');
+
+    const { session } = await harness.client.request('sessions.get', { sessionId });
+    const assistantTurns = session.turns.filter((t) => t.role === 'assistant');
+    assert.equal(assistantTurns.length, 2);
+    assert.equal(assistantTurns[0]?.meta?.plan, true);
+    assert.equal(assistantTurns[1]?.meta?.plan, undefined);
   });
 
   it('轻引擎工具集：包含只读联网工具 web_search 与 web_fetch 且 read-only 可用', () => {

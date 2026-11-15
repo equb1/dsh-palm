@@ -114,11 +114,20 @@ export const PLAN_PROMPT_INSTRUCTION =
 
 export const PLAN_EXECUTE_PROMPT = '请按上述计划开始执行。';
 
+export const PLAN_EXECUTE_SYSTEM_HINT =
+  '【执行阶段】用户已批准上述计划。请立即开始按计划逐步落实，可以直接调用需要的工具完成任务；不要再重复输出新一版计划，也不要再次请求执行确认。';
+
 export function buildPlanPrompt(text: string): string {
   const trimmed = text.trim();
   if (!trimmed) return PLAN_PROMPT_INSTRUCTION;
   if (trimmed.startsWith(PLAN_PROMPT_INSTRUCTION)) return trimmed;
   return `${PLAN_PROMPT_INSTRUCTION}\n\n${trimmed}`;
+}
+
+export function stripPlanPromptPrefix(text: string): string {
+  const trimmed = text.trimStart();
+  if (!trimmed.startsWith(PLAN_PROMPT_INSTRUCTION)) return text;
+  return trimmed.slice(PLAN_PROMPT_INSTRUCTION.length).trimStart();
 }
 
 const pendingPlanSessions = new Set<string>();
@@ -144,6 +153,10 @@ export function consumeSessionNextTurnPlan(sessionId: string | null | undefined)
   if (!sessionId || !pendingPlanSessions.has(sessionId)) return false;
   pendingPlanSessions.delete(sessionId);
   return true;
+}
+
+export function clearSessionPlanPending(sessionId: string | null | undefined): void {
+  if (sessionId) pendingPlanSessions.delete(sessionId);
 }
 
 export function recordPlanTurnId(turnId: string | null | undefined): void {

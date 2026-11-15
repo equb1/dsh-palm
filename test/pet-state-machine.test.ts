@@ -96,3 +96,19 @@ test('destroy 后不再有计时器写入', () => {
   sm.updateContext({ runningCount: 1, waitingApprovalCount: 0 });
   assert.ok(sm.state);
 });
+
+test('工具上下文 activeTool 映射细分状态气泡', () => {
+  const sm = machine();
+  const bubbles: Array<string | undefined> = [];
+  sm.subscribe((_st, _anim, bubble) => {
+    bubbles.push(bubble);
+  });
+  sm.updateContext({ runningCount: 1, waitingApprovalCount: 0, activeTool: 'web_search' });
+  assert.equal(sm.state, 'working');
+  assert.equal(bubbles[bubbles.length - 1], '正在联网查资料…');
+  sm.updateContext({ runningCount: 1, waitingApprovalCount: 0, activeTool: 'bash_exec' });
+  assert.equal(bubbles[bubbles.length - 1], '正在跑命令…');
+  sm.updateContext({ runningCount: 1, waitingApprovalCount: 0, activeTool: 'generate_image' });
+  assert.equal(bubbles[bubbles.length - 1], '正在绘制画面…');
+  sm.destroy();
+});
