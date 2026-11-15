@@ -874,7 +874,7 @@
 - 处理：`ScreenStack` 保留旧页做 24% 视差 + 新页右侧滑入；非当前页冻结 store
   订阅并 `display:none`；点会话先推空壳详情，`sessions.get` 并行。
 - 验证：真机 push/pop 方向正确、返回保留首页滚动；每次 push 约 1 帧小 hitch，
-  比原来的闪白大幅改善（见 [ANIMATION](ANIMATION.md)）。
+  比原来的闪白大幅改善（见 [archive/52](archive/52-animation.md)）。
 
 ### I24. 「在电脑继续」把手机的锦囊 id 当成电脑预设（2026-11-09）
 
@@ -966,3 +966,13 @@
   只认半角。
 - 处理：`normalizeCommandSlash` 统一把 `／` 转 `/`；`looksLikeCommand` 供会话页/首页共用。
 - 验证：`test/commands.test.ts` 的全角回归；真机 `／` 能开面板并执行 `/plan`。
+
+### I31. 局域网扫描出手机本机 IP（`192.168.1.2:8788`）与回环校验（2026-11-15）
+
+- 现象：连接页点击「扫描局域网」经常先扫出 `192.168.1.2:8788`（手机自己的 Wi-Fi IP），连上去其实连回手机 proot；手工填 SSH 转发 `ws://127.0.0.1:18788/ws` 又会被客户端拦截为本机地址。
+- 原因：手机运行完整引擎时，单文件桥也会监听 `8788` 并随 UDP/mDNS 广播，而 `LanDiscovery.kt` 的 `probeRealBridge` 与 `getLocalIp` 没有过滤手机所有网卡 IP 和宿主类型 `kind`；`store.connect` 无条件拒绝 `127.0.0.1` 误伤了 Termux SSH 端口转发。
+- 处理：
+  1. `engine/src/real/server.ts` `/health` 与 `capabilities.host` 返回 `kind: 'desktop' | 'phone'`，当 `hostKind === 'phone'` 时 `advertise` 默认 `false`；
+  2. `LanDiscovery.kt`（`getAllLocalIpv4Addresses()`、`probeRealBridge`）与 `host.native.ts` 双层过滤本机全部网卡 IP 及 `kind === 'phone'`；
+  3. `store.connect(url, { allowLoopbackRemote })` 为 SSH 隧道放行 loopback，并在 `attach(..., 'remote')` 再次拒绝 `caps.host.kind === 'phone'`。
+- 验证：`test/vault-sync-bridge.test.ts` 验证 `/health` 身份、`127.0.0.1` 默认拦截与 `kind === 'phone'` 回环拒绝；0.2.9 APK 需重编 Kotlin 生效。

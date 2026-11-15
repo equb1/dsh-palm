@@ -208,6 +208,8 @@ export interface TurnMeta {
   steps?: number;
   /** 计划模式（/plan）生成的计划回合：用于持久化还原独立计划卡片 */
   plan?: boolean;
+  /** 该计划回合已被后续新版计划替代（仅作历史只读展示，不可再点执行） */
+  planSuperseded?: boolean;
   /** 该计划回合已被用户批准开始执行 */
   planApproved?: boolean;
   /** 本地乐观回合：还没等到宿主确认的权威 user turn */
@@ -808,6 +810,21 @@ export interface RequestParams {
   'sessions.search': { query: string; limit?: number };
   /** 只读终端（U8；写操作会被沙箱拒绝） */
   'shell.run': { command: string };
+
+  /** 跨端 Vault 备份互通（~/.dsh-palm/vault/<deviceId>/） */
+  'vault.manifest': { deviceId: string };
+  'vault.push': {
+    deviceId: string;
+    entries: Array<{
+      key: string;
+      encoding: 'utf8' | 'base64';
+      content: string;
+      updatedAt: number;
+      engine: 'light' | 'full' | 'meta';
+      title?: string;
+    }>;
+  };
+  'vault.pull': { deviceId: string; keys?: string[] };
 }
 
 export interface RequestResults {
@@ -872,6 +889,26 @@ export interface RequestResults {
     ms: number;
     timedOut: boolean;
     truncated: boolean;
+  };
+  'vault.manifest': {
+    entries: Array<{
+      key: string;
+      updatedAt: number;
+      size: number;
+      engine: 'light' | 'full' | 'meta';
+      title?: string;
+    }>;
+  };
+  'vault.push': { stored: number; total: number };
+  'vault.pull': {
+    entries: Array<{
+      key: string;
+      encoding: 'utf8' | 'base64';
+      content: string;
+      updatedAt: number;
+      engine: 'light' | 'full' | 'meta';
+      title?: string;
+    }>;
   };
 }
 

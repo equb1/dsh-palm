@@ -165,24 +165,29 @@ adb shell am start -W -n cool.cnb.dshpalm/.MainActivity
   忽略，EAS 默认不会带上（需要 `.easignore` 显式反排除，约 180MB），且 EAS 需要上传 keystore
   或使用 EAS 托管的新密钥。当前继续用本地 `scripts/release-android.sh`（Gradle + Expo autolinking）。
 
-### 8.1 发布步骤（2026-11-12 晚已备好材料）
+### 8.1 发布步骤（0.2.8 历史归档）
 
-完整可复制命令见 [RELEASE-RUNBOOK-0.2.8.md](RELEASE-RUNBOOK-0.2.8.md)，release body 见
-[RELEASE-NOTES-0.2.8.md](RELEASE-NOTES-0.2.8.md)。要点：
+完整 0.2.8 阶段命令与发布说明已归档至 [archive/57-release-runbook-0.2.8.md](archive/57-release-runbook-0.2.8.md) 与 [archive/56-release-notes-0.2.8.md](archive/56-release-notes-0.2.8.md)。核心上传脚本要点：
 
-1. 在 Mac 上跑 `node scripts/upload-release.mjs status --expect-apk … --expect-payload …`，
-   确认本地 APK 是 `9e7530ab…`、payload 是 `d8058301…`、签名是 `5D:07:32:30…`；
-2. `node scripts/upload-release.mjs payload --replace` 替换 `runtime-v1` 的旧 payload；
-3. `node scripts/upload-release.mjs sync-setup` 写回 `scripts/setup-android.sh` 的 hash；
-4. `node scripts/upload-release.mjs apk --target …`：先建 draft release，上传并校验 digest
-   后自动发布；脚本会检查 APK 签名证书，传错签名直接失败；
-5. `node scripts/write-release-meta.mjs 0.2.8 dist/…` 更新 `site/assets/release.json`；
-6. 发布说明已写清 **新 release key 不可覆盖旧 `50:DE:06…` 包**，旧用户需卸载重装。
+1. `node scripts/upload-release.mjs status` 检查本地 APK/payload 哈希与签名证书；
+2. `node scripts/upload-release.mjs payload --replace` 上传新 `payload.bin` 到 `runtime-v1`；
+3. `node scripts/upload-release.mjs apk --target …` 创建 draft release 并校验 digest 后发布。
 
-> 注意：GitHub 上没有 `feat/native-baseline` 分支（截至 2026-11-12），release tag
-> 需要一个存在的目标：先 `git push github feat/native-baseline`（只发版本），或把分支
-> 合进 `main` 再发（落地页 Pages 也只从 `main` 部署）。不要不合并就用 `main` 发，
-> 否则 tag 指到 0.2.2 的代码。
->
-> 旧版流程里的 `scripts/upload-release.ps1` 仍保留，但新脚本跨平台、支持 draft 和
-> digest 校验，Mac 上优先用 `scripts/upload-release.mjs`。
+---
+
+## 9. EAS OTA 热更新与 0.2.9 原生基线（整合自原 `UPDATES.md`）
+
+从 `0.2.4` 起接入 `expo-updates`（EAS Update 通道 `production`）。纯 JS/TS/资源修改可直接发 OTA；涉及 Kotlin、权限、原生包或 `runtimeVersion` 时必须重新打 APK：
+
+- **Project ID**：`ad6383fb-4e39-4086-b79a-789f22d84eba`（`https://u.expo.dev/ad6383fb-4e39-4086-b79a-789f22d84eba`）
+- **发布纯 JS OTA**（在 `app/` 目录执行）：
+
+```powershell
+$env:NODE_OPTIONS='--max-old-space-size=4096'
+npx expo export --platform android --output-dir dist
+npx eas-cli update --skip-bundler --input-dir dist --branch production --platform android --environment production --message "<更新说明>"
+```
+
+- **必须重打 APK 的条件**：修改 `app/android/**`（Kotlin/Gradle/Manifest/权限，如 `0.2.9` 修改 `LanDiscovery.kt`、新增 `CAMERA` 权限）或增删原生依赖（如 `0.2.9` 引入 `expo-camera`）。
+- **版本升级四件套**：同步提升 `app/app.json`（`version` / `runtimeVersion`）、`app/package.json`（`version`）、`app/android/app/src/main/res/values/strings.xml`（`expo_runtime_version`）和 `app/android/app/build.gradle`（`versionCode` / `versionName`），随后在仓库根目录跑 `scripts/release-android.ps1`（Windows）或 `scripts/release-android.sh`（macOS/Linux）。
+- **本地构建注意**：`createReleaseUpdatesResources` 在 `build.gradle` 中配置了强制重算，避免新图片/asset hash 过期；OTA 包按 `runtimeVersion` 严格隔离。

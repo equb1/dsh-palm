@@ -32,13 +32,14 @@ import {
   clearSessionPlanPending,
   consumeNextStartPlan,
   consumeSessionNextTurnPlan,
-  isPlanTurnApprovedMetaOrText,
-  isPlanTurnMetaOrText,
+  findLatestPendingPlanTurnId,
   markPlanTurnApprovedId,
   PLAN_EXECUTE_PROMPT,
   PLAN_UNENFORCED_LABEL,
   recordPlanTurnId,
   resolvePlanModePermissionForEngine,
+  resolvePlanTurnState,
+  stripPlanPromptPrefix,
 } from '../lib/planMode';
 import { buildTranscriptMarkdown, exportTranscriptZip } from '../lib/transcriptExport';
 import {
@@ -81,6 +82,7 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
   const [activePlanTurnId, setActivePlanTurnId] = React.useState<string | null>(null);
   const autoOpenedPlanTurnsRef = React.useRef<Set<string>>(new Set());
   const planPendingAfterCountRef = React.useRef<number | null>(null);
+  const approvingPlanRef = React.useRef(false);
   const [selectionResetKey, setSelectionResetKey] = React.useState(0);
   const [initialPositioned, setInitialPositioned] = React.useState(false);
   const [skeletonMounted, setSkeletonMounted] = React.useState(false);
@@ -629,19 +631,56 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
 
   const approvePlanTurn = React.useCallback(
     (turnId: string): void => {
+      if (approvingPlanRef.current) return;
+      const idx = session.turns.findIndex((t) => t.id === turnId);
+      if (
+        idx >= 0 &&
+        resolvePlanTurnState(session.turns, idx, { planTurnIds, approvedPlanTurnIds }) !== 'pending'
+      ) {
+        return;
+      }
+      approvingPlanRef.current = true;
       markPlanTurnApprovedId(turnId);
-      setApprovedPlanTurnIds((prev) => {
-        const next: Record<string, boolean> = { ...prev, [turnId]: true };
-        for (const t of session.turns) {
-          if (t.role === 'assistant' && planTurnIds[t.id]) next[t.id] = true;
-        }
-        return next;
-      });
+      setApprovedPlanTurnIds((prev) => ({ ...prev, [turnId]: true }));
       setActivePlanTurnId(null);
-      exitPlanMode();
-      void store.send(PLAN_EXECUTE_PROMPT, { planOnly: false });
+
+      // 必须在 send 之前由 store.approveAndExecutePlan await setPermission，避免完整宿主权限竞态
+      const saved = planRestore.current;
+      planRestore.current = null;
+      planPendingAfterCountRef.current = null;
+      clearSessionPlanPending(session.id);
+      setPlanMode(false);
+      setPlanEnforced(true);
+
+      const fallbackRestore =
+        !saved?.permission && state.engineKind !== 'light' && session.permission === 'plan'
+          ? state.defaultPermission && state.defaultPermission !== 'plan'
+            ? state.defaultPermission
+            : state.permissions.find((p) => p.value !== 'plan')?.value ?? 'default'
+          : null;
+
+      void store
+        .approveAndExecutePlan({
+          turnId,
+          executePrompt: PLAN_EXECUTE_PROMPT,
+          restorePermission: saved?.permission ?? fallbackRestore,
+          sessionId: saved?.sessionId ?? session.id,
+          recordedPlanTurnIds: planTurnIds,
+        })
+        .finally(() => {
+          approvingPlanRef.current = false;
+        });
     },
-    [exitPlanMode, planTurnIds, session.turns],
+    [
+      approvedPlanTurnIds,
+      planTurnIds,
+      session.id,
+      session.permission,
+      session.turns,
+      state.defaultPermission,
+      state.engineKind,
+      state.permissions,
+    ],
   );
 
   const revisePlanTurn = React.useCallback((): void => {
@@ -839,6 +878,10 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
           }
         }
       }
+      const planState = resolvePlanTurnState(session.turns, index, {
+        planTurnIds,
+        approvedPlanTurnIds,
+      });
       return (
         <TurnView
           turn={item}
@@ -850,12 +893,10 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
           selectionResetKey={selectionResetKey}
           previousUserText={previousUserText}
           sessionTitle={session.title}
-          isPlanTurn={Boolean(planTurnIds[item.id]) || isPlanTurnMetaOrText(item, previousUserText)}
-          planApproved={
-            Boolean(approvedPlanTurnIds[item.id]) ||
-            isPlanTurnApprovedMetaOrText(item, nextUserText)
-          }
-          onApprovePlan={!running ? () => approvePlanTurn(item.id) : undefined}
+          isPlanTurn={planState !== null}
+          planApproved={planState === 'approved'}
+          planStatus={planState ?? undefined}
+          onApprovePlan={!running && planState === 'pending' ? () => approvePlanTurn(item.id) : undefined}
           onOpenPlanReview={openPlanReview}
           onRegenerate={
             previousUserTurnId && previousUserText && item.status !== 'streaming' && !running
@@ -879,30 +920,21 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
     if (index < 0) return null;
     const turn = session.turns[index];
     if (!turn || turn.role !== 'assistant') return null;
-    let nextUserText: string | undefined;
-    for (let i = index + 1; i < session.turns.length; i++) {
-      const t = session.turns[i];
-      if (t && t.role === 'user') {
-        nextUserText = t.blocks
-          .map((b) => (b.kind === 'text' ? b.text : ''))
-          .join('')
-          .trim();
-        break;
-      }
-    }
     const text = turn.blocks
       .map((b) => (b.kind === 'text' ? b.text : ''))
       .join('');
-    const approved =
-      Boolean(approvedPlanTurnIds[turn.id]) ||
-      isPlanTurnApprovedMetaOrText(turn, nextUserText);
+    const planState =
+      resolvePlanTurnState(session.turns, index, { planTurnIds, approvedPlanTurnIds }) ??
+      (turn.status === 'streaming' ? 'streaming' : 'pending');
     return {
       turnId: turn.id,
       text,
-      streaming: turn.status === 'streaming',
-      approved,
+      streaming: planState === 'streaming',
+      approved: planState === 'approved',
+      superseded: planState === 'superseded',
+      status: planState,
     };
-  }, [activePlanTurnId, approvedPlanTurnIds, session.turns]);
+  }, [activePlanTurnId, approvedPlanTurnIds, planTurnIds, session.turns]);
 
   const renderEmpty = React.useCallback(
     (): React.ReactElement => (
@@ -1125,14 +1157,43 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
             <View style={styles.planBannerActions}>
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="按计划开始执行"
+                accessibilityLabel="退出计划并直接执行"
                 onPress={() => {
-                  exitPlanMode();
-                  setDraft('按上面的计划开始执行');
+                  if (running) return;
+                  const pendingPlanId = findLatestPendingPlanTurnId(session.turns, {
+                    planTurnIds,
+                    approvedPlanTurnIds,
+                  });
+                  if (pendingPlanId) {
+                    approvePlanTurn(pendingPlanId);
+                    return;
+                  }
+                  const saved = planRestore.current;
+                  planRestore.current = null;
+                  planPendingAfterCountRef.current = null;
+                  clearSessionPlanPending(session.id);
+                  setPlanMode(false);
+                  setPlanEnforced(true);
+                  const fallbackRestore =
+                    !saved?.permission && state.engineKind !== 'light' && session.permission === 'plan'
+                      ? state.defaultPermission && state.defaultPermission !== 'plan'
+                        ? state.defaultPermission
+                        : state.permissions.find((p) => p.value !== 'plan')?.value ?? 'default'
+                      : null;
+                  const restorePermission = saved?.permission ?? fallbackRestore;
+                  const textToRun = draft.trim() ? stripPlanPromptPrefix(draft) : PLAN_EXECUTE_PROMPT;
+                  if (draft.trim()) setDraft('');
+                  void store.approveAndExecutePlan({
+                    turnId: '',
+                    executePrompt: textToRun,
+                    restorePermission,
+                    sessionId: saved?.sessionId ?? session.id,
+                    recordedPlanTurnIds: planTurnIds,
+                  });
                 }}
                 style={({ pressed }) => [styles.planBannerBtn, pressed && { opacity: 0.7 }]}
               >
-                <Text style={styles.planBannerBtnText}>开始执行</Text>
+                <Text style={styles.planBannerBtnText}>退出并执行</Text>
               </Pressable>
               <Pressable
                 accessibilityRole="button"
@@ -1245,10 +1306,12 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
           text={activePlanReview?.text ?? ''}
           streaming={activePlanReview?.streaming ?? false}
           approved={activePlanReview?.approved ?? false}
+          superseded={activePlanReview?.superseded ?? false}
+          status={activePlanReview?.status}
           fontScale={state.chatFontScale}
           onClose={() => setActivePlanTurnId(null)}
           onApprove={
-            activePlanReview && !running
+            activePlanReview && activePlanReview.status === 'pending' && !running
               ? () => {
                   const id = activePlanReview.turnId;
                   setActivePlanTurnId(null);
@@ -1257,7 +1320,7 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
               : undefined
           }
           onRevise={
-            activePlanReview && !running
+            activePlanReview && activePlanReview.status === 'pending' && !running
               ? () => {
                   setActivePlanTurnId(null);
                   revisePlanTurn();

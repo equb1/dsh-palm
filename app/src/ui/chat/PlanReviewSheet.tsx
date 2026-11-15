@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 
 import { getBottomInsetDp } from '../../lib/host';
+import { type PlanTurnLifecycle } from '../../lib/planMode';
 import { BottomSheet } from '../components/BottomSheet';
 import { BrandIcon } from '../components/BrandIcon';
 import { MarkdownView } from '../MarkdownView';
@@ -28,7 +29,9 @@ export function PlanReviewSheet({
   visible,
   text,
   approved = false,
+  superseded = false,
   streaming = false,
+  status,
   fontScale = 1,
   onClose,
   onApprove,
@@ -37,7 +40,9 @@ export function PlanReviewSheet({
   visible: boolean;
   text: string;
   approved?: boolean;
+  superseded?: boolean;
   streaming?: boolean;
+  status?: PlanTurnLifecycle;
   fontScale?: number;
   onClose: () => void;
   onApprove?: () => void;
@@ -45,6 +50,11 @@ export function PlanReviewSheet({
 }): React.ReactElement {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
+  const resolvedStatus: PlanTurnLifecycle =
+    status ?? (streaming ? 'streaming' : approved ? 'approved' : superseded ? 'superseded' : 'pending');
+  const isStreaming = resolvedStatus === 'streaming';
+  const isApproved = resolvedStatus === 'approved';
+  const isSuperseded = resolvedStatus === 'superseded';
   const [copied, setCopied] = React.useState(false);
   const [bottomInset, setBottomInset] = React.useState<number>(() =>
     cachedBottomInset ?? (Platform.OS === 'android' ? 24 : 0),
@@ -176,28 +186,38 @@ export function PlanReviewSheet({
     >
       <View style={styles.header}>
         <View style={styles.titleRow}>
-          <View style={[styles.iconBox, approved && styles.iconBoxOk]}>
+          <View
+            style={[
+              styles.iconBox,
+              isApproved && styles.iconBoxOk,
+              isSuperseded && { backgroundColor: palette.glassStrong },
+            ]}
+          >
             <BrandIcon
-              name={approved ? 'check' : 'layers'}
+              name={isApproved ? 'check' : 'layers'}
               size={16}
-              color={approved ? palette.ok : palette.blue}
+              color={isApproved ? palette.ok : isSuperseded ? palette.textDim : palette.blue}
               strokeWidth={2}
             />
           </View>
           <View style={{ flex: 1 }}>
             <Text style={styles.title}>
-              {streaming
+              {isStreaming
                 ? '正在起草执行计划…'
-                : approved
+                : isApproved
                   ? '执行计划（已批准）'
-                  : '确认执行计划'}
+                  : isSuperseded
+                    ? '执行计划（旧版 · 已修改）'
+                    : '确认执行计划'}
             </Text>
             <Text style={styles.sub}>
-              {streaming
+              {isStreaming
                 ? '方案生成中，完成后即可批准执行或提修改意见'
-                : approved
+                : isApproved
                   ? '本计划已通过确认并开始执行'
-                  : '审阅无误后点击下方「批准并开始执行」（正文支持长按自由选词）'}
+                  : isSuperseded
+                    ? '此计划已有更新版本，仅保留回看，不可重复执行'
+                    : '审阅无误后点击下方「批准并开始执行」（正文支持长按自由选词）'}
             </Text>
           </View>
         </View>
@@ -261,7 +281,7 @@ export function PlanReviewSheet({
         ) : null}
       </View>
 
-      {!streaming && !approved ? (
+      {resolvedStatus === 'pending' ? (
         <View style={styles.footer}>
           {onRevise ? (
             <Pressable

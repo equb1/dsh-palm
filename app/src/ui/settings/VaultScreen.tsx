@@ -1,33 +1,47 @@
 import React from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 
-import { store } from '../useStore';
+import { store, useStore } from '../useStore';
 import { Btn, IconButton, Pill } from '../parts';
 import { SmoothKeyboardAvoid } from '../SmoothKeyboardAvoid';
 import { radius, space, topInset, useTheme, useThemedStyles, type Theme } from '../theme';
 import {
   getVaultSafUri,
+  getLastVaultBackupAt,
   requestBindSafDirectory,
   setVaultSafUri,
   syncBackupToSaf,
   restoreFromSaf,
   exportZipBackup,
+  pickAndImportZipBackup,
   collectLocalSessions,
 } from '../../lib/vaultSync';
 
 export function VaultScreen({ onClose }: { onClose: () => void }): React.ReactElement {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
+  const state = useStore();
 
   const [safUri, setSafUri] = React.useState<string | null>(null);
+  const [lastBackupAt, setLastBackupAt] = React.useState<number | null>(null);
   const [localCount, setLocalCount] = React.useState(0);
   const [busy, setBusy] = React.useState(false);
   const [msg, setMsg] = React.useState<string | null>(null);
 
-  React.useEffect(() => {
-    void getVaultSafUri().then(setSafUri);
-    void collectLocalSessions().then((s) => setLocalCount(Object.keys(s).length));
+  const reloadStats = React.useCallback(async () => {
+    const [uri, at, sessions] = await Promise.all([
+      getVaultSafUri(),
+      getLastVaultBackupAt(),
+      collectLocalSessions(),
+    ]);
+    setSafUri(uri);
+    setLastBackupAt(at);
+    setLocalCount(Object.keys(sessions).length);
   }, []);
+
+  React.useEffect(() => {
+    void reloadStats();
+  }, [reloadStats]);
 
   const handleBind = async () => {
     setBusy(true);
@@ -36,7 +50,13 @@ export function VaultScreen({ onClose }: { onClose: () => void }): React.ReactEl
       const uri = await requestBindSafDirectory();
       if (uri) {
         setSafUri(uri);
-        setMsg('已成功绑定外部持久化目录！');
+        const res = await syncBackupToSaf({ onlyDirty: false, meta: store.exportVaultMeta() });
+        await reloadStats();
+        setMsg(
+          res.error
+            ? `已绑定目录，但首次备份失败: ${res.error}`
+            : `已绑定持久化目录，并立即镜像备份 ${res.count} 个条目！之后每次对话完成都会自动增量备份。`,
+        );
       }
     } finally {
       setBusy(false);
@@ -46,16 +66,17 @@ export function VaultScreen({ onClose }: { onClose: () => void }): React.ReactEl
   const handleUnbind = async () => {
     await setVaultSafUri(null);
     setSafUri(null);
-    setMsg('已解除持久化目录绑定');
+    setMsg('已解除持久化目录绑定（已导出的文件不会被删除）');
   };
 
   const handleBackup = async () => {
     setBusy(true);
-    setMsg('正在同步镜像到外部持久化目录…');
+    setMsg('正在全量校对并增量镜像到外部持久化目录…');
     try {
-      const res = await syncBackupToSaf();
+      const res = await syncBackupToSaf({ onlyDirty: false, meta: store.exportVaultMeta() });
+      await reloadStats();
       if (res.error) setMsg(`备份失败: ${res.error}`);
-      else setMsg(`✅ 成功镜像备份 ${res.count} 条会话！即使卸载 App，会话也安全保留。`);
+      else setMsg(`✅ 已镜像同步 ${res.count} 个会话/元数据条目！卸载重装也不会丢失。`);
     } finally {
       setBusy(false);
     }
@@ -63,14 +84,16 @@ export function VaultScreen({ onClose }: { onClose: () => void }): React.ReactEl
 
   const handleRestore = async () => {
     setBusy(true);
-    setMsg('正在从外部持久化目录还原…');
+    setMsg('正在从外部持久化目录还原（含轻引擎与完整引擎）…');
     try {
       const res = await restoreFromSaf();
-      if (res.error) setMsg(`还原失败: ${res.error}`);
-      else {
-        setMsg(`✅ 成功还原 ${res.count} 条历史会话！`);
-        void collectLocalSessions().then((s) => setLocalCount(Object.keys(s).length));
-        void store.refreshSessions();
+      if (res.error) {
+        setMsg(`还原失败: ${res.error}`);
+      } else {
+        if (res.meta) await store.applyRestoredVaultMeta(res.meta);
+        else await store.refreshSessions();
+        await reloadStats();
+        setMsg(`✅ 成功还原 ${res.count} 个历史条目！`);
       }
     } finally {
       setBusy(false);
@@ -81,13 +104,60 @@ export function VaultScreen({ onClose }: { onClose: () => void }): React.ReactEl
     setBusy(true);
     setMsg('正在打包并导出 ZIP 备份…');
     try {
-      const res = await exportZipBackup();
+      const res = await exportZipBackup(store.exportVaultMeta());
+      await reloadStats();
       if (res.error) setMsg(`导出失败: ${res.error}`);
       else setMsg('✅ 备份包已生成并唤起系统保存/分享！');
     } finally {
       setBusy(false);
     }
   };
+
+  const handleImportZip = async () => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const res = await pickAndImportZipBackup();
+      if (res.canceled) {
+        setMsg('已取消选择备份包');
+      } else if (res.error) {
+        setMsg(`导入失败: ${res.error}`);
+      } else {
+        if (res.meta) await store.applyRestoredVaultMeta(res.meta);
+        else await store.refreshSessions();
+        await reloadStats();
+        setMsg(`✅ 成功从 .zip 备份包还原 ${res.count} 个历史条目！`);
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRemotePush = async () => {
+    setBusy(true);
+    setMsg('正在增量上传手机会话到电脑宿主 Vault…');
+    try {
+      const res = await store.syncPhoneVaultToRemote();
+      setMsg(`✅ 已向电脑同步 ${res.pushed} 个更新条目（电脑现托管 ${res.remoteTotal} 条）。`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRemotePull = async () => {
+    setBusy(true);
+    setMsg('正在从电脑宿主 Vault 拉回手机历史会话…');
+    try {
+      const res = await store.pullPhoneVaultFromRemote();
+      await reloadStats();
+      if (res.error) setMsg(`还原失败: ${res.error}`);
+      else setMsg(`✅ 已从电脑找回 ${res.count} 个手机历史会话条目！`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const isRemoteConnected = state.engineKind === 'remote' && state.conn === 'connected';
 
   return (
     <View style={styles.root}>
@@ -107,9 +177,13 @@ export function VaultScreen({ onClose }: { onClose: () => void }): React.ReactEl
 
           <View style={styles.card}>
             <View style={styles.rowTop}>
-              <View>
+              <View style={{ flex: 1 }}>
                 <Text style={styles.cardTitle}>Android SAF 外部持久化</Text>
-                <Text style={styles.cardSub}>卸载防丢 · 自动增量镜像</Text>
+                <Text style={styles.cardSub}>
+                  {lastBackupAt
+                    ? `上次备份: ${new Date(lastBackupAt).toLocaleString()}`
+                    : '卸载防丢 · 绑定后对话结束自动增量镜像'}
+                </Text>
               </View>
               <Pill>
                 <Text style={[styles.status, safUri ? { color: palette.ok } : null]}>
@@ -119,8 +193,8 @@ export function VaultScreen({ onClose }: { onClose: () => void }): React.ReactEl
             </View>
 
             <Text style={styles.hint}>
-              将公共目录（如手机的 Documents/CrabstackBackup）授权给 App。
-              每条会话增量同步一份到该目录，即便手机卸载重装，也能秒级一键找回所有历史记录。
+              授权一个公共目录（如手机 Documents/CrabstackVault）。绑定后每次对话结束、改名或删除，
+              都会自动增量备份轻引擎与完整引擎会话，卸载重装后选回该目录即可一键还原。
             </Text>
 
             <View style={styles.actions}>
@@ -128,7 +202,7 @@ export function VaultScreen({ onClose }: { onClose: () => void }): React.ReactEl
                 <View style={styles.colGap}>
                   <View style={styles.btnRow}>
                     <Btn
-                      label={busy ? '处理中…' : '立即增量镜像备份'}
+                      label={busy ? '处理中…' : '立即镜像备份'}
                       kind="primary"
                       disabled={busy}
                       onPress={() => void handleBackup()}
@@ -164,23 +238,30 @@ export function VaultScreen({ onClose }: { onClose: () => void }): React.ReactEl
             <View style={styles.rowTop}>
               <View>
                 <Text style={styles.cardTitle}>离线 .zip 备份包</Text>
-                <Text style={styles.cardSub}>跨设备迁移 · 本地存档</Text>
+                <Text style={styles.cardSub}>跨设备迁移 · 重装恢复</Text>
               </View>
               <Pill>
-                <Text style={styles.status}>{localCount} 条会话</Text>
+                <Text style={styles.status}>{localCount} 条本地会话</Text>
               </Pill>
             </View>
 
             <Text style={styles.hint}>
-              将手机端全部会话打包压缩为标准 .zip 文件，可自由发送给电脑或存入网盘。
+              完整打包轻引擎、完整引擎会话及置顶/文件夹配置为 .zip；重装或换手机时可直接导入还原。
             </Text>
 
             <View style={styles.btnRow}>
               <Btn
-                label="导出 .zip 备份包"
+                label="导出 .zip 备份"
                 kind="primary"
                 disabled={busy}
                 onPress={() => void handleExportZip()}
+                style={{ flex: 1 }}
+              />
+              <Btn
+                label="导入 .zip 还原"
+                kind="ghost"
+                disabled={busy}
+                onPress={() => void handleImportZip()}
                 style={{ flex: 1 }}
               />
             </View>
@@ -188,19 +269,44 @@ export function VaultScreen({ onClose }: { onClose: () => void }): React.ReactEl
 
           <View style={styles.card}>
             <View style={styles.rowTop}>
-              <View>
+              <View style={{ flex: 1 }}>
                 <Text style={styles.cardTitle}>电脑宿主 Vault 互通</Text>
-                <Text style={styles.cardSub}>局域网连通时双向同步</Text>
+                <Text style={styles.cardSub}>
+                  {isRemoteConnected
+                    ? `已连接电脑 · 托管 ${state.remoteVaultCount} 个条目`
+                    : '未连接电脑宿主（连接后自动增量托管）'}
+                </Text>
               </View>
               <Pill>
-                <Text style={styles.status}>自动托管</Text>
+                <Text style={[styles.status, isRemoteConnected ? { color: palette.ok } : null]}>
+                  {isRemoteConnected ? '已连通' : '待连接'}
+                </Text>
               </Pill>
             </View>
 
             <Text style={styles.hint}>
-              当手机连接电脑宿主时，手机会话自动增量同步一份至电脑端的 ~/.dsh-palm/vault/
-              目录，实现手机与电脑双端互备互通。
+              连接电脑宿主时，手机会话会自动增量备份到电脑的 ~/.dsh-palm/vault/ 目录。
+              即使忘记本地备份就卸载或换新手机，重新连上电脑即可一键拉回历史会话。
             </Text>
+
+            {isRemoteConnected ? (
+              <View style={styles.btnRow}>
+                <Btn
+                  label="立即同步到电脑"
+                  kind="primary"
+                  disabled={busy}
+                  onPress={() => void handleRemotePush()}
+                  style={{ flex: 1 }}
+                />
+                <Btn
+                  label="从电脑还原历史"
+                  kind="ghost"
+                  disabled={busy}
+                  onPress={() => void handleRemotePull()}
+                  style={{ flex: 1 }}
+                />
+              </View>
+            ) : null}
           </View>
         </ScrollView>
       </SmoothKeyboardAvoid>
@@ -260,6 +366,7 @@ const createStyles = (t: Theme) =>
       flexDirection: 'row',
       justifyContent: 'space-between',
       alignItems: 'center',
+      gap: space.sm,
     },
     cardTitle: {
       fontSize: 16,

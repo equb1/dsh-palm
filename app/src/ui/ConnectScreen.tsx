@@ -1,5 +1,5 @@
 import React from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Clipboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import {
   discoverLanHosts,
@@ -7,13 +7,47 @@ import {
   requestLanPermission,
   type DiscoveredHost,
 } from '../lib/host';
+import { QrScannerModal, qrScannerAvailable } from '../lib/qrScanner';
 import { store, useStore } from './useStore';
 import { Btn, IconButton, Pill } from './parts';
-import { BrandIcon, type BrandIconName } from './components/BrandIcon';
+import { BrandIcon } from './components/BrandIcon';
 import { SmoothKeyboardAvoid, useKeyboardScrollAssist } from './SmoothKeyboardAvoid';
 import { font, radius, space, topInset, useTheme, useThemedStyles, type Theme } from './theme';
 
-type Tab = 'lan' | 'pair' | 'ssh';
+type Tab = 'lan' | 'pair' | 'remote';
+
+function parsePairInputToWs(text: string): { wsUrl: string; pairCode?: string } {
+  const trimmed = text.trim();
+  if (!trimmed) return { wsUrl: '' };
+
+  if (trimmed.startsWith('dshpalm://pair')) {
+    try {
+      const query = trimmed.split('?')[1] || '';
+      const params = new URLSearchParams(query);
+      const httpUrl = params.get('url');
+      const code = params.get('code') ?? params.get('pairCode') ?? undefined;
+      if (httpUrl) {
+        const u = new URL(httpUrl);
+        return {
+          wsUrl: `ws://${u.hostname}:${u.port || 8787}/ws`,
+          ...(code ? { pairCode: code } : {}),
+        };
+      }
+    } catch {
+      // fall through
+    }
+  }
+  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+    const scheme = trimmed.startsWith('https://') ? 'wss://' : 'ws://';
+    const base = trimmed.replace(/^https?:\/\//i, '').replace(/\/$/, '');
+    return { wsUrl: base.endsWith('/ws') ? `${scheme}${base}` : `${scheme}${base}/ws` };
+  }
+  if (trimmed.startsWith('ws://') || trimmed.startsWith('wss://')) {
+    return { wsUrl: trimmed.endsWith('/ws') ? trimmed : `${trimmed.replace(/\/$/, '')}/ws` };
+  }
+  const clean = trimmed.replace(/\/$/, '');
+  return { wsUrl: `ws://${clean.endsWith('/ws') ? clean : `${clean}/ws`}` };
+}
 
 export function ConnectScreen(): React.ReactElement {
   const { palette } = useTheme();
@@ -28,20 +62,27 @@ export function ConnectScreen(): React.ReactElement {
   const [scanning, setScanning] = React.useState(false);
   const [lanHosts, setLanHosts] = React.useState<DiscoveredHost[]>([]);
   const [scanNote, setScanNote] = React.useState<string | null>(null);
+  const [pairCodeInput, setPairCodeInput] = React.useState(state.pairCode || '');
 
-  // 扫码/链接配对
+  // 扫码 / 快捷输入
+  const [qrOpen, setQrOpen] = React.useState(false);
+  const [manualIp, setManualIp] = React.useState('');
+  const [manualPort, setManualPort] = React.useState('8787');
   const [pairInput, setPairInput] = React.useState('');
 
-  // SSH 远程连接 (对标 dsh-Go 远程主机模式)
+  // 异地穿透 / Termux SSH 隧道
+  const [remoteUrlInput, setRemoteUrlInput] = React.useState('');
+  const [sshHelperOpen, setSshHelperOpen] = React.useState(false);
   const [sshHost, setSshHost] = React.useState('');
   const [sshPort, setSshPort] = React.useState('22');
   const [sshUser, setSshUser] = React.useState('');
-  const [sshRemotePort, setSshRemotePort] = React.useState('8788');
+  const [sshRemotePort, setSshRemotePort] = React.useState('8787');
+  const [copiedCmd, setCopiedCmd] = React.useState(false);
 
-  const pct = engine.progress;
-  const bootText =
-    engine.error ||
-    ((engine.host ?? host)?.phase || '完整引擎启动中') + (pct > 0 && pct < 100 ? ` · ${pct}%` : '');
+  const syncPairCode = (code?: string): void => {
+    const next = (code ?? pairCodeInput).trim();
+    store.setPairCode(next);
+  };
 
   const scanLan = async (): Promise<void> => {
     if (scanning) return;
@@ -49,10 +90,13 @@ export function ConnectScreen(): React.ReactElement {
     setScanNote(null);
     try {
       await requestLanPermission();
-      const list = await discoverLanHosts(8000);
-      setLanHosts(list);
-      if (list.length === 0) {
-        setScanNote('未发现运行中的电脑宿主。请确认电脑已执行 npm run engine 且在同一 Wi-Fi。');
+      const rawList = await discoverLanHosts(8000);
+      const desktopList = rawList.filter((item) => item.kind !== 'phone');
+      setLanHosts(desktopList);
+      if (desktopList.length === 0) {
+        setScanNote(
+          '未发现电脑宿主。请确保电脑已打开 DeepSeek 并运行一键启动器（start-pc-host），且与手机在同一 Wi-Fi；若仍扫不到，请切到「扫码 / 直连」扫码或填电脑 IP。',
+        );
       }
     } finally {
       setScanning(false);
@@ -60,39 +104,34 @@ export function ConnectScreen(): React.ReactElement {
   };
 
   const pickHost = (item: DiscoveredHost): void => {
+    syncPairCode();
     const url = `ws://${item.host}:${item.port}/ws`;
     store.setUrl(url);
     setScanNote(`正在连接电脑宿主「${item.name}」(${item.host}:${item.port})…`);
     void store.connect(url);
   };
 
-  const handleApplyPairLink = (text: string) => {
-    const trimmed = text.trim();
-    if (!trimmed) return;
-    let targetWs = trimmed;
-
-    // 解析 dshpalm://pair?url=http://192.168.1.100:8788&id=xxx
-    if (trimmed.startsWith('dshpalm://pair')) {
-      try {
-        const query = trimmed.split('?')[1] || '';
-        const params = new URLSearchParams(query);
-        const httpUrl = params.get('url');
-        if (httpUrl) {
-          const u = new URL(httpUrl);
-          targetWs = `ws://${u.hostname}:${u.port || 8788}/ws`;
-        }
-      } catch {}
-    } else if (trimmed.startsWith('http://')) {
-      targetWs = trimmed.replace('http://', 'ws://');
-      if (!targetWs.endsWith('/ws')) targetWs = targetWs.replace(/\/$/, '') + '/ws';
-    } else if (!trimmed.startsWith('ws://') && !trimmed.startsWith('wss://')) {
-      targetWs = `ws://${trimmed}/ws`;
-    }
-
-    store.setUrl(targetWs);
-    setScanNote(`正在连接: ${targetWs}`);
-    void store.connect(targetWs);
+  const handleApplyPairLink = (text: string): void => {
+    const parsed = parsePairInputToWs(text);
+    if (!parsed.wsUrl) return;
+    syncPairCode(parsed.pairCode ?? pairCodeInput);
+    store.setUrl(parsed.wsUrl);
+    setScanNote(`正在连接: ${parsed.wsUrl}`);
+    void store.connect(parsed.wsUrl);
   };
+
+  const handleQuickIpConnect = (): void => {
+    const hostText = manualIp.trim();
+    const portNum = manualPort.trim() || '8787';
+    if (!hostText) return;
+    const raw = hostText.includes(':') ? hostText : `${hostText}:${portNum}`;
+    handleApplyPairLink(raw);
+  };
+
+  const pct = engine.progress;
+  const bootText =
+    engine.error ||
+    ((engine.host ?? host)?.phase || '完整引擎启动中') + (pct > 0 && pct < 100 ? ` · ${pct}%` : '');
 
   return (
     <View style={styles.root}>
@@ -117,7 +156,7 @@ export function ConnectScreen(): React.ReactElement {
               )}
               <View style={styles.brandTitleWrap}>
                 <Text style={styles.title}>连接电脑宿主</Text>
-                <Text style={styles.subtitle}>跨端算力协同 · 互联互通</Text>
+                <Text style={styles.subtitle}>跨端算力协同 · 历史同步托管</Text>
               </View>
               <View style={{ width: 36 }} />
             </View>
@@ -145,15 +184,32 @@ export function ConnectScreen(): React.ReactElement {
                 style={[styles.tabBtn, tab === 'pair' && styles.tabBtnActive]}
               >
                 <BrandIcon name="laptop" size={13} color={tab === 'pair' ? palette.blue : palette.textDim} />
-                <Text style={[styles.tabText, tab === 'pair' && styles.tabTextActive]}>扫码 / 链接</Text>
+                <Text style={[styles.tabText, tab === 'pair' && styles.tabTextActive]}>扫码 / 直连</Text>
               </Pressable>
               <Pressable
-                onPress={() => setTab('ssh')}
-                style={[styles.tabBtn, tab === 'ssh' && styles.tabBtnActive]}
+                onPress={() => setTab('remote')}
+                style={[styles.tabBtn, tab === 'remote' && styles.tabBtnActive]}
               >
-                <BrandIcon name="terminal" size={13} color={tab === 'ssh' ? palette.blue : palette.textDim} />
-                <Text style={[styles.tabText, tab === 'ssh' && styles.tabTextActive]}>SSH 远程</Text>
+                <BrandIcon name="terminal" size={13} color={tab === 'remote' ? palette.blue : palette.textDim} />
+                <Text style={[styles.tabText, tab === 'remote' && styles.tabTextActive]}>异地 / 穿透</Text>
               </Pressable>
+            </View>
+
+            {/* 配对码输入（所有模式共用，可选） */}
+            <View style={styles.pairCodeRow}>
+              <Text style={styles.pairCodeLabel}>6 位配对码（若电脑控制台有提示则填写）：</Text>
+              <TextInput
+                style={styles.pairCodeInput}
+                value={pairCodeInput}
+                onChangeText={(val) => {
+                  setPairCodeInput(val);
+                  store.setPairCode(val.trim());
+                }}
+                placeholder="无配对码可留空"
+                placeholderTextColor={palette.textFaint}
+                keyboardType="number-pad"
+                maxLength={8}
+              />
             </View>
 
             {/* Tab 1: 局域网扫描 */}
@@ -166,7 +222,7 @@ export function ConnectScreen(): React.ReactElement {
                   style={({ pressed }) => [styles.scanBtn, pressed && styles.scanBtnPressed]}
                 >
                   <BrandIcon name={scanning ? 'loader' : 'search'} size={15} color="#fff" />
-                  <Text style={styles.scanText}>{scanning ? '正在高速扫描局域网…' : '扫描附近的电脑宿主'}</Text>
+                  <Text style={styles.scanText}>{scanning ? '正在扫描同一 Wi-Fi 的电脑…' : '扫描附近的电脑宿主'}</Text>
                 </Pressable>
 
                 {lanHosts.length > 0 ? (
@@ -187,6 +243,7 @@ export function ConnectScreen(): React.ReactElement {
                           <Text style={styles.hostName} numberOfLines={1}>{item.name}</Text>
                           <Text style={styles.hostMeta} numberOfLines={1}>
                             {item.host}:{item.port}
+                            {item.fingerprint ? ` · ${item.fingerprint.slice(0, 8)}` : ''}
                           </Text>
                         </View>
                         <Pill>
@@ -195,99 +252,200 @@ export function ConnectScreen(): React.ReactElement {
                       </Pressable>
                     ))}
                   </View>
-                ) : null}
+                ) : (
+                  <View style={styles.guideCard}>
+                    <Text style={styles.guideTitle}>电脑端准备（免安装 Node / Git）：</Text>
+                    <Text style={styles.guideItem}>1. 先在电脑打开桌面版 DeepSeek 并保持登录。</Text>
+                    <Text style={styles.guideItem}>
+                      2. 双击运行发布包中的 <Text style={styles.mono}>start-pc-host.bat</Text>（Win）或 <Text style={styles.mono}>start-pc-host.command</Text>（Mac），或在电脑终端粘贴下方命令直接启动：
+                    </Text>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="复制电脑端一键启动命令"
+                      onPress={() => {
+                        const cmd =
+                          '$d="$env:USERPROFILE\\.dsh-palm";mkdir $d -Force|Out-Null;irm https://github.com/equb1/dsh-palm/releases/latest/download/start-pc-host.ps1 -OutFile "$d\\start-pc-host.ps1";powershell -ExecutionPolicy Bypass -File "$d\\start-pc-host.ps1"';
+                        Clipboard.setString(cmd);
+                        setCopiedCmd(true);
+                        setTimeout(() => setCopiedCmd(false), 2000);
+                      }}
+                      style={({ pressed }) => [styles.copyCmdBtn, pressed && { opacity: 0.78 }]}
+                    >
+                      <BrandIcon
+                        name={copiedCmd ? 'check' : 'copy'}
+                        size={13}
+                        color={copiedCmd ? palette.ok : palette.blue}
+                      />
+                      <Text style={[styles.copyCmdText, copiedCmd && { color: palette.ok }]}>
+                        {copiedCmd ? '已复制 Windows 一键启动命令' : '复制 Windows PowerShell 一键命令'}
+                      </Text>
+                    </Pressable>
+                    <Text style={styles.guideItem}>
+                      3. 启动后可用「扫码」自动带入 6 位配对码直连，或在此页点击发现的电脑输入配对码连接（防火墙需放行 TCP 8787 / UDP 48788）。
+                    </Text>
+                  </View>
+                )}
 
                 {scanNote ? <Text style={styles.scanNote}>{scanNote}</Text> : null}
               </View>
             )}
 
-            {/* Tab 2: 扫码与粘贴链接 */}
+            {/* Tab 2: 扫码 / 直连 */}
             {tab === 'pair' && (
               <View style={styles.panelBox}>
-                <Text style={styles.inputTitle}>配对链接或 WebSocket 地址：</Text>
-                <View style={styles.inputWrap}>
-                  <TextInput
-                    style={styles.input}
-                    value={pairInput}
-                    onChangeText={setPairInput}
-                    placeholder="粘贴 dshpalm://pair... 或 ws://192.168.x.x:8788/ws"
-                    placeholderTextColor={palette.textFaint}
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                  />
-                </View>
-                <Btn
-                  label="解析并连接"
-                  kind="primary"
-                  onPress={() => handleApplyPairLink(pairInput)}
-                  disabled={!pairInput.trim()}
-                />
-                <Text style={styles.hintText}>
-                  💡 提示：在电脑终端运行 npm run engine，控制台会输出紧凑二维码与配对链接。
-                </Text>
-              </View>
-            )}
+                {qrScannerAvailable ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="打开相机扫描二维码"
+                    onPress={() => setQrOpen(true)}
+                    style={({ pressed }) => [styles.scanBtn, pressed && styles.scanBtnPressed]}
+                  >
+                    <BrandIcon name="search" size={15} color="#fff" />
+                    <Text style={styles.scanText}>打开相机扫描电脑二维码</Text>
+                  </Pressable>
+                ) : (
+                  <View style={styles.guideCard}>
+                    <Text style={styles.guideTitle}>当前安装包未内置相机扫码模块</Text>
+                    <Text style={styles.guideItem}>
+                      请安装 0.2.9+ 原生安装包启用相机扫一扫；当前可直接使用下方「电脑 IP + 端口」或粘贴配对链接秒连。
+                    </Text>
+                  </View>
+                )}
 
-            {/* Tab 3: SSH 远程连接 (对标 dsh-Go) */}
-            {tab === 'ssh' && (
-              <View style={styles.panelBox}>
-                <Text style={styles.inputTitle}>远程服务器 / 穿透主机地址：</Text>
+                <Text style={styles.inputTitle}>方法一：输入电脑局域网 IP + 端口</Text>
                 <View style={styles.rowInputs}>
                   <TextInput
                     style={[styles.input, { flex: 3 }]}
-                    value={sshHost}
-                    onChangeText={setSshHost}
-                    placeholder="例如: ssh.myhost.com"
+                    value={manualIp}
+                    onChangeText={setManualIp}
+                    placeholder="电脑 IP，如 192.168.1.105"
                     placeholderTextColor={palette.textFaint}
                     autoCapitalize="none"
+                    keyboardType="numbers-and-punctuation"
                   />
                   <TextInput
                     style={[styles.input, { flex: 1 }]}
-                    value={sshPort}
-                    onChangeText={setSshPort}
-                    placeholder="22"
+                    value={manualPort}
+                    onChangeText={setManualPort}
+                    placeholder="8787"
+                    placeholderTextColor={palette.textFaint}
                     keyboardType="number-pad"
                   />
                 </View>
+                <Btn
+                  label="直接连接该电脑"
+                  kind="primary"
+                  onPress={handleQuickIpConnect}
+                  disabled={!manualIp.trim()}
+                />
 
-                <Text style={styles.inputTitle}>SSH 用户名：</Text>
+                <Text style={[styles.inputTitle, { marginTop: 8 }]}>方法二：粘贴控制台配对链接或 WS 地址</Text>
                 <TextInput
                   style={styles.input}
-                  value={sshUser}
-                  onChangeText={setSshUser}
-                  placeholder="例如: ubuntu 或 root"
+                  value={pairInput}
+                  onChangeText={setPairInput}
+                  placeholder="粘贴 dshpalm://pair?... 或 ws://..."
                   placeholderTextColor={palette.textFaint}
                   autoCapitalize="none"
+                  autoCorrect={false}
+                />
+                <Btn
+                  label="解析链接并连接"
+                  kind="ghost"
+                  onPress={() => handleApplyPairLink(pairInput)}
+                  disabled={!pairInput.trim()}
                 />
 
-                <Text style={styles.inputTitle}>远端 DeepSeek 桥端口：</Text>
+                {scanNote ? <Text style={styles.scanNote}>{scanNote}</Text> : null}
+              </View>
+            )}
+
+            {/* Tab 3: 异地 / 内网穿透（诚实方案） */}
+            {tab === 'remote' && (
+              <View style={styles.panelBox}>
+                <Text style={styles.inputTitle}>异地直连（Tailscale / ZeroTier / 内网穿透地址）：</Text>
+                <Text style={styles.hintText}>
+                  在外网使用时，只需让电脑与手机同处 Tailscale/ZeroTier 组网，或用 Cloudflare Tunnel / FRP 映射电脑 8787 端口，把地址贴在下方即可。
+                </Text>
                 <TextInput
                   style={styles.input}
-                  value={sshRemotePort}
-                  onChangeText={setSshRemotePort}
-                  placeholder="8788"
-                  keyboardType="number-pad"
+                  value={remoteUrlInput}
+                  onChangeText={setRemoteUrlInput}
+                  placeholder="如 100.64.0.8:8787 或 wss://my-pc.trycloudflare.com/ws"
+                  placeholderTextColor={palette.textFaint}
+                  autoCapitalize="none"
+                  autoCorrect={false}
                 />
-
-                <View style={styles.sshHintCard}>
-                  <Text style={styles.sshHintTitle}>SSH 隧道映射命令：</Text>
-                  <Text style={styles.sshCmd}>
-                    {`ssh -N -L ${sshRemotePort}:127.0.0.1:${sshRemotePort} ${sshUser || 'user'}@${sshHost || 'host'} -p ${sshPort}`}
-                  </Text>
-                  <Text style={styles.sshHintText}>
-                    在电脑或手机 Termux 执行上述端口转发后，直接连接 ws://127.0.0.1:{sshRemotePort}/ws 即可安全穿透内网！
-                  </Text>
-                </View>
-
                 <Btn
-                  label="连接 SSH 映射端点"
+                  label="连接异地电脑宿主"
                   kind="primary"
-                  onPress={() => {
-                    const ws = `ws://127.0.0.1:${sshRemotePort}/ws`;
-                    store.setUrl(ws);
-                    void store.connect(ws);
-                  }}
+                  onPress={() => handleApplyPairLink(remoteUrlInput)}
+                  disabled={!remoteUrlInput.trim()}
                 />
+
+                <Pressable
+                  onPress={() => setSshHelperOpen((v) => !v)}
+                  style={styles.collapseToggle}
+                >
+                  <Text style={styles.collapseToggleText}>
+                    {sshHelperOpen ? '▾ 收起 Termux SSH 端口转发助手（进阶）' : '▸ 进阶：通过 Termux SSH 隧道连接（展开）'}
+                  </Text>
+                </Pressable>
+
+                {sshHelperOpen ? (
+                  <View style={styles.sshCard}>
+                    <Text style={styles.sshHintText}>
+                      说明：App 本身未内置 SSH 客户端，以下参数仅用于帮你生成转发命令。请先在手机 Termux 安装 openssh 并执行生成的命令，再点击下方按钮连接本地转发端口。
+                    </Text>
+                    <View style={styles.rowInputs}>
+                      <TextInput
+                        style={[styles.input, { flex: 3 }]}
+                        value={sshHost}
+                        onChangeText={setSshHost}
+                        placeholder="公网服务器 / 域名"
+                        placeholderTextColor={palette.textFaint}
+                        autoCapitalize="none"
+                      />
+                      <TextInput
+                        style={[styles.input, { flex: 1 }]}
+                        value={sshPort}
+                        onChangeText={setSshPort}
+                        placeholder="22"
+                        keyboardType="number-pad"
+                      />
+                    </View>
+                    <View style={styles.rowInputs}>
+                      <TextInput
+                        style={[styles.input, { flex: 2 }]}
+                        value={sshUser}
+                        onChangeText={setSshUser}
+                        placeholder="SSH 用户名"
+                        placeholderTextColor={palette.textFaint}
+                        autoCapitalize="none"
+                      />
+                      <TextInput
+                        style={[styles.input, { flex: 1 }]}
+                        value={sshRemotePort}
+                        onChangeText={setSshRemotePort}
+                        placeholder="8787"
+                        keyboardType="number-pad"
+                      />
+                    </View>
+                    <Text selectable style={styles.sshCmd}>
+                      {`ssh -N -L ${sshRemotePort}:127.0.0.1:${sshRemotePort} ${sshUser || 'user'}@${sshHost || 'host'} -p ${sshPort || '22'}`}
+                    </Text>
+                    <Btn
+                      label={`我已在 Termux 转发 · 连接 127.0.0.1:${sshRemotePort}`}
+                      kind="ghost"
+                      onPress={() => {
+                        syncPairCode();
+                        const ws = `ws://127.0.0.1:${sshRemotePort.trim() || '8787'}/ws`;
+                        store.setUrl(ws);
+                        void store.connect(ws, { allowLoopbackRemote: true });
+                      }}
+                    />
+                  </View>
+                ) : null}
               </View>
             )}
 
@@ -332,6 +490,17 @@ export function ConnectScreen(): React.ReactElement {
           </View>
         </ScrollView>
       </SmoothKeyboardAvoid>
+
+      {qrOpen ? (
+        <QrScannerModal
+          onClose={() => setQrOpen(false)}
+          onScanned={(data) => {
+            setQrOpen(false);
+            setPairInput(data);
+            handleApplyPairLink(data);
+          }}
+        />
+      ) : null}
     </View>
   );
 }
@@ -416,6 +585,29 @@ const createStyles = (t: Theme) =>
       color: t.palette.blue,
       fontWeight: '600',
     },
+    pairCodeRow: {
+      backgroundColor: t.palette.bgElevated,
+      borderRadius: radius.md,
+      padding: space.sm,
+      borderWidth: 1,
+      borderColor: t.palette.border,
+      gap: 6,
+    },
+    pairCodeLabel: {
+      fontSize: 12,
+      color: t.palette.textDim,
+    },
+    pairCodeInput: {
+      backgroundColor: t.palette.glassStrong,
+      borderRadius: radius.sm,
+      paddingHorizontal: space.sm,
+      paddingVertical: 8,
+      fontSize: 14,
+      fontFamily: font.mono,
+      color: t.palette.text,
+      borderWidth: 1,
+      borderColor: t.palette.border,
+    },
     panelBox: {
       backgroundColor: t.palette.bgElevated,
       borderRadius: radius.lg,
@@ -444,9 +636,49 @@ const createStyles = (t: Theme) =>
     scanNote: {
       fontSize: 12,
       color: t.palette.textDim,
-      lineHeight: 16,
+      lineHeight: 17,
       textAlign: 'center',
       marginTop: space.xs,
+    },
+    guideCard: {
+      backgroundColor: t.palette.glassStrong,
+      borderRadius: radius.md,
+      padding: space.sm,
+      borderWidth: 1,
+      borderColor: t.palette.border,
+      gap: 4,
+    },
+    guideTitle: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: t.palette.text,
+    },
+    guideItem: {
+      fontSize: 12,
+      color: t.palette.textDim,
+      lineHeight: 17,
+    },
+    mono: {
+      fontFamily: font.mono,
+      color: t.palette.blue,
+    },
+    copyCmdBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 6,
+      marginVertical: 4,
+      paddingVertical: 8,
+      paddingHorizontal: 10,
+      borderRadius: radius.sm,
+      backgroundColor: t.palette.blueSoft,
+      borderWidth: 1,
+      borderColor: t.palette.border,
+    },
+    copyCmdText: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: t.palette.blue,
     },
     sectionTitle: {
       fontSize: 13,
@@ -497,12 +729,6 @@ const createStyles = (t: Theme) =>
       color: t.palette.text,
       marginTop: 4,
     },
-    inputWrap: {
-      backgroundColor: t.palette.glassStrong,
-      borderRadius: radius.md,
-      borderWidth: 1,
-      borderColor: t.palette.border,
-    },
     input: {
       backgroundColor: t.palette.glassStrong,
       borderRadius: radius.md,
@@ -520,21 +746,24 @@ const createStyles = (t: Theme) =>
     hintText: {
       fontSize: 12,
       color: t.palette.textDim,
-      lineHeight: 16,
-      marginTop: space.xs,
+      lineHeight: 17,
     },
-    sshHintCard: {
+    collapseToggle: {
+      marginTop: space.xs,
+      paddingVertical: 6,
+    },
+    collapseToggleText: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: t.palette.blue,
+    },
+    sshCard: {
       backgroundColor: t.palette.glassStrong,
       borderRadius: radius.md,
       padding: space.sm,
       borderWidth: 1,
       borderColor: t.palette.border,
-      gap: 4,
-    },
-    sshHintTitle: {
-      fontSize: 12,
-      fontWeight: '600',
-      color: t.palette.textDim,
+      gap: space.sm,
     },
     sshCmd: {
       fontSize: 12,
@@ -547,7 +776,7 @@ const createStyles = (t: Theme) =>
     sshHintText: {
       fontSize: 11,
       color: t.palette.textFaint,
-      lineHeight: 15,
+      lineHeight: 16,
     },
     lastHost: {
       flexDirection: 'row',

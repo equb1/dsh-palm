@@ -1,6 +1,7 @@
 import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { type PlanTurnLifecycle } from '../../lib/planMode';
 import { BrandIcon } from '../components/BrandIcon';
 import { MarkdownView } from '../MarkdownView';
 import { radius, space, useTheme, useThemedStyles, type Theme } from '../theme';
@@ -22,22 +23,31 @@ function extractPlanPreview(text: string): { text: string; totalLines: number; t
 export const PlanCard = React.memo(function PlanCard({
   text,
   approved = false,
+  superseded = false,
   streaming = false,
+  status,
   fontScale = 1,
   onOpenReview,
   onApprove,
 }: {
   text: string;
   approved?: boolean;
+  superseded?: boolean;
   streaming?: boolean;
+  status?: PlanTurnLifecycle;
   fontScale?: number;
   onOpenReview: () => void;
   onApprove?: () => void;
 }): React.ReactElement {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
+  const resolvedStatus: PlanTurnLifecycle =
+    status ?? (streaming ? 'streaming' : approved ? 'approved' : superseded ? 'superseded' : 'pending');
+  const isStreaming = resolvedStatus === 'streaming';
+  const isApproved = resolvedStatus === 'approved';
+  const isSuperseded = resolvedStatus === 'superseded';
   const preview = React.useMemo(() => {
-    if (!streaming) return extractPlanPreview(text);
+    if (!isStreaming) return extractPlanPreview(text);
     const trimmed = text.trim();
     if (!trimmed) return { text: '', totalLines: 0, truncated: false };
     const lines = trimmed.split('\n');
@@ -48,49 +58,75 @@ export const PlanCard = React.memo(function PlanCard({
       totalLines: nonEmpty.length,
       truncated: lines.length > 4 || trimmed.length > 160,
     };
-  }, [streaming, text]);
+  }, [isStreaming, text]);
 
   return (
-    <View style={[styles.card, approved && styles.cardApproved]}>
+    <View style={[styles.card, (isApproved || isSuperseded) && styles.cardMuted]}>
       <View style={styles.header}>
         <View style={styles.titleRow}>
-          <View style={[styles.iconBox, approved && styles.iconBoxApproved]}>
+          <View
+            style={[
+              styles.iconBox,
+              isApproved && styles.iconBoxApproved,
+              isSuperseded && styles.iconBoxSuperseded,
+            ]}
+          >
             <BrandIcon
-              name={approved ? 'check' : 'layers'}
+              name={isApproved ? 'check' : 'layers'}
               size={14}
-              color={approved ? palette.ok : palette.blue}
+              color={isApproved ? palette.ok : isSuperseded ? palette.textDim : palette.blue}
               strokeWidth={2}
             />
           </View>
           <View style={{ flex: 1 }}>
             <Text style={styles.title}>
-              {streaming ? '正在制定执行计划…' : '执行计划'}
+              {isStreaming ? '正在制定执行计划…' : '执行计划'}
             </Text>
             <Text style={styles.meta}>
-              {streaming
+              {isStreaming
                 ? preview.totalLines > 0
                   ? `已起草 ${preview.totalLines} 行 · ${text.trim().length} 字`
                   : '正在整理可执行步骤，完成后将弹出确认窗口'
-                : approved
+                : isApproved
                   ? '已批准并进入执行 · 可随时回看'
-                  : `共 ${Math.max(1, preview.totalLines)} 行 · 确认后再执行`}
+                  : isSuperseded
+                    ? '已有修订版 · 当前版本仅保留回看'
+                    : `共 ${Math.max(1, preview.totalLines)} 行 · 确认后再执行`}
             </Text>
           </View>
         </View>
-        <View style={[styles.badge, approved ? styles.badgeOk : styles.badgePending]}>
-          <Text style={[styles.badgeText, approved ? styles.badgeTextOk : styles.badgeTextPending]}>
-            {streaming ? '生成中' : approved ? '已批准' : '待确认'}
+        <View
+          style={[
+            styles.badge,
+            isApproved
+              ? styles.badgeOk
+              : isSuperseded
+                ? styles.badgeSuperseded
+                : styles.badgePending,
+          ]}
+        >
+          <Text
+            style={[
+              styles.badgeText,
+              isApproved
+                ? styles.badgeTextOk
+                : isSuperseded
+                  ? styles.badgeTextSuperseded
+                  : styles.badgeTextPending,
+            ]}
+          >
+            {isStreaming ? '生成中' : isApproved ? '已批准' : isSuperseded ? '已修改' : '待确认'}
           </Text>
         </View>
       </View>
 
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={streaming ? '实时查看执行计划草稿' : '查看完整执行计划'}
+        accessibilityLabel={isStreaming ? '实时查看执行计划草稿' : '查看完整执行计划'}
         onPress={onOpenReview}
         style={({ pressed }) => [styles.previewWrap, pressed && { opacity: 0.82 }]}
       >
-        {streaming ? (
+        {isStreaming ? (
           <Text style={styles.streamingHint}>
             {preview.totalLines > 0
               ? `方案已在独立计划窗口实时生成（已起草 ${preview.totalLines} 行 · ${text.trim().length} 字），点击可打开窗口查看…`
@@ -101,7 +137,7 @@ export const PlanCard = React.memo(function PlanCard({
         ) : (
           <Text style={styles.streamingHint}>点击打开独立窗口查看执行计划…</Text>
         )}
-        {!streaming && preview.truncated ? (
+        {!isStreaming && preview.truncated ? (
           <Text style={styles.expandHint}>点击打开独立窗口阅读完整计划 ›</Text>
         ) : null}
       </Pressable>
@@ -109,16 +145,22 @@ export const PlanCard = React.memo(function PlanCard({
       <View style={styles.actions}>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={streaming ? '实时查看草稿' : '查看完整计划'}
+          accessibilityLabel={isStreaming ? '实时查看草稿' : '查看完整计划'}
           onPress={onOpenReview}
           style={({ pressed }) => [styles.secondaryBtn, pressed && { opacity: 0.72 }]}
         >
           <BrandIcon name="fileText" size={14} color={palette.text} />
           <Text style={styles.secondaryText}>
-            {streaming ? '实时查看草稿' : approved ? '查看计划详情' : '独立窗口查看'}
+            {isStreaming
+              ? '实时查看草稿'
+              : isApproved
+                ? '查看计划详情'
+                : isSuperseded
+                  ? '查看旧版计划'
+                  : '独立窗口查看'}
           </Text>
         </Pressable>
-        {!streaming && !approved && onApprove ? (
+        {resolvedStatus === 'pending' && onApprove ? (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="批准并开始执行"
@@ -144,7 +186,7 @@ const createStyles = ({ palette: c }: Theme) =>
       padding: space.md,
       gap: 10,
     },
-    cardApproved: {
+    cardMuted: {
       borderColor: c.border,
     },
     header: {
@@ -170,6 +212,9 @@ const createStyles = ({ palette: c }: Theme) =>
     iconBoxApproved: {
       backgroundColor: c.okSoft,
     },
+    iconBoxSuperseded: {
+      backgroundColor: c.glassStrong,
+    },
     title: {
       color: c.text,
       fontSize: 14,
@@ -191,6 +236,9 @@ const createStyles = ({ palette: c }: Theme) =>
     badgeOk: {
       backgroundColor: c.okSoft,
     },
+    badgeSuperseded: {
+      backgroundColor: c.glassStrong,
+    },
     badgeText: {
       fontSize: 11,
       fontWeight: '600',
@@ -200,6 +248,9 @@ const createStyles = ({ palette: c }: Theme) =>
     },
     badgeTextOk: {
       color: c.ok,
+    },
+    badgeTextSuperseded: {
+      color: c.textDim,
     },
     previewWrap: {
       backgroundColor: c.glass,

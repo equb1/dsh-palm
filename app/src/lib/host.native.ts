@@ -115,7 +115,14 @@ export async function discoverLanHosts(timeoutMs = 10000): Promise<DiscoveredHos
   if (!native?.discoverLanHosts) return [];
   try {
     const list = await native.discoverLanHosts(timeoutMs);
-    return Array.isArray(list) ? list.filter((item) => item && item.host && item.port > 0) : [];
+    if (!Array.isArray(list)) return [];
+    return list.filter((item) => {
+      if (!item || !item.host || !(item.port > 0)) return false;
+      if (item.kind === 'phone') return false;
+      const h = item.host.trim();
+      if (!h || h === 'localhost' || h === '::1' || h.startsWith('127.')) return false;
+      return true;
+    });
   } catch {
     return [];
   }

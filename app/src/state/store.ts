@@ -26,6 +26,13 @@ import { humanizeError } from '../lib/errors';
 import { setAppForeground } from '../lib/backgroundRecovery';
 import { modelReadiness } from '../lib/readiness';
 import {
+  applyRemoteVaultEntries,
+  collectLocalVaultPayloads,
+  getVaultSafUri,
+  syncBackupToSaf,
+  type VaultUiMeta,
+} from '../lib/vaultSync';
+import {
   createLightHost,
   loadLightConfig,
   loadLightSetupSkipped,
@@ -48,6 +55,7 @@ import {
   type PrewarmTier,
 } from './engineManager';
 import { routeNeedsFullPermission, routeTurn, type RouteTurnResult } from './router';
+import { isResolvedPlanTurn } from '../lib/planMode';
 import type { WebFrontendTarget } from '../lib/webFrontend';
 import { LocalEngineClient } from '../engine/light/localClient';
 import type { LightHost } from '../engine/light/host';
@@ -366,6 +374,8 @@ export interface AppState {
   inAppNotice: InAppNotice | null;
   /** 桌面小组件 / 快捷入口唤起首页并要求自动聚焦输入框时递增 */
   composerFocusNonce: number;
+  /** 电脑宿主托管的手机 Vault 会话条目数 */
+  remoteVaultCount: number;
 }
 
 export interface InAppNotice {
@@ -580,6 +590,7 @@ export class Store {
     themeMode: 'system',
     inAppNotice: null,
     composerFocusNonce: 0,
+    remoteVaultCount: 0,
   };
 
   private readonly engineDeps: EngineDeps;
@@ -590,6 +601,9 @@ export class Store {
   private lastHandoffStage: HandoffOutcome['stage'] = 'before-seed';
   /** 轻引擎侧的原始 detail，交接后 mergeDetail 要用 */
   private readonly baseDetails = new Map<string, SessionDetail>();
+  /** 「在电脑继续」尚未发出首条提问前的待注入上下文（避免空跑一轮扣费） */
+  private readonly pendingRemoteSeeds = new Map<string, string>();
+  private autoBackupTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(engineDeps: Partial<EngineDeps> = {}, handoffDeps: Partial<HandoffDeps> = {}) {
     this.engineDeps = {
@@ -1117,6 +1131,7 @@ export class Store {
         chatFontScale: this.state.chatFontScale,
         themeMode: this.state.themeMode,
         remoteHost: this.state.remoteHost,
+        pendingRemoteSeeds: Object.fromEntries(this.pendingRemoteSeeds.entries()),
       });
       void writeHostUiCache(payload);
     } catch {
@@ -1153,7 +1168,15 @@ export class Store {
           chatFontScale?: number;
           themeMode?: ThemeMode;
           remoteHost?: { url: string; name: string; hostId: string; lastSeenAt: number } | null;
+          pendingRemoteSeeds?: Record<string, string>;
         };
+        if (parsed.pendingRemoteSeeds && typeof parsed.pendingRemoteSeeds === 'object') {
+          for (const [sid, seedText] of Object.entries(parsed.pendingRemoteSeeds)) {
+            if (sid && typeof seedText === 'string' && seedText && !this.pendingRemoteSeeds.has(sid)) {
+              this.pendingRemoteSeeds.set(sid, seedText);
+            }
+          }
+        }
         if (parsed.detailSnapshots && typeof parsed.detailSnapshots === 'object') {
           for (const [id, snapshot] of Object.entries(parsed.detailSnapshots)) {
             if (
@@ -1301,20 +1324,24 @@ export class Store {
     return params.length > 0 ? target + separator + params.join('&') : target;
   }
 
-  async connect(url?: string): Promise<void> {
+  async connect(url?: string, options?: { allowLoopbackRemote?: boolean }): Promise<void> {
     const target = (url ?? this.state.url).trim();
     if (!target) {
       this.setError('请输入电脑宿主地址');
       return;
     }
-    // 本机 proot 也走 127.0.0.1:8788；如果放进“电脑宿主”表单，会被误标成远程电脑
+    // 本机 proot 也走 127.0.0.1:8788；如果放进“电脑宿主”表单，会被误标成远程电脑。
+    // 仅当用户通过 Termux SSH 转发显式连接时才放行 loopback，并随后校验远端 caps.host.kind !== 'phone'。
     const hostPart = target
       .replace(/^wss?:\/\//i, '')
       .split('/')[0]!
       .replace(/^\[|\]$/g, '')
       .split(':')[0]!
       .toLowerCase();
-    if (hostPart === '127.0.0.1' || hostPart === 'localhost' || hostPart === '::1') {
+    if (
+      !options?.allowLoopbackRemote &&
+      (hostPart === '127.0.0.1' || hostPart === 'localhost' || hostPart === '::1')
+    ) {
       this.setError('这是本机完整引擎的地址，不是电脑宿主。请填电脑的局域网 IP（如 ws://192.168.1.3:8788/ws）。');
       this.patch({ conn: 'closed', connectModalOpen: true });
       return;
@@ -1553,6 +1580,11 @@ export class Store {
 
     try {
       const caps = preconnectedCaps ?? (await client.connect());
+      if (link === 'remote' && caps.host.kind === 'phone') {
+        client.close();
+        this.client = null;
+        throw new Error('检测到的目标是手机本地引擎而非电脑宿主（请核对电脑 IP 与端口）');
+      }
       const capsWorkspaces = (caps as Capabilities & { workspaces?: Workspace[] }).workspaces ?? [];
       const source =
         kind === 'light' ? 'phone-light' : kind === 'proot' ? 'phone-proot' : 'computer';
@@ -1609,7 +1641,10 @@ export class Store {
         this.keepFullWarm = true;
         this.persistUiCache();
         this.emitEngine({ type: 'PROOT_CONNECTED' });
-      } else this.emitEngine({ type: 'REMOTE_ATTACHED' });
+      } else {
+        this.emitEngine({ type: 'REMOTE_ATTACHED' });
+        void this.syncPhoneVaultToRemote();
+      }
       // 上次退出前没回轻成功的会话：链路就绪后重试（append 幂等，不会重复）。
       // 连着电脑宿主时不动手机的轻/完整链路，等切回本机模式再说。
       if (link !== 'remote' && this.state.links.some((item) => item.pendingReturn)) {
@@ -2097,17 +2132,25 @@ export class Store {
         presetId,
         title: detail.title,
       });
-      await this.requestFull('sessions.send', {
-        sessionId: created.session.id,
-        text: seed,
-      });
-      // 电脑 DSH 会拿 seed 的第一行自动起标题（`[dsh-handoff:…] 这是一次从…`）：
-      // 发完立刻改回手机这边的标题，电脑 tab 里才认得出是哪条。
-      await this.requestFull('sessions.rename', {
-        sessionId: created.session.id,
-        title: detail.title,
-      }).catch(() => undefined);
+      // 不立即调 sessions.send(seed)，避免提前空跑一轮消耗额度：
+      // 先把交接上下文挂在待注入池里，等用户在电脑端发出首条提问时自动拼入；同时顺手推一份进电脑 Vault。
+      this.pendingRemoteSeeds.set(created.session.id, seed);
+      const previewDetail: SessionDetail = {
+        ...created.session,
+        turns: detail.turns.slice(-12),
+        contract: detail.contract,
+      };
+      this.rememberDetail(created.session.id, previewDetail);
+      this.persistUiCache();
       await this.refreshSessions();
+      void this.syncPhoneVaultToRemote();
+      this.showInAppNotice({
+        kind: 'done',
+        title: '已在电脑端建好接力会话',
+        body: '上下文已就绪，发下一条消息时会自动带上手机历史（不提前扣费）。',
+        sessionId: created.session.id,
+        engine: 'full',
+      });
       return true;
     } catch (error) {
       this.fail(error);
@@ -3372,6 +3415,14 @@ export class Store {
       }
     }
     const physicalId = this.physicalIdFor(currentId);
+    const pendingSeed =
+      this.state.engineKind === 'remote' ? this.pendingRemoteSeeds.get(physicalId) : undefined;
+    const pendingTitle = pendingSeed
+      ? this.state.sessions.find((s) => s.id === physicalId)?.title
+      : undefined;
+    const wireText = pendingSeed
+      ? `${pendingSeed}\n\n---\n\n以下是用户接续后的最新提问：\n${outgoing}`
+      : outgoing;
     const running = detail.status === 'running' || detail.status === 'waiting_approval';
     // 附件只传路径引用；文件早已由原生收件落进 workspace/uploads
     const files = stagedList.filter((item) => item.status === 'ready').map(toFileRef);
@@ -3379,7 +3430,7 @@ export class Store {
     // sessions.steer 不支持 planOnly：计划模式只随正常 send / 排队回退走
     const payload = {
       sessionId: physicalId,
-      text: outgoing,
+      text: wireText,
       ...(files.length > 0 ? { files } : {}),
     };
     const sendPayload = options.planOnly ? { ...payload, planOnly: true } : payload;
@@ -3391,6 +3442,15 @@ export class Store {
         await this.client.request('sessions.steer', payload);
       } else {
         await this.client.request('sessions.send', sendPayload);
+      }
+      if (pendingSeed) {
+        this.pendingRemoteSeeds.delete(physicalId);
+        this.persistUiCache();
+        if (pendingTitle) {
+          void this.client
+            .request('sessions.rename', { sessionId: physicalId, title: pendingTitle })
+            .catch(() => undefined);
+        }
       }
       this.finishSendAccepted(currentId);
       return true;
@@ -3414,6 +3474,67 @@ export class Store {
         this.fail(queueError);
         return false;
       }
+    }
+  }
+
+  private approvingPlan = false;
+
+  /**
+   * 批准指定计划回合并开始执行：
+   * 1. 先把同会话内更早的未批准计划全部标记为 planSuperseded（禁止再点执行）；
+   * 2. 等待权限从 read-only 恢复后再发出执行指令（消除完整宿主权限竞态）；
+   * 3. 兼容轻/完整宿主，串行防连点。
+   */
+  async approveAndExecutePlan(options: {
+    turnId: string;
+    executePrompt: string;
+    restorePermission?: string | null;
+    sessionId?: string;
+    recordedPlanTurnIds?: Record<string, boolean>;
+  }): Promise<boolean> {
+    if (this.approvingPlan) return false;
+    this.approvingPlan = true;
+    try {
+      const detail = this.state.detail;
+      if (detail) {
+        const targetIndex = detail.turns.findIndex((t) => t.id === options.turnId);
+        if (targetIndex >= 0) {
+          const nextTurns = detail.turns.map((turn, index) => {
+            if (turn.role !== 'assistant') return turn;
+            const isTarget = turn.id === options.turnId;
+            const isPriorPlan =
+              index < targetIndex &&
+              !turn.meta?.planApproved &&
+              isResolvedPlanTurn(detail.turns, index, {
+                planTurnIds: options.recordedPlanTurnIds,
+              });
+            if (!isTarget && !isPriorPlan) return turn;
+            return {
+              ...turn,
+              meta: {
+                ...turn.meta,
+                plan: true,
+                ...(isTarget
+                  ? { planApproved: true, planSuperseded: false }
+                  : { planSuperseded: true }),
+              },
+            };
+          });
+          const nextDetail = { ...detail, turns: nextTurns };
+          this.rememberDetail(detail.id, nextDetail);
+          this.patch({ detail: nextDetail });
+        }
+      }
+
+      if (options.restorePermission) {
+        await this.setPermission(options.restorePermission, options.sessionId).catch(
+          () => undefined,
+        );
+      }
+
+      return await this.send(options.executePrompt, { planOnly: false });
+    } finally {
+      this.approvingPlan = false;
     }
   }
 
@@ -4441,6 +4562,7 @@ export class Store {
         patch.detail = { ...this.state.detail, title: session.title };
       }
       this.patch(patch);
+      this.scheduleAutoVaultBackup();
     } catch (err) {
       this.fail(err);
     }
@@ -4496,8 +4618,110 @@ export class Store {
       }
       this.baseDetails.delete(logicalId);
       await this.refreshSessions();
+      this.scheduleAutoVaultBackup();
     } catch (err) {
       this.fail(err);
+    }
+  }
+
+  exportVaultMeta(): VaultUiMeta {
+    return {
+      sessionPins: this.state.sessionPins,
+      sessionFolders: this.state.sessionFolders,
+      links: this.state.links,
+      exportedAt: Date.now(),
+    };
+  }
+
+  async applyRestoredVaultMeta(meta?: VaultUiMeta): Promise<void> {
+    if (!meta) return;
+    const nextPatch: Partial<AppState> = {};
+    if (meta.sessionPins && typeof meta.sessionPins === 'object') {
+      nextPatch.sessionPins = { ...meta.sessionPins, ...this.state.sessionPins };
+    }
+    if (meta.sessionFolders && typeof meta.sessionFolders === 'object') {
+      nextPatch.sessionFolders = { ...meta.sessionFolders, ...this.state.sessionFolders };
+    }
+    if (Array.isArray(meta.links) && meta.links.length > 0) {
+      const merged = [...this.state.links];
+      for (const raw of meta.links) {
+        if (
+          raw &&
+          typeof raw === 'object' &&
+          typeof (raw as ConversationLink).id === 'string' &&
+          typeof (raw as ConversationLink).lightSessionId === 'string'
+        ) {
+          const norm = normalizeConversationLink(raw as ConversationLink);
+          if (!merged.some((item) => item.id === norm.id)) merged.push(norm);
+        }
+      }
+      nextPatch.links = merged.slice(0, 40);
+    }
+    if (Object.keys(nextPatch).length > 0) {
+      this.patch(nextPatch);
+      this.persistUiCache();
+    }
+    await this.refreshSessions();
+  }
+
+  /** 若用户已绑定 SAF 持久化目录，则防抖 2.5s 在后台自动增量镜像（卸载防丢） */
+  scheduleAutoVaultBackup(): void {
+    if (this.autoBackupTimer) clearTimeout(this.autoBackupTimer);
+    this.autoBackupTimer = setTimeout(() => {
+      this.autoBackupTimer = null;
+      void (async () => {
+        const uri = await getVaultSafUri();
+        if (!uri) return;
+        await syncBackupToSaf({ onlyDirty: true, meta: this.exportVaultMeta() });
+      })().catch(() => undefined);
+    }, 2500);
+  }
+
+  /** 连上电脑宿主后：自动把手机侧会话增量推送一份到电脑 ~/.dsh-palm/vault/ */
+  async syncPhoneVaultToRemote(): Promise<{ pushed: number; remoteTotal: number }> {
+    if (this.state.engineKind !== 'remote' || !this.client) {
+      return { pushed: 0, remoteTotal: this.state.remoteVaultCount };
+    }
+    const client = this.client;
+    const deviceId = 'phone-primary';
+    try {
+      const [manifestRes, localEntries] = await Promise.all([
+        client.request('vault.manifest', { deviceId }).catch(() => ({ entries: [] })),
+        collectLocalVaultPayloads(this.exportVaultMeta()),
+      ]);
+      const remoteMap = new Map(manifestRes.entries.map((e) => [e.key, e]));
+      const dirty = localEntries.filter((item) => {
+        if (item.engine === 'meta') return true;
+        const remote = remoteMap.get(item.key);
+        return !remote || item.updatedAt > remote.updatedAt;
+      });
+      let pushed = 0;
+      let remoteTotal = manifestRes.entries.length;
+      for (let i = 0; i < dirty.length; i += 8) {
+        const chunk = dirty.slice(i, i + 8);
+        const res = await client.request('vault.push', { deviceId, entries: chunk });
+        pushed += res.stored;
+        remoteTotal = res.total;
+      }
+      this.patch({ remoteVaultCount: remoteTotal });
+      return { pushed, remoteTotal };
+    } catch {
+      return { pushed: 0, remoteTotal: this.state.remoteVaultCount };
+    }
+  }
+
+  /** 从已连接的电脑宿主拉回托管的手机历史会话（重装 / 换机找回） */
+  async pullPhoneVaultFromRemote(): Promise<{ count: number; error?: string }> {
+    if (this.state.engineKind !== 'remote' || !this.client) {
+      return { count: 0, error: '请先连接电脑宿主后再同步还原' };
+    }
+    try {
+      const { entries } = await this.client.request('vault.pull', { deviceId: 'phone-primary' });
+      const res = await applyRemoteVaultEntries(entries);
+      if (res.meta) await this.applyRestoredVaultMeta(res.meta);
+      return { count: res.count, ...(res.error ? { error: res.error } : {}) };
+    } catch (err) {
+      return { count: 0, error: humanizeError(err) };
     }
   }
 
@@ -4716,11 +4940,33 @@ export class Store {
     }
   }
 
-  /** 完整引擎返回的 detail 只取状态/模型/权限，逻辑会话的合并回合不能丢 */
+  /** 完整引擎返回的 detail 只取状态/模型/权限，逻辑会话的合并回合及本地计划审批标记不能丢 */
   private mergePhysicalDetail(session: SessionDetail): SessionDetail {
     const current = this.state.detail;
+    if (!current) return session;
     const link = this.linkForSession(this.state.currentId);
-    if (!link || !current || current.id !== link.id) return session;
+    if (!link || current.id !== link.id) {
+      if (current.id !== session.id) return session;
+      const planMetaById = new Map<string, Pick<NonNullable<Turn['meta']>, 'plan' | 'planApproved' | 'planSuperseded'>>();
+      for (const turn of current.turns) {
+        if (turn.meta?.plan || turn.meta?.planApproved || turn.meta?.planSuperseded) {
+          planMetaById.set(turn.id, {
+            ...(turn.meta.plan ? { plan: true } : {}),
+            ...(turn.meta.planApproved !== undefined ? { planApproved: turn.meta.planApproved } : {}),
+            ...(turn.meta.planSuperseded !== undefined ? { planSuperseded: turn.meta.planSuperseded } : {}),
+          });
+        }
+      }
+      if (planMetaById.size === 0) return session;
+      return {
+        ...session,
+        turns: session.turns.map((turn) => {
+          const preserved = planMetaById.get(turn.id);
+          if (!preserved) return turn;
+          return { ...turn, meta: { ...preserved, ...turn.meta } };
+        }),
+      };
+    }
     return {
       ...current,
       status: session.status,
@@ -4758,8 +5004,8 @@ export class Store {
         sessionId: this.physicalIdFor(targetId),
         preset,
       });
-      // 只更新当前 detail；恢复旧会话时不覆盖现在打开的会话
-      if (!logicalId || this.state.currentId === targetId) {
+      // 只更新当前 detail；恢复旧会话时不覆盖现在打开的会话；容忍只返回 ok 的精简宿主响应
+      if (session && (!logicalId || this.state.currentId === targetId)) {
         this.patch({ detail: this.mergePhysicalDetail(session) });
       }
     } catch (err) {
@@ -6147,6 +6393,9 @@ export class Store {
         if (nextDetail && currentId && data.sessionId === currentId && nextDetail.turns.length > 0) {
           this.rememberDetail(currentId, nextDetail);
           this.persistUiCache();
+        }
+        if (!staleFinish) {
+          this.scheduleAutoVaultBackup();
         }
         // 轻出身会话跑完一轮：满足条件就 append 回原轻会话并切回轻引擎。
         // stopped/error 不回；有审批/后台任务也不回（等下一个 turn 边界）。

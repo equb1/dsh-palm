@@ -249,7 +249,8 @@ describe('轻引擎 · 协议与流式', () => {
     assert.ok(secondCall);
     assert.ok((secondCall.tools?.length ?? 0) > 0, '批准执行后应恢复可用工具');
     const secondSystem = secondCall.messages.find((m) => m.role === 'system');
-    assert.match(typeof secondSystem?.content === 'string' ? secondSystem.content : '', /用户已批准上述计划/);
+    assert.match(typeof secondSystem?.content === 'string' ? secondSystem.content : '', /用户已批准最终执行计划/);
+    assert.match(typeof secondSystem?.content === 'string' ? secondSystem.content : '', /严禁再输出新版计划/);
     const firstUser = secondCall.messages.find((m) => m.role === 'user');
     assert.equal(firstUser?.content, '帮我改这个脚本');
 

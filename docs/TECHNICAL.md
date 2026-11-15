@@ -420,7 +420,7 @@ web `colorScheme` 一起切换。深色对比度按正文 ≥ 4.5:1 选值。
 | 工作区 `WorkspaceScreen` | 宿主工作区概览（root/会话数/运行中/锦囊数）+ 文件入口（轻引擎单工作区） |
 | 终端 `TerminalScreen` | `shell.run` 只读终端：pwd/ls/cat/grep，写操作被沙箱拒绝，15s/20k |
 | 聊天 `ChatScreen` | 顶栏（返回/标题/预设/模型）、回合、思考、工具行、审批/提问卡、输入区；字号档 `chatFontScale`；深色由 palette 驱动 |
-| 动效 `ScreenStack` | 页面 push 从右滑入、旧页左移 24% + 压暗；返回滑出；非当前页冻结 store 订阅并用 `display:none` 隔离；详见 [ANIMATION](ANIMATION.md) |
+| 动效 `ScreenStack` | 页面 push 从右滑入、旧页左移 24% + 压暗；返回滑出；非当前页冻结 store 订阅并用 `display:none` 隔离；详见 [archive/52](archive/52-animation.md) |
 | 动效 `BottomSheet` | 遮罩淡入 + 面板底部弹簧；ModelSheet / GeneratedFilesSheet 共用 |
 | 设置 `SettingsScreen` | 6 组首页（搜索 / SettingsTile / 右侧当前值），只做导航 |
 | 设置二级页 | `AccountScreen` / `CredentialsScreen` / `ProvidersScreen` / `HostScreen` / `LabScreen` / `EngineScreen` / `ThemeScreen` |
@@ -462,7 +462,7 @@ Markdown 渲染在 `MarkdownView.tsx`：代码块（语言标签/复制/横向�
 
 **目标（未做）**：朗读（需要原生 TTS）；90 分钟 soak 与
 VirtualizedList 慢更新/内存增长（PITFALLS I10）继续观察。
-完整调研见 [archive/19-ui-research.md](archive/19-ui-research.md)，本次修复记录见 [STREAMING-FIX](STREAMING-FIX.md)。
+完整调研见 [archive/19-ui-research.md](archive/19-ui-research.md)，本次修复记录见 [archive/53](archive/53-streaming-fix.md)。
 
 ### 8.4 输入与键盘
 
@@ -535,7 +535,7 @@ VirtualizedList 慢更新/内存增长（PITFALLS I10）继续观察。
   预挂载内容，关闭只移出屏幕。
 - 底部弹层：`BottomSheet` 遮罩淡入 + 面板弹簧滑出；ModelSheet /
   GeneratedFilesSheet 已接入。
-- 详细方案与实测见 [ANIMATION](ANIMATION.md)。
+- 详细方案与实测见 [archive/52](archive/52-animation.md)。
 
 ### 8.10 品牌图标与交互细节（2026-11-07）
 
@@ -547,7 +547,7 @@ VirtualizedList 慢更新/内存增长（PITFALLS I10）继续观察。
 - `TypewriterText` / `RotatingHint` 驱动首页问候；页面非顶层时暂停定时器。
 - `JumpButton` 自绘下箭头、弹簧显隐、流式中上下浮动；思考行图标旋转 + 三点跳动。
 - 用户气泡、Markdown 正文/代码块 `selectable`；AI 回复操作栏改成带文字的复制/分享胶囊。
-- 详细方案见 [BRAND-UI](BRAND-UI.md)。
+- 详细方案见 [archive/50](archive/50-brand-ui.md)。
 
 ## 9. 构建与验证
 
@@ -816,5 +816,4 @@ send(running=true)
 
 ### 16.3 交接
 
-操作清单、构建/无线 adb 命令、今晚剩余项见
-[HANDOFF-2026-11-12.md](HANDOFF-2026-11-12.md)。
+操作清单、构建/无线 adb 命令、阶段剩余项已合并至 [ROADMAP](ROADMAP.md) 与 [archive/48](archive/48-handoff-2026-11-12.md)。

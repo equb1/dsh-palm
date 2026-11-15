@@ -174,14 +174,14 @@ RN App（UI，只认协议）
 | 文档 | 内容 |
 |---|---|
 | [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) | **需求**：定位、v1 目标 / 非目标、能力矩阵、插件分层、里程碑与验收 |
+| [docs/ROADMAP.md](docs/ROADMAP.md) | **路线图**：0.2.9+ 演进排期、P0/P1/P2 产品待办与真机回归清单 |
 | [docs/TECHNICAL.md](docs/TECHNICAL.md) | **技术**：架构、协议、轻引擎、proot、路由、登录配对、UI、构建 |
+| [docs/SESSION-SYNC.md](docs/SESSION-SYNC.md) | **多端与历史**：Vault 持久化、`.zip` 导入还原、零预扣「在电脑继续」与直连方案 |
+| [docs/STORAGE.md](docs/STORAGE.md) | **存储**：外置数据目录布局、运行时资产与解压自检 |
+| [docs/PET-SPECIFICATION.md](docs/PET-SPECIFICATION.md) | **桌宠**：12 态状态机、帧动画规范与角色文案标准 |
 | [docs/PITFALLS.md](docs/PITFALLS.md) | **踩坑**：现象 → 原因 → 处理 → 验证 |
-| [docs/AI-TASKS.md](docs/AI-TASKS.md) | **任务**：任务状态、工程债、分支 / 提交规则、常用命令 |
-| [docs/RELEASE.md](docs/RELEASE.md) | **发布**：签名、首装、覆盖升级与回滚 |
-| [docs/STREAMING-FIX.md](docs/STREAMING-FIX.md) | **专项**：长会话流式的根因、改动与验证 |
-| [docs/ANIMATION.md](docs/ANIMATION.md) | **动效**：页面栈、抽屉、底部弹层与性能实测 |
-| [docs/BRAND-UI.md](docs/BRAND-UI.md) | **品牌**：图标系统、首页顶栏、打字机与交互细节 |
-| [docs/NATIVE-BASELINE.md](docs/NATIVE-BASELINE.md) | **原生基线**：一次 APK 装齐 native，后续 JS/OTA；测试清单与构建阻塞 |
+| [docs/AI-TASKS.md](docs/AI-TASKS.md) | **任务**：任务状态、分支 / 提交规范与常用命令 |
+| [docs/RELEASE.md](docs/RELEASE.md) | **发布**：APK 构建签名、EAS OTA 热更新、升级与回滚 |
 
 旧文档在 [docs/archive/](docs/archive/)（只读）。
 

@@ -1,0 +1,81 @@
+# EAS Build 上传忽略清单（覆盖 .gitignore：仅额外包含完整引擎必需的本地二进制资产）
+.git/
+node_modules/
+.pnp
+.pnp.js
+
+# 构建产物与缓存
+dist/
+build/
+out/
+app/dist/
+*.tsbuildinfo
+.gradle-tmp/
+.npm-cache/
+
+# Expo / RN 本地目录
+.expo/
+.expo-shared/
+web-build/
+ios/
+app/android/.gradle/
+app/android/local.properties
+app/android/app/build/
+app/android/build/
+app/android/.cxx/
+app/android/app/.cxx/
+app/android/.kotlin/
+.gradle/
+local.properties
+.cxx/
+*.apk
+*.aab
+*.ipa
+*.hprof
+
+# proot 原生库保留 jniLibs，其余 .so/.a 忽略
+*.a
+*.so
+!app/android/app/src/main/jniLibs/arm64-v8a/*.so
+
+# 运行时镜像：assets 里的 3 个包显式放行，workspace 里的 runtime/ 排除
+runtime/
+*.tar.zst
+*.tar.gz
+*.squashfs
+*.img
+
+# 本地环境与密钥（绝不上传明文私钥进归档；签名走 EAS 凭据）
+.env
+.env.*
+*.pem
+*.key
+*.p8
+*.p12
+*.mobileprovision
+*.orig.*
+*.jks
+*.keystore
+secrets/
+keystore/
+app/android/keystore/
+app/android/keystore.properties
+credentials.json
+app/credentials.json
+
+# 日志、截图与本地工具
+logs/
+*.log
+install.log
+npm-debug.log*
+diagnostics/
+coverage/
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+desktop.ini
+scratch/
+tools/
+artifacts/
+docs/assets/

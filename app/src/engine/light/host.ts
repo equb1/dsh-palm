@@ -1012,6 +1012,15 @@ export class LightHost {
           });
         }
       },
+      'vault.manifest': async () => {
+        throw new EngineProtocolError({ code: 'unsupported', message: '轻引擎不支持远端 Vault 托管' });
+      },
+      'vault.push': async () => {
+        throw new EngineProtocolError({ code: 'unsupported', message: '轻引擎不支持远端 Vault 托管' });
+      },
+      'vault.pull': async () => {
+        throw new EngineProtocolError({ code: 'unsupported', message: '轻引擎不支持远端 Vault 托管' });
+      },
       'approvals.list': async ({ sessionId }: { sessionId?: string }) => ({
         approvals: [...this.approvals.values()]
           .map((pending) => pending.approval)

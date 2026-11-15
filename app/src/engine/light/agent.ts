@@ -35,7 +35,7 @@ import {
 } from './vision';
 import { errorKindOf, errorStatusOf } from '../../lib/errors';
 import {
-  PLAN_EXECUTE_PROMPT,
+  isPlanExecutionPromptText,
   PLAN_EXECUTE_SYSTEM_HINT,
   PLAN_PROMPT_INSTRUCTION,
   stripPlanPromptPrefix,
@@ -321,7 +321,7 @@ export class Agent {
         const executingApprovedPlan =
           !planOnly &&
           typeof lastUser?.content === 'string' &&
-          lastUser.content.trim().startsWith(PLAN_EXECUTE_PROMPT);
+          isPlanExecutionPromptText(lastUser.content);
         const messages = [
           {
             role: 'system' as const,

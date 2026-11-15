@@ -39,7 +39,7 @@ const result = await build({
     js: [
       '#!/usr/bin/env node',
       '// dsh-palm 真引擎桥（单文件版）',
-      '// 用法: node dsh-palm-bridge.cjs <baseUrl> <token> [port]',
+      '// 用法: node dsh-palm-bridge.cjs [--port 8787] [--no-pair]',
     ].join('\n'),
   },
   logLevel: 'info',
@@ -54,5 +54,9 @@ if (result.errors.length > 0) {
 
 const size = statSync(OUT).size;
 copyFileSync(OUT, ASSET);
+for (const launcher of ['start-pc-host.ps1', 'start-pc-host.bat', 'start-pc-host.command']) {
+  copyFileSync(`scripts/host-launcher/${launcher}`, `dist/${launcher}`);
+}
 console.log(`\n打包完成: ${OUT}  ${(size / 1024).toFixed(1)} KB`);
 console.log(`APK 补丁: ${ASSET}`);
+console.log('启动脚本: dist/start-pc-host.{ps1,bat,command}');

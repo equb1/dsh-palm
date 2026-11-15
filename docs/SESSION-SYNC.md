@@ -1,22 +1,22 @@
-# 跨设备会话：现状、可行性与同步方案
+# 跨设备会话与 Vault 持久化方案
 
-> 状态：2026-11-09 凌晨。本文回答「手机和电脑的会话能不能实时同步」，记录实测边界和分阶段方案。
-> 相关：[archive/43](archive/43-handoff-2026-11-09.md)（来源分离/推送）、[archive/44](archive/44-handoff-2026-11-09.md)（推送打通/标题/角标）。
+> 状态：2026-11-15（0.2.9 已落地 Vault 重装防丢与「在电脑继续」零预扣手递）。  
+> 相关：[ROADMAP](ROADMAP.md)（路线规划）、[STORAGE](STORAGE.md)（存储外置结构）、[PITFALLS](PITFALLS.md#i31-局域网扫描出手机本机-ip192168128788-与回环校验2026-11-15)（跨机自连排查）。
 
 ## 1. 现状（已实现）
 
-| 方向 | 入口 | 行为 |
+| 方向 / 机制 | 入口 | 行为与特性 |
 |---|---|---|
-| 手机 → 电脑 | 抽屉「在电脑继续（复制历史）」 | `buildHandoff` → 电脑 `sessions.create` → `sessions.send(seed)` → `sessions.rename` |
-| 电脑 → 手机 | 抽屉「在手机继续（摘要交接）」 | `buildHandoff` → 切轻引擎 → `sessions.import`（重建历史 + seed，不触发模型） |
+| 手机 → 电脑 | 抽屉「在电脑继续」 | `buildHandoff` → 电脑 `sessions.create` → 本地暂存 `pendingRemoteSeeds`（**不提前发送 seed**） → 顺手同步一次电脑 Vault → 用户在电脑会话发首句提问时自动拼入历史上下文后消费清除 |
+| 电脑 → 手机 | 抽屉「在手机继续（摘要交接）」 | `buildHandoff` → 切轻引擎 → `sessions.import`（重建历史 + 摘要，不触发模型） |
+| 手机历史防丢（本地 SAF） | 设置「历史守护 · Vault」 | 授权外部目录后，回合完成/重命名/删除自动 2.5s 防抖增量镜像 `.dsh-light/sessions/*.json`、`home/.dsh/sessions/.../*.{json,jsonl,zstd}` 与 `vault_ui_meta.json`；支持一键导出/导入 `.zip`（重装一键找回） |
+| 手机历史防丢（电脑 Vault） | 设置 Vault / 推送触发 | 连上电脑宿主后调用 `vault.manifest / vault.push / vault.pull`（加密存储在电脑 `~/.dsh-palm/vault/<deviceId>/`），卸载重装后连电脑即可「从电脑还原历史」 |
 
-两条都是**复制/接管**，不是同步：
+关于双端关系：
 
-- 复制完成后两边各自独立，一侧新增消息不会回写另一侧；
-- 电脑侧（`pushSessionToComputer`）会真跑一轮模型；手机侧（`continueComputerInPhone`）走 import，不跑模型，
-  用户自己接着问；
-- seed 作为一条可见的 user 消息留在新会话首轮（和现有 M2.6 反向 handoff 用 ConversationLink 隐藏 seed 的做法不同，
-  copy 语义不建 link）。
+- 两条接力依然属于**复制 / 接管**：完成后两端各自独立推进，不互相篡改 DSH 原生 `.zstd` 单进程追加日志；
+- 「在电脑继续」不再预先空跑一轮 `sessions.send(seed)`，不会浪费一次模型调用与 token；在未发出首句提问前，详情页展示手机端最近 12 轮预览；
+- 为防止手机内网扫描回环连回自身，`engine/src/real/server.ts` `/health` 返回 `kind: 'desktop' | 'phone'`，手机端桥默认不开启 mDNS/UDP 48788 广播，`LanDiscovery.kt` 与 `store.attach(..., 'remote')` 均拦截 `kind === 'phone'`。
 
 ## 2. 实测：DSH 侧有什么能力（2026-11-09）
 

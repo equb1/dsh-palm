@@ -176,13 +176,14 @@ The canonical docs are Chinese-first. The links below point to the source files,
 | Document | What it covers |
 |---|---|
 | [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) | Requirements: positioning, v1 goals/non-goals, capability matrix, plugin layers, milestones, acceptance |
+| [docs/ROADMAP.md](docs/ROADMAP.md) | Roadmap: 0.2.9+ backlog, product priorities, and device regression checklist |
 | [docs/TECHNICAL.md](docs/TECHNICAL.md) | Technical reference: architecture, protocol, light engine, proot, routing, login/pairing, UI, build |
+| [docs/SESSION-SYNC.md](docs/SESSION-SYNC.md) | Session sync & Vault: persistent backups, ZIP import, deferred-seed handoff, and host pairing |
+| [docs/STORAGE.md](docs/STORAGE.md) | Storage: externalized runtime directories, runtime assets, and verification |
+| [docs/PET-SPECIFICATION.md](docs/PET-SPECIFICATION.md) | Companion pet: 12-state machine, sprite sheets, and dialogue spec |
 | [docs/PITFALLS.md](docs/PITFALLS.md) | Pitfalls: symptom → cause → fix → verification |
-| [docs/AI-TASKS.md](docs/AI-TASKS.md) | Task board: status, engineering debt, branch/commit rules, commands |
-| [docs/RELEASE.md](docs/RELEASE.md) | Release: signing, first install, upgrade and rollback |
-| [docs/STREAMING-FIX.md](docs/STREAMING-FIX.md) | Streaming deep dive: root cause, changes and verification |
-| [docs/ANIMATION.md](docs/ANIMATION.md) | Motion: page stack, drawer, bottom sheets and performance notes |
-| [docs/BRAND-UI.md](docs/BRAND-UI.md) | Brand UI: icon system, home header and interaction details |
+| [docs/AI-TASKS.md](docs/AI-TASKS.md) | Task board: status, conventions, branch/commit rules, commands |
+| [docs/RELEASE.md](docs/RELEASE.md) | Release: APK signing, EAS OTA updates, upgrade and rollback |
 
 Older documents live in [docs/archive/](docs/archive/) and are read-only.
 

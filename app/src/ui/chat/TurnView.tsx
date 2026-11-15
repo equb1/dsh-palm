@@ -13,6 +13,7 @@ import {
 } from 'react-native';
 
 import type { Approval, Block, Turn } from '../../protocol';
+import { type PlanTurnLifecycle } from '../../lib/planMode';
 import {
   approvalBlockView,
   qaViewFromToolBlock,
@@ -609,6 +610,7 @@ const AssistantTurn = React.memo(function AssistantTurn({
   onRegenerate,
   isPlanTurn = false,
   planApproved = false,
+  planStatus,
   onApprovePlan,
   onOpenPlanReview,
 }: {
@@ -626,6 +628,7 @@ const AssistantTurn = React.memo(function AssistantTurn({
   onRegenerate?: () => void;
   isPlanTurn?: boolean;
   planApproved?: boolean;
+  planStatus?: PlanTurnLifecycle;
   onApprovePlan?: () => void;
   onOpenPlanReview?: (turnId: string, auto?: boolean) => void;
 }): React.ReactElement {
@@ -794,6 +797,7 @@ const AssistantTurn = React.memo(function AssistantTurn({
                     key={`plan-${turn.id}`}
                     text={answerText}
                     approved={planApproved}
+                    status={planStatus}
                     fontScale={fontScale}
                     onOpenReview={() => onOpenPlanReview?.(turn.id, false)}
                     onApprove={onApprovePlan}
@@ -836,6 +840,7 @@ const AssistantTurn = React.memo(function AssistantTurn({
                     text={answerText}
                     streaming
                     approved={planApproved}
+                    status={planStatus}
                     fontScale={fontScale}
                     onOpenReview={() => onOpenPlanReview?.(turn.id, false)}
                   />,
@@ -871,6 +876,7 @@ function TurnViewImpl({
   onRegenerate,
   isPlanTurn,
   planApproved,
+  planStatus,
   onApprovePlan,
   onOpenPlanReview,
 }: {
@@ -887,6 +893,7 @@ function TurnViewImpl({
   onRegenerate?: () => void;
   isPlanTurn?: boolean;
   planApproved?: boolean;
+  planStatus?: PlanTurnLifecycle;
   onApprovePlan?: () => void;
   onOpenPlanReview?: (turnId: string, auto?: boolean) => void;
 }): React.ReactElement {
@@ -955,6 +962,7 @@ function TurnViewImpl({
       onRegenerate={onRegenerate}
       isPlanTurn={isPlanTurn}
       planApproved={planApproved}
+      planStatus={planStatus}
       onApprovePlan={onApprovePlan}
       onOpenPlanReview={onOpenPlanReview}
     />

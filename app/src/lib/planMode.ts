@@ -112,10 +112,22 @@ export function resolvePlanModePermission(
 export const PLAN_PROMPT_INSTRUCTION =
   '【计划模式】这一轮只输出可执行计划，不要调用任何工具，也不要假装已经执行。';
 
-export const PLAN_EXECUTE_PROMPT = '请按上述计划开始执行。';
+export const PLAN_LEGACY_EXECUTE_PROMPT = '请按上述计划开始执行。';
+
+export const PLAN_EXECUTE_PROMPT =
+  '【已批准最终计划】请立即按最新一版计划调用工具落实，禁止再输出或重述新计划。';
 
 export const PLAN_EXECUTE_SYSTEM_HINT =
-  '【执行阶段】用户已批准上述计划。请立即开始按计划逐步落实，可以直接调用需要的工具完成任务；不要再重复输出新一版计划，也不要再次请求执行确认。';
+  '【执行阶段】用户已批准最终执行计划。如果前文有多轮修改意见或历史草稿，请严格仅以最新一版计划为准，立即调用需要的工具逐步落实，严禁再输出新版计划或再次请求执行确认。';
+
+export function isPlanExecutionPromptText(text: string | null | undefined): boolean {
+  const trimmed = text?.trim() ?? '';
+  if (!trimmed) return false;
+  return (
+    trimmed.startsWith(PLAN_EXECUTE_PROMPT) ||
+    trimmed.startsWith(PLAN_LEGACY_EXECUTE_PROMPT)
+  );
+}
 
 export function buildPlanPrompt(text: string): string {
   const trimmed = text.trim();
@@ -182,5 +194,99 @@ export function isPlanTurnApprovedMetaOrText(
 ): boolean {
   if (turn.meta?.planApproved === true) return true;
   if (approvedPlanTurns.has(turn.id)) return true;
-  return Boolean(nextUserText?.trim().startsWith(PLAN_EXECUTE_PROMPT));
+  return isPlanExecutionPromptText(nextUserText);
+}
+
+export type PlanTurnLifecycle = 'streaming' | 'superseded' | 'approved' | 'pending';
+
+export interface PlanTurnLike {
+  id: string;
+  role: string;
+  text?: string;
+  blocks?: ReadonlyArray<{ kind: string; text?: string }>;
+  status?: string;
+  streaming?: boolean;
+  meta?: {
+    plan?: boolean;
+    planApproved?: boolean;
+    planSuperseded?: boolean;
+  };
+}
+
+export interface ResolvePlanTurnOptions {
+  planTurnIds?: Record<string, boolean>;
+  approvedPlanTurnIds?: Record<string, boolean>;
+}
+
+function extractTurnPlainText(turn: PlanTurnLike | undefined): string {
+  if (!turn) return '';
+  if (typeof turn.text === 'string' && turn.text.length > 0) return turn.text;
+  if (!Array.isArray(turn.blocks)) return '';
+  return turn.blocks
+    .map((b) => (b.kind === 'text' && typeof b.text === 'string' ? b.text : ''))
+    .join('')
+    .trim();
+}
+
+function getPrecedingUserText(turns: readonly PlanTurnLike[], index: number): string | undefined {
+  for (let i = index - 1; i >= 0; i -= 1) {
+    if (turns[i]?.role === 'user') return extractTurnPlainText(turns[i]);
+  }
+  return undefined;
+}
+
+function getNextUserText(turns: readonly PlanTurnLike[], index: number): string | undefined {
+  for (let i = index + 1; i < turns.length; i += 1) {
+    if (turns[i]?.role === 'user') return extractTurnPlainText(turns[i]);
+  }
+  return undefined;
+}
+
+export function isResolvedPlanTurn(
+  turns: readonly PlanTurnLike[],
+  index: number,
+  options?: ResolvePlanTurnOptions,
+): boolean {
+  const turn = turns[index];
+  if (!turn || turn.role !== 'assistant') return false;
+  if (options?.planTurnIds?.[turn.id]) return true;
+  return isPlanTurnMetaOrText(turn, getPrecedingUserText(turns, index));
+}
+
+export function resolvePlanTurnState(
+  turns: readonly PlanTurnLike[],
+  index: number,
+  options?: ResolvePlanTurnOptions,
+): PlanTurnLifecycle | null {
+  const turn = turns[index];
+  if (!turn || !isResolvedPlanTurn(turns, index, options)) return null;
+  if (turn.streaming || turn.status === 'streaming') return 'streaming';
+
+  const nextUserText = getNextUserText(turns, index);
+  const approved =
+    !turn.meta?.planSuperseded &&
+    (Boolean(options?.approvedPlanTurnIds?.[turn.id]) || isPlanTurnApprovedMetaOrText(turn, nextUserText));
+  if (approved) return 'approved';
+
+  if (turn.meta?.planSuperseded === true) return 'superseded';
+
+  for (let j = index + 1; j < turns.length; j += 1) {
+    if (isResolvedPlanTurn(turns, j, options)) {
+      return 'superseded';
+    }
+  }
+  return 'pending';
+}
+
+export function findLatestPendingPlanTurnId(
+  turns: readonly PlanTurnLike[],
+  options?: ResolvePlanTurnOptions,
+): string | null {
+  for (let i = turns.length - 1; i >= 0; i -= 1) {
+    const turn = turns[i];
+    if (turn && resolvePlanTurnState(turns, i, options) === 'pending') {
+      return turn.id;
+    }
+  }
+  return null;
 }

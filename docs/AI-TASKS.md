@@ -1,20 +1,11 @@
 # 锦囊 · AI 维护清单
 
-> 状态：2026-11-09 凌晨（会话来源分离 / 「在电脑继续」真机通过 / 工作区按 tab / 桌宠单实例 / 构建收口）。
+> 状态：2026-11-15（docs 整合 + 0.2.9 跨机扫描防回环 / 扫码配对 / Vault 持久化 / 零预扣「在电脑继续」）。
 > **本文件是任务状态、规则和命令的唯一来源**。
-> 需求看 [REQUIREMENTS](REQUIREMENTS.md)，实现看 [TECHNICAL](TECHNICAL.md)，坑看 [PITFALLS](PITFALLS.md)，
-> 长会话流式见 [STREAMING-FIX](STREAMING-FIX.md)。交接：2026-11-05 见
-> [archive/32](archive/32-handoff-2026-11-05.md) / [archive/33](archive/33-handoff-2026-11-05.md)，
-> 2026-11-06 见 [archive/34](archive/34-handoff-2026-11-06.md) / [archive/35](archive/35-handoff-2026-11-06.md) /
-> [archive/36](archive/36-handoff-2026-11-06.md) / [archive/37](archive/37-handoff-2026-11-06.md) /
-> [archive/38](archive/38-handoff-2026-11-06.md)；
-> 2026-11-08 见 [archive/39](archive/39-handoff-2026-11-08.md) /
-> [archive/40](archive/40-handoff-2026-11-08.md) /
-> [archive/41](archive/41-handoff-2026-11-08.md) /
-> [archive/42](archive/42-handoff-2026-11-08.md)；
-> 2026-11-09 见 [archive/43](archive/43-handoff-2026-11-09.md) /
-> [archive/44](archive/44-handoff-2026-11-09.md)。
-> 桌宠方案：[PET-PLAN](PET-PLAN.md)；数据规范：[PET-SPECIFICATION](PET-SPECIFICATION.md)。
+> 需求看 [REQUIREMENTS](REQUIREMENTS.md)，产品路线与待办看 [ROADMAP](ROADMAP.md)，实现看 [TECHNICAL](TECHNICAL.md)，
+> 多端与 Vault 看 [SESSION-SYNC](SESSION-SYNC.md)，存储看 [STORAGE](STORAGE.md)，踩坑看 [PITFALLS](PITFALLS.md)，
+> 发布与 OTA 看 [RELEASE](RELEASE.md)。历史归档见 [archive/](archive/README.md)。
+> 桌宠规范：[PET-SPECIFICATION](PET-SPECIFICATION.md)。
 
 ## 1. 当前基线
 
@@ -35,7 +26,7 @@
 - 流式主链路已修（2026-11-04）：canonical run/block id、chunk 缓冲、稳定块 memo、FlatList 和 follow
   状态机已落地；真机工具密集长流、上滑冻结、回到底部、重进通过。20 分钟和 90 分钟 soak 均已完成
   （2026-11-06：109 轮，PSS 349→615MB，无 OOM，见 PITFALLS I10）；
-  见 `PITFALLS.md` H7 和 [STREAMING-FIX](STREAMING-FIX.md)。
+  见 `PITFALLS.md` H7 和 [archive/53](archive/53-streaming-fix.md)。
 - 完整引擎（proot）自带 Python/Office 层（2026-11-04）：`assets/python.bin` 首次启动解压到 rootfs，
   `python3` + docx/openpyxl/pptx；三格式创建/读回/编辑在真机通过（见 P0 1.1）。
 - 默认引擎已改轻（2026-11-04）：冷启动只连轻引擎、不预热 proot；切完整走角标两阶段，
@@ -273,16 +264,16 @@
     `TurnView` 用户气泡同步缩放；真机同一会话标准 vs 特大对比（`166-font-standard.png`、
     `167-font-large.png`、`168-settings-font.png`）。
   - 2026-11-06 验收：字号档 + 页面/设置行动效 ✅；深色主题已实现，Web 浅色/深色截图覆盖
-    设置、主题页、聊天、审批卡、文件页与系统跟随（见 [DARK-THEME](DARK-THEME.md)）。
+    设置、主题页、聊天、审批卡、文件页与系统跟随（见 [archive/51](archive/51-dark-theme.md)）。
     真机用并行测试包（`cool.cnb.dshpalm.test`，不动 release 数据）深色 `device:regression`
     10/10 通过（2026-11-06，含引擎启停/文件/全文搜索）；测试包仍在设备上，release 未动。
   - 2026-11-07 动效重做：`ScreenStack` 页面栈替换 ScreenFade（右滑入/左移视差/返回滑出），
     设置二级页同栈，`BottomSheet` 遮罩淡入+面板滑出，抽屉弹簧+左滑跟手+首页 42px 视差，
-    点会话先推空壳详情再并行拉数据。真机抽屉展开 5/5 0 掉帧；详见 [ANIMATION](ANIMATION.md)。
+    点会话先推空壳详情再并行拉数据。真机抽屉展开 5/5 0 掉帧；详见 [archive/52](archive/52-animation.md)。
   - 2026-11-07 品牌视觉：`BrandIcon`/`BrandMark` 替换设置/全部功能/思考/工具/操作栏的汉字与
     Unicode 符号；首页顶栏改为 BrandMark+模型胶囊+单一运行模式胶囊（点开模式弹层）；
     首页打字机问候/循环提示；回到底部自绘箭头+弹簧；思考图标旋转+三点跳动；用户/AI 正文
-    `selectable` 长按复制。详见 [BRAND-UI](BRAND-UI.md)。
+    `selectable` 长按复制。详见 [archive/50](archive/50-brand-ui.md)。
 - [x] **U8 内容屏**：文件面板、终端、工作区（依赖后端接口）
   - 2026-11-06 第一步：轻宿主加 `fs.list`（列 `/workspace` 目录，返回 name/kind/size/mtime，
     子项 500 条上限、单子项 stat 失败不拖垮整页）；新增 `ui/FilesScreen.tsx` 文件浏览器
@@ -756,21 +747,12 @@ JS：`adb logcat -s ReactNativeJS`；端口：桥 8788 / dsh 8787。
 | 正文流式揭示（60fps `useSmoothedText` + 尾部光标） | 已完成 | `app/src/ui/streaming/*`、`MarkdownView.tsx` |
 | 完整模式启动失败（payload 裁剪误删） | **已修复并真机验证** | `scripts/lib/prune-rules.mjs`、`RuntimeInstaller.kt` |
 | 运行时资产自检 | 已完成 | `scripts/verify-runtime.mjs`、`npm run runtime:verify` |
-| 完整引擎首解压 + Python/Office 真机 smoke | 已完成（payload 7s / Python 0s；docx 1.1.0 / openpyxl 3.1.2 / pptx 1.0.2） | `docs/OPEN-ITEMS-0.2.8.md` |
+| 完整引擎首解压 + Python/Office 真机 smoke | 已完成（payload 7s / Python 0s；docx 1.1.0 / openpyxl 3.1.2 / pptx 1.0.2） | [archive/58](archive/58-open-items-0.2.8.md) |
 | 轻出身自动回轻（真机） | 已完成 | `store.ts`、`handoff.ts`、`appendImport` |
 | 插话 UI 分段/心跳 + 全角斜杠 | 已完成 | `project.ts`、`store.ts`、`commands.ts` |
 | 升级清理旧 runtime 与解压并发 | 已修 | `RuntimeInstaller.withLock` |
 | README 首次启动文案、STORAGE/PITFALLS 回写 | 已完成 | `README*.md`、`docs/STORAGE.md`、`docs/PITFALLS.md` |
 
-### 8.2 还没做（后续排期）
+### 8.2 后续排期（唯一入口）
 
-- **T1（纯 JS / OTA 可热更）**：
-  - 弱网/切后台 `seq` 增量续传与断线状态一致性（减少重连断层感）；
-  - 真机 UI 回归（长流/jank、生成文件、会话行、命令面板键盘、`/export` ZIP 系统分享、轻引擎插话、`pendingReturn` 重启重试）；
-- **T2（含原生 / 下次 APK 发布）**：
-  - Android 前台服务常驻进度保活（补充 `WAKE_LOCK` 之上的系统 Doze 防护）；
-  - **发布（材料已备好）**：按 [RELEASE-RUNBOOK-0.2.8.md](RELEASE-RUNBOOK-0.2.8.md) 上传 payload/APK（含新 release 签名提示）；
-  - Lite APK + runtime pack 按需下载；`FloatPetService` 扇形转盘与截屏提问；
-  - `/plan` 接 DSH 原生 plan mode、移动端离线 ASR；`/skill` 与 PDF 解析按 [UNFINISHED-REQUIREMENTS](UNFINISHED-REQUIREMENTS.md) 顺延。
-
-> 操作清单见 `docs/HANDOFF-2026-11-12.md`；发布步骤见 `docs/RELEASE-RUNBOOK-0.2.8.md`。
+0.2.9 本轮已落地事项与后续 T1/T2/T3 排期、真机回归清单已统一并入 [ROADMAP](ROADMAP.md)；发版与 EAS OTA 操作见 [RELEASE](RELEASE.md)。

@@ -930,6 +930,18 @@ const handlers: { [M in Method]: Handler<M> } = {
     throw Object.assign(new Error('mock 宿主没有终端'), { code: 'unsupported' });
   },
 
+  'vault.manifest': () => {
+    throw Object.assign(new Error('mock 宿主不支持 Vault 互通'), { code: 'unsupported' });
+  },
+
+  'vault.push': () => {
+    throw Object.assign(new Error('mock 宿主不支持 Vault 互通'), { code: 'unsupported' });
+  },
+
+  'vault.pull': () => {
+    throw Object.assign(new Error('mock 宿主不支持 Vault 互通'), { code: 'unsupported' });
+  },
+
   'providers.remove': ({ id }) => {
     const i = mockProviders.findIndex((p) => p.id === id);
     if (i >= 0) mockProviders.splice(i, 1);

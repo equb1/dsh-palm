@@ -5,8 +5,9 @@
  * UI 永远只连这里，dsh 换版本时改的是桥，不是界面。
  */
 import { createServer } from 'node:http';
-import { mkdir, stat } from 'node:fs/promises';
-import { resolve, sep } from 'node:path';
+import { dirname, resolve, sep } from 'node:path';
+import { homedir } from 'node:os';
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { WebSocketServer, WebSocket } from 'ws';
 
 import type {
@@ -83,10 +84,12 @@ export interface RealBridgeOptions {
   identityFile?: string;
   /** 覆盖广播名称；默认 os.hostname() */
   hostName?: string;
-  /** 关掉 mDNS（测试/受限网络） */
+  /** 关掉 mDNS（测试/受限网络）；桌面默认开，手机默认关 */
   advertise?: boolean;
   /** 宿主形态；HostService 会传 phone，桌面默认 desktop */
   hostKind?: 'phone' | 'desktop';
+  /** 跨端 Vault 备份目录；默认 ~/.dsh-palm/vault */
+  vaultDir?: string;
 }
 
 const HOST_ID = 'host-real-dsh';
@@ -191,6 +194,38 @@ function toSummary(
     preview,
     ...(pinned ? { pinned: true } : {}),
   };
+}
+
+interface StoredVaultEntry {
+  key: string;
+  updatedAt: number;
+  size: number;
+  engine: 'light' | 'full' | 'meta';
+  title?: string;
+}
+
+function sanitizeVaultDeviceId(raw: string): string {
+  const cleaned = String(raw ?? '').replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 64);
+  return cleaned || 'default-device';
+}
+
+function resolveVaultFilePath(filesDir: string, key: string): string | null {
+  const raw = String(key ?? '').replace(/\\/g, '/');
+  if (!raw || raw.startsWith('/') || raw.length > 180 || raw.includes('..')) return null;
+  if (!/^[A-Za-z0-9][A-Za-z0-9_.\/-]*$/.test(raw)) return null;
+  const target = resolve(filesDir, raw);
+  if (target !== filesDir && !target.startsWith(filesDir + sep)) return null;
+  return target;
+}
+
+async function loadVaultManifestFile(manifestPath: string): Promise<Record<string, StoredVaultEntry>> {
+  try {
+    const raw = await readFile(manifestPath, 'utf8');
+    const parsed = JSON.parse(raw) as { entries?: Record<string, StoredVaultEntry> };
+    return parsed?.entries && typeof parsed.entries === 'object' ? parsed.entries : {};
+  } catch {
+    return {};
+  }
 }
 
 export interface RealBridge {
@@ -2389,12 +2424,90 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
       emitAccount(account);
       return { account };
     },
+
+    'vault.manifest': async ({ deviceId }) => {
+      const base = options.vaultDir ? resolve(options.vaultDir) : resolve(homedir(), '.dsh-palm', 'vault');
+      const devDir = resolve(base, sanitizeVaultDeviceId(deviceId));
+      const map = await loadVaultManifestFile(resolve(devDir, 'manifest.json'));
+      const entries = Object.values(map).sort((a, b) => b.updatedAt - a.updatedAt);
+      return { entries };
+    },
+
+    'vault.push': async ({ deviceId, entries }) => {
+      const base = options.vaultDir ? resolve(options.vaultDir) : resolve(homedir(), '.dsh-palm', 'vault');
+      const devDir = resolve(base, sanitizeVaultDeviceId(deviceId));
+      const filesDir = resolve(devDir, 'files');
+      await mkdir(filesDir, { recursive: true });
+      const manifestPath = resolve(devDir, 'manifest.json');
+      const map = await loadVaultManifestFile(manifestPath);
+      let stored = 0;
+
+      for (const item of entries ?? []) {
+        const target = resolveVaultFilePath(filesDir, item.key);
+        if (!target) continue;
+        const buf =
+          item.encoding === 'base64'
+            ? Buffer.from(item.content, 'base64')
+            : Buffer.from(item.content, 'utf8');
+        await mkdir(dirname(target), { recursive: true });
+        await writeFile(target, buf);
+        map[item.key] = {
+          key: item.key,
+          updatedAt: Number.isFinite(item.updatedAt) ? item.updatedAt : Date.now(),
+          size: buf.byteLength,
+          engine: item.engine,
+          ...(item.title ? { title: item.title } : {}),
+        };
+        stored += 1;
+      }
+
+      await writeFile(manifestPath, JSON.stringify({ version: 1, entries: map }, null, 2), 'utf8');
+      return { stored, total: Object.keys(map).length };
+    },
+
+    'vault.pull': async ({ deviceId, keys }) => {
+      const base = options.vaultDir ? resolve(options.vaultDir) : resolve(homedir(), '.dsh-palm', 'vault');
+      const devDir = resolve(base, sanitizeVaultDeviceId(deviceId));
+      const filesDir = resolve(devDir, 'files');
+      const map = await loadVaultManifestFile(resolve(devDir, 'manifest.json'));
+      const wantKeys =
+        Array.isArray(keys) && keys.length > 0 ? keys : Object.keys(map);
+      const out: Array<{
+        key: string;
+        encoding: 'utf8' | 'base64';
+        content: string;
+        updatedAt: number;
+        engine: 'light' | 'full' | 'meta';
+        title?: string;
+      }> = [];
+
+      for (const key of wantKeys) {
+        const meta = map[key];
+        const target = resolveVaultFilePath(filesDir, key);
+        if (!target) continue;
+        try {
+          const buf = await readFile(target);
+          const isText = key.endsWith('.json') || key.endsWith('.txt') || key.endsWith('.md');
+          out.push({
+            key,
+            encoding: isText ? 'utf8' : 'base64',
+            content: isText ? buf.toString('utf8') : buf.toString('base64'),
+            updatedAt: meta?.updatedAt ?? Date.now(),
+            engine: meta?.engine ?? 'light',
+            ...(meta?.title ? { title: meta.title } : {}),
+          });
+        } catch {
+          // ignore missing file
+        }
+      }
+      return { entries: out };
+    },
   };
 
   const http = createServer((req, res) => {
     if (req.url === '/health') {
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ ok: true, bridge: 'real', host: hostId, name: identity.name }));
+      res.end(JSON.stringify({ ok: true, bridge: 'real', host: hostId, name: identity.name, kind: hostKind }));
       return;
     }
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
@@ -2519,7 +2632,8 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
   const port = typeof addr === 'object' && addr ? addr.port : (options.port ?? 8788);
 
   let advertiser: BridgeAdvertiser | null = null;
-  if (options.advertise !== false) {
+  const shouldAdvertise = options.advertise ?? hostKind === 'desktop';
+  if (shouldAdvertise) {
     advertiser = advertiseBridge({
       port,
       hostId,

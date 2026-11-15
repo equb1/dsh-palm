@@ -33,7 +33,7 @@ class LanDiscovery(private val ctx: Context) {
         const val SERVICE_TYPE = "_dsh-palm._tcp"
         const val DISCOVERY_UDP_PORT = 48788
         const val DISCOVERY_MULTICAST_GROUP = "239.255.77.88"
-        private val PROBE_PORTS = intArrayOf(8788, 8787)
+        private val PROBE_PORTS = intArrayOf(8787, 8788)
         private const val TIMEOUT_MS = 8_000L
     }
 
@@ -152,6 +152,7 @@ class LanDiscovery(private val ctx: Context) {
                 }
 
                 val buf = ByteArray(2048)
+                val localIps = getAllLocalIpv4Addresses()
                 while (!finished && runId == generation) {
                     val packet = DatagramPacket(buf, buf.size)
                     try {
@@ -162,12 +163,24 @@ class LanDiscovery(private val ctx: Context) {
                     val resp = String(packet.data, 0, packet.length, Charsets.UTF_8)
                     if (resp.contains("dsh-palm-pong")) {
                         val json = JSONObject(resp)
+                        val kind = json.optString("kind", "desktop")
+                        val remoteHost = packet.address.hostAddress ?: ""
+                        // 彻底跳过手机本机桥与任何本地接口（避免把手机自己的 8788 当成电脑宿主）
+                        if (
+                            kind == "phone" ||
+                            remoteHost.isEmpty() ||
+                            remoteHost.startsWith("127.") ||
+                            remoteHost == "::1" ||
+                            remoteHost == "localhost" ||
+                            localIps.contains(remoteHost)
+                        ) {
+                            continue
+                        }
                         val hostId = json.optString("id", "")
                         val name = json.optString("name", "电脑宿主")
                         val port = json.optInt("port", 8788)
-                        val remoteHost = packet.address.hostAddress ?: ""
                         val fp = json.optString("fp", "")
-                        if (remoteHost.isNotEmpty() && port > 0) {
+                        if (port > 0) {
                             main.post {
                                 if (!finished && runId == generation) {
                                     addFoundHost(
@@ -175,7 +188,7 @@ class LanDiscovery(private val ctx: Context) {
                                         name = name,
                                         host = remoteHost,
                                         port = port,
-                                        kind = "desktop",
+                                        kind = kind,
                                         fingerprint = fp
                                     )
                                 }
@@ -192,6 +205,7 @@ class LanDiscovery(private val ctx: Context) {
     private fun startSubnetProbe(runId: Int) {
         probePool.execute {
             val localIpv4 = getLocalIpv4Address() ?: return@execute
+            val localIps = getAllLocalIpv4Addresses()
             val parts = localIpv4.split(".")
             if (parts.size != 4) return@execute
             val prefix = "${parts[0]}.${parts[1]}.${parts[2]}."
@@ -206,7 +220,7 @@ class LanDiscovery(private val ctx: Context) {
 
             for (targetIp in targets) {
                 if (finished || runId != generation) break
-                if (targetIp == localIpv4) continue
+                if (targetIp == localIpv4 || localIps.contains(targetIp)) continue
                 for (port in PROBE_PORTS) {
                     probePool.execute {
                         if (finished || runId != generation) return@execute
@@ -214,15 +228,15 @@ class LanDiscovery(private val ctx: Context) {
                             val socket = Socket()
                             socket.connect(InetSocketAddress(targetIp, port), 400)
                             socket.close()
-                            if (!isRealBridge(targetIp, port)) return@execute
+                            val probe = probeRealBridge(targetIp, port) ?: return@execute
                             main.post {
                                 if (!finished && runId == generation) {
                                     addFoundHost(
-                                        id = "$targetIp:$port",
-                                        name = "电脑宿主 ($targetIp:$port)",
+                                        id = probe.hostId.ifBlank { "$targetIp:$port" },
+                                        name = probe.name.ifBlank { "电脑宿主 ($targetIp:$port)" },
                                         host = targetIp,
                                         port = port,
-                                        kind = "desktop",
+                                        kind = probe.kind,
                                         fingerprint = ""
                                     )
                                 }
@@ -236,10 +250,12 @@ class LanDiscovery(private val ctx: Context) {
         }
     }
 
+    private data class BridgeProbeInfo(val hostId: String, val name: String, val kind: String)
+
     /**
-     * 校验真实电脑桥：/health 返回包含 "bridge":"real" 或 "status":"ok"
+     * 校验真实电脑桥：/health 返回 JSON 且 kind 不是 phone
      */
-    private fun isRealBridge(host: String, port: Int): Boolean {
+    private fun probeRealBridge(host: String, port: Int): BridgeProbeInfo? {
         var conn: java.net.HttpURLConnection? = null
         return try {
             val url = java.net.URL("http://$host:$port/health")
@@ -247,14 +263,53 @@ class LanDiscovery(private val ctx: Context) {
             conn.connectTimeout = 400
             conn.readTimeout = 400
             conn.requestMethod = "GET"
-            if (conn.responseCode !in 200..299) return false
+            if (conn.responseCode !in 200..299) return null
             val body = conn.inputStream.bufferedReader().use { it.readText() }
-            body.contains("\"bridge\":\"real\"") || (body.contains("\"status\":\"ok\"") && body.contains("hostId"))
+            val json = runCatching { JSONObject(body) }.getOrNull()
+            if (json != null) {
+                val ok = json.optBoolean("ok", false) || json.optString("status") == "ok"
+                val bridge = json.optString("bridge", "")
+                if (!ok && bridge != "real") return null
+                val kind = json.optString("kind", "desktop")
+                if (kind == "phone") return null
+                val hostId = json.optString("host", json.optString("hostId", ""))
+                val name = json.optString("name", "")
+                return BridgeProbeInfo(hostId = hostId, name = name, kind = kind.ifBlank { "desktop" })
+            }
+            if (body.contains("\"kind\":\"phone\"")) return null
+            if (body.contains("\"bridge\":\"real\"") || (body.contains("\"status\":\"ok\"") && body.contains("hostId"))) {
+                BridgeProbeInfo(hostId = "", name = "", kind = "desktop")
+            } else {
+                null
+            }
         } catch (_: Throwable) {
-            false
+            null
         } finally {
             runCatching { conn?.disconnect() }
         }
+    }
+
+    /** 枚举本机所有活跃 IPv4（包含虚拟网卡/VPN/TUN），用于探测去重防自连 */
+    private fun getAllLocalIpv4Addresses(): Set<String> {
+        val result = mutableSetOf<String>()
+        runCatching {
+            val local = getLocalIpv4Address()
+            if (!local.isNullOrBlank()) result.add(local)
+            val interfaces = NetworkInterface.getNetworkInterfaces()
+            while (interfaces.hasMoreElements()) {
+                val iface = interfaces.nextElement()
+                if (!iface.isUp) continue
+                val addrs = iface.inetAddresses
+                while (addrs.hasMoreElements()) {
+                    val addr = addrs.nextElement()
+                    if (addr is Inet4Address) {
+                        val ip = addr.hostAddress
+                        if (!ip.isNullOrBlank()) result.add(ip)
+                    }
+                }
+            }
+        }
+        return result
     }
 
     private fun getLocalIpv4Address(): String? {
@@ -383,7 +438,8 @@ class LanDiscovery(private val ctx: Context) {
         val kind = text("kind") ?: "desktop"
         if (kind == "phone") return
         val local = getLocalIpv4Address()
-        if (host == local || host.startsWith("127.") || host == "::1" || host == "localhost") return
+        val localIps = getAllLocalIpv4Addresses()
+        if (host == local || localIps.contains(host) || host.startsWith("127.") || host == "::1" || host == "localhost") return
         val id = text("id") ?: info.serviceName ?: "$host:${info.port}"
         addFoundHost(
             id = id,
