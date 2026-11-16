@@ -22,6 +22,7 @@ import {
 import { MarkdownView } from '../MarkdownView';
 import { font, radius, useTheme, useThemedStyles, type Theme } from '../theme';
 import { BrandIcon, type BrandIconName } from '../components/BrandIcon';
+import { useStoreSelector } from '../useStore';
 import { ApprovalCard } from './ApprovalCard';
 import { CapabilityCard } from './CapabilityCard';
 import { PlanCard } from './PlanCard';
@@ -451,6 +452,9 @@ function AssistantActions({
 }): React.ReactElement | null {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
+  const running = useStoreSelector(
+    (s) => s.detail?.status === 'running' || s.detail?.status === 'waiting_approval',
+  );
   const [copied, setCopied] = React.useState(false);
   const [shareOpen, setShareOpen] = React.useState(false);
   if (!text.trim()) return null;
@@ -480,7 +484,7 @@ function AssistantActions({
             {copied ? '已复制' : '复制'}
           </Text>
         </Pressable>
-        {onRegenerate ? (
+        {onRegenerate && !running ? (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="重新生成"
@@ -521,13 +525,15 @@ function AssistantActions({
           <Text style={styles.actionLabel}>分享</Text>
         </Pressable>
       </View>
-      <ShareTurnSheet
-        visible={shareOpen}
-        onClose={() => setShareOpen(false)}
-        userText={userText || ''}
-        assistantText={text}
-        sessionTitle={sessionTitle}
-      />
+      {shareOpen ? (
+        <ShareTurnSheet
+          visible={shareOpen}
+          onClose={() => setShareOpen(false)}
+          userText={userText || ''}
+          assistantText={text}
+          sessionTitle={sessionTitle}
+        />
+      ) : null}
     </>
   );
 }
@@ -629,6 +635,7 @@ const AssistantTurn = React.memo(function AssistantTurn({
   expandProcess,
   fontScale = 1,
   selectionResetKey,
+  previousUserTurnId,
   previousUserText,
   sessionTitle,
   onRegenerate,
@@ -650,13 +657,14 @@ const AssistantTurn = React.memo(function AssistantTurn({
   /** U7 对话字号倍率 */
   fontScale?: number;
   selectionResetKey?: number;
+  previousUserTurnId?: string;
   previousUserText?: string;
   sessionTitle?: string;
-  onRegenerate?: () => void;
+  onRegenerate?: (userTurnId: string, userText: string) => void;
   isPlanTurn?: boolean;
   planApproved?: boolean;
   planStatus?: PlanTurnLifecycle;
-  onApprovePlan?: () => void;
+  onApprovePlan?: (turnId: string) => void;
   onOpenPlanReview?: (turnId: string, auto?: boolean) => void;
   speechSupported?: boolean;
   speakingTurnId?: string | null;
@@ -743,6 +751,25 @@ const AssistantTurn = React.memo(function AssistantTurn({
   }, [answerText, completed, isPlanTurn, onOpenPlanReview, planApproved, turn.id]);
 
   const showPlanCard = isPlanTurn && (!completed || answerText.trim().length > 0);
+  const handleOpenPlanReview = React.useCallback(
+    () => onOpenPlanReview?.(turn.id, false),
+    [onOpenPlanReview, turn.id],
+  );
+  const handleApprovePlan = React.useMemo(
+    () => (onApprovePlan && planStatus === 'pending' ? () => onApprovePlan(turn.id) : undefined),
+    [onApprovePlan, planStatus, turn.id],
+  );
+  const handleRegenerate = React.useMemo(
+    () =>
+      onRegenerate && previousUserTurnId && previousUserText
+        ? () => onRegenerate(previousUserTurnId, previousUserText)
+        : undefined,
+    [onRegenerate, previousUserText, previousUserTurnId],
+  );
+  const handleToggleSpeak = React.useMemo(
+    () => (onToggleSpeak ? () => onToggleSpeak(turn.id, answerText) : undefined),
+    [answerText, onToggleSpeak, turn.id],
+  );
   const {
     renderBody: renderProcessBody,
     chevronRotate: processChevronRotate,
@@ -829,8 +856,8 @@ const AssistantTurn = React.memo(function AssistantTurn({
                     approved={planApproved}
                     status={planStatus}
                     fontScale={fontScale}
-                    onOpenReview={() => onOpenPlanReview?.(turn.id, false)}
-                    onApprove={onApprovePlan}
+                    onOpenReview={handleOpenPlanReview}
+                    onApprove={handleApprovePlan}
                   />,
                 ]
               : answerBlocks.map((b) => (
@@ -872,7 +899,7 @@ const AssistantTurn = React.memo(function AssistantTurn({
                     approved={planApproved}
                     status={planStatus}
                     fontScale={fontScale}
-                    onOpenReview={() => onOpenPlanReview?.(turn.id, false)}
+                    onOpenReview={handleOpenPlanReview}
                   />,
                 ]
               : []),
@@ -885,15 +912,38 @@ const AssistantTurn = React.memo(function AssistantTurn({
           text={answerText}
           userText={previousUserText}
           sessionTitle={sessionTitle}
-          onRegenerate={onRegenerate}
+          onRegenerate={handleRegenerate}
           speechSupported={speechSupported}
           speaking={speakingTurnId === turn.id}
-          onToggleSpeak={onToggleSpeak ? () => onToggleSpeak(turn.id, answerText) : undefined}
+          onToggleSpeak={handleToggleSpeak}
         />
       ) : null}
     </View>
   );
 });
+
+interface TurnViewProps {
+  turn: Turn;
+  approvals: Record<string, Approval>;
+  onToggleThinking?: () => void;
+  fallbackDurationMs?: number;
+  expandProcess?: boolean;
+  fontScale?: number;
+  onPressUserTurn?: (turn: Turn, text: string) => void;
+  selectionResetKey?: number;
+  previousUserTurnId?: string;
+  previousUserText?: string;
+  sessionTitle?: string;
+  onRegenerate?: (userTurnId: string, userText: string) => void;
+  isPlanTurn?: boolean;
+  planApproved?: boolean;
+  planStatus?: PlanTurnLifecycle;
+  onApprovePlan?: (turnId: string) => void;
+  onOpenPlanReview?: (turnId: string, auto?: boolean) => void;
+  speechSupported?: boolean;
+  speakingTurnId?: string | null;
+  onToggleSpeak?: (turnId: string, text: string) => void;
+}
 
 function TurnViewImpl({
   turn,
@@ -904,6 +954,7 @@ function TurnViewImpl({
   fontScale = 1,
   onPressUserTurn,
   selectionResetKey,
+  previousUserTurnId,
   previousUserText,
   sessionTitle,
   onRegenerate,
@@ -915,27 +966,7 @@ function TurnViewImpl({
   speechSupported,
   speakingTurnId,
   onToggleSpeak,
-}: {
-  turn: Turn;
-  approvals: Record<string, Approval>;
-  onToggleThinking?: () => void;
-  fallbackDurationMs?: number;
-  expandProcess?: boolean;
-  fontScale?: number;
-  onPressUserTurn?: (turn: Turn, text: string) => void;
-  selectionResetKey?: number;
-  previousUserText?: string;
-  sessionTitle?: string;
-  onRegenerate?: () => void;
-  isPlanTurn?: boolean;
-  planApproved?: boolean;
-  planStatus?: PlanTurnLifecycle;
-  onApprovePlan?: () => void;
-  onOpenPlanReview?: (turnId: string, auto?: boolean) => void;
-  speechSupported?: boolean;
-  speakingTurnId?: string | null;
-  onToggleSpeak?: (turnId: string, text: string) => void;
-}): React.ReactElement {
+}: TurnViewProps): React.ReactElement {
   const styles = useThemedStyles(createStyles);
   if (turn.role === 'user') {
     const text = turn.blocks
@@ -996,6 +1027,7 @@ function TurnViewImpl({
       expandProcess={expandProcess}
       fontScale={fontScale}
       selectionResetKey={selectionResetKey}
+      previousUserTurnId={previousUserTurnId}
       previousUserText={previousUserText}
       sessionTitle={sessionTitle}
       onRegenerate={onRegenerate}
@@ -1011,7 +1043,34 @@ function TurnViewImpl({
   );
 }
 
-export const TurnView = React.memo(TurnViewImpl);
+function areTurnViewPropsEqual(prev: TurnViewProps, next: TurnViewProps): boolean {
+  const prevSpeaking = prev.speakingTurnId === prev.turn.id;
+  const nextSpeaking = next.speakingTurnId === next.turn.id;
+  return (
+    prev.turn === next.turn &&
+    prev.approvals === next.approvals &&
+    prev.fallbackDurationMs === next.fallbackDurationMs &&
+    prev.expandProcess === next.expandProcess &&
+    prev.fontScale === next.fontScale &&
+    prev.selectionResetKey === next.selectionResetKey &&
+    prev.previousUserTurnId === next.previousUserTurnId &&
+    prev.previousUserText === next.previousUserText &&
+    prev.sessionTitle === next.sessionTitle &&
+    prev.isPlanTurn === next.isPlanTurn &&
+    prev.planApproved === next.planApproved &&
+    prev.planStatus === next.planStatus &&
+    prev.speechSupported === next.speechSupported &&
+    prevSpeaking === nextSpeaking &&
+    prev.onToggleThinking === next.onToggleThinking &&
+    prev.onPressUserTurn === next.onPressUserTurn &&
+    prev.onRegenerate === next.onRegenerate &&
+    prev.onApprovePlan === next.onApprovePlan &&
+    prev.onOpenPlanReview === next.onOpenPlanReview &&
+    prev.onToggleSpeak === next.onToggleSpeak
+  );
+}
+
+export const TurnView = React.memo(TurnViewImpl, areTurnViewPropsEqual);
 
 const createStyles = ({ palette: c }: Theme) =>
   StyleSheet.create({

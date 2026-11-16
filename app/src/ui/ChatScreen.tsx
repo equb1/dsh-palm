@@ -15,8 +15,9 @@ import {
   type NativeSyntheticEvent,
 } from 'react-native';
 
-import type { SessionDetail, Turn } from '../protocol';
-import { store, useStore } from './useStore';
+import type { Approval, Preset, SessionDetail, Turn } from '../protocol';
+import type { AppState as StoreAppState } from '../state/store';
+import { store, useStoreSelector } from './useStore';
 import { IconButton, Pill } from './parts';
 import { EngineBadge } from './EngineBadge';
 import { badgeFor, canSwitch } from '../state/engineManager';
@@ -32,7 +33,6 @@ import {
   clearSessionPlanPending,
   consumeNextStartPlan,
   consumeSessionNextTurnPlan,
-  findLatestPendingPlanTurnId,
   markPlanTurnApprovedId,
   PLAN_EXECUTE_PROMPT,
   PLAN_UNENFORCED_LABEL,
@@ -41,6 +41,7 @@ import {
   resolvePlanTurnState,
   stripPlanPromptPrefix,
 } from '../lib/planMode';
+import { buildChatTimelineMeta } from '../lib/chatTurnMeta';
 import { buildTranscriptMarkdown, exportTranscriptZip } from '../lib/transcriptExport';
 import {
   collectGeneratedFiles,
@@ -58,16 +59,150 @@ import { radius, space, topInset, useTheme, useThemedStyles, type Theme } from '
  * 会话页
  * ------------------------------------------------------------------ */
 
-function TurnSeparator(): React.ReactElement {
-  const styles = useThemedStyles(createStyles);
-  return <View style={styles.turnSeparator} />;
+const EMPTY_APPROVALS: Record<string, Approval> = {};
+const EMPTY_PRESETS: Preset[] = [];
+
+function selectChatScreenState(state: StoreAppState) {
+  return {
+    detail: state.detail,
+    caps: state.caps,
+    engine: state.engine,
+    engineKind: state.engineKind,
+    defaultModel: state.defaultModel,
+    models: state.models,
+    defaultPermission: state.defaultPermission,
+    permissions: state.permissions,
+    pendingAttachments: state.pendingAttachments,
+    attaching: state.attaching,
+    approvals: state.approvals,
+    links: state.links,
+    detailLoading: state.detailLoading,
+    detailReadOnlyEngine: state.detailReadOnlyEngine,
+    collapseProcess: state.collapseProcess,
+    chatFontScale: state.chatFontScale,
+    error: state.error,
+    speechSupported: state.speechSupported,
+    speakingTurnId: state.speakingTurnId,
+    recordingVoice: state.recordingVoice,
+    transcribingVoice: state.transcribingVoice,
+  };
 }
 
-export function ChatScreen({ session }: { session: SessionDetail }): React.ReactElement {
-  const state = useStore();
+type ChatScreenSlice = ReturnType<typeof selectChatScreenState>;
+
+function chatScreenStateEqual(a: ChatScreenSlice, b: ChatScreenSlice): boolean {
+  return (
+    a.detail === b.detail &&
+    a.caps === b.caps &&
+    a.engine === b.engine &&
+    a.engineKind === b.engineKind &&
+    a.defaultModel === b.defaultModel &&
+    a.models === b.models &&
+    a.defaultPermission === b.defaultPermission &&
+    a.permissions === b.permissions &&
+    a.pendingAttachments === b.pendingAttachments &&
+    a.attaching === b.attaching &&
+    a.approvals === b.approvals &&
+    a.links === b.links &&
+    a.detailLoading === b.detailLoading &&
+    a.detailReadOnlyEngine === b.detailReadOnlyEngine &&
+    a.collapseProcess === b.collapseProcess &&
+    a.chatFontScale === b.chatFontScale &&
+    a.error === b.error &&
+    a.speechSupported === b.speechSupported &&
+    a.speakingTurnId === b.speakingTurnId &&
+    a.recordingVoice === b.recordingVoice &&
+    a.transcribingVoice === b.transcribingVoice
+  );
+}
+
+interface ChatComposerHandle {
+  getDraft: () => string;
+  setDraft: (next: string) => void;
+  restoreDraftIfEmpty: (text: string) => void;
+}
+
+type ChatComposerAreaProps = Omit<
+  React.ComponentProps<typeof Composer>,
+  'draft' | 'onChangeDraft' | 'onSend' | 'onToggleVoice'
+> & {
+  onSendDraft: (draftText: string) => void;
+};
+
+/** 将草稿输入态隔离在底部输入区，避免长会话每次按键重渲染整个 ChatScreen 与 FlatList */
+const ChatComposerArea = React.memo(
+  React.forwardRef<ChatComposerHandle, ChatComposerAreaProps>(function ChatComposerArea(
+    { onSendDraft, ...composerProps },
+    ref,
+  ) {
+    const [draft, setDraft] = React.useState('');
+    const draftRef = React.useRef('');
+    draftRef.current = draft;
+
+    React.useImperativeHandle(
+      ref,
+      () => ({
+        getDraft: () => draftRef.current,
+        setDraft: (next: string) => {
+          draftRef.current = next;
+          setDraft(next);
+        },
+        restoreDraftIfEmpty: (text: string) => {
+          setDraft((current) => {
+            if (current.trim().length > 0) return current;
+            draftRef.current = text;
+            return text;
+          });
+        },
+      }),
+      [],
+    );
+
+    const handleSend = React.useCallback(() => {
+      onSendDraft(draftRef.current);
+    }, [onSendDraft]);
+
+    const handleToggleVoice = React.useCallback(() => {
+      void store.toggleVoiceRecording().then((text) => {
+        if (!text) return;
+        setDraft((prev) => (prev.trim() ? `${prev.trimEnd()} ${text}` : text));
+      });
+    }, []);
+
+    return (
+      <Composer
+        {...composerProps}
+        draft={draft}
+        onChangeDraft={setDraft}
+        onSend={handleSend}
+        onToggleVoice={handleToggleVoice}
+      />
+    );
+  }),
+);
+
+const TurnSeparator = React.memo(function TurnSeparator(): React.ReactElement {
+  const styles = useThemedStyles(createStyles);
+  return <View style={styles.turnSeparator} />;
+});
+
+export function ChatScreen({ session: propSession }: { session?: SessionDetail }): React.ReactElement | null {
+  const state = useStoreSelector(selectChatScreenState, chatScreenStateEqual);
+  const session = propSession ?? state.detail;
+  if (!session) return null;
+  return <ChatScreenInner session={session} state={state} />;
+}
+
+function ChatScreenInner({
+  session,
+  state,
+}: {
+  session: SessionDetail;
+  state: ChatScreenSlice;
+}): React.ReactElement {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
-  const [draft, setDraft] = React.useState('');
+  const composerRef = React.useRef<ChatComposerHandle>(null);
   const [showJump, setShowJump] = React.useState(false);
   const [filesOpen, setFilesOpen] = React.useState(false);
   const [sheetFiles, setSheetFiles] = React.useState<GeneratedFile[]>([]);
@@ -79,6 +214,10 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
   const planRestore = React.useRef<{ sessionId: string; permission: string } | null>(null);
   const [planTurnIds, setPlanTurnIds] = React.useState<Record<string, boolean>>({});
   const [approvedPlanTurnIds, setApprovedPlanTurnIds] = React.useState<Record<string, boolean>>({});
+  const planTurnIdsRef = React.useRef(planTurnIds);
+  const approvedPlanTurnIdsRef = React.useRef(approvedPlanTurnIds);
+  planTurnIdsRef.current = planTurnIds;
+  approvedPlanTurnIdsRef.current = approvedPlanTurnIds;
   const [activePlanTurnId, setActivePlanTurnId] = React.useState<string | null>(null);
   const autoOpenedPlanTurnsRef = React.useRef<Set<string>>(new Set());
   const planPendingAfterCountRef = React.useRef<number | null>(null);
@@ -226,13 +365,11 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
     };
   }, [session.id, state.engine.mode]);
 
-  let lastAssistantIndex = -1;
-  for (let i = turns.length - 1; i >= 0; i--) {
-    if (turns[i]?.role === 'assistant') {
-      lastAssistantIndex = i;
-      break;
-    }
-  }
+  const timelineMeta = React.useMemo(
+    () => buildChatTimelineMeta(turns, { planTurnIds, approvedPlanTurnIds }),
+    [approvedPlanTurnIds, planTurnIds, turns],
+  );
+  const { lastAssistantIndex } = timelineMeta;
 
   // 智能重型会话判定：轮数多、文字量巨大（如架构评审报告、长 Markdown）、或正在异步拉取详情
   const totalCharacters = React.useMemo(() => {
@@ -271,9 +408,6 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
       if (timer) clearTimeout(timer);
     };
   }, [session.id, isHeavySession]);
-
-  // 系统分享进来的文件已由 store 收进待发列表，这里不用再单独处理
-  const hasText = draft.trim().length > 0;
 
   // 头部模型徽标：优先会话自己选的，其次宿主默认；名字太长就把 DeepSeek- 前缀砍掉
   const activeModel = session.model ?? state.defaultModel;
@@ -374,19 +508,15 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
 
   React.useEffect(() => {
     const onShow = (): void => {
-      scrollToLatest(true);
-      // Android adjustResize 的布局有时晚于 keyboardDidShow：等一帧再强制贴底，
-      // 避免最后一行被 Composer 挡住一半。
+      // 键盘弹出仅在布局完成后非动画贴底一次，避免长列表带动画滚动抢占主线程掉帧
       if (keyboardScrollTimer.current) clearTimeout(keyboardScrollTimer.current);
       keyboardScrollTimer.current = setTimeout(() => {
         keyboardScrollTimer.current = null;
-        scrollToLatest(true);
-      }, 180);
+        if (following.current) scrollToLatest(false);
+      }, 60);
     };
-    const willShowSub = Keyboard.addListener('keyboardWillShow', onShow);
     const didShowSub = Keyboard.addListener('keyboardDidShow', onShow);
     return () => {
-      willShowSub.remove();
       didShowSub.remove();
       if (keyboardScrollTimer.current) {
         clearTimeout(keyboardScrollTimer.current);
@@ -555,7 +685,7 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
     (turn: Turn, text: string): void => {
       // 点击只回填，不立刻重跑；点发送时才截断并重试这一轮
       pendingRewind.current = { turnId: turn.id };
-      setDraft(text);
+      composerRef.current?.setDraft(text);
     },
     [],
   );
@@ -649,64 +779,88 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
     }
   }, [session.turns]);
 
-  const approvePlanTurn = React.useCallback(
-    (turnId: string): void => {
-      if (approvingPlanRef.current) return;
-      const idx = session.turns.findIndex((t) => t.id === turnId);
-      if (
-        idx >= 0 &&
-        resolvePlanTurnState(session.turns, idx, { planTurnIds, approvedPlanTurnIds }) !== 'pending'
-      ) {
-        return;
-      }
-      approvingPlanRef.current = true;
-      markPlanTurnApprovedId(turnId);
-      setApprovedPlanTurnIds((prev) => ({ ...prev, [turnId]: true }));
-      setActivePlanTurnId(null);
+  const approvePlanTurn = React.useCallback((turnId: string): void => {
+    if (approvingPlanRef.current) return;
+    const snap = store.getSnapshot();
+    const liveDetail = snap.detail;
+    if (liveDetail?.status === 'running' || liveDetail?.status === 'waiting_approval') return;
+    const liveTurns = liveDetail?.turns ?? [];
+    const idx = liveTurns.findIndex((t) => t.id === turnId);
+    if (
+      idx >= 0 &&
+      resolvePlanTurnState(liveTurns, idx, {
+        planTurnIds: planTurnIdsRef.current,
+        approvedPlanTurnIds: approvedPlanTurnIdsRef.current,
+      }) !== 'pending'
+    ) {
+      return;
+    }
+    approvingPlanRef.current = true;
+    markPlanTurnApprovedId(turnId);
+    setApprovedPlanTurnIds((prev) => ({ ...prev, [turnId]: true }));
+    setActivePlanTurnId(null);
 
-      // 必须在 send 之前由 store.approveAndExecutePlan await setPermission，避免完整宿主权限竞态
-      const saved = planRestore.current;
-      planRestore.current = null;
-      planPendingAfterCountRef.current = null;
-      clearSessionPlanPending(session.id);
-      setPlanMode(false);
-      setPlanEnforced(true);
+    // 必须在 send 之前由 store.approveAndExecutePlan await setPermission，避免完整宿主权限竞态
+    const saved = planRestore.current;
+    planRestore.current = null;
+    planPendingAfterCountRef.current = null;
+    const targetSessionId = liveDetail?.id ?? '';
+    if (targetSessionId) clearSessionPlanPending(targetSessionId);
+    setPlanMode(false);
+    setPlanEnforced(true);
 
-      const fallbackRestore =
-        !saved?.permission && state.engineKind !== 'light' && session.permission === 'plan'
-          ? state.defaultPermission && state.defaultPermission !== 'plan'
-            ? state.defaultPermission
-            : state.permissions.find((p) => p.value !== 'plan')?.value ?? 'default'
-          : null;
+    const fallbackRestore =
+      !saved?.permission && snap.engineKind !== 'light' && liveDetail?.permission === 'plan'
+        ? snap.defaultPermission && snap.defaultPermission !== 'plan'
+          ? snap.defaultPermission
+          : snap.permissions.find((p) => p.value !== 'plan')?.value ?? 'default'
+        : null;
 
-      void store
-        .approveAndExecutePlan({
-          turnId,
-          executePrompt: PLAN_EXECUTE_PROMPT,
-          restorePermission: saved?.permission ?? fallbackRestore,
-          sessionId: saved?.sessionId ?? session.id,
-          recordedPlanTurnIds: planTurnIds,
-        })
-        .finally(() => {
-          approvingPlanRef.current = false;
-        });
-    },
-    [
-      approvedPlanTurnIds,
-      planTurnIds,
-      session.id,
-      session.permission,
-      session.turns,
-      state.defaultPermission,
-      state.engineKind,
-      state.permissions,
-    ],
-  );
+    void store
+      .approveAndExecutePlan({
+        turnId,
+        executePrompt: PLAN_EXECUTE_PROMPT,
+        restorePermission: saved?.permission ?? fallbackRestore,
+        sessionId: saved?.sessionId ?? targetSessionId,
+        recordedPlanTurnIds: planTurnIdsRef.current,
+      })
+      .finally(() => {
+        approvingPlanRef.current = false;
+      });
+  }, []);
 
   const revisePlanTurn = React.useCallback((): void => {
     if (!planMode) enterPlanMode();
-    setDraft('按我的意见调整计划：');
+    composerRef.current?.setDraft('按我的意见调整计划：');
   }, [enterPlanMode, planMode]);
+
+  const handleToggleSpeak = React.useCallback((turnId: string, text: string): void => {
+    void store.toggleSpeakTurn(turnId, text);
+  }, []);
+
+  const handleRegenerateTurn = React.useCallback((userTurnId: string, userText: string): void => {
+    void store.rewindAndRerun(userTurnId, userText);
+  }, []);
+
+  const handleStopRun = React.useCallback((): void => {
+    void store.stop();
+  }, []);
+
+  const handlePickPreset = React.useCallback((id: string): void => {
+    void store.setPreset(id);
+  }, []);
+
+  const handlePickPermission = React.useCallback((value: string): void => {
+    void store.setPermission(value);
+  }, []);
+
+  const handleRemoveAttachment = React.useCallback((id: string): void => {
+    store.removeAttachment(id);
+  }, []);
+
+  const handlePickAttachment = React.useCallback((kind: AttachmentKind): void => {
+    void store.attachFromPicker(kind);
+  }, []);
 
   const executeCommand = React.useCallback(
     (command: CommandDef): void => {
@@ -761,177 +915,171 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
     ],
   );
 
-  const sendPlanPrompt = (rawText: string): void => {
-    const planText =
-      state.engineKind === 'light'
-        ? rawText
-        : buildPlanPrompt(rawText);
-    planPendingAfterCountRef.current = session.turns.length;
-    setDraft('');
-    snapToBottomAfterSend();
-    void store
-      .send(planText, {
-        ...(state.engineKind === 'light' ? { planOnly: true, skipRoute: true } : {}),
-      })
-      .then((sent) => {
-        if (!sent) {
-          planPendingAfterCountRef.current = null;
-          setDraft((current) => (current.trim().length > 0 ? current : rawText));
-        }
-      });
-  };
+  const sendPlanPrompt = React.useCallback(
+    (rawText: string): void => {
+      const planText =
+        state.engineKind === 'light'
+          ? rawText
+          : buildPlanPrompt(rawText);
+      planPendingAfterCountRef.current = session.turns.length;
+      composerRef.current?.setDraft('');
+      snapToBottomAfterSend();
+      void store
+        .send(planText, {
+          ...(state.engineKind === 'light' ? { planOnly: true, skipRoute: true } : {}),
+        })
+        .then((sent) => {
+          if (!sent) {
+            planPendingAfterCountRef.current = null;
+            composerRef.current?.restoreDraftIfEmpty(rawText);
+          }
+        });
+    },
+    [session.turns.length, snapToBottomAfterSend, state.engineKind],
+  );
 
-  const send = (): void => {
-    const raw = draft.trim();
-    if (looksLikeCommand(raw)) {
-      const parsed = parseSlashCommand(raw);
-      if (!parsed) {
-        store.setError(UNKNOWN_COMMAND_HINT);
-        return;
-      }
-      if (parsed.command.disabled) {
-        store.setError(parsed.command.hint ?? '这个命令还没开放');
-        return;
-      }
-      if (parsed.command.id === 'plan' && parsed.args) {
-        if (!planMode) enterPlanMode();
-        Keyboard.dismiss();
-        sendPlanPrompt(parsed.args);
-        return;
-      }
-      executeCommand(parsed.command);
-      setDraft('');
-      Keyboard.dismiss();
-      return;
-    }
-    const hasAttachments = state.pendingAttachments.length > 0;
-    if (running && !hasText && !hasAttachments) {
-      void store.stop();
-      return;
-    }
-    if (!hasText && !hasAttachments) return;
-    // 发送后立刻清空输入框并回到底部，再收键盘：避免异步落盘期间输入框带着旧字跟键盘一起卡顿，
-    // 也确保用户在历史消息区发送/插话后自动回到最新对话。
-    const text = draft.trim();
-    if (readOnly && !(!link && foreignEngine === 'light') && !link) {
-      Keyboard.dismiss();
-      store.setError('这个会话属于另一个引擎；点横幅切换后继续。');
-      return;
-    }
-    setDraft('');
-    snapToBottomAfterSend();
-    Keyboard.dismiss();
-    if (readOnly) {
-      // 轻引擎会话在完整引擎里只读：直接交接过去再发，不让用户卡在提示上
-      if (!link && foreignEngine === 'light') {
-        void store.continueCurrentInFull(text).then((outcome) => {
-          // seed 已进完整引擎：新消息已经在完整会话里，绝不能再 send 一次
-          if (outcome.ok || outcome.stage === 'seed-sent') {
-            return;
-          }
-          // 只有 seed 前失败才能安全降级回轻引擎重发；跳过预路由，避免再次触发交接
-          if (outcome.stage === 'before-seed' && state.engineKind === 'light') {
-            void store.send(text, { skipRoute: true }).then((sent) => {
-              if (!sent) setDraft((current) => (current.trim().length > 0 ? current : text));
-            });
-            return;
-          }
-          setDraft((current) => (current.trim().length > 0 ? current : text));
-        });
-        return;
-      }
-      if (link) {
-        const target = link.activeSide === 'full' ? 'full' : 'light';
-        void store.switchEngine(target).then((ok) => {
-          if (ok) {
-            void store.openSession(link.id).then(() => {
-              void store.send(text).then((sent) => {
-                if (!sent) setDraft((current) => (current.trim().length > 0 ? current : text));
-              });
-            });
-          } else {
-            setDraft((current) => (current.trim().length > 0 ? current : text));
-          }
-        });
-        return;
-      }
-    }
-    if (planMode) {
-      sendPlanPrompt(text);
-      return;
-    }
-    const rewind = pendingRewind.current;
-    if (rewind) {
-      // 有回填标记：这一次发送先回退到该回合之前，再带上（可编辑的）文本重试
-      pendingRewind.current = null;
-      void store.rewindAndRerun(rewind.turnId, text).then((ok) => {
-        if (!ok) {
-          pendingRewind.current = rewind;
-          setDraft((current) => (current.trim().length > 0 ? current : text));
+  const send = React.useCallback(
+    (draftText: string): void => {
+      const raw = draftText.trim();
+      const hasDraftText = raw.length > 0;
+      if (looksLikeCommand(raw)) {
+        const parsed = parseSlashCommand(raw);
+        if (!parsed) {
+          store.setError(UNKNOWN_COMMAND_HINT);
+          return;
         }
+        if (parsed.command.disabled) {
+          store.setError(parsed.command.hint ?? '这个命令还没开放');
+          return;
+        }
+        if (parsed.command.id === 'plan' && parsed.args) {
+          if (!planMode) enterPlanMode();
+          Keyboard.dismiss();
+          sendPlanPrompt(parsed.args);
+          return;
+        }
+        executeCommand(parsed.command);
+        composerRef.current?.setDraft('');
+        Keyboard.dismiss();
+        return;
+      }
+      const hasAttachments = state.pendingAttachments.length > 0;
+      if (running && !hasDraftText && !hasAttachments) {
+        void store.stop();
+        return;
+      }
+      if (!hasDraftText && !hasAttachments) return;
+      // 发送后立刻清空输入框并回到底部，再收键盘：避免异步落盘期间输入框带着旧字跟键盘一起卡顿，
+      // 也确保用户在历史消息区发送/插话后自动回到最新对话。
+      const text = raw;
+      if (readOnly && !(!link && foreignEngine === 'light') && !link) {
+        Keyboard.dismiss();
+        store.setError('这个会话属于另一个引擎；点横幅切换后继续。');
+        return;
+      }
+      composerRef.current?.setDraft('');
+      snapToBottomAfterSend();
+      Keyboard.dismiss();
+      if (readOnly) {
+        // 轻引擎会话在完整引擎里只读：直接交接过去再发，不让用户卡在提示上
+        if (!link && foreignEngine === 'light') {
+          void store.continueCurrentInFull(text).then((outcome) => {
+            // seed 已进完整引擎：新消息已经在完整会话里，绝不能再 send 一次
+            if (outcome.ok || outcome.stage === 'seed-sent') {
+              return;
+            }
+            // 只有 seed 前失败才能安全降级回轻引擎重发；跳过预路由，避免再次触发交接
+            if (outcome.stage === 'before-seed' && state.engineKind === 'light') {
+              void store.send(text, { skipRoute: true }).then((sent) => {
+                if (!sent) composerRef.current?.restoreDraftIfEmpty(text);
+              });
+              return;
+            }
+            composerRef.current?.restoreDraftIfEmpty(text);
+          });
+          return;
+        }
+        if (link) {
+          const target = link.activeSide === 'full' ? 'full' : 'light';
+          void store.switchEngine(target).then((ok) => {
+            if (ok) {
+              void store.openSession(link.id).then(() => {
+                void store.send(text).then((sent) => {
+                  if (!sent) composerRef.current?.restoreDraftIfEmpty(text);
+                });
+              });
+            } else {
+              composerRef.current?.restoreDraftIfEmpty(text);
+            }
+          });
+          return;
+        }
+      }
+      if (planMode) {
+        sendPlanPrompt(text);
+        return;
+      }
+      const rewind = pendingRewind.current;
+      if (rewind) {
+        // 有回填标记：这一次发送先回退到该回合之前，再带上（可编辑的）文本重试
+        pendingRewind.current = null;
+        void store.rewindAndRerun(rewind.turnId, text).then((ok) => {
+          if (!ok) {
+            pendingRewind.current = rewind;
+            composerRef.current?.restoreDraftIfEmpty(text);
+          }
+        });
+        return;
+      }
+      // 失败时把用户这句话放回去
+      void store.send(text).then((ok) => {
+        if (!ok) composerRef.current?.restoreDraftIfEmpty(text);
       });
-      return;
-    }
-    // 失败时把用户这句话放回去
-    void store.send(text).then((ok) => {
-      if (!ok) setDraft((current) => (current.trim().length > 0 ? current : text));
-    });
-  };
+    },
+    [
+      enterPlanMode,
+      executeCommand,
+      foreignEngine,
+      link,
+      planMode,
+      readOnly,
+      running,
+      sendPlanPrompt,
+      snapToBottomAfterSend,
+      state.engineKind,
+      state.pendingAttachments.length,
+    ],
+  );
 
   const renderTurn = React.useCallback(
     ({ item, index }: { item: Turn; index: number }): React.ReactElement => {
-      let previousUserText: string | undefined;
-      let previousUserTurnId: string | undefined;
-      let nextUserText: string | undefined;
-      if (item.role === 'assistant') {
-        for (let i = index - 1; i >= 0; i--) {
-          const t = session.turns[i];
-          if (t && t.role === 'user') {
-            previousUserTurnId = t.id;
-            previousUserText = t.blocks
-              .map((b) => (b.kind === 'text' ? b.text : ''))
-              .join('')
-              .trim();
-            break;
-          }
-        }
-        for (let i = index + 1; i < session.turns.length; i++) {
-          const t = session.turns[i];
-          if (t && t.role === 'user') {
-            nextUserText = t.blocks
-              .map((b) => (b.kind === 'text' ? b.text : ''))
-              .join('')
-              .trim();
-            break;
-          }
-        }
-      }
-      const planState = resolvePlanTurnState(session.turns, index, {
-        planTurnIds,
-        approvedPlanTurnIds,
-      });
+      const meta = timelineMeta.byIndex[index];
+      const planState = meta?.planState ?? null;
+      const previousUserTurnId = meta?.previousUserTurnId;
+      const previousUserText = meta?.previousUserText;
       return (
         <TurnView
           turn={item}
-          approvals={state.approvals}
+          approvals={meta?.hasApprovalOrTool ? state.approvals : EMPTY_APPROVALS}
           onToggleThinking={handleToggleThinking}
           onPressUserTurn={handlePressUserTurn}
           expandProcess={!state.collapseProcess}
           fontScale={state.chatFontScale}
           selectionResetKey={selectionResetKey}
+          previousUserTurnId={previousUserTurnId}
           previousUserText={previousUserText}
           sessionTitle={session.title}
           isPlanTurn={planState !== null}
           planApproved={planState === 'approved'}
           planStatus={planState ?? undefined}
-          onApprovePlan={!running && planState === 'pending' ? () => approvePlanTurn(item.id) : undefined}
+          onApprovePlan={planState === 'pending' ? approvePlanTurn : undefined}
           onOpenPlanReview={openPlanReview}
           speechSupported={state.speechSupported}
           speakingTurnId={state.speakingTurnId}
-          onToggleSpeak={(turnId, text) => void store.toggleSpeakTurn(turnId, text)}
+          onToggleSpeak={handleToggleSpeak}
           onRegenerate={
-            previousUserTurnId && previousUserText && item.status !== 'streaming' && !running
-              ? () => void store.rewindAndRerun(previousUserTurnId, previousUserText)
+            previousUserTurnId && previousUserText && item.status !== 'streaming'
+              ? handleRegenerateTurn
               : undefined
           }
           fallbackDurationMs={
@@ -942,7 +1090,24 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
         />
       );
     },
-    [approvePlanTurn, approvedPlanTurnIds, handlePressUserTurn, handleToggleThinking, lastAssistantIndex, openPlanReview, planTurnIds, running, selectionResetKey, session.turns, session.updatedAt, session.title, state.approvals, state.chatFontScale, state.collapseProcess],
+    [
+      approvePlanTurn,
+      handlePressUserTurn,
+      handleRegenerateTurn,
+      handleToggleSpeak,
+      handleToggleThinking,
+      lastAssistantIndex,
+      openPlanReview,
+      selectionResetKey,
+      session.title,
+      session.updatedAt,
+      state.approvals,
+      state.chatFontScale,
+      state.collapseProcess,
+      state.speechSupported,
+      state.speakingTurnId,
+      timelineMeta,
+    ],
   );
 
   const activePlanReview = React.useMemo(() => {
@@ -1191,10 +1356,7 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
                 accessibilityLabel="退出计划并直接执行"
                 onPress={() => {
                   if (running) return;
-                  const pendingPlanId = findLatestPendingPlanTurnId(session.turns, {
-                    planTurnIds,
-                    approvedPlanTurnIds,
-                  });
+                  const pendingPlanId = timelineMeta.latestPendingPlanTurnId;
                   if (pendingPlanId) {
                     approvePlanTurn(pendingPlanId);
                     return;
@@ -1212,8 +1374,9 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
                         : state.permissions.find((p) => p.value !== 'plan')?.value ?? 'default'
                       : null;
                   const restorePermission = saved?.permission ?? fallbackRestore;
-                  const textToRun = draft.trim() ? stripPlanPromptPrefix(draft) : PLAN_EXECUTE_PROMPT;
-                  if (draft.trim()) setDraft('');
+                  const curDraft = composerRef.current?.getDraft() ?? '';
+                  const textToRun = curDraft.trim() ? stripPlanPromptPrefix(curDraft) : PLAN_EXECUTE_PROMPT;
+                  if (curDraft.trim()) composerRef.current?.setDraft('');
                   void store.approveAndExecutePlan({
                     turnId: '',
                     executePrompt: textToRun,
@@ -1261,10 +1424,10 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
               scrollEventThrottle={16}
               keyboardShouldPersistTaps="handled"
               keyboardDismissMode="on-drag"
-              initialNumToRender={Math.max(8, Math.min(turns.length, 16))}
-              maxToRenderPerBatch={8}
-              windowSize={7}
-              updateCellsBatchingPeriod={24}
+              initialNumToRender={Math.max(6, Math.min(turns.length, 10))}
+              maxToRenderPerBatch={4}
+              windowSize={5}
+              updateCellsBatchingPeriod={32}
               removeClippedSubviews={false}
               ListFooterComponent={<View style={styles.listFooter} />}
               maintainVisibleContentPosition={initialPositioned && showJump ? { minIndexForVisible: 0 } : undefined}
@@ -1359,11 +1522,10 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
               : undefined
           }
         />
-        <Composer
-          draft={draft}
-          onChangeDraft={setDraft}
-          onSend={send}
-          onStop={() => void store.stop()}
+        <ChatComposerArea
+          ref={composerRef}
+          onSendDraft={send}
+          onStop={handleStopRun}
           running={running}
           canStop={state.caps?.actions.includes('stop') ?? false}
           canSteer={state.caps?.actions.includes('steer') ?? false}
@@ -1381,29 +1543,22 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
                   : '生成中 · 等这一轮跑完'
                 : '给 Crabstack 发消息…'
           }
-          presets={state.caps?.presets ?? []}
+          presets={state.caps?.presets ?? EMPTY_PRESETS}
           activePresetId={session.presetId}
           // 真宿主没有会话内换预设的接口时，只显示当前锦囊，不给点
           showPresets={(state.caps?.presets?.length ?? 0) > 0}
           presetsInteractive={state.caps?.actions.includes('switch_preset') ?? false}
-          onPickPreset={(id) => void store.setPreset(id)}
+          onPickPreset={handlePickPreset}
           permissions={state.permissions}
           activePermission={session.permission ?? state.defaultPermission}
-          onPickPermission={(value) => void store.setPermission(value)}
+          onPickPermission={handlePickPermission}
           attachments={state.pendingAttachments}
           attaching={state.attaching}
-          onRemoveAttachment={(id) => store.removeAttachment(id)}
-          onPickAttachment={(kind: AttachmentKind) => {
-            void store.attachFromPicker(kind);
-          }}
+          onRemoveAttachment={handleRemoveAttachment}
+          onPickAttachment={handlePickAttachment}
           speechSupported={state.speechSupported}
           recordingVoice={state.recordingVoice}
           transcribingVoice={state.transcribingVoice}
-          onToggleVoice={() => {
-            void store.toggleVoiceRecording().then((text) => {
-              if (text) setDraft((prev) => (prev.trim() ? `${prev.trimEnd()} ${text}` : text));
-            });
-          }}
         />
       </SmoothKeyboardAvoid>
     </View>

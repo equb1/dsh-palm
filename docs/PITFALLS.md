@@ -1020,4 +1020,20 @@
   3. `store.ts` 的 `syncActiveSessionAfterRecovery()` 改传 `physicalId`，回放后若会话仍在 `running`/`waiting_approval` 则继续落回 `sessions.get`。
 - 验证：`test/deepseek-chatbot.test.ts` 与 `test/seq-reconnect.test.ts` 新增回归用例。
 
+### I35. 已有丰富内容的会话中打字与继续对话卡顿（2026-11-16）
+
+- 现象：在新会话里很流畅，但打开已有较多历史 Markdown/工具/文件记录的会话后，在输入框打字、切后台/点发送或接收流式回复时明显掉帧卡顿。
+- 原因：
+  1. `ChatScreen` 的 `renderTurn` 依赖 `[..., running, session.turns, session.updatedAt]` 且为每个可见回合现场构造 `onApprovePlan`/`onToggleSpeak`/`onRegenerate` 内联闭包，同时随处回溯扫描 `session.turns`，彻底击穿 `TurnView` 的 `React.memo`，导致每次 64ms 流式 delta 和发送切态都全量重渲染所有可见历史 `MarkdownView`；每个已完成回合还常驻挂载 `<ShareTurnSheet>` Modal；
+  2. `draft` 输入态放在 `ChatScreen` 顶层，每次按键触发整个会话页（`Header`、`FlatList`、`PlanReviewSheet` 等）全量重协调；
+  3. `App.tsx` 与 `ChatScreen.tsx` 直接订阅全量 `useStore()`，受 `sessions` 预览与无关全局更新波及；
+  4. `MarkdownView` 在流式换行新增段落时对整段 `split.stable` 重建 section，行内 `parseInlineTokens` 缺缓存；
+  5. 键盘弹出时触发 `keyboardWillShow` + `keyboardDidShow` + `180ms` 三重带动画 `scrollToEnd`，以及 `store.persistUiCache()` 在 `send`/`session.updated`/`run.finished` 同步 `JSON.stringify` 大对象阻塞主线程。
+- 处理：
+  1. `ChatScreen.tsx` 抽出 `ChatComposerArea` 隔离输入态 `draft`，并用细粒度 `useStoreSelector` 替代全量 `useStore()`（`App.tsx` 同步收敛）；
+  2. 新增 `app/src/lib/chatTurnMeta.ts` 的 O(N) `buildChatTimelineMeta()` 预计算邻接用户回合与 `/plan` 生命周期，去掉 `renderTurn` 全部内联闭包；`TurnView.tsx` 补精确 `areTurnViewPropsEqual`、按需/局部订阅 `running` 与懒挂载 `<ShareTurnSheet>`/`<TableModal>`，恢复历史回合 100% memo 命中；
+  3. `MarkdownView.tsx` 为 `parseInlineTokens` 增加 256 项有界 LRU 缓存，并为 `ContinuousProseText` / `MarkdownBlock` 增加结构对比 comparator 固定已完成段落；
+  4. `ChatScreen.tsx` 简化键盘单次非动画贴底并调优 `FlatList` 批渲染（`windowSize={5}`、`maxToRenderPerBatch={4}`、`updateCellsBatchingPeriod={32}`）；`store.ts` 新增 `schedulePersistUiCache()` 350ms 防抖合批与 `onAppBackground()` 立即 `flushPersistUiCache()`。
+- 验证：新增 `test/chat-perf.test.ts`，`npm --prefix app run typecheck`、`node scripts/build-bridge.mjs` 与 `npm run verify`（478 pass / 0 fail / 1 skip）通过；统一对齐至 `0.2.12`（`versionCode 32`）通过 EAS 打包。
+
 

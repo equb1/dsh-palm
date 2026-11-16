@@ -13,23 +13,55 @@ import { TerminalScreen } from './src/ui/TerminalScreen';
 import { PluginsScreen } from './src/ui/PluginsScreen';
 import { ScreenStack } from './src/ui/components/ScreenStack';
 import { TopNoticeBanner, InAppBrowserModal, AccountAuthModal, WebViewSearchBridge } from './src/ui/components';
-import { store, useStore } from './src/ui/useStore';
+import { store, useStoreSelector } from './src/ui/useStore';
 import { ThemeProvider, useTheme, useThemedStyles, type Theme } from './src/ui/theme';
 import { hostAvailable, setFloatingPetVisible } from './src/lib/host';
 import { parseDeepLink } from './src/lib/lightLink';
 import { parseWebSessionDeepLink } from './src/lib/webFrontend';
 import type { AppState as DshAppState } from './src/state/store';
 
-export default function App(): React.ReactElement {
-  const state = useStore();
+interface AppShellSlice {
+  view: DshAppState['view'];
+  connectModalOpen: boolean;
+  hasDetail: boolean;
+  hasCaps: boolean;
+  inAppBrowserOpen: boolean;
+  startingProot: boolean;
+}
+
+function selectAppShellSlice(state: DshAppState): AppShellSlice {
+  return {
+    view: state.view,
+    connectModalOpen: state.connectModalOpen,
+    hasDetail: state.detail !== null,
+    hasCaps: state.caps !== null,
+    inAppBrowserOpen: Boolean(state.inAppBrowserUrl),
+    startingProot: state.engine.mode === 'starting-proot',
+  };
+}
+
+function appShellSliceEqual(a: AppShellSlice, b: AppShellSlice): boolean {
   return (
-    <ThemeProvider mode={state.themeMode}>
-      <AppShell state={state} />
+    a.view === b.view &&
+    a.connectModalOpen === b.connectModalOpen &&
+    a.hasDetail === b.hasDetail &&
+    a.hasCaps === b.hasCaps &&
+    a.inAppBrowserOpen === b.inAppBrowserOpen &&
+    a.startingProot === b.startingProot
+  );
+}
+
+export default function App(): React.ReactElement {
+  const themeMode = useStoreSelector((s) => s.themeMode);
+  return (
+    <ThemeProvider mode={themeMode}>
+      <AppShell />
     </ThemeProvider>
   );
 }
 
-function AppShell({ state }: { state: DshAppState }): React.ReactElement {
+function AppShell(): React.ReactElement {
+  const shell = useStoreSelector(selectAppShellSlice, appShellSliceEqual);
   const theme = useTheme();
   const styles = useThemedStyles(createStyles);
 
@@ -106,47 +138,47 @@ function AppShell({ state }: { state: DshAppState }): React.ReactElement {
   React.useEffect(() => {
     const onBackPress = (): boolean => {
       // 0. 内置应用网页浏览器：优先关闭浏览器
-      if (state.inAppBrowserUrl) {
+      if (shell.inAppBrowserOpen) {
         store.closeInAppBrowser();
         return true;
       }
       // 1. 如果在设置页，返回首页
-      if (state.view === 'settings') {
+      if (shell.view === 'settings') {
         store.closeSettings();
         return true;
       }
       // 1b. 文件页：返回设置或首页
-      if (state.view === 'files') {
+      if (shell.view === 'files') {
         store.closeFiles();
         return true;
       }
       // 1d. 搜索页：返回首页
-      if (state.view === 'search') {
+      if (shell.view === 'search') {
         store.closeSearch();
         return true;
       }
       // 1e. 工作区页：返回首页
-      if (state.view === 'workspace') {
+      if (shell.view === 'workspace') {
         store.closeWorkspace();
         return true;
       }
       // 1f. 终端页：返回首页
-      if (state.view === 'terminal') {
+      if (shell.view === 'terminal') {
         store.closeTerminal();
         return true;
       }
       // 1g. 插件兼容页：返回首页
-      if (state.view === 'plugins') {
+      if (shell.view === 'plugins') {
         store.closePlugins();
         return true;
       }
       // 2. 如果打开了连接面板，关闭连接面板返回首页
-      if (state.connectModalOpen) {
+      if (shell.connectModalOpen) {
         store.closeConnectModal();
         return true;
       }
       // 3. 如果在会话详情页，返回会话列表（首页）
-      if (state.detail) {
+      if (shell.hasDetail) {
         store.closeSession();
         return true;
       }
@@ -156,25 +188,25 @@ function AppShell({ state }: { state: DshAppState }): React.ReactElement {
 
     const sub = BackHandler.addEventListener('hardwareBackPress', onBackPress);
     return () => sub.remove();
-  }, [state.view, state.connectModalOpen, state.detail, state.inAppBrowserUrl]);
+  }, [shell.view, shell.connectModalOpen, shell.hasDetail, shell.inAppBrowserOpen]);
 
   const screen =
-    state.view === 'plugins' ? (
+    shell.view === 'plugins' ? (
       <PluginsScreen />
-    ) : state.view === 'terminal' ? (
+    ) : shell.view === 'terminal' ? (
       <TerminalScreen />
-    ) : state.view === 'workspace' ? (
+    ) : shell.view === 'workspace' ? (
       <WorkspaceScreen />
-    ) : state.view === 'search' ? (
+    ) : shell.view === 'search' ? (
       <SearchScreen />
-    ) : state.view === 'files' ? (
+    ) : shell.view === 'files' ? (
       <FilesScreen />
-    ) : state.view === 'settings' ? (
+    ) : shell.view === 'settings' ? (
       <SettingsScreen />
-    ) : state.connectModalOpen || (!hostAvailable && !state.caps) ? (
+    ) : shell.connectModalOpen || (!hostAvailable && !shell.hasCaps) ? (
       <ConnectScreen />
-    ) : state.detail ? (
-      <ChatScreen session={state.detail} />
+    ) : shell.hasDetail ? (
+      <ChatScreen />
     ) : (
       <HomeScreen />
     );
@@ -182,11 +214,11 @@ function AppShell({ state }: { state: DshAppState }): React.ReactElement {
   // web 上收成一列手机宽度，两边留黑，看起来才像手机
   // 详情页只占栈里的一层：在聊天页里换会话不重复 push（否则越切越深）。
   const screenKey =
-    state.detail && !state.connectModalOpen
+    shell.hasDetail && !shell.connectModalOpen
       ? 'main:detail'
-      : `${state.view}:${state.connectModalOpen ? 'connect' : ''}`;
+      : `${shell.view}:${shell.connectModalOpen ? 'connect' : ''}`;
   const screenDepth =
-    state.view === 'main' && !state.detail && !state.connectModalOpen ? 0 : 1;
+    shell.view === 'main' && !shell.hasDetail && !shell.connectModalOpen ? 0 : 1;
   const shown = (
     <ScreenStack screenKey={screenKey} depth={screenDepth}>
       {screen}
@@ -202,7 +234,7 @@ function AppShell({ state }: { state: DshAppState }): React.ReactElement {
         <View style={styles.webFrame}>
           {shown}
           <TopNoticeBanner />
-          {hostAvailable && state.engine.mode === 'starting-proot' ? <LaunchOverlay state={state} /> : null}
+          {hostAvailable && shell.startingProot ? <LaunchOverlay /> : null}
         </View>
       </View>
     );
@@ -216,7 +248,7 @@ function AppShell({ state }: { state: DshAppState }): React.ReactElement {
       <InAppBrowserModal />
       <AccountAuthModal />
       <WebViewSearchBridge />
-      {hostAvailable && state.engine.mode === 'starting-proot' ? <LaunchOverlay state={state} /> : null}
+      {hostAvailable && shell.startingProot ? <LaunchOverlay /> : null}
     </View>
   );
 }

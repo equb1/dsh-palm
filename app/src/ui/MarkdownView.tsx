@@ -96,7 +96,18 @@ interface InlineToken {
   alt?: string;
 }
 
+const INLINE_TOKEN_CACHE_MAX = 256;
+const inlineTokenCache = new Map<string, InlineToken[]>();
+
 function parseInlineTokens(text: string): InlineToken[] {
+  if (text.length <= 2000) {
+    const cached = inlineTokenCache.get(text);
+    if (cached) {
+      inlineTokenCache.delete(text);
+      inlineTokenCache.set(text, cached);
+      return cached;
+    }
+  }
   const tokens: InlineToken[] = [];
   // 匹配：图片、链接、加粗、删除线、行内代码、斜体
   const regex =
@@ -156,6 +167,14 @@ function parseInlineTokens(text: string): InlineToken[] {
       type: 'text',
       content: text.slice(lastIndex),
     });
+  }
+
+  if (text.length <= 2000) {
+    if (inlineTokenCache.size >= INLINE_TOKEN_CACHE_MAX) {
+      const oldest = inlineTokenCache.keys().next().value;
+      if (oldest !== undefined) inlineTokenCache.delete(oldest);
+    }
+    inlineTokenCache.set(text, tokens);
   }
 
   return tokens;
@@ -767,13 +786,15 @@ function TableView({
         </View>
       </ScrollView>
 
-      <TableModal
-        visible={modalOpen}
-        onClose={() => setModalOpen(false)}
-        header={header}
-        align={align}
-        rows={rows}
-      />
+      {modalOpen ? (
+        <TableModal
+          visible={modalOpen}
+          onClose={() => setModalOpen(false)}
+          header={header}
+          align={align}
+          rows={rows}
+        />
+      ) : null}
     </View>
   );
 }
@@ -838,6 +859,78 @@ function groupBlocksForContinuousSelection(
   }
   flushProse();
   return sections;
+}
+
+function sameBlockItem(a: BlockItem, b: BlockItem): boolean {
+  if (a === b) return true;
+  if (a.type !== b.type) return false;
+  switch (a.type) {
+    case 'h1':
+    case 'h2':
+    case 'h3':
+    case 'quote':
+    case 'p':
+      return a.text === (b as typeof a).text;
+    case 'codeblock':
+      return a.lang === (b as typeof a).lang && a.code === (b as typeof a).code;
+    case 'image':
+      return a.alt === (b as typeof a).alt && a.url === (b as typeof a).url;
+    case 'hr':
+      return true;
+    case 'ul':
+    case 'ol': {
+      const bi = (b as typeof a).items;
+      if (a.items.length !== bi.length) return false;
+      for (let i = 0; i < a.items.length; i += 1) {
+        if (a.items[i] !== bi[i]) return false;
+      }
+      return true;
+    }
+    case 'table': {
+      const bt = b as typeof a;
+      if (a.header.length !== bt.header.length || a.rows.length !== bt.rows.length) return false;
+      for (let i = 0; i < a.header.length; i += 1) {
+        if (a.header[i] !== bt.header[i]) return false;
+      }
+      for (let r = 0; r < a.rows.length; r += 1) {
+        const ra = a.rows[r]!;
+        const rb = bt.rows[r]!;
+        if (ra.length !== rb.length) return false;
+        for (let c = 0; c < ra.length; c += 1) {
+          if (ra[c] !== rb[c]) return false;
+        }
+      }
+      return true;
+    }
+  }
+}
+
+function areContinuousProsePropsEqual(
+  prev: {
+    items: Array<{ block: ProseBlockItem; trailingCursor?: boolean }>;
+    selectionResetKey?: number;
+    selectable?: boolean;
+  },
+  next: {
+    items: Array<{ block: ProseBlockItem; trailingCursor?: boolean }>;
+    selectionResetKey?: number;
+    selectable?: boolean;
+  },
+): boolean {
+  if (
+    prev.selectable !== next.selectable ||
+    prev.selectionResetKey !== next.selectionResetKey ||
+    prev.items.length !== next.items.length
+  ) {
+    return false;
+  }
+  for (let i = 0; i < prev.items.length; i += 1) {
+    const a = prev.items[i]!;
+    const b = next.items[i]!;
+    if (Boolean(a.trailingCursor) !== Boolean(b.trailingCursor)) return false;
+    if (!sameBlockItem(a.block, b.block)) return false;
+  }
+  return true;
 }
 
 const ContinuousProseText = React.memo(function ContinuousProseText({
@@ -922,7 +1015,18 @@ const ContinuousProseText = React.memo(function ContinuousProseText({
       </Text>
     </View>
   );
-});
+}, areContinuousProsePropsEqual);
+
+function areMarkdownBlockPropsEqual(
+  prev: { block: BlockItem; trailingCursor?: boolean; fontScale?: number },
+  next: { block: BlockItem; trailingCursor?: boolean; fontScale?: number },
+): boolean {
+  return (
+    prev.fontScale === next.fontScale &&
+    Boolean(prev.trailingCursor) === Boolean(next.trailingCursor) &&
+    sameBlockItem(prev.block, next.block)
+  );
+}
 
 const MarkdownBlock = React.memo(function MarkdownBlock({
   block,
@@ -1005,7 +1109,7 @@ const MarkdownBlock = React.memo(function MarkdownBlock({
         </View>
       );
   }
-});
+}, areMarkdownBlockPropsEqual);
 
 const MarkdownSectionList = React.memo(function MarkdownSectionList({
   text,

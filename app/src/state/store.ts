@@ -562,6 +562,8 @@ export class Store {
   private openSessionSeq = 0;
   /** 列表 preview 限流，避免每 token 都重建 sessions */
   private lastSessionPreviewAt = 0;
+  /** UI 缓存持久化防抖定时器，防止每轮开始/结束同步 JSON.stringify 阻塞主线程 */
+  private uiCachePersistTimer: ReturnType<typeof setTimeout> | null = null;
 
   private state: AppState = {
     version: 0,
@@ -1164,7 +1166,27 @@ export class Store {
     return out;
   }
 
+  private schedulePersistUiCache(delayMs = 350): void {
+    if (this.uiCachePersistTimer !== null) return;
+    this.uiCachePersistTimer = setTimeout(() => {
+      this.uiCachePersistTimer = null;
+      this.persistUiCache();
+    }, delayMs);
+  }
+
+  flushPersistUiCache(): void {
+    if (this.uiCachePersistTimer !== null) {
+      clearTimeout(this.uiCachePersistTimer);
+      this.uiCachePersistTimer = null;
+      this.persistUiCache();
+    }
+  }
+
   private persistUiCache(): void {
+    if (this.uiCachePersistTimer !== null) {
+      clearTimeout(this.uiCachePersistTimer);
+      this.uiCachePersistTimer = null;
+    }
     try {
       const payload = JSON.stringify({
         sessions: this.state.sessions.slice(0, 60),
@@ -6146,8 +6168,9 @@ export class Store {
    */
   async onAppBackground(): Promise<void> {
     setAppForeground(false);
-    // 进后台先释放其他会话的详情缓存；当前会话保留
+    // 进后台先释放其他会话的详情缓存并立刻落盘待保存的 UI 快照；当前会话保留
     this.trimCaches();
+    this.flushPersistUiCache();
     // 默认不做任何权限提升：后台审批保持 pending，回来再点。
     // 只有用户显式打开「自动批准命令」时才放行。
     if (!this.state.autoApproveCommands) return;
@@ -6450,7 +6473,7 @@ export class Store {
           patch.detail = nextDetail;
         }
         this.patch(patch);
-        this.persistUiCache();
+        this.schedulePersistUiCache();
         return;
       }
 
@@ -6795,7 +6818,7 @@ export class Store {
         });
         if (nextDetail && currentId && data.sessionId === currentId && nextDetail.turns.length > 0) {
           this.rememberDetail(currentId, nextDetail);
-          this.persistUiCache();
+          this.schedulePersistUiCache();
         }
         if (!staleFinish) {
           this.scheduleAutoVaultBackup();

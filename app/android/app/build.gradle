@@ -104,8 +104,8 @@ android {
         applicationId 'cool.cnb.dshpalm'
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode envVersionCode ? envVersionCode.toInteger() : 31
-        versionName envVersionName ?: "0.2.11"
+        versionCode envVersionCode ? envVersionCode.toInteger() : 32
+        versionName envVersionName ?: "0.2.12"
 
         buildConfigField "String", "REACT_NATIVE_RELEASE_LEVEL", "\"${findProperty('reactNativeReleaseLevel') ?: 'stable'}\""
     }
@@ -115,8 +115,12 @@ android {
             storePassword 'android'
             keyAlias 'androiddebugkey'
             keyPassword 'android'
+            enableV1Signing true
+            enableV2Signing true
         }
         release {
+            enableV1Signing true
+            enableV2Signing true
             if (keystorePropertiesFile.exists()) {
                 storeFile rootProject.file(keystoreProperties["storeFile"])
                 storePassword keystoreProperties["storePassword"]
@@ -130,8 +134,12 @@ android {
             signingConfig signingConfigs.debug
         }
         release {
-            // 有 keystore.properties 就用正式 release key；没有则退回 debug key（只适合本地试装，不能发布）
-            signingConfig keystorePropertiesFile.exists() ? signingConfigs.release : signingConfigs.debug
+            // 有 keystore.properties 或在 EAS 云端构建环境时使用正式 release key；否则退回 debug key
+            if (keystorePropertiesFile.exists() || System.getenv("EAS_BUILD") == "true") {
+                signingConfig signingConfigs.release
+            } else {
+                signingConfig signingConfigs.debug
+            }
             def enableShrinkResources = findProperty('android.enableShrinkResourcesInReleaseBuilds') ?: 'false'
             shrinkResources enableShrinkResources.toBoolean()
             minifyEnabled enableMinifyInReleaseBuilds

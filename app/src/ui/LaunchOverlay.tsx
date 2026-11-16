@@ -3,11 +3,11 @@ import { Animated, Easing, Pressable, StyleSheet, Text, View } from 'react-nativ
 
 import type { AppState } from '../state/store';
 import { setHostSafeModeNext } from '../lib/host';
-import { store } from './useStore';
+import { store, useStore } from './useStore';
 import { font, radius, space, topInset, useTheme, useThemedStyles, type Theme } from './theme';
 
 interface Props {
-  state: AppState;
+  state?: AppState;
 }
 
 /**
@@ -18,7 +18,9 @@ interface Props {
  * - 若上一次的引擎进程仍在后台存活被认领（0 秒复用），会在 ~150ms 内直接淡出；
  * - 用户也可随时点击底部「先看历史对话」跳过等待。
  */
-export function LaunchOverlay({ state }: Props): React.ReactElement | null {
+export function LaunchOverlay({ state: propState }: Props): React.ReactElement | null {
+  const storeState = useStore();
+  const state = propState ?? storeState;
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
   const [dismissed, setDismissed] = React.useState(false);
