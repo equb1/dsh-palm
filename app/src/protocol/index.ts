@@ -825,6 +825,9 @@ export interface RequestParams {
     }>;
   };
   'vault.pull': { deviceId: string; keys?: string[] };
+
+  /** P0 弱网/切后台断点续传：按最后消费的 seq 增量补齐漏掉的事件 */
+  'events.since': { sinceSeq: number; sessionId?: string };
 }
 
 export interface RequestResults {
@@ -909,6 +912,11 @@ export interface RequestResults {
       engine: 'light' | 'full' | 'meta';
       title?: string;
     }>;
+  };
+  'events.since': {
+    events: EngineEvent[];
+    latestSeq: number;
+    truncated: boolean;
   };
 }
 

@@ -215,6 +215,12 @@ export async function runRealBridgeCli(argv: string[] = process.argv.slice(2)): 
   }
   console.log(`  配对链接: ${pairUrl}`);
   console.log(`  设备密钥: ${devicesFile}`);
+  console.log('  ------------------------------------------------------');
+  console.log('  🌐 异地/调试连接提示：');
+  console.log(`     • Tailscale   : App 连接页切「异地穿透」填 ws://<Tailscale-IP>:${bridge.port}/ws`);
+  console.log(`     • Cloudflare  : cloudflared tunnel --url http://127.0.0.1:${bridge.port}`);
+  console.log(`     • Termux SSH  : ssh -N -L 1${bridge.port}:127.0.0.1:${bridge.port} <user>@<host>`);
+  console.log(`     • USB 调试    : adb reverse tcp:${bridge.port} tcp:${bridge.port}`);
   console.log('  按 Ctrl+C 停止服务');
   console.log('');
 

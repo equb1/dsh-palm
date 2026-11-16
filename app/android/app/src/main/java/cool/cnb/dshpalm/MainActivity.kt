@@ -50,6 +50,11 @@ class MainActivity : ReactActivity() {
         grantResults.isNotEmpty() &&
           grantResults.all { it == android.content.pm.PackageManager.PERMISSION_GRANTED }
       )
+    } else if (requestCode == 4714) {
+      HostModule.onAudioPermissionResult(
+        grantResults.isNotEmpty() &&
+          grantResults.all { it == android.content.pm.PackageManager.PERMISSION_GRANTED }
+      )
     }
   }
 

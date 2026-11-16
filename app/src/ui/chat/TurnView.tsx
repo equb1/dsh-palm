@@ -437,11 +437,17 @@ function AssistantActions({
   userText,
   sessionTitle,
   onRegenerate,
+  speechSupported,
+  speaking,
+  onToggleSpeak,
 }: {
   text: string;
   userText?: string;
   sessionTitle?: string;
   onRegenerate?: () => void;
+  speechSupported?: boolean;
+  speaking?: boolean;
+  onToggleSpeak?: () => void;
 }): React.ReactElement | null {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
@@ -484,6 +490,24 @@ function AssistantActions({
           >
             <BrandIcon name="refresh" size={13} color={palette.textDim} />
             <Text style={styles.actionLabel}>重生成</Text>
+          </Pressable>
+        ) : null}
+        {speechSupported && onToggleSpeak ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={speaking ? '停止朗读' : '朗读回答'}
+            onPress={onToggleSpeak}
+            hitSlop={6}
+            style={({ pressed }) => [styles.actionPill, pressed && { opacity: 0.7 }]}
+          >
+            <BrandIcon
+              name={speaking ? 'square' : 'volume'}
+              size={13}
+              color={speaking ? palette.blue : palette.textDim}
+            />
+            <Text style={[styles.actionLabel, speaking && { color: palette.blue }]}>
+              {speaking ? '停止' : '朗读'}
+            </Text>
           </Pressable>
         ) : null}
         <Pressable
@@ -613,6 +637,9 @@ const AssistantTurn = React.memo(function AssistantTurn({
   planStatus,
   onApprovePlan,
   onOpenPlanReview,
+  speechSupported,
+  speakingTurnId,
+  onToggleSpeak,
 }: {
   turn: Turn;
   approvals: Record<string, Approval>;
@@ -631,6 +658,9 @@ const AssistantTurn = React.memo(function AssistantTurn({
   planStatus?: PlanTurnLifecycle;
   onApprovePlan?: () => void;
   onOpenPlanReview?: (turnId: string, auto?: boolean) => void;
+  speechSupported?: boolean;
+  speakingTurnId?: string | null;
+  onToggleSpeak?: (turnId: string, text: string) => void;
 }): React.ReactElement {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
@@ -856,6 +886,9 @@ const AssistantTurn = React.memo(function AssistantTurn({
           userText={previousUserText}
           sessionTitle={sessionTitle}
           onRegenerate={onRegenerate}
+          speechSupported={speechSupported}
+          speaking={speakingTurnId === turn.id}
+          onToggleSpeak={onToggleSpeak ? () => onToggleSpeak(turn.id, answerText) : undefined}
         />
       ) : null}
     </View>
@@ -879,6 +912,9 @@ function TurnViewImpl({
   planStatus,
   onApprovePlan,
   onOpenPlanReview,
+  speechSupported,
+  speakingTurnId,
+  onToggleSpeak,
 }: {
   turn: Turn;
   approvals: Record<string, Approval>;
@@ -896,6 +932,9 @@ function TurnViewImpl({
   planStatus?: PlanTurnLifecycle;
   onApprovePlan?: () => void;
   onOpenPlanReview?: (turnId: string, auto?: boolean) => void;
+  speechSupported?: boolean;
+  speakingTurnId?: string | null;
+  onToggleSpeak?: (turnId: string, text: string) => void;
 }): React.ReactElement {
   const styles = useThemedStyles(createStyles);
   if (turn.role === 'user') {
@@ -965,6 +1004,9 @@ function TurnViewImpl({
       planStatus={planStatus}
       onApprovePlan={onApprovePlan}
       onOpenPlanReview={onOpenPlanReview}
+      speechSupported={speechSupported}
+      speakingTurnId={speakingTurnId}
+      onToggleSpeak={onToggleSpeak}
     />
   );
 }

@@ -125,6 +125,14 @@ export async function setHostRunActive(_active: boolean): Promise<boolean> {
   return false;
 }
 
+export async function updateHostRunProgress(_text: string, _progress = -1): Promise<boolean> {
+  return false;
+}
+
+export function onHostStopRunRequest(_listener: () => void): () => void {
+  return () => undefined;
+}
+
 /** 读充电 / WiFi 状态；这台设备问不到就返回 null */
 export async function deviceConditions(): Promise<DeviceConditions | null> {
   return null;

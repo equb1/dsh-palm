@@ -1,3 +1,4 @@
+
 # 锦囊 · 踩坑记录
 
 > 状态：2026-11-03。**本文件只记“踩过的坑 + 怎么处理”**，不写需求和任务。
@@ -976,3 +977,47 @@
   2. `LanDiscovery.kt`（`getAllLocalIpv4Addresses()`、`probeRealBridge`）与 `host.native.ts` 双层过滤本机全部网卡 IP 及 `kind === 'phone'`；
   3. `store.connect(url, { allowLoopbackRemote })` 为 SSH 隧道放行 loopback，并在 `attach(..., 'remote')` 再次拒绝 `caps.host.kind === 'phone'`。
 - 验证：`test/vault-sync-bridge.test.ts` 验证 `/health` 身份、`127.0.0.1` 默认拦截与 `kind === 'phone'` 回环拒绝；0.2.9 APK 需重编 Kotlin 生效。
+
+### I32. 完整引擎切换提示「需要配对码」（4001）（2026-11-16）
+
+- 现象：手机上切换到本机完整引擎（proot `ws://127.0.0.1:8788/ws`）时断开，提示「需要配对码」（WS close code `4001`）。
+- 原因：
+  1. `engine/src/real/main.ts` 收拢到 `engine/src/real/launcher.ts` 后，桥输出格式从 `配对码  123456` 改为 `配对码  : 123456`（中间多了冒号），导致 `HostRuntime.kt` 的 `PAIR_RE = Regex("配对码\\s+(\\d{6})")` 与 `store.ts` 的 `/配对码\s+(\d{6})/` 均匹配不到，无法自动带入 `?pair=`；
+  2. `store.ts` 的 `ensurePairCode()` 在 `deviceKey` 或旧 `pairCode` 非空时会直接提前返回，连接 `LOCAL_WS_URL` 时如果本地保存过远程电脑的 `deviceKey`/`pairCode`，也会导致本机连接漏传或错传配对码。
+- 处理：
+  1. `HostRuntime.kt` 将 `PAIR_RE` 更新为 `Regex("配对码\\s*[:：]?\\s*(\\d{6})")`；
+  2. `app/src/state/store.ts` 新增 `extractPairCodeFromLogs()`（兼容有无冒号并取最后一次匹配），`ensurePairCode()` 不再被已有 `deviceKey`/旧 `pairCode` 短路，且 `authEndpoint(LOCAL_WS_URL)` 优先采用本机宿主/日志提取的配对码。
+- 验证：`test/approval-card.test.ts` 覆盖日志冒号格式解析与带旧 `deviceKey` 时的本机配对；`npm --prefix app run typecheck`、`npm run verify`、`:app:compileDebugKotlin` 通过。
+
+### I33. 完整模式对话卡在「正在等待模型」或报请求超时（2026-11-16）
+
+- 现象：切到本机完整引擎（proot）发消息时，回合长期停在「正在等待模型…」，或弹出 `请求超时：sessions.send` / `sessions.create` / `sessions.get`。
+- 原因：
+  1. `EngineClient` 默认 RPC 超时仅 15s，而 proot 冷启动恢复会话与 `sessions.send` 每次串行调用 `ensureRoutableModel`（`session/modelCatalog` + `session/list`）容易超过 15s；
+  2. `sessions.send` 每次无条件拆掉重建 `session/follow` WebSocket（即使已在跟随同一会话），且 `DshRealClient.follow()` 没有断线重连、`handleFollowValue` 忽略 `snapshot` 帧里的终态 `turn/end`，一旦 mux 流闪断就永远收不到后续增量和收口；
+  3. 完整引擎运行期 `store.ts` 缺少停滞兜底对账，首页 `startWith` 还可能把轻引擎尚未被覆盖的 `defaultModel` 错带给 proot `setModel`；
+  4. proot 内 Node `v24` 在移动网双栈 DNS（IPv4 + IPv6）下若 `/etc/resolv.conf` 没有 `options timeout:2 attempts:2 single-request` 与 IPv4 优先顺序，且切网后未刷新 DNS，模型请求容易卡住。
+- 处理：
+  1. `engine/src/real/dshClient.ts`：`follow()` 改走带指数退避重连的 `openStream`，`snapshot()` 默认超时放宽到 12s；
+  2. `engine/src/real/server.ts`：`startFollow()` 复用同会话活跃流；`handleFollowValue()` 从重连 `snapshot.records` 兜底收口已完成回合；`ensureRoutableModel()` 按会话缓存校验结果并设 3s 上限；
+  3. `app/src/state/store.ts`：完整/远程连接将 `requestTimeoutMs` 设为 45s；`startWith()` 过滤非当前目录的轻引擎 `draftModel`；`send()` 超时时反查 `sessions.get` 确认是否已受理；新增停滞 8s 后的 `reconcileStalledRunIfNeeded()` 对账兜底；
+  4. `RuntimeInstaller.kt` / `HostService.kt`：写入 IPv4 优先 + `223.5.5.5` 兜底 + `options timeout:2 attempts:2 single-request`，传 `NODE_OPTIONS=--dns-result-order=ipv4first`，并监听默认网络切换实时刷新 `resolv.conf`。
+- 验证：`test/seq-reconnect.test.ts` 覆盖同会话流复用、mux 断线重连收口、发送超时反查与停滞兜底对账；需重编 `dist/dsh-palm-bridge.cjs`（APK 补丁）并重打 APK 生效原生层与桥，JS 对账与超时部分可先走 OTA。
+
+### I34. 轻引擎禁用客户端联网导致无法搜索、历史区发送不贴底与输入卡顿（2026-11-16）
+
+- 现象：
+  1. 轻引擎开启 DeepSeek 内置工具后反而无法联网搜索；
+  2. 用户上滑浏览历史消息（出现 `↓•`）时在轻引擎发送/插话，输入框会先卡一下再清空，且列表不会滚回底部；
+  3. 联动会话在完整侧重连时 `events.since` 未传物理 `sessionId` 且盲目提前 `return`。
+- 原因：
+  1. `deepseekCaps.supportsDeepSeekWebTools` 对所有 `deepseek.com` 模型返回 `true`，且 `agent.ts` 随后移除了客户端 `web_search` / `web_fetch`。但实测仅有 `deepseek-flash` 支持 Chat Completions 内置 `deepseek_web_search`（`deepseek-v4-pro` 等会忽略并返回“没有联网工具”），且 `TOOL_CONTEXT_HELP` 仍指示调用已被删掉的 `web_search`，导致 `deepseek-flash` 也可能转调 `bash`；
+  2. `ChatScreen.tsx` 的 `send()` 等到 `await store.send(text)` 落盘结束后才 `setDraft('')`（与 `Keyboard.dismiss()` 动画重叠造成输入卡顿），且未复位 `following.current = true` / `setShowJump(false)` / `scrollToLatest(false, true)`；
+  3. `store.ts` 的 `syncActiveSessionAfterRecovery()` 向 `events.since` 传了逻辑 `currentId`（而非 `physicalIdFor(currentId)`），并在回放完事件后即使仍处于 `running` 也直接 `return`，跳过 `sessions.get` 快照对账。
+- 处理：
+  1. `deepseekCaps.ts` 新增 `supportsDeepSeekBuiltinWebTools`（仅 `deepseek-flash` 启用内置 `deepseek_web_search`）；`agent.ts` 始终保留客户端 `web_search`/`web_fetch`（本身带 DeepSeek `/v1/tools/search` Tier-0 与百度/360/夸克/DDG/WebView 回退），若内置工具流返回 `400`/`422` 则本轮自动退回纯客户端工具重跑；`provider.ts` 允许仅含 `server_tool_calls` 的分片；
+  2. `ChatScreen.tsx` 发送时同步乐观清空 `draft`（失败再回填）、解除 `showJump`（关闭 `maintainVisibleContentPosition`）并立即 + 延迟补帧贴底滚动；
+  3. `store.ts` 的 `syncActiveSessionAfterRecovery()` 改传 `physicalId`，回放后若会话仍在 `running`/`waiting_approval` 则继续落回 `sessions.get`。
+- 验证：`test/deepseek-chatbot.test.ts` 与 `test/seq-reconnect.test.ts` 新增回归用例。
+
+

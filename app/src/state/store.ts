@@ -6,10 +6,12 @@ import {
   hostAvailable,
   hostLogs,
   hostStatus,
+  onHostStopRunRequest,
   readHostUiCache,
   setHostRunActive as setNativeHostRunActive,
   startHost,
   stopHost,
+  updateHostRunProgress,
   writeHostUiCache,
   type DeviceConditions,
   type HostStatus,
@@ -22,7 +24,8 @@ import {
   startDeepseekAuth,
   type DeepseekAuthAttempt,
 } from '../lib/deepseekAuth';
-import { humanizeError } from '../lib/errors';
+
+import { errorKindOf, humanizeError } from '../lib/errors';
 import { setAppForeground } from '../lib/backgroundRecovery';
 import { modelReadiness } from '../lib/readiness';
 import {
@@ -74,7 +77,20 @@ import {
   intakeShare,
   pickAttachments,
 } from '../lib/attachments/intake';
-import { classify, hashPrefix } from '../lib/attachments/classify';
+import { classifyWithCapabilities, hashPrefix } from '../lib/attachments/classify';
+import { supportsDeepSeekFilesApi, supportsDeepSeekSpeech } from '../engine/light/deepseekCaps';
+import { supportsVisionModel } from '../engine/light/vision';
+import { synthesizeSpeechWithDeepSeek, transcribeAudioWithDeepSeek } from '../engine/light/speech';
+import {
+  audioNativeAvailable,
+  onAudioPlaybackEnded,
+  playAudioFile,
+  requestAudioPermission,
+  startAudioRecord,
+  stopAudioPlayback,
+  stopAudioRecord,
+  writeTempTtsWav,
+} from '../lib/audio';
 import {
   dedupeLinkedRows,
   mergeSessionRows,
@@ -376,6 +392,11 @@ export interface AppState {
   composerFocusNonce: number;
   /** 电脑宿主托管的手机 Vault 会话条目数 */
   remoteVaultCount: number;
+  /** 轻引擎 DeepSeek API Key 语音能力是否就绪 */
+  speechSupported: boolean;
+  recordingVoice: boolean;
+  transcribingVoice: boolean;
+  speakingTurnId: string | null;
 }
 
 export interface InAppNotice {
@@ -398,6 +419,17 @@ const DEFAULT_URL = '';
 
 /** 完整引擎（proot）固定连本机桥，不能用最近一次远程地址 */
 const LOCAL_WS_URL = 'ws://127.0.0.1:8788/ws';
+
+/** 从本机完整引擎日志中提取最后一次打印的 6 位配对码（兼容 `配对码 123456` 与 `配对码 : 123456`） */
+export function extractPairCodeFromLogs(logs: readonly string[]): string {
+  const text = logs.join('\n');
+  const re = /配对码\s*[:：]?\s*(\d{6})/g;
+  let last = '';
+  for (let m = re.exec(text); m !== null; m = re.exec(text)) {
+    if (m[1]) last = m[1];
+  }
+  return last;
+}
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -591,6 +623,10 @@ export class Store {
     inAppNotice: null,
     composerFocusNonce: 0,
     remoteVaultCount: 0,
+    speechSupported: false,
+    recordingVoice: false,
+    transcribingVoice: false,
+    speakingTurnId: null,
   };
 
   private readonly engineDeps: EngineDeps;
@@ -604,6 +640,14 @@ export class Store {
   /** 「在电脑继续」尚未发出首条提问前的待注入上下文（避免空跑一轮扣费） */
   private readonly pendingRemoteSeeds = new Map<string, string>();
   private autoBackupTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastEventSeq = 0;
+  private lastProgressPushAt = 0;
+  private lastStreamActivityAt = 0;
+  private lastStallSyncAt = 0;
+  private runReconcilePolling = false;
+  private runReconcileTimer: ReturnType<typeof setInterval> | null = null;
+  private stopRunUnsubscribe: (() => void) | null = null;
+  private audioEndUnsubscribe: (() => void) | null = null;
 
   constructor(engineDeps: Partial<EngineDeps> = {}, handoffDeps: Partial<HandoffDeps> = {}) {
     this.engineDeps = {
@@ -619,6 +663,14 @@ export class Store {
       ...engineDeps,
     };
     this.handoffDeps = handoffDeps;
+    this.stopRunUnsubscribe = onHostStopRunRequest(() => {
+      void this.stop();
+    });
+    this.audioEndUnsubscribe = onAudioPlaybackEnded(() => {
+      if (this.state.speakingTurnId) {
+        this.patch({ speakingTurnId: null });
+      }
+    });
   }
 
   private listeners = new Set<Listener>();
@@ -685,6 +737,13 @@ export class Store {
    */
   private patch(next: Partial<AppState>): void {
     const merged: AppState = { ...this.state, ...next };
+    const speechReady =
+      audioNativeAvailable &&
+      merged.engineKind === 'light' &&
+      Boolean(this.lightSetup && supportsDeepSeekSpeech(this.lightSetup));
+    if (merged.speechSupported !== speechReady) {
+      merged.speechSupported = speechReady;
+    }
     const sync = reduceEngine(merged.engine, {
       type: 'SET_BUSY',
       busy: merged.busy,
@@ -1305,6 +1364,8 @@ export class Store {
   }
 
   private pendingNotificationSessionId: string | null = null;
+  /** 本机完整引擎配对码缓存（与远程电脑配对码分开，避免旧 deviceKey/远程码盖掉本机配对） */
+  private localProotPairCode = '';
 
   /** 忘掉这台设备的配对（宿主那边需要手动删，或者下次从列表里撤） */
   async forgetDevice(): Promise<void> {
@@ -1314,8 +1375,16 @@ export class Store {
   }
 
   /** 把配对码 / 设备密钥拼进地址，远程和本机完整引擎共用 */
-  private authEndpoint(target: string): string {
-    const code = (this.state.pairCode.trim() || this.state.host?.pairCode || '').trim();
+  private authEndpoint(target: string, preferredPairCode?: string): string {
+    const isLocalProot = target === LOCAL_WS_URL;
+    const code = isLocalProot
+      ? (
+          preferredPairCode ||
+          this.state.host?.pairCode ||
+          this.localProotPairCode ||
+          this.state.pairCode
+        ).trim()
+      : (preferredPairCode || this.state.pairCode || this.state.host?.pairCode || '').trim();
     const key = (this.state.deviceKey ?? '').trim();
     const params: string[] = [];
     if (key) params.push('key=' + encodeURIComponent(key));
@@ -1349,7 +1418,11 @@ export class Store {
     this.patch({ url: target, error: null, conn: 'connecting', connectModalOpen: true });
 
     this.closeEngines();
-    const client = new EngineClient({ url: this.authEndpoint(target), autoReconnect: true });
+    const client = new EngineClient({
+      url: this.authEndpoint(target),
+      autoReconnect: true,
+      requestTimeoutMs: 45_000,
+    });
     const ok = await this.attach(client, 'remote', 'remote');
     if (!ok) {
       const errMsg = this.state.error || `连接失败：无法连接到 ${target}。请确认电脑已运行 npm run engine 且手机电脑在同一 Wi-Fi。`;
@@ -1382,11 +1455,15 @@ export class Store {
       this.setError('这台设备不支持完整引擎（需要原生构建，Expo Go 不行）');
       return false;
     }
-    await this.ensurePairCode();
+    const localPairCode = await this.ensurePairCode();
     const attemptId = this.state.engine.attemptId;
     let swapped = false;
     this.patch({ conn: 'connecting', error: null });
-    const client = new EngineClient({ url: this.authEndpoint(LOCAL_WS_URL), autoReconnect: true });
+    const client = new EngineClient({
+      url: this.authEndpoint(LOCAL_WS_URL, localPairCode),
+      autoReconnect: true,
+      requestTimeoutMs: 45_000,
+    });
     try {
       const caps = await withTimeout(
         client.connect(),
@@ -1450,21 +1527,43 @@ export class Store {
     }
   }
 
-  /** 本机完整引擎第一次配对：桥打印过 6 位配对码，状态/日志里捞一下 */
-  private async ensurePairCode(): Promise<void> {
-    if (this.state.pairCode.trim() || this.state.deviceKey) return;
-    const fromHost = this.state.host?.pairCode;
-    if (fromHost) {
-      this.patch({ pairCode: fromHost });
-      return;
+  /** 本机完整引擎配对：优先读宿主状态里的 6 位配对码，其次从日志尾部提取（兼容冒号格式） */
+  private async ensurePairCode(): Promise<string> {
+    const fromState = (this.state.host?.pairCode ?? '').trim();
+    if (fromState) {
+      this.localProotPairCode = fromState;
+      if (fromState !== this.state.pairCode) this.patch({ pairCode: fromState });
+      return fromState;
     }
     try {
-      const logs = await hostLogs();
-      const found = logs.join('\n').match(/配对码\s+(\d{6})/);
-      if (found?.[1]) this.patch({ pairCode: found[1] });
+      const latest = await this.engineDeps.hostStatus();
+      const fromLatest = (latest?.pairCode ?? '').trim();
+      if (fromLatest) {
+        this.localProotPairCode = fromLatest;
+        if (fromLatest !== this.state.pairCode) this.patch({ pairCode: fromLatest });
+        return fromLatest;
+      }
     } catch {
-      /* 读不到就退回手输配对码 */
+      /* 继续从日志捞 */
     }
+    try {
+      let logs = await hostLogs();
+      let found = extractPairCodeFromLogs(logs);
+      if (!found && logs.length > 0 && !logs.join('\n').includes('已关闭鉴权')) {
+        // bridge /health 就绪与 stdout 刷出配对码之间可能有几毫秒管道延迟，补查一次
+        await sleep(150);
+        logs = await hostLogs();
+        found = extractPairCodeFromLogs(logs);
+      }
+      if (found) {
+        this.localProotPairCode = found;
+        if (found !== this.state.pairCode) this.patch({ pairCode: found });
+        return found;
+      }
+    } catch {
+      /* 读不到就退回已保存的密钥/手输配对码 */
+    }
+    return this.localProotPairCode;
   }
 
   /**
@@ -1544,6 +1643,7 @@ export class Store {
    * 会用它自己的新 host 替换并关掉旧的。
    */
   private closeEngines(options: { keepLightHost?: boolean } = {}): void {
+    this.stopRunReconciler();
     this.client?.close();
     this.client = null;
     if (options.keepLightHost) return;
@@ -1562,6 +1662,7 @@ export class Store {
     preconnectedCaps?: Capabilities,
   ): Promise<boolean> {
     this.client = client;
+    this.lastEventSeq = 0;
     this.patch({ engineKind: kind });
 
     let prevConn: ConnectionState = this.state.conn;
@@ -1576,7 +1677,12 @@ export class Store {
       }
     });
 
-    client.onAny((event) => this.applyEvent(event.event, event.data));
+    client.onAny((event) => {
+      if (typeof event.seq === 'number' && event.seq > this.lastEventSeq) {
+        this.lastEventSeq = event.seq;
+      }
+      this.applyEvent(event.event, event.data);
+    });
 
     try {
       const caps = preconnectedCaps ?? (await client.connect());
@@ -1960,7 +2066,11 @@ export class Store {
     const targetSessionId = link?.fullSessionId ?? logicalId;
     let client: EngineClient | null = null;
     try {
-      client = new EngineClient({ url: this.authEndpoint(LOCAL_WS_URL), autoReconnect: false });
+      const localPairCode = await this.ensurePairCode();
+      client = new EngineClient({
+        url: this.authEndpoint(LOCAL_WS_URL, localPairCode),
+        autoReconnect: false,
+      });
       await withTimeout(client.connect(), 3000, 'proot detail connect');
       const { session } = await withTimeout(
         client.request('sessions.get', { sessionId: targetSessionId }),
@@ -2590,6 +2700,7 @@ export class Store {
   }
 
   closeSession(): void {
+    this.stopRunReconciler();
     this.flushDeltas();
     this.pendingDelta.clear();
     const { detail, currentId } = this.state;
@@ -3300,7 +3411,20 @@ export class Store {
     }
     const outgoing = route.text;
     const presetId = this.state.draftPresetId ?? this.state.caps?.presets[0]?.id ?? 'standard';
-    const draftModel = this.state.defaultModel;
+    const rawDraftModel =
+      this.state.engineKind === 'proot'
+        ? (this.state.fullModelPreference ?? this.state.defaultModel)
+        : this.state.defaultModel;
+    const draftModel =
+      rawDraftModel &&
+      (this.state.engineKind !== 'proot' ||
+        (this.state.models.length > 0
+          ? this.state.models.some(
+              (m) => m.provider === rawDraftModel.provider && m.id === rawDraftModel.model,
+            )
+          : rawDraftModel.provider !== 'light'))
+        ? rawDraftModel
+        : undefined;
     const draftPermission = this.state.defaultPermission;
     const rawTitle = outgoing || this.state.pendingAttachments[0]?.name || '新会话';
     this.patch({ busy: true, error: null });
@@ -3437,6 +3561,7 @@ export class Store {
     // 乐观气泡必须在请求**之前**插入：桥可能在 response 返回前就广播权威 user turn，
     // 先发请求再插气泡会让权威 turn 排在前面，替换逻辑找不到它，界面出现两条。
     const optimisticId = running ? this.appendOptimisticSteer(currentId, outgoing) : null;
+    this.lastStreamActivityAt = this.now();
     try {
       if (running) {
         await this.client.request('sessions.steer', payload);
@@ -3456,6 +3581,31 @@ export class Store {
       return true;
     } catch (steerError) {
       if (!running) {
+        if (errorKindOf(steerError) === 'timeout' && this.client) {
+          const got = await this.client
+            .request('sessions.get', { sessionId: physicalId })
+            .catch(() => null);
+          const remote = got?.session;
+          if (
+            remote &&
+            (remote.status === 'running' ||
+              remote.status === 'waiting_approval' ||
+              remote.turns.length > detail.turns.length)
+          ) {
+            const nextTurns = reconcileTurns(detail.turns, normalizeTurns(remote.turns));
+            this.patch({
+              detail: {
+                ...detail,
+                ...remote,
+                id: currentId,
+                turns: nextTurns,
+              },
+              busy: remote.status === 'running',
+            });
+            this.ensureRunReconciler();
+            return true;
+          }
+        }
         this.patch({ busy: false });
         this.fail(steerError);
         return false;
@@ -3541,6 +3691,7 @@ export class Store {
   /** 发送/排队成功后的统一收尾：清附件、停 busy、让停止按钮立刻出现 */
   private finishSendAccepted(logicalId: string): void {
     const { detail } = this.state;
+    this.lastStreamActivityAt = this.now();
     this.patch({
       busy: false,
       pendingAttachments: [],
@@ -3548,6 +3699,7 @@ export class Store {
         ? { detail: { ...detail, status: 'running' as const } }
         : {}),
     });
+    this.ensureRunReconciler();
   }
 
   /** 本地乐观插话回合；返回 id 供排队/失败回滚定位 */
@@ -4796,10 +4948,23 @@ export class Store {
   private appendIntake(refs: FileRef[]): number {
     const existing = this.state.pendingAttachments;
     const added: PendingAttachment[] = [];
+    const activeModel =
+      this.state.detail?.model?.model ??
+      this.state.defaultModel?.model ??
+      this.lightSetup?.model ??
+      '';
+    const isLight = this.state.engineKind === 'light';
+    const deepSeekFilesApi = Boolean(
+      isLight && this.lightSetup && supportsDeepSeekFilesApi(this.lightSetup),
+    );
+    const supportsVision = Boolean(isLight && activeModel && supportsVisionModel(activeModel));
     for (const ref of refs) {
       const id = `${hashPrefix(ref.hash ?? ref.relPath, 16)}:${ref.name}`;
       if (existing.some((item) => item.id === id) || added.some((item) => item.id === id)) continue;
-      const classified = classify(ref.mime, ref.name, ref.bytes);
+      const classified = classifyWithCapabilities(ref.mime, ref.name, ref.bytes, {
+        deepSeekFilesApi,
+        supportsVision,
+      });
       added.push({
         ...ref,
         id,
@@ -4816,6 +4981,82 @@ export class Store {
 
   removeAttachment(id: string): void {
     this.patch({ pendingAttachments: this.state.pendingAttachments.filter((a) => a.id !== id) });
+  }
+
+  /* ---------------------------- 语音（DeepSeek ASR / TTS） ---------------------------- */
+
+  async toggleVoiceRecording(): Promise<string | null> {
+    if (this.state.transcribingVoice) return null;
+    if (!this.state.recordingVoice) {
+      const granted = await requestAudioPermission();
+      if (!granted) {
+        this.setError('需要麦克风权限才能使用语音输入');
+        return null;
+      }
+      try {
+        const started = await startAudioRecord();
+        if (!started) {
+          this.setError('当前设备不支持原生录音');
+          return null;
+        }
+        this.patch({ recordingVoice: true, error: null });
+      } catch (err) {
+        this.fail(err);
+      }
+      return null;
+    }
+
+    this.patch({ recordingVoice: false, transcribingVoice: true });
+    try {
+      const recorded = await stopAudioRecord();
+      if (!recorded || recorded.bytes <= 44) {
+        this.setError('录音太短，没有识别到有效语音');
+        return null;
+      }
+      const setup = this.lightSetup;
+      if (!setup) {
+        this.setError('请先配置支持语音的 DeepSeek API Key 渠道');
+        return null;
+      }
+      const text = await transcribeAudioWithDeepSeek(setup, recorded.uri);
+      if (!text) {
+        this.setError('未识别出语音内容，请重试');
+        return null;
+      }
+      return text;
+    } catch (err) {
+      this.fail(err);
+      return null;
+    } finally {
+      this.patch({ transcribingVoice: false });
+    }
+  }
+
+  async toggleSpeakTurn(turnId: string, text: string): Promise<void> {
+    if (this.state.speakingTurnId === turnId) {
+      await stopAudioPlayback();
+      this.patch({ speakingTurnId: null });
+      return;
+    }
+    const setup = this.lightSetup;
+    if (!setup) {
+      this.setError('请先配置支持朗读的 DeepSeek API Key 渠道');
+      return;
+    }
+    await stopAudioPlayback();
+    this.patch({ speakingTurnId: turnId, error: null });
+    try {
+      const wavBytes = await synthesizeSpeechWithDeepSeek(setup, text);
+      if (this.state.speakingTurnId !== turnId) return;
+      const uri = await writeTempTtsWav(wavBytes, turnId);
+      if (this.state.speakingTurnId !== turnId) return;
+      await playAudioFile(uri);
+    } catch (err) {
+      if (this.state.speakingTurnId === turnId) {
+        this.patch({ speakingTurnId: null });
+      }
+      this.fail(err);
+    }
   }
 
   /* ---------------------------- 模型 ---------------------------- */
@@ -5421,7 +5662,11 @@ export class Store {
   private async refreshProotSessionCache(): Promise<void> {
     if (this.state.engine.mode !== 'light') return;
     try {
-      const client = new EngineClient({ url: this.authEndpoint(LOCAL_WS_URL), autoReconnect: false });
+      const localPairCode = await this.ensurePairCode();
+      const client = new EngineClient({
+        url: this.authEndpoint(LOCAL_WS_URL, localPairCode),
+        autoReconnect: false,
+      });
       await withTimeout(client.connect(), 3000, 'proot connect');
       const res = (await withTimeout(
         client.request('sessions.list', {}),
@@ -5716,6 +5961,109 @@ export class Store {
     }
   }
 
+  /** 完整/远程模式生成卡住时，定期兜底拉 sessions.get 对齐真实状态，避免流式帧丢失后一直停在"正在等待模型" */
+  private ensureRunReconciler(): void {
+    const active =
+      this.client !== null &&
+      this.state.conn === 'connected' &&
+      this.state.engineKind !== null &&
+      this.state.engineKind !== 'light' &&
+      this.state.detail?.status === 'running' &&
+      !this.state.detailReadOnlyEngine;
+    if (!active) {
+      this.stopRunReconciler();
+      return;
+    }
+    if (this.runReconcileTimer) return;
+    const timer = setInterval(() => {
+      void this.reconcileStalledRunIfNeeded();
+    }, 3_000);
+    (timer as unknown as { unref?: () => void }).unref?.();
+    this.runReconcileTimer = timer;
+  }
+
+  private stopRunReconciler(): void {
+    if (this.runReconcileTimer) {
+      clearInterval(this.runReconcileTimer);
+      this.runReconcileTimer = null;
+    }
+  }
+
+  async reconcileStalledRunIfNeeded(): Promise<void> {
+    if (this.runReconcilePolling) return;
+    if (
+      !this.client ||
+      this.state.conn !== 'connected' ||
+      this.state.engineKind === null ||
+      this.state.engineKind === 'light' ||
+      this.state.detailReadOnlyEngine
+    ) {
+      this.stopRunReconciler();
+      return;
+    }
+    const detail = this.state.detail;
+    const currentId = this.state.currentId;
+    if (!detail || !currentId || detail.status !== 'running') {
+      this.stopRunReconciler();
+      return;
+    }
+    const now = this.now();
+    if (now - this.lastStreamActivityAt < 8_000 || now - this.lastStallSyncAt < 6_000) return;
+
+    this.runReconcilePolling = true;
+    this.lastStallSyncAt = now;
+    try {
+      const physicalId = this.physicalIdFor(currentId);
+      const { session } = await this.client.request('sessions.get', { sessionId: physicalId });
+      if (this.state.currentId !== currentId || this.state.detailReadOnlyEngine) return;
+      let turns = normalizeTurns(session.turns);
+      const stillRunning = session.status === 'running' || session.status === 'waiting_approval';
+      if (!stillRunning) {
+        turns = turns.map((t) => (t.status === 'streaming' ? { ...t, status: 'done' as const } : t));
+      }
+      const prevTurns = this.state.detail?.turns ?? [];
+      const link = this.linkForSession(currentId);
+      let nextDetail: SessionDetail = {
+        ...session,
+        id: currentId,
+        turns: reconcileTurns(prevTurns, turns),
+      };
+      if (link && link.activeSide === 'full') {
+        const base = this.baseDetails.get(currentId) ?? this.detailCache.get(link.lightSessionId) ?? null;
+        nextDetail = mergeDetail(link, base, { ...session, turns }) ?? nextDetail;
+        nextDetail = {
+          ...nextDetail,
+          id: currentId,
+          turns: reconcileTurns(prevTurns, nextDetail.turns),
+        };
+      }
+      this.rememberDetail(currentId, nextDetail);
+      this.persistUiCache();
+      this.patch({
+        detail: nextDetail,
+        ...(stillRunning ? {} : { busy: false }),
+      });
+      if (!stillRunning) {
+        this.reportRunActive(false);
+        this.stopRunReconciler();
+        if (link && link.origin === 'light') {
+          this.scheduleAutoReturn(currentId, {});
+        }
+      }
+      const { approvals } = await this.client.request('approvals.list', { sessionId: physicalId });
+      if (this.state.currentId !== currentId) return;
+      const map: Record<string, Approval> = {};
+      for (const a of approvals) {
+        map[a.id] = link ? { ...a, sessionId: currentId } : a;
+      }
+      this.patch({ approvals: map });
+    } catch {
+      /* 兜底对账失败不打断用户当前视图 */
+    } finally {
+      this.runReconcilePolling = false;
+    }
+  }
+
   /** 空闲 10 分钟回收 proot；没有活跃回合才停（RECLAIM 里还有一层校验） */
   private startIdleSweeper(): void {
     if (this.idleTimer) return;
@@ -5733,6 +6081,30 @@ export class Store {
     await this.refreshSessions().catch(() => undefined);
     const currentId = this.state.currentId;
     if (!currentId || this.state.engineKind === 'light' || this.state.detailReadOnlyEngine) return;
+    // P0.3 弱网/切后台断点续传：先用最后消费的 seq 拉取增量事件，命中未截断窗口则免全量重建；
+    // 若会话是联动逻辑会话，过滤必须用物理 sessionId；若回放后会话仍在 running，继续落到 sessions.get 对齐终态。
+    if (this.lastEventSeq > 0) {
+      try {
+        const physicalId = this.physicalIdFor(currentId);
+        const since = await this.client.request('events.since', {
+          sinceSeq: this.lastEventSeq,
+          sessionId: physicalId,
+        });
+        if (!since.truncated) {
+          for (const ev of since.events) {
+            if (ev.seq > this.lastEventSeq) this.lastEventSeq = ev.seq;
+            this.applyEvent(ev.event, ev.data);
+          }
+          if (since.latestSeq > this.lastEventSeq) this.lastEventSeq = since.latestSeq;
+          const activeDetail = this.state.detail;
+          if (activeDetail?.status !== 'running' && activeDetail?.status !== 'waiting_approval') {
+            return;
+          }
+        }
+      } catch {
+        // 旧桥不支持 events.since 时直接回退全量 sessions.get
+      }
+    }
     try {
       const link = this.linkForSession(currentId);
       if (link) {
@@ -5822,9 +6194,22 @@ export class Store {
   private reportRunActive(active: boolean): void {
     try {
       void this.engineDeps.setRunActive(active);
+      if (active) {
+        this.lastProgressPushAt = Date.now();
+        const title = this.state.detail?.title;
+        const text = title && title !== '新会话' ? `正在生成 · ${title}` : '正在后台继续生成…';
+        void updateHostRunProgress(text, -1);
+      }
     } catch {
       /* 老 APK 没有这个接口 */
     }
+  }
+
+  private reportRunProgress(text: string, progress = -1, force = false): void {
+    const now = Date.now();
+    if (!force && now - this.lastProgressPushAt < 1_000) return;
+    this.lastProgressPushAt = now;
+    void updateHostRunProgress(text, progress);
   }
 
   /** 读一次自定义启动命令（进设置页时调） */
@@ -6014,6 +6399,16 @@ export class Store {
     }
 
     const { detail, currentId } = this.state;
+    if (
+      name === 'run.started' ||
+      name === 'block.appended' ||
+      name === 'block.delta' ||
+      name === 'block.updated' ||
+      name === 'approval.requested' ||
+      name === 'run.finished'
+    ) {
+      this.lastStreamActivityAt = this.now();
+    }
 
     switch (name) {
       case 'capability.missing': {
@@ -6081,6 +6476,12 @@ export class Store {
         const turn: Turn = { ...raw, blocks };
         const turns = mergeNearbyTurns(detail.turns, turn);
         this.patch({ detail: { ...detail, turns } });
+        const lastBlock = blocks[blocks.length - 1];
+        if (lastBlock?.kind === 'tool') {
+          this.reportRunProgress(`工具：${lastBlock.summary || lastBlock.name}`, -1);
+        } else if (lastBlock?.kind === 'thinking') {
+          this.reportRunProgress('正在深度思考…', -1);
+        }
         return;
       }
 
@@ -6160,6 +6561,7 @@ export class Store {
       case 'approval.requested': {
         const approval = data.approval as Approval;
         this.notifyApproval(approval);
+        this.reportRunProgress(`等待确认：${approval.title}`, 100, true);
         const nextApprovals = { ...this.state.approvals, [approval.id]: approval };
         const d = this.state.detail;
 
@@ -6277,6 +6679,7 @@ export class Store {
         this.patch({ sessions, ...(d && data.sessionId === currentId ? { detail: { ...d, status: 'running' }, busy: true } : {}) });
         // 轻出身会话临时在完整侧跑：租约进入 running（full 出身不动）
         this.onFullRunStarted(data.sessionId, startedRunId);
+        this.ensureRunReconciler();
         return;
       }
 
@@ -6409,6 +6812,7 @@ export class Store {
               : {}),
           });
         }
+        this.ensureRunReconciler();
         return;
       }
 

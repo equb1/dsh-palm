@@ -146,3 +146,45 @@ export function classify(mime?: string | null, name?: string | null, bytes?: num
   }
   return { kind, engine, saveOnly, ...(hint ? { hint } : {}) };
 }
+
+const DEEPSEEK_FILES_EXT = new Set(['pdf', 'pptx', 'ppt', 'doc', 'rtf', 'odt', 'odp']);
+
+/** 结合当前轻引擎能力动态升级附件提示（例如 DeepSeek Files API 可直接解析 PDF/PPTX） */
+export function classifyWithCapabilities(
+  mime?: string | null,
+  name?: string | null,
+  bytes?: number | null,
+  caps: { deepSeekFilesApi?: boolean; supportsVision?: boolean } = {},
+): AttachmentClass {
+  const base = classify(mime, name, bytes);
+  const ext = extensionOf(name);
+  const mimeType = normalizeMime(mime) || (ext ? mimeForKey(ext) : '');
+
+  if (base.kind === 'image' && caps.supportsVision) {
+    return {
+      ...base,
+      engine: 'light',
+      saveOnly: false,
+      ...(isLarge(bytes) ? { hint: base.hint } : { hint: '当前模型支持视觉，将直接识图' }),
+    };
+  }
+
+  if (
+    caps.deepSeekFilesApi &&
+    !isLarge(bytes) &&
+    (DEEPSEEK_FILES_EXT.has(ext) ||
+      mimeType === 'application/pdf' ||
+      mimeType === 'application/vnd.openxmlformats-officedocument.presentationml.presentation' ||
+      mimeType === 'application/vnd.ms-powerpoint' ||
+      mimeType === 'application/msword')
+  ) {
+    return {
+      kind: base.kind,
+      engine: 'light',
+      saveOnly: false,
+      hint: '将通过 DeepSeek Files API 解析，无需启动完整引擎',
+    };
+  }
+
+  return base;
+}

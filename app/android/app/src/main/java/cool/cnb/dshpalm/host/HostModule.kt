@@ -8,11 +8,13 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.StatusBarManager
 import android.appwidget.AppWidgetManager
+import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ComponentName
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ShortcutInfo
 import android.content.pm.ShortcutManager
@@ -27,6 +29,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.Toast
 import androidx.core.content.FileProvider
+import com.facebook.react.modules.core.DeviceEventManagerModule
 import com.facebook.react.uimanager.UIManagerHelper
 import java.io.File
 import java.io.FileOutputStream
@@ -54,8 +57,28 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
 
     @Volatile private var pendingPickPromise: Promise? = null
     private val runKeepaliveStarted = AtomicBoolean(false)
+    private val hostAudio = HostAudio(ctx) { emitJsEvent("dshPalmAudioPlaybackEnded", null) }
+    private val stopRunReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == HostService.BROADCAST_STOP_RUN) {
+                runKeepaliveStarted.set(false)
+                emitJsEvent("dshPalmStopRun", null)
+            }
+        }
+    }
+    private val receiverRegistered = AtomicBoolean(false)
 
     init {
+        val filter = IntentFilter(HostService.BROADCAST_STOP_RUN)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ctx.registerReceiver(stopRunReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("DEPRECATION")
+                ctx.registerReceiver(stopRunReceiver, filter)
+            }
+            receiverRegistered.set(true)
+        }
         ctx.addActivityEventListener(object : BaseActivityEventListener() {
             override fun onActivityResult(activity: Activity, requestCode: Int, resultCode: Int, data: Intent?) {
                 if (requestCode != PICK_FILE_REQ) return
@@ -142,6 +165,72 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
             promise.resolve(true)
         } catch (_: Throwable) {
             promise.resolve(false)
+        }
+    }
+
+    @ReactMethod
+    fun updateRunProgress(text: String?, progress: Int, promise: Promise) {
+        try {
+            if (!runKeepaliveStarted.get()) {
+                promise.resolve(false)
+                return
+            }
+            ctx.startService(HostService.runProgressIntent(ctx, text ?: "正在后台继续生成…", progress))
+            promise.resolve(true)
+        } catch (_: Throwable) {
+            promise.resolve(false)
+        }
+    }
+
+    // ---- 原生轻量录音 / 播放（DeepSeek ASR / TTS 用） ----
+
+    @ReactMethod
+    fun requestAudioPermission(promise: Promise) {
+        if (hostAudio.hasRecordPermission()) {
+            promise.resolve(true)
+            return
+        }
+        val activity = ctx.currentActivity
+        if (activity == null) {
+            promise.resolve(false)
+            return
+        }
+        pendingAudioPermission = promise
+        activity.requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), AUDIO_PERM_REQ)
+    }
+
+    @ReactMethod
+    fun startAudioRecord(promise: Promise) {
+        hostAudio.startRecord(promise)
+    }
+
+    @ReactMethod
+    fun stopAudioRecord(promise: Promise) {
+        hostAudio.stopRecord(promise)
+    }
+
+    @ReactMethod
+    fun playAudioFile(pathOrUri: String, promise: Promise) {
+        hostAudio.playFile(pathOrUri, promise)
+    }
+
+    @ReactMethod
+    fun stopAudioPlayback(promise: Promise) {
+        hostAudio.stopPlayback(promise)
+    }
+
+    override fun invalidate() {
+        hostAudio.release()
+        if (receiverRegistered.compareAndSet(true, false)) {
+            runCatching { ctx.unregisterReceiver(stopRunReceiver) }
+        }
+        super.invalidate()
+    }
+
+    private fun emitJsEvent(name: String, payload: WritableMap?) {
+        runCatching {
+            ctx.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+                .emit(name, payload)
         }
     }
 
@@ -1336,11 +1425,19 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
         private const val ACCOUNT_DEVICE_KEY = "deepseek-account-platform/device"
 
         @Volatile private var pendingLanPermission: Promise? = null
+        @Volatile private var pendingAudioPermission: Promise? = null
 
         /** MainActivity 转发权限结果；只处理本地网络权限。 */
         fun onLanPermissionResult(granted: Boolean) {
             val promise = pendingLanPermission ?: return
             pendingLanPermission = null
+            promise.resolve(granted)
+        }
+
+        /** MainActivity 转发麦克风权限结果。 */
+        fun onAudioPermissionResult(granted: Boolean) {
+            val promise = pendingAudioPermission ?: return
+            pendingAudioPermission = null
             promise.resolve(granted)
         }
 
@@ -1351,6 +1448,7 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
         private const val EXTRA_NOTIFY_ENGINE = "dsh_engine"
         private const val PICK_FILE_REQ = 4712
         private const val LAN_PERM_REQ = 4713
+        private const val AUDIO_PERM_REQ = 4714
         private const val UI_CACHE_FILE = "ui-cache.json"
     }
 

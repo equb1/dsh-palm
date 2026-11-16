@@ -101,6 +101,10 @@ export function Composer({
   petMode,
   petAvoidBottom = 0,
   focusSignal,
+  speechSupported = false,
+  recordingVoice = false,
+  transcribingVoice = false,
+  onToggleVoice,
 }: {
   draft: string;
   onChangeDraft: (t: string) => void;
@@ -134,6 +138,10 @@ export function Composer({
   petMode?: 'home' | 'chat';
   petAvoidBottom?: number;
   focusSignal?: number;
+  speechSupported?: boolean;
+  recordingVoice?: boolean;
+  transcribingVoice?: boolean;
+  onToggleVoice?: () => void;
 }): React.ReactElement {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
@@ -438,6 +446,29 @@ export function Composer({
             submitBehavior={commandOpen ? 'submit' : 'newline'}
             onSubmitEditing={commandOpen ? handleSubmitCommand : undefined}
           />
+
+          {speechSupported && onToggleVoice ? (
+            <Pressable
+              onPress={onToggleVoice}
+              disabled={transcribingVoice}
+              accessibilityRole="button"
+              accessibilityLabel={
+                recordingVoice ? '停止录音并转写' : transcribingVoice ? '正在语音转写' : '语音输入'
+              }
+              style={({ pressed }) => [
+                styles.key,
+                recordingVoice && { backgroundColor: palette.dangerSoft },
+                { opacity: transcribingVoice ? 0.5 : pressed ? 0.7 : 1 },
+              ]}
+            >
+              <BrandIcon
+                name={recordingVoice ? 'square' : transcribingVoice ? 'loader' : 'mic'}
+                size={recordingVoice ? 14 : 17}
+                color={recordingVoice ? palette.danger : palette.textDim}
+                strokeWidth={2}
+              />
+            </Pressable>
+          ) : null}
 
           <Pressable
             onPress={showStop ? onStop : onSend}

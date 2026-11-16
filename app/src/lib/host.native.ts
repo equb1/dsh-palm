@@ -1,4 +1,4 @@
-import { NativeModules, Platform } from 'react-native';
+import { DeviceEventEmitter, NativeModules, Platform } from 'react-native';
 
 /**
  * 原生宿主服务的 JS 封装。
@@ -44,6 +44,12 @@ interface HostNativeModule {
   getInitialNotificationSession?(): Promise<string | null>;
   /** 当前有没有回合在跑（onTrimMemory 回收 proot 时用） */
   setRunActive?(active: boolean): Promise<boolean>;
+  updateRunProgress?(text: string | null, progress: number): Promise<boolean>;
+  requestAudioPermission?(): Promise<boolean>;
+  startAudioRecord?(): Promise<boolean>;
+  stopAudioRecord?(): Promise<{ path: string; uri: string; bytes: number; durationMs: number } | null>;
+  playAudioFile?(pathOrUri: string): Promise<boolean>;
+  stopAudioPlayback?(): Promise<boolean>;
   /** 充电 / WiFi 状态（智能预热用） */
   deviceConditions?(): Promise<{ charging: boolean; wifi: boolean }>;
   /** 分享一个工作区文件（content:// URI，由 expo File.contentUri 生成） */
@@ -88,6 +94,21 @@ export async function setHostRunActive(active: boolean): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+export async function updateHostRunProgress(text: string, progress = -1): Promise<boolean> {
+  if (!native?.updateRunProgress) return false;
+  try {
+    return await native.updateRunProgress(text, Math.trunc(progress));
+  } catch {
+    return false;
+  }
+}
+
+export function onHostStopRunRequest(listener: () => void): () => void {
+  if (Platform.OS !== 'android') return () => undefined;
+  const sub = DeviceEventEmitter.addListener('dshPalmStopRun', listener);
+  return () => sub.remove();
 }
 
 /** 读充电 / WiFi 状态；问不到返回 null（智能预热就不会触发） */

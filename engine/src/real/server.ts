@@ -14,6 +14,7 @@ import type {
   AccountState,
   Capabilities,
   CatalogProvider,
+  EngineEvent,
   ProviderModel,
   ProviderRow,
   Method,
@@ -28,7 +29,7 @@ import type {
   Turn,
   Workspace,
 } from '../../../app/src/protocol';
-import { PROTOCOL_VERSION } from '../../../app/src/protocol';
+import { PROTOCOL_VERSION, eventSessionId } from '../../../app/src/protocol';
 import { DshRealClient, type RealSessionListItem } from './dshClient';
 import {
   addUsage,
@@ -104,13 +105,22 @@ interface WorkspaceView {
 }
 
 let seq = 0;
+const EVENT_BUFFER_LIMIT = 500;
+const eventBuffer: EngineEvent[] = [];
 const clients = new Set<WebSocket>();
 
 function broadcast<K extends string>(event: K, data: unknown): void {
   seq += 1;
-  const msg = { type: 'event', v: PROTOCOL_VERSION, event, seq, data };
+  const msg = { type: 'event', v: PROTOCOL_VERSION, event, seq, data } as EngineEvent;
+  if (event !== 'device.paired') {
+    eventBuffer.push(msg);
+    if (eventBuffer.length > EVENT_BUFFER_LIMIT) {
+      eventBuffer.splice(0, eventBuffer.length - EVENT_BUFFER_LIMIT);
+    }
+  }
+  const raw = JSON.stringify(msg);
   for (const ws of clients) {
-    if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
+    if (ws.readyState === WebSocket.OPEN) ws.send(raw);
   }
 }
 
@@ -954,7 +964,12 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
 
   function startFollow(sessionId: string): void {
     const sameSession = followSessionId === sessionId;
-    // 换会话或重开 follow 时保留 liveTurn 与对应会话的 blockId 映射；切走再切回不会丢流式状态
+    if (sameSession && followDispose) {
+      liveTurn = liveTurns.get(sessionId) ?? liveTurn;
+      liveRunId = liveTurn?.runId ?? liveRunId;
+      return;
+    }
+    // 换会话时保留 liveTurn 与对应会话的 blockId 映射；切走再切回不会丢流式状态
     followDispose?.();
     followDispose = null;
     followSessionId = sessionId;
@@ -1178,6 +1193,31 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
     if (process.env.DSH_PALM_DEBUG) {
       const evType = (value as { event?: { type?: string } }).event?.type;
       console.error('[follow]', String(value.type), evType ?? '');
+    }
+    // 重连/打开 follow 时若回合已在 snapshot 截止前结束，补发终态避免永远卡在"等待模型"
+    if (value.type === 'snapshot') {
+      const records = Array.isArray((value as { records?: unknown[] }).records)
+        ? ((value as { records: RealRecord[] }).records)
+        : [];
+      const activeTurn = liveTurns.get(sessionId);
+      if (activeTurn?.runId && records.length > 0) {
+        const endRecord = [...records].reverse().find((rec) => {
+          const ev = rec?.event as { type?: string; data?: Record<string, unknown> } | undefined;
+          if (ev?.type !== 'turn/end') return false;
+          const runId = canonicalRunId(ev.data?.turn);
+          return runId === activeTurn.runId;
+        });
+        if (endRecord) {
+          const proj = projectRecords(records, { finalizeUnfinished: true });
+          const matched = [...proj.turns].reverse().find((t) => t.role === 'assistant' && t.runId === activeTurn.runId);
+          if (matched) {
+            liveTurn = { ...activeTurn, blocks: matched.blocks, usage: matched.usage ?? activeTurn.usage };
+            liveTurns.set(sessionId, liveTurn);
+          }
+          handleFollowValue(sessionId, endRecord as unknown as Record<string, unknown>);
+        }
+      }
+      return;
     }
     // 真引擎的事件（turn/end 之类）
     if (value.type === 'event') {
@@ -1511,26 +1551,38 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
     return null;
   }
 
+  const routableCheckedSessions = new Set<string>();
+
   /** 老会话可能已经存了 deepseek-official；发消息前纠正一次，否则会报 MISSING_CREDENTIAL。 */
   async function ensureRoutableModel(sessionId: string): Promise<void> {
+    if (routableCheckedSessions.has(sessionId)) return;
     try {
-      const catalog = await client.rpc<RoutableCatalog>('session/modelCatalog', {});
-      const routable = new Set(catalog.routableProviders ?? []);
-      const { items } = await client.listSessions();
-      const item = items.find((s) => s.sessionId === sessionId);
-      const current = (item as { projections?: { values?: { modelSelection?: { next?: { provider?: string } } } } } | undefined)
-        ?.projections?.values?.modelSelection?.next;
-      if (current?.provider && routable.has(current.provider)) return;
-      const selection = await pickRoutableModel();
-      if (!selection) return;
-      await client.rpc('session/selectModel', {
-        request: {
-          sessionId,
-          provider: selection.provider,
-          model: selection.model,
-          ...(selection.reasoningEffort ? { reasoningEffort: selection.reasoningEffort } : {}),
-        },
-      });
+      await Promise.race([
+        (async () => {
+          const catalog = await client.rpc<RoutableCatalog>('session/modelCatalog', {});
+          const routable = new Set(catalog.routableProviders ?? []);
+          const { items } = await client.listSessions();
+          const item = items.find((s) => s.sessionId === sessionId);
+          const current = (item as { projections?: { values?: { modelSelection?: { next?: { provider?: string } } } } } | undefined)
+            ?.projections?.values?.modelSelection?.next;
+          if (current?.provider && routable.has(current.provider)) {
+            routableCheckedSessions.add(sessionId);
+            return;
+          }
+          const selection = await pickRoutableModel();
+          if (!selection) return;
+          await client.rpc('session/selectModel', {
+            request: {
+              sessionId,
+              provider: selection.provider,
+              model: selection.model,
+              ...(selection.reasoningEffort ? { reasoningEffort: selection.reasoningEffort } : {}),
+            },
+          });
+          routableCheckedSessions.add(sessionId);
+        })(),
+        new Promise<void>((resolve) => setTimeout(resolve, 3_000)),
+      ]);
     } catch {
       // 尽力而为；失败时保留原始报错
     }
@@ -1538,6 +1590,21 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
 
   const handlers: { [M in Method]: Handler<M> } = {
     'capabilities.get': async () => capabilities(),
+
+    'events.since': async ({ sinceSeq, sessionId }) => {
+      const targetSeq = Number.isFinite(sinceSeq) ? Math.max(0, Math.trunc(sinceSeq)) : 0;
+      const oldest = eventBuffer[0]?.seq ?? seq;
+      const truncated = targetSeq > seq || (eventBuffer.length > 0 && targetSeq < oldest - 1);
+      const events = truncated
+        ? []
+        : eventBuffer.filter((ev) => {
+            if (ev.seq <= targetSeq) return false;
+            if (!sessionId) return true;
+            const sid = eventSessionId(ev.data);
+            return !sid || sid === sessionId;
+          });
+      return { events, latestSeq: seq, truncated };
+    },
 
     /**
      * 官方 Web 前端的入口 + token（M2.1）。
@@ -1698,6 +1765,9 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
                 ? { reasoningEffort: selection.reasoningEffort }
                 : {}),
             },
+          })
+          .then(() => {
+            routableCheckedSessions.add(sessionId);
           })
           .catch(() => undefined);
       }
@@ -2167,6 +2237,7 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
       await client.rpc('session/selectModel', {
         request: { sessionId, provider, model, ...(reasoningEffort ? { reasoningEffort } : {}) },
       });
+      routableCheckedSessions.delete(sessionId);
       // 回一个刷新过的会话详情，界面直接换状态
       const { items } = await client.listSessions();
       const item = items.find((s) => s.sessionId === sessionId);
@@ -2345,6 +2416,7 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
     },
 
     'providers.save': async (params) => {
+      routableCheckedSessions.clear();
       const ns = await describeNamespace('llm-pi-ai');
       const providers = (ns?.value?.providers ?? {}) as Record<string, Record<string, unknown>>;
       const existing = providers[params.id];
@@ -2397,6 +2469,7 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
     },
 
     'providers.remove': async ({ id }) => {
+      routableCheckedSessions.clear();
       const ns = await describeNamespace('llm-pi-ai');
       const existing = ((ns?.value?.providers ?? {}) as Record<string, Record<string, unknown>>)[id];
       const keyRef = typeof existing?.apiKeyEnv === 'string' && existing.apiKeyEnv.length > 0 ? existing.apiKeyEnv : keyRefFor(id);
@@ -2419,6 +2492,7 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
     },
 
     'account.signOut': async () => {
+      routableCheckedSessions.clear();
       const account = asAccountState(await accountRpc('account/signOut', { client: accountClient() }));
       if (!account) throw Object.assign(new Error('宿主返回了无法识别的账号状态'), { code: 'internal' satisfies ProtocolError['code'] });
       emitAccount(account);

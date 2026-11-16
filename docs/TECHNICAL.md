@@ -198,11 +198,17 @@ app/src/engine/shell/   just-bash + 限额（30s、2000 命令、24k 输出…�
   完整引擎同样实现 delete/search：删除 dsh 会话目录（含 200ms 写句柄兜底），搜索按需读
   `session.vN.jsonl.zstd` 并复用 `projectRecords`，语义与轻引擎对齐；大历史首次搜索受
   15s 请求超时约束。
-- 图片视觉（M2.4）：`engine/light/vision.ts` 按模型名启发式识别视觉能力；图片读成 data URL，
+- 图片视觉（M2.4）：`engine/light/vision.ts` 按模型名启发式识别视觉能力（含 `deepseek-flash` / `deepseek-v4`）；图片读成 data URL，
   单张 8MB、合计 16MB、最多 4 张；非视觉/超限降级为路径并在正文提示。历史只落 `imageFiles`（路径+MIME），
   请求前才读字节，provider 转成 OpenAI `content` array；不把 base64 写进会话 JSON。
+- DeepSeek Chatbot 原生能力（`engine/light/deepseekCaps.ts`）：仅在 DeepSeek 端点启用并按鉴权模式门控——
+  - 首轮自动标题（`title: { enabled: true }`）与系统日期/时区/语言元信息；
+  - 联网搜索与读链接（内置 `deepseek_web_search` / `deepseek_read_url` 映射 `tool` 块与 `url_citation` 引用，客户端 `web_search` / `web_fetch` 亦接入 `/v1/tools/search` & `/v1/tools/fetch` 作 Tier-0）；
+  - `Files API`（`engine/light/files.ts`，`POST /v1/files` + `{ type: 'file', file_id }`）：在账号与 API Key 模式下均可于轻引擎直接解析 PDF/PPTX/DOC；
+  - 语音输入与朗读（`engine/light/speech.ts` + 原生 `HostAudio.kt`，`POST /v1/tools/asr` & `POST /v1/tools/tts`）：经探针实测需标准 DeepSeek API Key，账号模式（`x-dsh-auth-token`）不开放入口。
+- 弱网 `seq` 断点续传：轻宿主与真实桥均保留最近 500 条事件缓冲，实现 `events.since({ sinceSeq, sessionId })`，重连后增量补齐未截断事件；`dshClient.openStream` 支持指数退避自动重连。
 - 限制：单次读 10MB；软链 EPERM；chmod/utimes 只内存；bash 无 python/js/网络。
-  未知视觉模型可能被降级；远程图片 URL / PDF / OCR 未做。
+  未知视觉模型可能被降级；非 DeepSeek 渠道仍不支持 PDF/PPTX 云端解析与语音工具。
 
 ### 5.2 模型调用
 

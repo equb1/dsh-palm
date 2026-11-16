@@ -49,6 +49,13 @@ export interface ToolCall {
   function: { name: string; arguments: string };
 }
 
+export interface RemoteFileRef {
+  fileId: string;
+  name: string;
+  mime?: string;
+  purpose: 'text_recognition' | 'rich_layout_recognition';
+}
+
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant' | 'tool';
   content: string | null;
@@ -56,6 +63,8 @@ export interface ChatMessage {
   images?: string[];
   /** 用户消息引用的工作区图片（轻量引用，落盘用） */
   imageFiles?: Array<{ path: string; mime: string }>;
+  /** DeepSeek Files API 上传后的 file_id 引用（用于 PDF/PPTX/Word 云端解析） */
+  remoteFiles?: RemoteFileRef[];
   tool_calls?: ToolCall[];
   tool_call_id?: string;
   name?: string;
@@ -83,6 +92,8 @@ export interface ToolContext {
   fs: SandboxFs;
   bash: ShellRunner;
   permission: PermissionPreset;
+  /** 当前模型配置（供工具按端点能力走 Tier-0 DeepSeek Search/Fetch） */
+  model?: LightModelConfig;
   /** 生图渠道；没配时 generate_image 会返回可读错误 */
   image?: LightImageConfig;
   requestApproval(input: {
@@ -151,6 +162,8 @@ export interface StoredSession {
   importedAppendIds?: string[];
   /** E2：运行中收到的下一条消息，等当前 run 结束自动开始 */
   queued?: string[];
+  /** DeepSeek 首轮自动生成标题标记 */
+  autoTitlePending?: boolean;
 }
 
 export interface LightPendingApproval {

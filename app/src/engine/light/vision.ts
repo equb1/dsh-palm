@@ -18,7 +18,7 @@ const VISION_MIME = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif
 
 /** 常见视觉模型名；未知模型按不支持处理，走路径降级 */
 const VISION_MODEL_RE =
-  /(gpt-4o|gpt-4\.1|gpt-5|o3|o4|claude-(3|4)|gemini|qwen.*vl|llava|pixtral|vision|multimodal)/i;
+  /(gpt-4o|gpt-4\.1|gpt-5|o3|o4|claude-(3|4)|gemini|qwen.*vl|llava|pixtral|vision|multimodal|deepseek-flash|deepseek-v4)/i;
 
 export function supportsVisionModel(model: string): boolean {
   return VISION_MODEL_RE.test(model.trim());

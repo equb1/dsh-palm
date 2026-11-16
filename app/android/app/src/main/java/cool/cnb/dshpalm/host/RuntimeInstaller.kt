@@ -381,21 +381,31 @@ object RuntimeInstaller {
      * 安卓的 DNS 在 ConnectivityManager 里，取当前网络的，取不到用公共 DNS 兜底。
      */
     fun ensureDns(context: Context, log: (String) -> Unit = {}): Boolean {
-        val servers = LinkedHashSet<String>()
+        val v4 = LinkedHashSet<String>()
+        val v6 = LinkedHashSet<String>()
         runCatching {
             val cm = context.getSystemService(ConnectivityManager::class.java)
             val network = cm?.activeNetwork
             val props = if (cm != null && network != null) cm.getLinkProperties(network) else null
             props?.dnsServers?.forEach { addr ->
-                val ip = addr.hostAddress
-                if (!ip.isNullOrBlank()) servers.add(ip)
+                val ip = addr.hostAddress?.trim().orEmpty()
+                if (ip.isBlank()) return@forEach
+                if (ip.contains(":")) v6.add(ip) else v4.add(ip)
             }
         }.onFailure { log("[runtime] 读系统 DNS 失败: " + it.message) }
-        if (servers.isEmpty()) {
-            servers.add("223.5.5.5")
-            servers.add("119.29.29.29")
+        // 运营商/VPN 只下发 IPv6 或不可达 DNS 时补上 IPv4 公共 DNS 兜底，并限制单次探测耗时
+        if (v4.isEmpty()) {
+            v4.add("223.5.5.5")
+            v4.add("119.29.29.29")
         }
-        val text = servers.joinToString("\n") { "nameserver $it" } + "\n"
+        val servers = LinkedHashSet<String>().apply {
+            addAll(v4)
+            addAll(v6)
+        }
+        val text = buildString {
+            append("options timeout:2 attempts:2 single-request\n")
+            servers.forEach { append("nameserver ").append(it).append('\n') }
+        }
         val target = File(paths(context).rootfs, "etc/resolv.conf")
         return runCatching {
             target.parentFile?.mkdirs()

@@ -35,13 +35,13 @@
    - 「在电脑继续」不触发预扣费轮次，发首句提问后上下文衔接正常；
    - 轻出身会话跑完整引擎自动回轻（`appendImport`）、弱网断连后回前台 `seq` 同步、`/export` ZIP 系统分享。
 2. **Android 前台保活服务（Foreground Service + 常驻进度条，T2 原生）**
-   - **现状**：已具备 `WAKE_LOCK` 缓解轻度锁屏挂起，但长耗时任务切后台仍可能受厂商省电/Doze 策略限制。
-   - **目标**：任务活跃期间按需拉起带实时进度和「停止」按钮的前台通知，任务结束自动退出，保证长任务后台不掉线。
+   - **现状**：`HostService.kt` / `HostModule.kt` / `store.ts` 已补齐 `ACTION_RUN_PROGRESS` 实时进度、`ACTION_STOP_RUN` 通知栏「停止」按钮与结束后自动退出前后台闭环；**待重打 APK 后真机验收**。
 3. **弱网/切后台 `seq` 断点续传与增量事件校准（T1 OTA）**
-   - **现状**：Wi-Fi ↔ 5G 高频切换或超长思考恢复后，偶尔需等整轮刷新才对齐。
-   - **目标**：客户端记录每个活跃 `runId` 最后消费序号 `seq`，重连时按增量拉取补齐缺失块，避免重复渲染或丢尾。
+   - **现状**：协议已新增 `events.since`（轻宿主与真实桥均保留 500 条事件环形缓冲），`EngineClient` 与 `store.ts` 已接重连增量回放（越界自动退回 `sessions.get`），`dshClient.openStream` 已加指数退避重连；**待真机断网复测**。
 4. **PC 桥一键运行优化（T1/T2 工具链）**
-   - **目标**：提供电脑端一键启动脚手架/独立可执行入口（自动检测本机 LAN IPv4、打印二维码与 Tailscale/CF 提示），避免普通用户手工查 IP 和拼命令。
+   - **现状**：`engine/src/real/launcher.ts` 已补齐局域网 IPv4 排序、终端扫码二维码与 Tailscale / Cloudflare Tunnel / Termux SSH / `adb reverse` 快速引导，根目录新增 `npm run bridge:pc`。
+5. **DeepSeek Chatbot 全家桶轻引擎融合（不含内容安全，T1/T2）**
+   - **现状**：已通过探针实测区分账号模式（`x-dsh-auth-token`）与 API Key 能力边界；落地 `deepseek-flash` / `deepseek-v4` 视觉识别、首轮自动标题、内置联网搜索与引用、`Files API`（PDF/PPTX 云端解析）及 API Key 模式下的原生录音转写（ASR）/ 朗读（TTS）UI；**待真机验收**。
 
 ### P1 · 核心体验深化（T2 原生 / T1 体验）
 
@@ -75,5 +75,7 @@
 | 连接与配对 | 局域网扫描只显示桌面宿主，不显示本机 IP；扫码 + 6 位配对码直连成功；SSH 回环能连电脑并拒连手机自身 |
 | 历史与重装恢复 | 本地 Vault 自动同步 + 手动 ZIP 导入可用；连电脑后可一键 push/pull 还原手机轻/完整会话 |
 | 在电脑继续 | 点击不提前调模型扣费；到电脑会话发出首条提问时正确携带手机上下文 |
+| 保活通知与弱网续传 | 后台生成时常驻通知显示进度与「停止」按钮且点按有效；切网重连后增量补齐不丢尾 |
+| DeepSeek 轻引擎融合 | `deepseek-flash` 识图、首轮自动标题、内置联网搜索引用、PDF/PPTX `Files API` 解析；API Key 下按麦克风 ASR / 回合「朗读」TTS 正常 |
 | 思考与流式正文 | 流式结束思考不自动收起；长正文 60fps 平滑揭示无跳回；骨架屏退场无闪烁；桌宠横向避让 `JumpButton` |
 | 命令与生成文件 | `／` 全角与 `/` 半角均可触发命令面板；`/plan` `/compact` `/export` 生效；`/root/work` 与工作区文件正常打开 |

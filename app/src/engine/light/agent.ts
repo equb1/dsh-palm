@@ -19,7 +19,13 @@ import type {
   Turn,
   TurnStatus,
 } from '../../protocol';
-import { streamChat } from './provider';
+import {
+  streamChat,
+  type DeepSeekServerToolCall,
+  type DeepSeekServerToolGroup,
+  type DeepSeekUrlCitation,
+} from './provider';
+import { supportsDeepSeekBuiltinWebTools, supportsDeepSeekTitle } from './deepseekCaps';
 import { SSE_IDLE_TIMEOUT_MS } from './transport.shared';
 import { newBlockId } from './sessionRepo';
 import { checkToolCapability } from './capability';
@@ -66,6 +72,7 @@ export interface RunSink {
   askUser(question: AskQuestion, callId?: string): Promise<AskAnswer>;
   setStatus(status: SessionStatus): void;
   persist(): Promise<void>;
+  onTitle?(title: string): void;
 }
 
 export interface AgentDeps {
@@ -209,14 +216,24 @@ export class Agent {
     return config.supportsVision ?? supportsVisionModel(config.model);
   }
 
+  private userMetadataNote(): string {
+    const now = new Date(this.now());
+    const dateStr = now.toISOString().slice(0, 10);
+    const weekdays = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
+    const weekday = weekdays[now.getDay()] ?? '';
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai';
+    return `用户环境：当前日期 ${dateStr}（${weekday}），时区 ${tz}，首选语言 zh-CN。`;
+  }
+
   private systemPrompt(session: StoredSession): string {
     return [
       '你是「Crabstack」（dsh-palm）手机轻引擎里的助手。你运行在用户手机上的一个沙箱里，',
       '能读写一个真实的工作区 /workspace，并能执行受限的 bash 命令。',
       '',
+      this.userMetadataNote(),
       `工作区：${toDisplayPath('/')}`,
       '如果模型支持视觉，用户发来的图片会直接作为图片输入；否则只给路径。',
-      '其他文件在 /workspace/uploads，用路径和工具读取，不要自己生成 base64。',
+      'PDF/PPTX 等文档若已通过 Files API 上传解析，可直接基于文档内容作答；否则在 /workspace/uploads 用路径和工具读取，不要自己生成 base64。',
       permissionNote(session.permission),
       '',
       TOOL_CONTEXT_HELP,
@@ -247,9 +264,6 @@ export class Agent {
 
   async run(session: StoredSession, run: LightRun, sink: RunSink): Promise<RunOutcome> {
     const planOnly = run.planOnly === true;
-    const tools = planOnly ? [] : toolsForPermission(session.permission);
-    const toolMap = new Map(tools.map((tool) => [tool.name, tool]));
-    const maxSteps = planOnly ? 1 : (this.deps.maxSteps ?? MAX_STEPS);
     // 会话里选过模型就用它（轻引擎只有一个渠道，这里只换模型名）
     const modelConfig: LightModelConfig = session.model?.model
       ? {
@@ -260,6 +274,12 @@ export class Agent {
             : {}),
         }
       : this.deps.model;
+    let useDeepSeekWebTools = !planOnly && supportsDeepSeekBuiltinWebTools(modelConfig);
+    // 保留客户端 web_search/web_fetch：deepseek-flash 可把它们当兜底（也与系统提示一致），
+    // deepseek-v4-pro / API Key 渠道等则直接靠它们走 DeepSeek /v1/tools/search 与通用搜索引擎。
+    const tools = planOnly ? [] : toolsForPermission(session.permission);
+    const toolMap = new Map(tools.map((tool) => [tool.name, tool]));
+    const maxSteps = planOnly ? 1 : (this.deps.maxSteps ?? MAX_STEPS);
     let usage: RunOutcome['usage'];
     const visionCache = new Map<string, string>();
 
@@ -343,11 +363,68 @@ export class Agent {
           firstDeltaAt = this.now();
           firstKind = kind;
         };
-        try {
-          result = await this.stream(
+        const wantAutoTitle =
+          step === 0 && Boolean(session.autoTitlePending) && supportsDeepSeekTitle(modelConfig);
+        let titleApplied = false;
+        const upsertServerToolBlocks = (groups: DeepSeekServerToolGroup[]): void => {
+          for (const group of groups) {
+            for (const srvCall of group.calls) {
+              const blockId = `srv_${srvCall.id}`;
+              const summary = summarizeServerToolCall(srvCall);
+              const state: 'running' | 'done' =
+                srvCall.status === 'completed' ? 'done' : 'running';
+              const detail = formatServerToolDetail(srvCall);
+              const existingIdx = turn.blocks.findIndex((b) => b.id === blockId);
+              const nextBlock = {
+                kind: 'tool' as const,
+                id: blockId,
+                callId: srvCall.id,
+                name: srvCall.type,
+                summary,
+                state,
+                ...(detail ? { detail } : {}),
+              };
+              if (existingIdx < 0) {
+                turn.blocks.push(nextBlock);
+                sink.emit('block.appended', {
+                  sessionId: session.id,
+                  runId: run.runId,
+                  turn: cloneTurn(turn),
+                });
+              } else {
+                const prev = turn.blocks[existingIdx]!;
+                if (
+                  prev.kind === 'tool' &&
+                  prev.state === nextBlock.state &&
+                  prev.summary === nextBlock.summary &&
+                  prev.detail === nextBlock.detail
+                ) {
+                  continue;
+                }
+                turn.blocks[existingIdx] = nextBlock;
+                sink.emit('block.updated', {
+                  sessionId: session.id,
+                  runId: run.runId,
+                  turnId: turn.id,
+                  block: nextBlock,
+                });
+              }
+            }
+          }
+        };
+
+        const invokeStream = (enableBuiltinWebTools: boolean) =>
+          this.stream(
             modelConfig,
             // 空闲超时：默认 120s 没有新分片就当超时（transport 里重置）
-            { messages, tools, signal, idleTimeoutMs: SSE_IDLE_TIMEOUT_MS },
+            {
+              messages,
+              tools,
+              signal,
+              idleTimeoutMs: SSE_IDLE_TIMEOUT_MS,
+              ...(wantAutoTitle ? { generateTitle: true } : {}),
+              ...(enableBuiltinWebTools ? { useDeepSeekWebTools: true } : {}),
+            },
             {
               onText: (delta) => {
                 markFirst('content');
@@ -379,8 +456,37 @@ export class Agent {
               },
               // 只出工具调用、没有正文的回合也要有 ttft
               onToolCallDelta: () => markFirst('tool'),
+              onTitle: (nextTitle) => {
+                if (titleApplied || !nextTitle.trim()) return;
+                titleApplied = true;
+                session.autoTitlePending = false;
+                sink.onTitle?.(nextTitle.trim());
+              },
+              onServerToolCalls: (groups) => {
+                markFirst('tool');
+                upsertServerToolBlocks(groups);
+              },
             },
           );
+
+        try {
+          try {
+            result = await invokeStream(useDeepSeekWebTools);
+          } catch (error) {
+            const status = errorStatusOf(error);
+            if (
+              useDeepSeekWebTools &&
+              !signal.aborted &&
+              textBlocks.size === 0 &&
+              (status === 400 || status === 422)
+            ) {
+              // 若当前 DeepSeek 渠道/代理拒绝内置联网工具参数，本轮起退回客户端 web_search/web_fetch
+              useDeepSeekWebTools = false;
+              result = await invokeStream(false);
+            } else {
+              throw error;
+            }
+          }
         } catch (error) {
           if (signal.aborted) {
             turn.status = 'stopped';
@@ -409,6 +515,33 @@ export class Agent {
             `usage=in:${result.usage?.inputTokens ?? 0},out:${result.usage?.outputTokens ?? 0} ` +
             `run=${run.runId}`,
         );
+
+        if (!titleApplied && result.title?.trim()) {
+          titleApplied = true;
+          session.autoTitlePending = false;
+          sink.onTitle?.(result.title.trim());
+        } else if (session.autoTitlePending) {
+          session.autoTitlePending = false;
+        }
+
+        // DeepSeek 原生联网引用：正文未内嵌 URL 时，附带去重参考来源链接
+        if (result.annotations && result.annotations.length > 0 && result.text.trim().length > 0) {
+          const suffix = formatCitationSuffix(result.annotations, result.text);
+          if (suffix) {
+            result = { ...result, text: `${result.text}${suffix}` };
+            const textBlock = ensureTextBlock('text');
+            textBlock.text += suffix;
+            textBlock.block.text += suffix;
+            sink.emit('block.delta', {
+              sessionId: session.id,
+              runId: run.runId,
+              turnId: turn.id,
+              blockId: textBlock.id,
+              op: 'append',
+              text: suffix,
+            });
+          }
+        }
 
         const toolCalls = result.toolCalls;
         if (result.text.length > 0 || toolCalls.length > 0) {
@@ -665,6 +798,9 @@ export class Agent {
       fs: this.deps.workspace,
       bash: this.deps.bash,
       permission: session.permission,
+      model: session.model?.model
+        ? { ...this.deps.model, model: session.model.model }
+        : this.deps.model,
       signal: run.step.signal,
       ...(this.deps.image ? { image: this.deps.image } : {}),
       requestApproval: async (input) => {
@@ -697,4 +833,46 @@ export function userTurnFromText(text: string, now: () => number = () => Date.no
     status: 'done',
     blocks: [{ kind: 'text', id: newBlockId('txt'), text }],
   };
+}
+
+function summarizeServerToolCall(call: DeepSeekServerToolCall): string {
+  if (call.action?.type === 'open_page' && call.action.url) {
+    return clip(`阅读网页 ${call.action.url}`, 80);
+  }
+  if (call.action?.queries && call.action.queries.length > 0) {
+    return clip(`联网搜索 ${call.action.queries.join(' · ')}`, 80);
+  }
+  if (call.page?.title || call.page?.url) {
+    return clip(`阅读网页 ${call.page.title || call.page.url}`, 80);
+  }
+  if (call.type === 'deepseek_read_url') return '阅读网页链接';
+  return 'DeepSeek 联网搜索';
+}
+
+function formatServerToolDetail(call: DeepSeekServerToolCall): string | undefined {
+  const lines: string[] = [];
+  if (call.page?.url) {
+    lines.push(`${call.page.title || call.page.url} (${call.page.url})`);
+  }
+  if (call.sources && call.sources.length > 0) {
+    for (const s of call.sources.slice(0, 5)) {
+      if (s.url) lines.push(`- ${s.title || s.site_name || s.url}: ${s.url}`);
+    }
+  }
+  return lines.length > 0 ? lines.join('\n').slice(0, 500) : undefined;
+}
+
+function formatCitationSuffix(citations: DeepSeekUrlCitation[], body: string): string {
+  const seen = new Set<string>();
+  const links: string[] = [];
+  for (const item of citations) {
+    const url = item.url.trim();
+    if (!url || seen.has(url) || body.includes(url)) continue;
+    seen.add(url);
+    const label = (item.title || url).replace(/[\[\]]/g, '').trim();
+    links.push(`${links.length + 1}. [${label}](${url})`);
+    if (links.length >= 8) break;
+  }
+  if (links.length === 0) return '';
+  return `\n\n---\n**参考来源**\n${links.join('\n')}`;
 }

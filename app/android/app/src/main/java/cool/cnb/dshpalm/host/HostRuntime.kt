@@ -44,7 +44,7 @@ object HostRuntime {
     )
 
     private val TOKEN_RE = Regex("token=([A-Za-z0-9_\\\\-]+)")
-    private val PAIR_RE = Regex("配对码\\s+(\\d{6})")
+    private val PAIR_RE = Regex("配对码\\s*[:：]?\\s*(\\d{6})")
     private const val LOG_LIMIT = 500
     private const val READY_TIMEOUT_MS = 60_000L
 

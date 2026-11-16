@@ -290,32 +290,52 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
   }, [activeModel, state.models]);
 
   const lastAutoScrollAt = React.useRef(0);
+  const pendingScrollForce = React.useRef(false);
+  const pendingScrollAnimated = React.useRef(false);
   const scrollToLatest = React.useCallback((animated = false, force = false): void => {
     if (!force && !following.current) return;
+    if (force) pendingScrollForce.current = true;
+    if (animated) pendingScrollAnimated.current = true;
     if (scrollScheduled.current) return;
     scrollScheduled.current = true;
     scrollFrame.current = requestAnimationFrame(() => {
+      const nextForce = pendingScrollForce.current;
+      const nextAnimated = pendingScrollAnimated.current;
+      pendingScrollForce.current = false;
+      pendingScrollAnimated.current = false;
       scrollScheduled.current = false;
       scrollFrame.current = null;
-      if (!force && !following.current) return;
+      if (!nextForce && !following.current) return;
       const now = Date.now();
       // 流式阶段节流贴底滚动，避免每次文本或展开状态微变都抢占 UI 线程帧
-      if (!force && !animated && now - lastAutoScrollAt.current < 90) return;
+      if (!nextForce && !nextAnimated && now - lastAutoScrollAt.current < 90) return;
       lastAutoScrollAt.current = now;
-      programmaticUntil.current = now + (animated ? 700 : 150);
-      listRef.current?.scrollToEnd({ animated });
+      programmaticUntil.current = now + (nextAnimated ? 700 : 150);
+      listRef.current?.scrollToEnd({ animated: nextAnimated });
     });
   }, []);
 
   const scheduleSettleScroll = React.useCallback(
-    (delays: number[], animated = false): void => {
+    (delays: number[], animated = false, force = false): void => {
       for (const timer of settleScrollTimers.current) clearTimeout(timer);
       settleScrollTimers.current = delays.map((ms) =>
-        setTimeout(() => scrollToLatest(animated), ms),
+        setTimeout(() => {
+          if (!following.current) return;
+          scrollToLatest(animated, force);
+        }, ms),
       );
     },
     [scrollToLatest],
   );
+
+  const snapToBottomAfterSend = React.useCallback((): void => {
+    following.current = true;
+    userDragging.current = false;
+    touchActive.current = false;
+    setShowJump(false);
+    scrollToLatest(false, true);
+    scheduleSettleScroll([60, 180], false, true);
+  }, [scrollToLatest, scheduleSettleScroll]);
 
   React.useEffect(() => {
     return () => {
@@ -747,14 +767,14 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
         ? rawText
         : buildPlanPrompt(rawText);
     planPendingAfterCountRef.current = session.turns.length;
+    setDraft('');
+    snapToBottomAfterSend();
     void store
       .send(planText, {
         ...(state.engineKind === 'light' ? { planOnly: true, skipRoute: true } : {}),
       })
       .then((sent) => {
-        if (sent) {
-          setDraft((current) => (current === draft ? '' : current));
-        } else {
+        if (!sent) {
           planPendingAfterCountRef.current = null;
           setDraft((current) => (current.trim().length > 0 ? current : rawText));
         }
@@ -790,25 +810,33 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
       return;
     }
     if (!hasText && !hasAttachments) return;
-    // 发送后收起键盘：用户已经点发送，输入框不该继续占着屏幕
-    Keyboard.dismiss();
+    // 发送后立刻清空输入框并回到底部，再收键盘：避免异步落盘期间输入框带着旧字跟键盘一起卡顿，
+    // 也确保用户在历史消息区发送/插话后自动回到最新对话。
     const text = draft.trim();
+    if (readOnly && !(!link && foreignEngine === 'light') && !link) {
+      Keyboard.dismiss();
+      store.setError('这个会话属于另一个引擎；点横幅切换后继续。');
+      return;
+    }
+    setDraft('');
+    snapToBottomAfterSend();
+    Keyboard.dismiss();
     if (readOnly) {
       // 轻引擎会话在完整引擎里只读：直接交接过去再发，不让用户卡在提示上
       if (!link && foreignEngine === 'light') {
         void store.continueCurrentInFull(text).then((outcome) => {
           // seed 已进完整引擎：新消息已经在完整会话里，绝不能再 send 一次
           if (outcome.ok || outcome.stage === 'seed-sent') {
-            setDraft((current) => (current === draft ? '' : current));
             return;
           }
           // 只有 seed 前失败才能安全降级回轻引擎重发；跳过预路由，避免再次触发交接
           if (outcome.stage === 'before-seed' && state.engineKind === 'light') {
             void store.send(text, { skipRoute: true }).then((sent) => {
-              if (sent) setDraft((current) => (current === draft ? '' : current));
-              else setDraft((current) => (current.trim().length > 0 ? current : text));
+              if (!sent) setDraft((current) => (current.trim().length > 0 ? current : text));
             });
+            return;
           }
+          setDraft((current) => (current.trim().length > 0 ? current : text));
         });
         return;
       }
@@ -817,14 +845,16 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
         void store.switchEngine(target).then((ok) => {
           if (ok) {
             void store.openSession(link.id).then(() => {
-              void store.send(text);
+              void store.send(text).then((sent) => {
+                if (!sent) setDraft((current) => (current.trim().length > 0 ? current : text));
+              });
             });
+          } else {
+            setDraft((current) => (current.trim().length > 0 ? current : text));
           }
         });
         return;
       }
-      store.setError('这个会话属于另一个引擎；点横幅切换后继续。');
-      return;
     }
     if (planMode) {
       sendPlanPrompt(text);
@@ -835,18 +865,16 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
       // 有回填标记：这一次发送先回退到该回合之前，再带上（可编辑的）文本重试
       pendingRewind.current = null;
       void store.rewindAndRerun(rewind.turnId, text).then((ok) => {
-        if (ok) setDraft((current) => (current === draft ? '' : current));
-        else {
+        if (!ok) {
           pendingRewind.current = rewind;
           setDraft((current) => (current.trim().length > 0 ? current : text));
         }
       });
       return;
     }
-    // 发送成功才清空草稿；失败时把用户这句话放回去
+    // 失败时把用户这句话放回去
     void store.send(text).then((ok) => {
-      if (ok) setDraft((current) => (current === draft ? '' : current));
-      else setDraft((current) => (current.trim().length > 0 ? current : text));
+      if (!ok) setDraft((current) => (current.trim().length > 0 ? current : text));
     });
   };
 
@@ -898,6 +926,9 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
           planStatus={planState ?? undefined}
           onApprovePlan={!running && planState === 'pending' ? () => approvePlanTurn(item.id) : undefined}
           onOpenPlanReview={openPlanReview}
+          speechSupported={state.speechSupported}
+          speakingTurnId={state.speakingTurnId}
+          onToggleSpeak={(turnId, text) => void store.toggleSpeakTurn(turnId, text)}
           onRegenerate={
             previousUserTurnId && previousUserText && item.status !== 'streaming' && !running
               ? () => void store.rewindAndRerun(previousUserTurnId, previousUserText)
@@ -1364,6 +1395,14 @@ export function ChatScreen({ session }: { session: SessionDetail }): React.React
           onRemoveAttachment={(id) => store.removeAttachment(id)}
           onPickAttachment={(kind: AttachmentKind) => {
             void store.attachFromPicker(kind);
+          }}
+          speechSupported={state.speechSupported}
+          recordingVoice={state.recordingVoice}
+          transcribingVoice={state.transcribingVoice}
+          onToggleVoice={() => {
+            void store.toggleVoiceRecording().then((text) => {
+              if (text) setDraft((prev) => (prev.trim() ? `${prev.trimEnd()} ${text}` : text));
+            });
           }}
         />
       </SmoothKeyboardAvoid>

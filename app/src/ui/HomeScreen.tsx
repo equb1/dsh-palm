@@ -445,6 +445,14 @@ export function HomeScreen(): React.ReactElement {
           onPickAttachment={handlePickAttachment}
           onRemoveAttachment={(id) => store.removeAttachment(id)}
           focusSignal={state.composerFocusNonce}
+          speechSupported={state.speechSupported}
+          recordingVoice={state.recordingVoice}
+          transcribingVoice={state.transcribingVoice}
+          onToggleVoice={() => {
+            void store.toggleVoiceRecording().then((text) => {
+              if (text) setDraft((prev) => (prev.trim() ? `${prev.trimEnd()} ${text}` : text));
+            });
+          }}
         />
       </SmoothKeyboardAvoid>
       </Animated.View>

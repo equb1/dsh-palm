@@ -756,3 +756,10 @@ JS：`adb logcat -s ReactNativeJS`；端口：桥 8788 / dsh 8787。
 ### 8.2 后续排期（唯一入口）
 
 0.2.9 本轮已落地事项与后续 T1/T2/T3 排期、真机回归清单已统一并入 [ROADMAP](ROADMAP.md)；发版与 EAS OTA 操作见 [RELEASE](RELEASE.md)。
+
+### 8.3 2026-11-16 无真机推进记录（P0 非真机闭环 + DeepSeek Chatbot 轻引擎接入）
+
+- **Phase 0 探针**（`scripts/probe-deepseek-chatbot.ts`）：实测 DeepSeek 官方账号模式（`x-dsh-auth-token`）支持 `/v1/models`、`title`、内置 `deepseek_web_search` / `deepseek_read_url`、`/v1/tools/search`、`/v1/tools/fetch` 与 `/v1/files`（`{ type: 'file', file_id }`），不支持 `/v1/tools/asr` 与 `/v1/tools/tts`（401 missing key）。
+- **P0 非真机工程闭环**：补全 `HostService.kt` / `HostModule.kt` / `store.ts` 保活进度与通知栏「停止」按钮链路；新增 `events.since` 协议与 `dshClient.openStream` 断线指数退避重连；完善 `engine/src/real/launcher.ts` 穿透提示与 `npm run bridge:pc` 入口。
+- **DeepSeek Chatbot 全量接入（不含 `safety_check`）**：`deepseekCaps.ts` 能力门控、`vision.ts` 识别 `deepseek-flash`/`deepseek-v4`、首轮自动标题与日期/时区/语言元信息、内置联网搜索与 Tier-0 `/v1/tools/search|fetch`、`Files API` 轻引擎 PDF/PPTX 解析、`HostAudio.kt` + `speech.ts`（API Key 模式下可用语音输入/朗读）。
+- **验证**：`npm run verify`、`npm --prefix app run typecheck`、`node scripts/build-bridge.mjs`、`expo export --platform web` 与 `:app:compileDebugKotlin` 情况以当次命令输出为准；真机链路待后续有设备时按 [ROADMAP §4](ROADMAP.md#四真机-ui-与发版核心回归清单) 集中验收。

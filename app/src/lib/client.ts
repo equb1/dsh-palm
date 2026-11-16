@@ -55,6 +55,7 @@ type Listener<K extends EventName> = (data: EventPayloads[K], event: EngineEvent
 export interface EngineTransport {
   readonly connectionState: ConnectionState;
   readonly caps: Capabilities | null;
+  readonly lastSeq: number;
   connect(): Promise<Capabilities>;
   request<M extends Method>(method: M, params: RequestParams[M]): Promise<RequestResults[M]>;
   on<K extends EventName>(event: K, listener: Listener<K>): () => void;
@@ -116,6 +117,10 @@ export class EngineClient implements EngineTransport {
 
   get caps(): Capabilities | null {
     return this.capabilities;
+  }
+
+  get lastSeq(): number {
+    return this.seq;
   }
 
   /* ---------------------------------------------------------------- */

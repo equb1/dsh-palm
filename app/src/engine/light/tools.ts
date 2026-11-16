@@ -19,6 +19,7 @@ import { generateImage, extensionForImageMime, pngSize } from './image';
 import { joinPath, normalizePath } from '../fs/path';
 import { truncateMiddle } from '../shell/bash';
 import { sanitizeSandboxPath } from '../../lib/filenames';
+import { deepSeekAuthHeaders, deepSeekRootUrl, supportsDeepSeekWebTools } from './deepseekCaps';
 import { runWebViewSearch, type WebSearchItem } from './webSearchBridge';
 
 export const WORKSPACE_ROOT = '/workspace';
@@ -900,6 +901,93 @@ function stripHtmlForModel(html: string): string {
     .trim();
 }
 
+async function runDeepSeekSearchTier0(
+  query: string,
+  limit: number,
+  ctx: ToolContext,
+): Promise<{ items?: WebSearchItem[]; error?: string }> {
+  if (!ctx.model || !supportsDeepSeekWebTools(ctx.model) || typeof fetch !== 'function') {
+    return {};
+  }
+  const controller = new AbortController();
+  const onAbort = (): void => controller.abort();
+  ctx.signal.addEventListener('abort', onAbort, { once: true });
+  const timer = setTimeout(() => controller.abort(), WEB_SEARCH_TIMEOUT_MS);
+  try {
+    const res = await fetch(`${deepSeekRootUrl(ctx.model.baseURL)}/v1/tools/search`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...deepSeekAuthHeaders(ctx.model),
+      },
+      body: JSON.stringify({ query: query.slice(0, 128), count: limit }),
+      signal: controller.signal as unknown as RequestInit['signal'],
+    });
+    if (!res.ok) return { error: `DeepSeek 搜索: HTTP ${res.status}` };
+    const json = (await res.json()) as {
+      results?: Array<{ title?: string; url?: string; summary?: string; snippet?: string; content?: string; site_name?: string }>;
+    };
+    const rows = Array.isArray(json.results) ? json.results : [];
+    const items: WebSearchItem[] = [];
+    for (const row of rows) {
+      const url = typeof row.url === 'string' ? row.url.trim() : '';
+      if (!url) continue;
+      const title =
+        (typeof row.title === 'string' && row.title.trim()) ||
+        (typeof row.site_name === 'string' && row.site_name.trim()) ||
+        url;
+      const snippet =
+        (typeof row.summary === 'string' && row.summary.trim()) ||
+        (typeof row.snippet === 'string' && row.snippet.trim()) ||
+        (typeof row.content === 'string' && row.content.trim().slice(0, 240)) ||
+        '';
+      items.push({ title, url, snippet });
+      if (items.length >= limit) break;
+    }
+    return items.length > 0 ? { items } : { error: 'DeepSeek 搜索未返回条目' };
+  } catch (error) {
+    return { error: `DeepSeek 搜索: ${error instanceof Error ? error.message : String(error)}` };
+  } finally {
+    clearTimeout(timer);
+    ctx.signal.removeEventListener('abort', onAbort);
+  }
+}
+
+async function runDeepSeekFetchTier0(
+  url: string,
+  ctx: ToolContext,
+): Promise<{ content?: string; error?: string }> {
+  if (!ctx.model || !supportsDeepSeekWebTools(ctx.model) || typeof fetch !== 'function') {
+    return {};
+  }
+  const controller = new AbortController();
+  const onAbort = (): void => controller.abort();
+  ctx.signal.addEventListener('abort', onAbort, { once: true });
+  const timer = setTimeout(() => controller.abort(), WEB_FETCH_TIMEOUT_MS);
+  try {
+    const res = await fetch(`${deepSeekRootUrl(ctx.model.baseURL)}/v1/tools/fetch`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...deepSeekAuthHeaders(ctx.model),
+      },
+      body: JSON.stringify({ url: url.slice(0, 8192) }),
+      signal: controller.signal as unknown as RequestInit['signal'],
+    });
+    if (!res.ok) return { error: `DeepSeek Fetch: HTTP ${res.status}` };
+    const json = (await res.json()) as { content?: unknown; title?: unknown };
+    const content = typeof json.content === 'string' ? json.content.trim() : '';
+    if (!content) return { error: 'DeepSeek Fetch 返回正文为空' };
+    const title = typeof json.title === 'string' && json.title.trim() ? `# ${json.title.trim()}\n\n` : '';
+    return { content: `${title}${content}` };
+  } catch (error) {
+    return { error: `DeepSeek Fetch: ${error instanceof Error ? error.message : String(error)}` };
+  } finally {
+    clearTimeout(timer);
+    ctx.signal.removeEventListener('abort', onAbort);
+  }
+}
+
 const webSearchTool: Tool = {
   name: 'web_search',
   description:
@@ -921,6 +1009,12 @@ const webSearchTool: Tool = {
     const limit = Math.min(Math.max(asInt(args.max_results, 6), 1), 10);
     const encoded = encodeURIComponent(query);
     const errors: string[] = [];
+
+    const tier0 = await runDeepSeekSearchTier0(query, limit, ctx);
+    if (tier0.items && tier0.items.length > 0) {
+      return formatSearchResults(query, 'DeepSeek 搜索', tier0.items);
+    }
+    if (tier0.error) errors.push(tier0.error);
     const tier1Providers: Array<{
       label: string;
       url: string;
@@ -1033,6 +1127,11 @@ const webFetchTool: Tool = {
     const onAbort = (): void => controller.abort();
     if (ctx.signal.aborted) {
       return '[错误] 请求已取消';
+    }
+    const tier0 = await runDeepSeekFetchTier0(rawUrl, ctx);
+    if (tier0.content) {
+      const clipped = truncateMiddle(tier0.content, maxChars);
+      return `URL: ${rawUrl}\n来源: DeepSeek 网页抓取\n\n${clipped.text}`;
     }
     ctx.signal.addEventListener('abort', onAbort, { once: true });
     const timer = setTimeout(() => controller.abort(), WEB_FETCH_TIMEOUT_MS);

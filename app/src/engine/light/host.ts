@@ -15,6 +15,7 @@ import { AttachmentPathError, promptWithFiles } from '../../lib/attachments/prom
 import { listProviderModels } from './catalog';
 import {
   PROTOCOL_VERSION,
+  eventSessionId,
   type Approval,
   type ApprovalDecision,
   type ApprovalResolution,
@@ -63,6 +64,8 @@ import {
   visionFileRef,
   type VisionFileRef,
 } from './vision';
+import { supportsDeepSeekFilesApi } from './deepseekCaps';
+import { shouldUploadViaDeepSeekFiles, uploadDeepSeekFile } from './files';
 import type {
   AskAnswer,
   AskQuestion,
@@ -71,6 +74,7 @@ import type {
   LightPendingApproval,
   LightPendingQuestion,
   LightRun,
+  RemoteFileRef,
   StoredSession,
   PermissionPreset,
 } from './types';
@@ -193,7 +197,9 @@ export class LightHost {
   private terminalPromise: Promise<ShellRunner> | null = null;
   private readyPromise: Promise<void> | null = null;
   private catalogCache: { at: number; models: ModelOption[] } | null = null;
+  private readonly remoteFileCache = new Map<string, RemoteFileRef>();
   private seq = 0;
+  private readonly eventBuffer: EngineEvent[] = [];
   private closed = false;
 
   constructor(options: LightHostOptions) {
@@ -307,6 +313,10 @@ export class LightHost {
     if (this.closed) return;
     this.seq += 1;
     const message = { type: 'event' as const, v: PROTOCOL_VERSION, event, seq: this.seq, data } as EngineEvent<K>;
+    this.eventBuffer.push(message as EngineEvent);
+    if (this.eventBuffer.length > 500) {
+      this.eventBuffer.splice(0, this.eventBuffer.length - 500);
+    }
     for (const listener of [...this.listeners]) {
       try {
         listener(message as EngineEvent);
@@ -342,6 +352,20 @@ export class LightHost {
   private get handlers(): Record<string, (params: never) => Promise<unknown>> {
     return {
       'capabilities.get': async () => this.caps,
+      'events.since': async ({ sinceSeq, sessionId }: { sinceSeq: number; sessionId?: string }) => {
+        const targetSeq = Number.isFinite(sinceSeq) ? Math.max(0, Math.trunc(sinceSeq)) : 0;
+        const oldest = this.eventBuffer[0]?.seq ?? this.seq;
+        const truncated = targetSeq > this.seq || (this.eventBuffer.length > 0 && targetSeq < oldest - 1);
+        const events = truncated
+          ? []
+          : this.eventBuffer.filter((ev) => {
+              if (ev.seq <= targetSeq) return false;
+              if (!sessionId) return true;
+              const sid = eventSessionId(ev.data);
+              return !sid || sid === sessionId;
+            });
+        return { events, latestSeq: this.seq, truncated };
+      },
       'sessions.list': async () => ({
         sessions: [...this.sessions.values()]
           .filter((session) => !session.archived)
@@ -538,11 +562,12 @@ export class LightHost {
             hint: '附件已由 App 收件到 /workspace/uploads，请用 files 传路径引用',
           });
         }
-        const input = this.buildUserInput(text, files, session);
+        const remote = await this.prepareRemoteFiles(files, session);
+        const input = this.buildUserInput(text, files, session, remote.parsedPaths);
         if (!input.body) throw new EngineProtocolError({ code: 'bad_request', message: '消息为空' });
         if (this.runs.has(sessionId)) {
           // E2：同一会话同时只跑一个 run，后来的消息排队，当前 run 结束自动开始
-          this.appendUserMessage(session, input.body, input.imageFiles);
+          this.appendUserMessage(session, input.body, input.imageFiles, remote.remoteFiles);
           session.queued = [...(session.queued ?? []), input.body];
           await this.save(session);
           return {
@@ -551,7 +576,7 @@ export class LightHost {
             queued: true,
           };
         }
-        this.appendUserMessage(session, input.body, input.imageFiles);
+        this.appendUserMessage(session, input.body, input.imageFiles, remote.remoteFiles);
         await this.save(session);
         const runId = this.startRun(session, { planOnly: planOnly === true });
         return { accepted: true as const, runId };
@@ -616,9 +641,10 @@ export class LightHost {
             hint: '附件已由 App 收件到 /workspace/uploads，请用 files 传路径引用',
           });
         }
-        const input = this.buildUserInput(text, files, session);
+        const remote = await this.prepareRemoteFiles(files, session);
+        const input = this.buildUserInput(text, files, session, remote.parsedPaths);
         if (!input.body) throw new EngineProtocolError({ code: 'bad_request', message: '消息为空' });
-        this.appendUserMessage(session, input.body, input.imageFiles);
+        this.appendUserMessage(session, input.body, input.imageFiles, remote.remoteFiles);
         await this.save(session);
         const run = this.runs.get(sessionId);
         if (run) {
@@ -1241,6 +1267,12 @@ export class LightHost {
       persist: async () => {
         await this.save(session);
       },
+      onTitle: (nextTitle: string) => {
+        const clean = nextTitle.trim().slice(0, 60);
+        if (!clean) return;
+        session.title = clean;
+        this.emit('session.updated', { session: this.summary(session) });
+      },
     };
 
     let outcome: RunOutcome;
@@ -1565,6 +1597,59 @@ export class LightHost {
     return this.options.model.supportsVision ?? supportsVisionModel(model);
   }
 
+  private modelConfigForSession(session: StoredSession): LightModelConfig {
+    return session.model?.model
+      ? {
+          ...this.options.model,
+          model: session.model.model,
+          ...(session.model.reasoningEffort ? { reasoningEffort: session.model.reasoningEffort } : {}),
+        }
+      : this.options.model;
+  }
+
+  /** 支持 DeepSeek Files API 时，自动把 PDF/PPTX 等上传换回 file_id 并缓存 */
+  private async prepareRemoteFiles(
+    files: FileRef[] | undefined,
+    session: StoredSession,
+  ): Promise<{ remoteFiles: RemoteFileRef[]; parsedPaths: Set<string> }> {
+    const remoteFiles: RemoteFileRef[] = [];
+    const parsedPaths = new Set<string>();
+    if (!files || files.length === 0) return { remoteFiles, parsedPaths };
+    const model = this.modelConfigForSession(session);
+    if (!supportsDeepSeekFilesApi(model)) return { remoteFiles, parsedPaths };
+
+    for (const file of files) {
+      if (!shouldUploadViaDeepSeekFiles(file)) continue;
+      const rel = file.relPath.replace(/^\/+/, '');
+      const cacheKey = `${file.hash || rel}|${model.baseURL}|${model.authToken ? 'acct' : 'key'}`;
+      const cached = this.remoteFileCache.get(cacheKey);
+      if (cached) {
+        remoteFiles.push(cached);
+        parsedPaths.add(file.relPath);
+        continue;
+      }
+      try {
+        const uploaded = await uploadDeepSeekFile(model, file, {
+          readBytes: () => this.options.workspace.readFileBuffer(`/${rel}`),
+        });
+        const ref: RemoteFileRef = {
+          fileId: uploaded.fileId,
+          name: uploaded.filename,
+          ...(file.mime ? { mime: file.mime } : {}),
+          purpose: uploaded.purpose,
+        };
+        this.remoteFileCache.set(cacheKey, ref);
+        remoteFiles.push(ref);
+        parsedPaths.add(file.relPath);
+      } catch (error) {
+        this.options.onWarn?.(
+          `DeepSeek Files API 上传失败（将回退为路径引用）：${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
+    return { remoteFiles, parsedPaths };
+  }
+
   /**
    * 附件只给路径：`/workspace/<relPath>`；图片按视觉能力附加 data URL 引用。
    * 路径不合法（不在 uploads、带 `..`）统一转成 bad_request，绝不拼进工作区外。
@@ -1573,12 +1658,14 @@ export class LightHost {
     text: string,
     files: FileRef[] | undefined,
     session: StoredSession,
+    parsedPaths?: ReadonlySet<string>,
   ): { body: string; imageFiles?: VisionFileRef[] } {
     try {
       const selection = selectVisionFiles(files, this.visionEnabledFor(session));
       const visionPaths = new Set(selection.accepted.map((file) => file.relPath));
       const body = promptWithFiles(text, files, WORKSPACE_MOUNT, {
         ...(visionPaths.size > 0 ? { visionPaths } : {}),
+        ...(parsedPaths && parsedPaths.size > 0 ? { parsedPaths } : {}),
         ...(selection.note ? { visionNote: selection.note } : {}),
       }).trim();
       const imageFiles = selection.accepted.map(visionFileRef);
@@ -1599,16 +1686,19 @@ export class LightHost {
     session: StoredSession,
     text: string,
     imageFiles?: VisionFileRef[],
+    remoteFiles?: RemoteFileRef[],
   ): void {
     session.history.push({
       role: 'user',
       content: text,
       ...(imageFiles && imageFiles.length > 0 ? { imageFiles } : {}),
+      ...(remoteFiles && remoteFiles.length > 0 ? { remoteFiles } : {}),
     });
     const turn = userTurnFromText(text, this.now);
     session.turns.push(turn);
     if (session.title === '新会话' || session.title.length === 0) {
       session.title = text.length > 18 ? `${text.slice(0, 18)}…` : text;
+      session.autoTitlePending = true;
     }
     session.updatedAt = this.now();
     this.emit('block.appended', { sessionId: session.id, runId: '', turn });

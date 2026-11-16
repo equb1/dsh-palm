@@ -34,6 +34,7 @@ import {
   LoaderCircle,
   Menu,
   MessageCircle,
+  Mic,
   Music,
   Orbit,
   PanelLeft,
@@ -58,6 +59,7 @@ import {
   Upload,
   UserRound,
   Users,
+  Volume2,
   Wrench,
   X,
   Zap,
@@ -131,7 +133,9 @@ export type BrandIconName =
   | 'sliders'
   | 'pen'
   | 'download'
-  | 'external';
+  | 'external'
+  | 'mic'
+  | 'volume';
 
 const ICONS = {
   menu: Menu,
@@ -195,6 +199,8 @@ const ICONS = {
   pen: SquarePen,
   download: Download,
   external: ExternalLink,
+  mic: Mic,
+  volume: Volume2,
 } as const;
 
 export function BrandIcon({
