@@ -272,6 +272,23 @@ function modelFamily(id: string): string {
   return value;
 }
 
+/** 选定模型后的默认推理档位：优先保留有效偏好，否则完整模式优先落到 low，轻引擎保留模型默认。 */
+function resolveOptionDefaultEffort(
+  option: ModelOption | undefined,
+  preferred: string | undefined,
+  preferLowDefault: boolean,
+): string | undefined {
+  if (!option) return preferred;
+  const efforts = option.efforts ?? [];
+  if (preferred && (!efforts.length || efforts.some((entry) => entry.id === preferred))) {
+    return preferred;
+  }
+  if (preferLowDefault && efforts.some((entry) => entry.id === 'low')) {
+    return 'low';
+  }
+  return option.defaultEffort;
+}
+
 export interface AppState {
   /** 每次变化自增；getSnapshot 靠它换引用来触发重渲染 */
   version: number;
@@ -4535,13 +4552,8 @@ export class Store {
       // provider + model + reasoningEffort 是一个完整选择：交接不能把 effort 丢掉，
       // 否则用户设的 low 会在切完整后退回宿主默认的 high。
       const sourceEffort = chosenSource?.reasoningEffort;
-      const effortFor = (option: ModelOption | undefined): string | undefined => {
-        if (!option) return undefined;
-        if (sourceEffort && option.efforts?.some((entry) => entry.id === sourceEffort)) {
-          return sourceEffort;
-        }
-        return option.defaultEffort;
-      };
+      const effortFor = (option: ModelOption | undefined): string | undefined =>
+        resolveOptionDefaultEffort(option, sourceEffort, true);
       const targetOption = matched ?? fallbackOption;
       const targetEffort = effortFor(targetOption);
       const targetModel: ModelChoice | undefined = targetOption
@@ -5118,13 +5130,9 @@ export class Store {
       const currentOption = current
         ? models.find((m) => m.provider === current.provider && m.id === current.model)
         : undefined;
+      const preferLow = this.state.engineKind === 'proot';
       if (current && currentOption) {
-        const effort = current.reasoningEffort;
-        const supported = !effort || !currentOption.efforts?.length
-          ? effort
-          : currentOption.efforts.some((entry) => entry.id === effort)
-            ? effort
-            : currentOption.defaultEffort;
+        const supported = resolveOptionDefaultEffort(currentOption, current.reasoningEffort, preferLow);
         const validated: ModelChoice = {
           provider: current.provider,
           model: current.model,
@@ -5141,10 +5149,7 @@ export class Store {
         ? models.find((m) => m.provider === fallback.provider && m.id === fallback.model)
         : undefined;
       const keepEffort = current?.reasoningEffort;
-      const fallbackEffort =
-        keepEffort && fallbackOption?.efforts?.some((entry) => entry.id === keepEffort)
-          ? keepEffort
-          : fallbackOption?.defaultEffort;
+      const fallbackEffort = resolveOptionDefaultEffort(fallbackOption, keepEffort, preferLow);
       const fallbackChoice = fallback
         ? { ...fallback, ...(fallbackEffort ? { reasoningEffort: fallbackEffort } : {}) }
         : fallback;

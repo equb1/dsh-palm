@@ -1539,9 +1539,25 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
     routableProviders?: string[];
     groups?: Array<{
       id?: string;
-      models?: Array<{ id?: string; reasoning?: { defaultEffort?: string } }>;
+      models?: Array<{
+        id?: string;
+        reasoning?: { efforts?: Array<{ id?: string }>; defaultEffort?: string };
+      }>;
     }>;
   };
+
+  /** 完整引擎默认优先采用 low 推理等级（只要该模型支持 low），避免首开直接拉到 High。 */
+  function resolveFullDefaultEffort(
+    efforts: Array<{ id?: string }> | undefined,
+    rawDefault: unknown,
+  ): string | undefined {
+    const ids = (efforts ?? [])
+      .map((e) => (typeof e.id === 'string' ? e.id : ''))
+      .filter((id) => id.length > 0);
+    if (ids.includes('low')) return 'low';
+    if (typeof rawDefault === 'string' && rawDefault.length > 0) return rawDefault;
+    return undefined;
+  }
 
   /** dsh 的 default 可能指向不可路由的 provider（deepseek-official 需要 API Key），
    *  但账号登录后真正可路由的是 deepseek-account；这里选 catalog 里第一个可路由模型。 */
@@ -1557,12 +1573,14 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
         if (typeof group.id !== 'string' || !routable.has(group.id)) continue;
         const item = group.models?.[0];
         if (!item || typeof item.id !== 'string') continue;
+        const preferredEffort = resolveFullDefaultEffort(
+          item.reasoning?.efforts,
+          item.reasoning?.defaultEffort,
+        );
         return {
           provider: group.id,
           model: item.id,
-          ...(typeof item.reasoning?.defaultEffort === 'string'
-            ? { reasoningEffort: item.reasoning.defaultEffort }
-            : {}),
+          ...(preferredEffort ? { reasoningEffort: preferredEffort } : {}),
         };
       }
     } catch {
@@ -2299,30 +2317,43 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
       const models: ModelOption[] = [];
       for (const group of catalog.groups ?? []) {
         for (const item of group.models ?? []) {
+          const efforts = (item.reasoning?.efforts ?? [])
+            .map((e) => ({
+              id: String(e.id ?? ''),
+              name: String(e.name ?? e.id ?? ''),
+              description: typeof e.description === 'string' ? e.description : undefined,
+            }))
+            .filter((e) => e.id.length > 0);
           models.push({
             provider: String(group.id ?? ''),
             providerName: String(group.name ?? group.id ?? ''),
             id: String(item.id ?? ''),
             name: String(item.name ?? item.id ?? ''),
             description: typeof item.description === 'string' ? item.description : undefined,
-            efforts: (item.reasoning?.efforts ?? [])
-              .map((e) => ({
-                id: String(e.id ?? ''),
-                name: String(e.name ?? e.id ?? ''),
-                description: typeof e.description === 'string' ? e.description : undefined,
-              }))
-              .filter((e) => e.id.length > 0),
-            defaultEffort: typeof item.reasoning?.defaultEffort === 'string' ? item.reasoning.defaultEffort : undefined,
+            efforts,
+            defaultEffort: resolveFullDefaultEffort(efforts, item.reasoning?.defaultEffort),
           });
         }
       }
       const fallback = catalog.default;
+      const fallbackOption =
+        fallback?.provider && fallback.model
+          ? models.find((m) => m.provider === fallback.provider && m.id === fallback.model)
+          : undefined;
       const fallbackRoutable =
         Boolean(fallback?.provider) && models.some((m) => m.provider === fallback?.provider);
       const first = models[0];
+      const fallbackEffort = resolveFullDefaultEffort(
+        fallbackOption?.efforts,
+        fallback?.reasoningEffort ?? fallbackOption?.defaultEffort,
+      );
       const defaultChoice =
         fallback?.provider && fallback.model && fallbackRoutable
-          ? { provider: fallback.provider, model: fallback.model, reasoningEffort: fallback.reasoningEffort }
+          ? {
+              provider: fallback.provider,
+              model: fallback.model,
+              ...(fallbackEffort ? { reasoningEffort: fallbackEffort } : {}),
+            }
           : first
             ? {
                 provider: first.provider,

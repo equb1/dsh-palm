@@ -18,6 +18,8 @@ let fake: Server;
 let client: EngineClient;
 let itemDeleted = false;
 let initDefaultReturnsUndefined = false;
+let catalogWithEfforts = false;
+const selectModelCalls: Array<{ sessionId?: string; provider?: string; model?: string; reasoningEffort?: string }> = [];
 
 function jsonl(events: Array<Record<string, unknown>>): string {
   return events.map((event) => JSON.stringify({ type: 'event', event })).join('\n') + '\n';
@@ -78,8 +80,40 @@ before(async () => {
                 },
               }],
         };
-      } else if (method === 'session/modelCatalog') value = { groups: [] };
-      else if (method === 'workspace/initializeDefault') {
+      } else if (method === 'session/modelCatalog') {
+        value = catalogWithEfforts
+          ? {
+              routableProviders: ['deepseek-account'],
+              default: { provider: 'deepseek-account', model: 'deepseek-v4.1-flash', reasoningEffort: 'high' },
+              groups: [
+                {
+                  id: 'deepseek-account',
+                  name: 'DeepSeek 账号',
+                  models: [
+                    {
+                      id: 'deepseek-v4.1-flash',
+                      name: 'V4.1-Flash',
+                      reasoning: {
+                        defaultEffort: 'high',
+                        efforts: [
+                          { id: 'low', name: 'Low' },
+                          { id: 'medium', name: 'Medium' },
+                          { id: 'high', name: 'High' },
+                        ],
+                      },
+                    },
+                  ],
+                },
+              ],
+            }
+          : { groups: [] };
+      } else if (method === 'session/selectModel') {
+        const reqObj = (
+          parsed as { payload?: { args?: { request?: { sessionId?: string; provider?: string; model?: string; reasoningEffort?: string } } } }
+        ).payload?.args?.request;
+        if (reqObj) selectModelCalls.push(reqObj);
+        value = {};
+      } else if (method === 'workspace/initializeDefault') {
         value = initDefaultReturnsUndefined
           ? undefined
           : { workspace: { workspaceId: 'ws-test', title: 'Test', path: workspace } };
@@ -198,6 +232,25 @@ describe('真桥平权：完整引擎 delete/search/shell/workspace', () => {
       assert.equal(lightWs.session.workspaceId, 'ws-test');
     } finally {
       initDefaultReturnsUndefined = false;
+    }
+  });
+
+  it('models.list 与新建会话默认推理等级优先设为 low', async () => {
+    catalogWithEfforts = true;
+    selectModelCalls.length = 0;
+    try {
+      const listed = await client.request('models.list', {});
+      assert.equal(listed.models[0]?.defaultEffort, 'low');
+      assert.equal(listed.default?.reasoningEffort, 'low');
+
+      await client.request('sessions.create', {
+        presetId: 'standard',
+        workspaceId: 'ws-test',
+        title: '默认低档',
+      });
+      assert.equal(selectModelCalls[0]?.reasoningEffort, 'low');
+    } finally {
+      catalogWithEfforts = false;
     }
   });
 
