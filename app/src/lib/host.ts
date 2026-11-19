@@ -170,6 +170,10 @@ export async function hostLogs(): Promise<string[]> {
   return [];
 }
 
+export function appendHostLog(_line: string): void {
+  // no-op on non-native
+}
+
 /** 原生分享工作区文件；非原生端没有这个能力 */
 export async function shareWorkspaceFileNative(
   _contentUri: string,

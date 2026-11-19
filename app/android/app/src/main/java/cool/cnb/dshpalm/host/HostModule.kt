@@ -1116,6 +1116,11 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
         promise.resolve(Arguments.createArray().apply { HostRuntime.logs().forEach { pushString(it) } })
     }
 
+    @ReactMethod
+    fun appendLog(line: String) {
+        if (line.isNotBlank()) HostRuntime.note(line)
+    }
+
     /**
      * 分享一个工作区文件（P0 1.5 补齐）。
      *

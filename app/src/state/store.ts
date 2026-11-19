@@ -4,6 +4,7 @@ import { DirectDshTransport } from '../lib/directDshTransport';
 import { isLoopbackHost, parsePcConnectInput } from '../lib/pcConnect';
 import { clearDeviceKey, loadDeviceKey, saveDeviceKey } from '../lib/deviceKey';
 import {
+  appendHostLog,
   deviceConditions as hostDeviceConditions,
   getInitialNotificationSession,
   hostAvailable,
@@ -5371,10 +5372,14 @@ export class Store {
 
       // 默认路径（未填写自用语音 API Key 时）：优先调起 Android 系统语音输入弹窗（免 Key 全模式可用）
       const dialogAvailable = await isSpeechDialogAvailable().catch(() => false);
+      appendHostLog(`[voice] dialog=${dialogAvailable} cloudAsr=false`);
       if (dialogAvailable) {
         this.patch({ error: null });
         try {
           const res = await launchSpeechDialog('zh-CN');
+          appendHostLog(
+            `[voice] dialogResult cancelled=${Boolean(res?.cancelled)} len=${res?.text?.length ?? 0}`,
+          );
           if (res && !res.cancelled) {
             const committed = this.commitVoiceText(res.text);
             if (!committed) {
@@ -5386,16 +5391,14 @@ export class Store {
           }
           return null;
         } catch (err) {
-          // 若系统弹窗调起失败，继续尝试无头原生 SpeechRecognizer
-          const nativeFallback = await isNativeSpeechAvailable().catch(() => false);
-          if (!nativeFallback) {
-            this.fail(err);
-            return null;
-          }
+          appendHostLog(
+            `[voice] dialogError=${err instanceof Error ? err.message : String(err)}`,
+          );
         }
       }
 
       const nativeAvailable = await isNativeSpeechAvailable().catch(() => false);
+      appendHostLog(`[voice] native=${nativeAvailable}`);
       if (nativeAvailable) {
         const granted = await requestAudioPermission();
         if (!granted) {
@@ -5435,15 +5438,26 @@ export class Store {
           }
         } catch (err) {
           this.clearSpeechListener();
-          this.fail(err);
+          appendHostLog(
+            `[voice] nativeError=${err instanceof Error ? err.message : String(err)}`,
+          );
+          this.patch({
+            voiceHint:
+              '系统语音服务不可用；点右侧填自用免费语音 Key（硅基流动 SenseVoice / Groq）即可直接录音转写，或先用键盘 🎤 输入',
+            composerFocusNonce: this.state.composerFocusNonce + 1,
+          });
           return null;
         }
         this.clearSpeechListener();
       }
 
-      this.setError(
-        '当前系统未提供语音输入弹窗；请前往「设置 → 模型提供商」填写自用语音 API Key（支持硅基流动免费 SenseVoice / Groq / DeepSeek）',
-      );
+      // 国产 ROM 未提供系统 RECOGNIZE_SPEECH 弹窗且未配 Key：给出可一键跳转填 Key 的温和引导 + 拉起输入法键盘方便使用键盘 🎤
+      this.patch({
+        error: null,
+        voiceHint:
+          '该系统未自带语音识别弹窗 · 点右侧「填 Key」配免费硅基流动 SenseVoice / Groq 即可直接录音，或直接点键盘输入法 🎤',
+        composerFocusNonce: this.state.composerFocusNonce + 1,
+      });
       return null;
     }
 
