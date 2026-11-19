@@ -1,0 +1,39 @@
+import * as SecureStore from 'expo-secure-store';
+
+import type { StoredSpeechConfig } from './speechConfig';
+
+export type { StoredSpeechConfig };
+
+const KEY = 'dsh-palm.speech.config.v1';
+
+export async function loadSpeechConfig(): Promise<StoredSpeechConfig | null> {
+  try {
+    const raw = await SecureStore.getItemAsync(KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredSpeechConfig>;
+    if (!parsed.baseURL || !parsed.apiKey) return null;
+    return {
+      baseURL: String(parsed.baseURL).trim(),
+      apiKey: String(parsed.apiKey).trim(),
+      model: typeof parsed.model === 'string' ? parsed.model.trim() : '',
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function saveSpeechConfig(config: StoredSpeechConfig): Promise<void> {
+  try {
+    await SecureStore.setItemAsync(KEY, JSON.stringify(config));
+  } catch {
+    // ignore
+  }
+}
+
+export async function clearSpeechConfig(): Promise<void> {
+  try {
+    await SecureStore.deleteItemAsync(KEY);
+  } catch {
+    // ignore
+  }
+}

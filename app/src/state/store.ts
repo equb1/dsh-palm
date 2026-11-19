@@ -85,11 +85,24 @@ import {
 import { classifyWithCapabilities, hashPrefix } from '../lib/attachments/classify';
 import { supportsDeepSeekFilesApi, supportsDeepSeekSpeech } from '../engine/light/deepseekCaps';
 import { supportsVisionModel } from '../engine/light/vision';
-import { synthesizeSpeechWithDeepSeek, transcribeAudioWithDeepSeek } from '../engine/light/speech';
+import {
+  resolveCloudAsrTarget,
+  synthesizeSpeechWithDeepSeek,
+  transcribeAudioWithCloudAsr,
+  type CloudAsrConfigInput,
+} from '../engine/light/speech';
+import {
+  clearSpeechConfig as eraseSpeechConfig,
+  loadSpeechConfig,
+  saveSpeechConfig as persistSpeechConfig,
+  type StoredSpeechConfig,
+} from '../lib/speechConfig';
 import {
   audioNativeAvailable,
   cancelSpeechRecognition,
   isNativeSpeechAvailable,
+  isSpeechDialogAvailable,
+  launchSpeechDialog,
   onAudioPlaybackEnded,
   onSpeechRecognitionEvent,
   playAudioFile,
@@ -432,6 +445,8 @@ export interface AppState {
   transcribingVoice: boolean;
   voicePartialText: string;
   voiceResult: { seq: number; text: string } | null;
+  voiceHint: string | null;
+  speechConfig: { baseURL: string; model: string; hasApiKey: boolean } | null;
   speakingTurnId: string | null;
 }
 
@@ -667,6 +682,8 @@ export class Store {
     transcribingVoice: false,
     voicePartialText: '',
     voiceResult: null,
+    voiceHint: null,
+    speechConfig: null,
     speakingTurnId: null,
   };
 
@@ -1260,12 +1277,28 @@ export class Store {
     }
   }
 
+  /** 独立持久化的自用语音转写 Key（不干扰主对话模型或完整模式启动） */
+  private speechSetup: StoredSpeechConfig | null = null;
+  private voiceHintShownThisSession = false;
+
   /** 启动时瞬间恢复本地缓存的会话列表与设备密钥，保证首屏 0 秒直达 */
   async hydrateLocalCache(): Promise<void> {
     try {
-      const [key, rawCache] = await Promise.all([loadDeviceKey(), readHostUiCache()]);
+      const [key, rawCache, savedSpeech] = await Promise.all([
+        loadDeviceKey(),
+        readHostUiCache(),
+        loadSpeechConfig(),
+      ]);
       const nextPatch: Partial<AppState> = {};
       if (key) nextPatch.deviceKey = key;
+      if (savedSpeech) {
+        this.speechSetup = savedSpeech;
+        nextPatch.speechConfig = {
+          baseURL: savedSpeech.baseURL,
+          model: savedSpeech.model,
+          hasApiKey: Boolean(savedSpeech.apiKey),
+        };
+      }
       if (rawCache) {
         const parsed = JSON.parse(rawCache) as {
           sessions?: SessionSummary[];
@@ -5220,6 +5253,70 @@ export class Store {
     }
   }
 
+  private mergedAsrInput(lightSetupOverride?: LightEngineSetup | null): CloudAsrConfigInput {
+    const setup = lightSetupOverride ?? this.lightSetup;
+    const savedSpeech = this.speechSetup;
+    return {
+      ...(setup?.baseURL ? { baseURL: setup.baseURL } : {}),
+      ...(setup?.apiKey ? { apiKey: setup.apiKey } : {}),
+      ...(setup?.authToken ? { authToken: setup.authToken } : {}),
+      ...(savedSpeech?.baseURL ? { asrBaseURL: savedSpeech.baseURL } : {}),
+      ...(savedSpeech?.apiKey ? { asrApiKey: savedSpeech.apiKey } : {}),
+      ...(savedSpeech?.model ? { asrModel: savedSpeech.model } : {}),
+    };
+  }
+
+  private maybeShowVoiceApiHint(): void {
+    if (this.voiceHintShownThisSession) return;
+    if (resolveCloudAsrTarget(this.mergedAsrInput())) return;
+    this.voiceHintShownThisSession = true;
+    this.patch({
+      voiceHint:
+        '已用系统语音输入 · 填写自用语音 API Key（硅基流动免费 SenseVoice / Groq / DeepSeek）可免弹窗直接录音转写',
+    });
+  }
+
+  dismissVoiceHint(): void {
+    if (this.state.voiceHint !== null) this.patch({ voiceHint: null });
+  }
+
+  openVoiceApiSettings(): void {
+    this.patch({
+      view: 'settings',
+      viewReturn: null,
+      settingsRoute: 'providers',
+      settingsDirectEntry: false,
+      voiceHint: null,
+      error: null,
+    });
+  }
+
+  async saveSpeechConfig(input: { baseURL: string; apiKey: string; model?: string }): Promise<void> {
+    const baseURL = input.baseURL.trim().replace(/\/+$/, '');
+    const apiKey = input.apiKey.trim();
+    const model = (input.model ?? '').trim();
+    if (!/^https?:\/\//i.test(baseURL)) {
+      throw new Error('语音服务 Base URL 需以 http:// 或 https:// 开头');
+    }
+    if (!apiKey) {
+      throw new Error('请填写自用语音 API Key');
+    }
+    const next: StoredSpeechConfig = { baseURL, apiKey, model };
+    await persistSpeechConfig(next);
+    this.speechSetup = next;
+    this.voiceHintShownThisSession = false;
+    this.patch({
+      voiceHint: null,
+      speechConfig: { baseURL, model, hasApiKey: true },
+    });
+  }
+
+  async clearSpeechConfig(): Promise<void> {
+    await eraseSpeechConfig();
+    this.speechSetup = null;
+    this.patch({ speechConfig: null });
+  }
+
   private commitVoiceText(rawText: string): string | null {
     const text = rawText.trim();
     if (!text) return null;
@@ -5234,14 +5331,77 @@ export class Store {
   async toggleVoiceRecording(): Promise<string | null> {
     if (this.state.transcribingVoice) return null;
     if (!this.state.recordingVoice) {
-      const granted = await requestAudioPermission();
-      if (!granted) {
-        this.setError('需要麦克风权限才能使用语音输入');
+      if (!this.lightSetup) {
+        this.lightSetup = await this.engineDeps.loadLightConfig().catch(() => null);
+      }
+      if (!this.speechSetup) {
+        const saved = await loadSpeechConfig().catch(() => null);
+        if (saved) {
+          this.speechSetup = saved;
+          this.patch({
+            speechConfig: {
+              baseURL: saved.baseURL,
+              model: saved.model,
+              hasApiKey: Boolean(saved.apiKey),
+            },
+          });
+        }
+      }
+
+      const cloudTarget = resolveCloudAsrTarget(this.mergedAsrInput());
+      if (cloudTarget) {
+        const granted = await requestAudioPermission();
+        if (!granted) {
+          this.setError('需要麦克风权限才能使用语音录音');
+          return null;
+        }
+        try {
+          const started = await startAudioRecord();
+          if (!started) {
+            this.setError('当前设备不支持原生录音');
+            return null;
+          }
+          this.voiceMode = 'api';
+          this.patch({ recordingVoice: true, voicePartialText: '', error: null });
+        } catch (err) {
+          this.fail(err);
+        }
         return null;
+      }
+
+      // 默认路径（未填写自用语音 API Key 时）：优先调起 Android 系统语音输入弹窗（免 Key 全模式可用）
+      const dialogAvailable = await isSpeechDialogAvailable().catch(() => false);
+      if (dialogAvailable) {
+        this.patch({ error: null });
+        try {
+          const res = await launchSpeechDialog('zh-CN');
+          if (res && !res.cancelled) {
+            const committed = this.commitVoiceText(res.text);
+            if (!committed) {
+              this.setError('没听清刚才的话，请再试一次');
+              return null;
+            }
+            this.maybeShowVoiceApiHint();
+            return committed;
+          }
+          return null;
+        } catch (err) {
+          // 若系统弹窗调起失败，继续尝试无头原生 SpeechRecognizer
+          const nativeFallback = await isNativeSpeechAvailable().catch(() => false);
+          if (!nativeFallback) {
+            this.fail(err);
+            return null;
+          }
+        }
       }
 
       const nativeAvailable = await isNativeSpeechAvailable().catch(() => false);
       if (nativeAvailable) {
+        const granted = await requestAudioPermission();
+        if (!granted) {
+          this.setError('需要麦克风权限才能使用语音输入');
+          return null;
+        }
         this.clearSpeechListener();
         this.speechUnsub = onSpeechRecognitionEvent((evt) => {
           if (evt.type === 'partial') {
@@ -5256,6 +5416,7 @@ export class Store {
             this.patch({ recordingVoice: false, transcribingVoice: false });
             const committed = this.commitVoiceText(evt.text ?? '');
             if (!committed) this.setError('没听清刚才的话，请再试一次');
+            else this.maybeShowVoiceApiHint();
             return;
           }
           if (evt.type === 'error') {
@@ -5274,29 +5435,15 @@ export class Store {
           }
         } catch (err) {
           this.clearSpeechListener();
-          if (!(this.lightSetup && supportsDeepSeekSpeech(this.lightSetup))) {
-            this.fail(err);
-            return null;
-          }
+          this.fail(err);
+          return null;
         }
         this.clearSpeechListener();
       }
 
-      if (!(this.lightSetup && supportsDeepSeekSpeech(this.lightSetup))) {
-        this.setError('当前系统未开启语音识别服务，且未配置 DeepSeek ASR API Key');
-        return null;
-      }
-      try {
-        const started = await startAudioRecord();
-        if (!started) {
-          this.setError('当前设备不支持原生录音');
-          return null;
-        }
-        this.voiceMode = 'api';
-        this.patch({ recordingVoice: true, voicePartialText: '', error: null });
-      } catch (err) {
-        this.fail(err);
-      }
+      this.setError(
+        '当前系统未提供语音输入弹窗；请前往「设置 → 模型提供商」填写自用语音 API Key（支持硅基流动免费 SenseVoice / Groq / DeepSeek）',
+      );
       return null;
     }
 
@@ -5314,7 +5461,9 @@ export class Store {
           this.setError('未识别出语音内容，请再试一次');
           return null;
         }
-        return this.commitVoiceText(text);
+        const committed = this.commitVoiceText(text);
+        if (committed) this.maybeShowVoiceApiHint();
+        return committed;
       } catch (err) {
         this.clearSpeechListener();
         void cancelSpeechRecognition();
@@ -5332,12 +5481,12 @@ export class Store {
         this.setError('录音太短，没有识别到有效语音');
         return null;
       }
-      const setup = this.lightSetup;
-      if (!setup) {
-        this.setError('请先配置支持语音的 DeepSeek API Key 渠道');
+      const asrInput = this.mergedAsrInput();
+      if (!resolveCloudAsrTarget(asrInput)) {
+        this.setError('请先填写自用语音 API Key（支持硅基流动 / Groq / DeepSeek）');
         return null;
       }
-      const text = await transcribeAudioWithDeepSeek(setup, recorded.uri);
+      const text = await transcribeAudioWithCloudAsr(asrInput, recorded.uri);
       if (!text) {
         this.setError('未识别出语音内容，请重试');
         return null;

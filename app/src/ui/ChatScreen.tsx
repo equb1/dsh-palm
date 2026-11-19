@@ -89,6 +89,7 @@ function selectChatScreenState(state: StoreAppState) {
     transcribingVoice: state.transcribingVoice,
     voicePartialText: state.voicePartialText,
     voiceResult: state.voiceResult,
+    voiceHint: state.voiceHint,
   };
 }
 
@@ -118,7 +119,8 @@ function chatScreenStateEqual(a: ChatScreenSlice, b: ChatScreenSlice): boolean {
     a.recordingVoice === b.recordingVoice &&
     a.transcribingVoice === b.transcribingVoice &&
     a.voicePartialText === b.voicePartialText &&
-    a.voiceResult === b.voiceResult
+    a.voiceResult === b.voiceResult &&
+    a.voiceHint === b.voiceHint
   );
 }
 
@@ -180,6 +182,13 @@ const ChatComposerArea = React.memo(
       void store.toggleVoiceRecording();
     }, []);
 
+    const handleDismissVoiceHint = React.useCallback(() => {
+      store.dismissVoiceHint();
+    }, []);
+    const handleOpenVoiceSettings = React.useCallback(() => {
+      store.openVoiceApiSettings();
+    }, []);
+
     return (
       <Composer
         {...composerProps}
@@ -187,6 +196,8 @@ const ChatComposerArea = React.memo(
         onChangeDraft={setDraft}
         onSend={handleSend}
         onToggleVoice={handleToggleVoice}
+        onDismissVoiceHint={handleDismissVoiceHint}
+        onOpenVoiceSettings={handleOpenVoiceSettings}
       />
     );
   }),
@@ -1608,6 +1619,7 @@ function ChatScreenInner({
           transcribingVoice={state.transcribingVoice}
           voicePartialText={state.voicePartialText}
           voiceResult={state.voiceResult}
+          voiceHint={state.voiceHint}
         />
       </SmoothKeyboardAvoid>
     </View>

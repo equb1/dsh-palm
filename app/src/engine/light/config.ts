@@ -26,6 +26,10 @@ export interface LightEngineSetup {
   imageSize?: string;
   /** 生图返回格式；默认 auto（不传 response_format） */
   imageResponseFormat?: ImageResponseFormat;
+  /** 可选：自用语音识别（ASR）渠道，全模式通用，免除和主对话模型绑定 */
+  asrBaseURL?: string;
+  asrApiKey?: string;
+  asrModel?: string;
 }
 
 export const LIGHT_CONFIG_KEY = 'dsh-palm.light.config.v1';
@@ -44,6 +48,9 @@ export function normalizeSetup(input: Partial<LightEngineSetup>): LightEngineSet
   const imageModel = (input.imageModel ?? '').trim();
   const imageSize = (input.imageSize ?? '').trim();
   const imageResponseFormat = normalizeResponseFormat(input.imageResponseFormat);
+  const asrBaseURL = (input.asrBaseURL ?? '').trim().replace(/\/+$/, '');
+  const asrApiKey = (input.asrApiKey ?? '').trim();
+  const asrModel = (input.asrModel ?? '').trim();
   return {
     baseURL,
     apiKey: (input.apiKey ?? '').trim(),
@@ -57,6 +64,9 @@ export function normalizeSetup(input: Partial<LightEngineSetup>): LightEngineSet
     ...(imageModel ? { imageModel } : {}),
     ...(imageSize ? { imageSize } : {}),
     ...(imageResponseFormat !== 'auto' ? { imageResponseFormat } : {}),
+    ...(asrBaseURL ? { asrBaseURL } : {}),
+    ...(asrApiKey ? { asrApiKey } : {}),
+    ...(asrModel ? { asrModel } : {}),
   };
 }
 
@@ -76,6 +86,9 @@ export function setupProblem(setup: LightEngineSetup): string | null {
   }
   if (setup.imageBaseURL && !/^https?:\/\//i.test(setup.imageBaseURL)) {
     return '生图 Base URL 要以 http:// 或 https:// 开头';
+  }
+  if (setup.asrBaseURL && !/^https?:\/\//i.test(setup.asrBaseURL)) {
+    return '语音识别 Base URL 要以 http:// 或 https:// 开头';
   }
   return null;
 }

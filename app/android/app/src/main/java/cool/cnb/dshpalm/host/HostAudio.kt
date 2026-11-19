@@ -58,6 +58,21 @@ class HostAudio(
     fun isSpeechRecognitionAvailable(): Boolean =
         runCatching { SpeechRecognizer.isRecognitionAvailable(context) }.getOrDefault(false)
 
+    fun isSpeechDialogAvailable(): Boolean = runCatching {
+        Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).resolveActivity(context.packageManager) != null
+    }.getOrDefault(false)
+
+    fun buildSpeechDialogIntent(localeTag: String?): Intent {
+        val lang = localeTag?.trim()?.takeIf { it.isNotEmpty() } ?: Locale.getDefault().toLanguageTag()
+        return Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "请说话，识别后将自动填入输入框")
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
+        }
+    }
+
     fun startSpeechRecognition(localeTag: String?, promise: Promise) {
         if (!hasRecordPermission()) {
             promise.reject("permission_denied", "没有麦克风录音权限")
