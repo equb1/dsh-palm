@@ -1228,6 +1228,7 @@ export class Store {
         collapseProcess: this.state.collapseProcess,
         chatFontScale: this.state.chatFontScale,
         themeMode: this.state.themeMode,
+        lastActiveSessionId: this.state.currentId ?? null,
         remoteHost: this.state.remoteHost,
         pendingRemoteSeeds: Object.fromEntries(this.pendingRemoteSeeds.entries()),
       });
@@ -1265,6 +1266,7 @@ export class Store {
           collapseProcess?: boolean;
           chatFontScale?: number;
           themeMode?: ThemeMode;
+          lastActiveSessionId?: string | null;
           remoteHost?: { url: string; name: string; hostId: string; lastSeenAt: number } | null;
           pendingRemoteSeeds?: Record<string, string>;
         };
@@ -1382,6 +1384,58 @@ export class Store {
           && typeof parsed.remoteHost.hostId === 'string'
         ) {
           nextPatch.remoteHost = parsed.remoteHost;
+        }
+        if (!this.state.currentId && !this.pendingNotificationSessionId) {
+          const allCache = nextPatch.sessionCache ?? this.state.sessionCache;
+          const findCachedSession = (
+            targetId: string,
+          ): { summary?: SessionSummary; source?: SessionSource } => {
+            const linked = (nextPatch.links ?? this.state.links).find(
+              (l) => l.id === targetId || l.lightSessionId === targetId || l.fullSessionId === targetId,
+            );
+            const resolvedId = linked?.id ?? targetId;
+            const sources: SessionSource[] = ['phone-light', 'phone-proot', 'computer'];
+            for (const src of sources) {
+              const hit = allCache[src].find((s) => s.id === resolvedId || s.id === targetId);
+              if (hit) return { summary: hit, source: src };
+            }
+            const top = (nextPatch.sessions ?? this.state.sessions).find(
+              (s) => s.id === resolvedId || s.id === targetId,
+            );
+            return top ? { summary: top } : {};
+          };
+          let resumeId: string | null = null;
+          if (parsed.lastActiveSessionId === null) {
+            resumeId = null;
+          } else if (typeof parsed.lastActiveSessionId === 'string' && parsed.lastActiveSessionId) {
+            resumeId = parsed.lastActiveSessionId;
+          } else if (parsed.lastActiveSessionId === undefined) {
+            const pool = [
+              ...(nextPatch.sessions ?? this.state.sessions),
+              ...allCache['phone-light'],
+              ...allCache['phone-proot'],
+              ...allCache.computer,
+            ].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+            resumeId = pool[0]?.id ?? null;
+          }
+          if (resumeId) {
+            const cachedDetail = this.detailCache.get(resumeId);
+            const found = findCachedSession(resumeId);
+            if (cachedDetail || found.summary) {
+              nextPatch.currentId = resumeId;
+              nextPatch.detail = cachedDetail ?? {
+                ...(found.summary as SessionSummary),
+                turns: [],
+                contract: { tools: [], net: 'allow' },
+              };
+              nextPatch.detailLoading = !cachedDetail;
+              if (found.source === 'phone-proot' && this.state.engine.mode !== 'full') {
+                nextPatch.detailReadOnlyEngine = 'full';
+              } else if (found.source === 'computer') {
+                nextPatch.detailReadOnlyEngine = 'full';
+              }
+            }
+          }
         }
       }
       if (Object.keys(nextPatch).length > 0) this.patch(nextPatch);
@@ -1776,9 +1830,26 @@ export class Store {
         this.patch({ view: 'main', connectModalOpen: false });
         void this.openSession(navId);
       } else if (this.state.currentId && !this.suppressAutoOpen) {
-        // 如果用户在引擎连接前已经点开了某个缓存会话，连上后自动刷新它的详情；
-        // 切换引擎时 suppressAutoOpen=true，旧会话保持只读，不会把用户拽回去。
-        void this.openSession(this.state.currentId);
+        // 如果用户在引擎连接前已经点开或冷启动自动恢复了某个缓存会话，连上后刷新详情；
+        // 若它属于另一引擎且有本地缓存，保持只读展示而不误向当前引擎发 sessions.get。
+        const resumeId = this.state.currentId;
+        const linkForCurrent = this.linkForSession(resumeId);
+        const currentSrc = this.sessionSource();
+        const inOtherSource =
+          !linkForCurrent &&
+          currentSrc !== null &&
+          (['phone-light', 'phone-proot', 'computer'] as const).find(
+            (src) => src !== currentSrc && this.state.sessionCache[src].some((s) => s.id === resumeId),
+          );
+        if (inOtherSource && this.detailCache.has(resumeId)) {
+          this.patch({
+            detail: this.detailCache.get(resumeId) ?? this.state.detail,
+            detailLoading: false,
+            detailReadOnlyEngine: inOtherSource === 'phone-light' ? 'light' : 'full',
+          });
+        } else {
+          void this.openSession(resumeId);
+        }
       }
       if (link === 'light') this.emitEngine({ type: 'LIGHT_READY', now: this.now() });
       else if (link === 'proot') {
@@ -2748,9 +2819,9 @@ export class Store {
       const link = this.linkForSession(currentId);
       // 只有轻引擎侧的 detail 才值得作为 merge 基底；完整侧不要反向覆盖
       if (!link || link.activeSide === 'light') this.rememberBaseDetail(currentId, detail);
-      this.persistUiCache();
     }
     this.patch({ detail: null, currentId: null, detailLoading: false, detailReadOnlyEngine: null });
+    this.persistUiCache();
   }
 
   async createSession(presetId: string, workspaceId?: string): Promise<void> {

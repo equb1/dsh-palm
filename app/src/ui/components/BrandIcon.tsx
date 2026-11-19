@@ -13,6 +13,7 @@ import {
   CircleDot,
   Cloud,
   Copy,
+  CornerDownLeft,
   Cpu,
   Download,
   Ellipsis,
@@ -128,6 +129,7 @@ export type BrandIconName =
   | 'eye'
   | 'alert'
   | 'chevronDown'
+  | 'cornerDownLeft'
   | 'square'
   | 'panelLeft'
   | 'sliders'
@@ -193,6 +195,7 @@ const ICONS = {
   eye: Eye,
   alert: TriangleAlert,
   chevronDown: ChevronDown,
+  cornerDownLeft: CornerDownLeft,
   square: Square,
   panelLeft: PanelLeft,
   sliders: SlidersHorizontal,

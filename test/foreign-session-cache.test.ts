@@ -111,6 +111,30 @@ describe('跨引擎会话缓存与只读打开', () => {
       });
       await reader.openSessionRow(fullId, 'phone-proot');
       assert.equal(reader.getSnapshot().detail?.turns.length, 1);
+
+      // 若退出前停留在某个对话，冷启动 hydrateLocalCache 自动回到最近对话；主动 closeSession 后则留在首页
+      const resumeWriter = new Store();
+      const rwInternal = resumeWriter as unknown as {
+        patch: (p: Partial<ReturnType<Store['getSnapshot']>>) => void;
+        rememberDetail: (id: string, detail: SessionDetail) => void;
+        persistUiCache: () => void;
+      };
+      const resumedId = 'light-resumed-1';
+      rwInternal.rememberDetail(resumedId, makeDetail(resumedId, '上次会话', 'light', '接着聊'));
+      rwInternal.patch({ currentId: resumedId, detail: makeDetail(resumedId, '上次会话', 'light', '接着聊') });
+      rwInternal.persistUiCache();
+
+      const coldReader = new Store();
+      await coldReader.hydrateLocalCache();
+      assert.equal(coldReader.getSnapshot().currentId, resumedId);
+      assert.equal(coldReader.getSnapshot().detail?.title, '上次会话');
+
+      coldReader.closeSession();
+      assert.equal(coldReader.getSnapshot().currentId, null);
+
+      const afterCloseReader = new Store();
+      await afterCloseReader.hydrateLocalCache();
+      assert.equal(afterCloseReader.getSnapshot().currentId, null);
     } finally {
       (globalThis as { localStorage?: unknown }).localStorage = prevStorage;
     }
