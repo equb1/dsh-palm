@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { BUILTIN_PACKS } from '../app/src/pet';
-import { PetStateMachine } from '../app/src/pet/PetStateMachine';
+import { classifyToolHint, PetStateMachine } from '../app/src/pet/PetStateMachine';
 import type { PetAnimation, PetPack, PetState } from '../app/src/pet/types';
 
 const anim = (name: string): PetAnimation => ({
@@ -98,25 +98,34 @@ test('destroy 后不再有计时器写入', () => {
   assert.ok(sm.state);
 });
 
-test('工具上下文 activeTool 映射细分状态气泡', () => {
+test('工具上下文 activeTool 映射细分状态气泡，carrying 与 notifyMoment 正常触发', async () => {
+  assert.equal(classifyToolHint('web_search'), '联网查资料中…');
+  assert.equal(classifyToolHint('bash_exec'), '跑命令检查中…');
+  assert.equal(classifyToolHint('generate_image'), '识别生成画面中…');
+  assert.equal(classifyToolHint('python_docx'), '处理文档表格中…');
+
   const sm = machine();
   const bubbles: Array<string | undefined> = [];
   sm.subscribe((_st, _anim, bubble) => {
     bubbles.push(bubble);
   });
+  sm.updateContext({ runningCount: 0, waitingApprovalCount: 0, carryingCount: 2 });
+  assert.equal(sm.state, 'carrying');
+  assert.equal(bubbles[bubbles.length - 1], '扛好 2 份附件啦');
+
   sm.updateContext({ runningCount: 1, waitingApprovalCount: 0, activeTool: 'web_search' });
   assert.equal(sm.state, 'working');
-  assert.equal(bubbles[bubbles.length - 1], '正在联网检索资料…');
-  sm.updateContext({ runningCount: 1, waitingApprovalCount: 0, activeTool: 'bash_exec' });
-  assert.equal(bubbles[bubbles.length - 1], '正在终端运行命令检查…');
-  sm.updateContext({ runningCount: 1, waitingApprovalCount: 0, activeTool: 'generate_image' });
-  assert.equal(bubbles[bubbles.length - 1], '正在构思并绘制画面…');
-  sm.updateContext({ runningCount: 1, waitingApprovalCount: 0, activeTool: 'python_docx' });
-  assert.equal(bubbles[bubbles.length - 1], '正在用 Python 处理文档表格…');
+  assert.equal(bubbles[bubbles.length - 1], '联网查资料中…');
+
+  sm.notifyMoment('attention', '发现新截图', 30);
+  assert.equal(sm.state, 'attention');
+  assert.equal(bubbles[bubbles.length - 1], '发现新截图');
+  await new Promise((r) => setTimeout(r, 420));
+  assert.equal(sm.state, 'working');
   sm.destroy();
 });
 
-test('内置三角色 pack 具备完整 12 态+交互文案且各自独立不雷同', () => {
+test('内置三角色 pack 具备完整 12 态+交互文案且各自简洁独立不截断', () => {
   const requiredKeys = [
     'idle',
     'thinking',
@@ -141,7 +150,7 @@ test('内置三角色 pack 具备完整 12 态+交互文案且各自独立不雷
       const list = p.bubbles?.[key];
       assert.ok(Array.isArray(list) && list.length >= 2, `${role}.bubbles.${key} 至少 2 条文案`);
       for (const line of list) {
-        assert.ok(line.trim().length >= 4 && line.length <= 36, `${role}.${key} 文案长度异常: ${line}`);
+        assert.ok(line.trim().length >= 4 && line.length <= 18, `${role}.${key} 文案长度应控制在 4-18 字内: ${line}`);
       }
     }
   }

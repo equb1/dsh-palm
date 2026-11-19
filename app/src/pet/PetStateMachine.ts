@@ -9,19 +9,20 @@ interface PetContext {
   waitingApprovalCount: number;
   hasError: boolean;
   thinking: boolean;
+  carryingCount?: number;
   latestTurnTitle?: string;
   activeTool?: string;
 }
 
 export function classifyToolHint(tool?: string): string | undefined {
   if (!tool) return undefined;
-  if (/python|docx|xlsx|pptx|office/i.test(tool)) return '正在用 Python 处理文档表格…';
-  if (/search|fetch|web|browse/i.test(tool)) return '正在联网检索资料…';
-  if (/bash|exec|terminal|command|shell/i.test(tool)) return '正在终端运行命令检查…';
-  if (/write|edit|patch|create|save/i.test(tool)) return '正在修改并写入目标文件…';
-  if (/image|draw|paint|vision|canvas/i.test(tool)) return '正在构思并绘制画面…';
-  if (/read|file|glob|grep|list/i.test(tool)) return '正在翻阅工作区源码与文件…';
-  if (/agent|subagent|task/i.test(tool)) return '正在协调子任务协助处理…';
+  if (/python|docx|xlsx|pptx|office/i.test(tool)) return '处理文档表格中…';
+  if (/search|fetch|web|browse/i.test(tool)) return '联网查资料中…';
+  if (/bash|exec|terminal|command|shell/i.test(tool)) return '跑命令检查中…';
+  if (/write|edit|patch|create|save/i.test(tool)) return '正在写入文件…';
+  if (/image|draw|paint|vision|canvas/i.test(tool)) return '识别生成画面中…';
+  if (/read|file|glob|grep|list/i.test(tool)) return '翻阅工作区文件中…';
+  if (/agent|subagent|task/i.test(tool)) return '调度助手协同中…';
   return undefined;
 }
 
@@ -51,6 +52,8 @@ export class PetStateMachine {
   private bubbleText?: string;
   private lastActiveTime = Date.now();
   private stateStartTime = Date.now();
+  private toolBubbleAt = 0;
+  private completedCount = 0;
   private transientState: PetState | null = null;
   private reactionAnim: string | null = null;
 
@@ -102,6 +105,7 @@ export class PetStateMachine {
     waitingApprovalCount: number;
     hasError?: boolean;
     thinking?: boolean;
+    carryingCount?: number;
     latestTurnTitle?: string;
     activeTool?: string;
   }): void {
@@ -110,6 +114,7 @@ export class PetStateMachine {
       waitingApprovalCount: Math.max(0, params.waitingApprovalCount),
       hasError: Boolean(params.hasError),
       thinking: Boolean(params.thinking),
+      carryingCount: Math.max(0, params.carryingCount ?? 0),
       latestTurnTitle: params.latestTurnTitle,
       activeTool: params.activeTool,
     };
@@ -120,6 +125,7 @@ export class PetStateMachine {
       this.context.hasError;
     const isActive =
       next.runningCount > 0 || next.waitingApprovalCount > 0 || next.thinking || next.hasError;
+    const prevCarrying = this.context.carryingCount ?? 0;
     this.context = next;
 
     if (wasActive && !isActive) {
@@ -127,7 +133,9 @@ export class PetStateMachine {
       this.notifyDone();
       return;
     }
-    if (wasActive || isActive) this.lastActiveTime = Date.now();
+    if (wasActive || isActive || (next.carryingCount ?? 0) !== prevCarrying) {
+      this.lastActiveTime = Date.now();
+    }
 
     // 错误一旦出现，持续到 hasError 清除；之后由调用方 notifyDone/updateContext 恢复
     if (next.hasError) {
@@ -142,18 +150,28 @@ export class PetStateMachine {
   /** 一轮正常完成：播 2.4s 庆祝/notification，然后回基础状态 */
   notifyDone(title?: string): void {
     if (this.context.hasError) return;
-    this.transientState = 'notification';
-    this.transitionTo(
-      'notification',
-      true,
-      this.pickBubble('done', title ? `${title} · 完成` : '这一轮搞定了'),
-    );
+    this.completedCount += 1;
+    const msg =
+      title
+        ? `${title.slice(0, 10)} 搞定`
+        : this.completedCount > 1 && this.completedCount % 3 === 0
+          ? `连胜第 ${this.completedCount} 轮啦`
+          : this.pickBubble('done', '这一轮搞定啦');
+    this.notifyMoment('notification', msg, Math.max(1600, this.pack.timings.minDisplayMs + 1200));
+  }
+
+  /** 短时播报瞬态（截屏提醒、完成庆祝、系统提示），到时自动回归基础状态 */
+  notifyMoment(state: PetState, message?: string, durationMs = 2600): void {
+    if (this.context.hasError && state !== 'error') return;
+    this.lastActiveTime = Date.now();
+    this.transientState = state;
+    this.transitionTo(state, true, message);
     this.clearTimer('transientTimer');
     this.transientTimer = setTimeout(() => {
       this.transientState = null;
       this.transientTimer = null;
       this.applyBaseState();
-    }, Math.max(1600, this.pack.timings.minDisplayMs + 1200));
+    }, Math.max(400, durationMs));
   }
 
   /** 任务/网络错误：播 4.8s，然后回基础状态 */
@@ -205,7 +223,7 @@ export class PetStateMachine {
   /* ------------------------------ 内部 ------------------------------ */
 
   private baseState(): PetState {
-    const { waitingApprovalCount, runningCount, thinking, hasError } = this.context;
+    const { waitingApprovalCount, runningCount, thinking, hasError, carryingCount } = this.context;
     if (hasError) return 'error';
     if (waitingApprovalCount > 0) return 'attention';
     if (runningCount > 0) {
@@ -214,6 +232,7 @@ export class PetStateMachine {
       if (runningCount >= this.pack.tiers.juggling.minTasks) return 'juggling';
       return 'working';
     }
+    if ((carryingCount ?? 0) > 0) return 'carrying';
     if (Date.now() - this.lastActiveTime >= this.pack.timings.sleepAfterMs) return 'sleeping';
     return 'idle';
   }
@@ -221,25 +240,40 @@ export class PetStateMachine {
   private applyBaseState(): void {
     if (this.transientState || this.reactionAnim) return;
     const next = this.baseState();
-    const countSuffix = this.context.runningCount > 1 ? ` (${this.context.runningCount} 线)` : '';
+    const countSuffix = this.context.runningCount > 1 ? ` · ${this.context.runningCount}线` : '';
+    let workingBubble = this.bubbleText;
+    if (next === 'working') {
+      const toolHint = classifyToolHint(this.context.activeTool);
+      const now = Date.now();
+      if (toolHint) {
+        if (this.currentState !== 'working' || now - this.toolBubbleAt >= 1800) {
+          workingBubble = toolHint;
+          this.toolBubbleAt = now;
+        }
+      } else if (this.currentState !== 'working' || !workingBubble) {
+        workingBubble = this.pickBubble('working', '专心推进中…');
+      }
+    }
+    const carryN = this.context.carryingCount ?? 0;
     const bubble =
       next === 'attention'
-        ? this.pickBubble('attention', '有关键操作等你拍板')
+        ? this.pickBubble('attention', '等你拍板确认')
         : next === 'thinking'
-          ? this.pickBubble('thinking', '正在推演思路…')
+          ? this.pickBubble('thinking', '梳理思路中…')
           : next === 'working'
-            ? classifyToolHint(this.context.activeTool) ??
-              this.pickBubble('working', '正在按步骤执行任务…')
+            ? workingBubble
             : next === 'juggling'
-              ? `${this.pickBubble('juggling', '双线同步推进中') ?? '双线同步推进中'}${countSuffix}`
+              ? `${this.pickBubble('juggling', '双线推进中') ?? '双线推进中'}${countSuffix}`
               : next === 'sweeping'
-                ? `${this.pickBubble('sweeping', '多路并发全力冲刺') ?? '多路并发全力冲刺'}${countSuffix}`
+                ? `${this.pickBubble('sweeping', '全速并发中') ?? '全速并发中'}${countSuffix}`
                 : next === 'carrying'
-                  ? this.pickBubble('carrying', '正在搬运整理文件…')
+                  ? carryN > 1
+                    ? `扛好 ${carryN} 份附件啦`
+                    : this.pickBubble('carrying', '已帮拿好附件')
                   : next === 'roam'
-                    ? this.pickBubble('roam', '到处巡逻看看…')
+                    ? this.pickBubble('roam', '出来巡逻一圈')
                     : next === 'sleeping'
-                      ? this.pickBubble('sleeping', 'Zzz…有活叫我')
+                      ? this.pickBubble('sleeping', '打个盹 Zzz')
                       : undefined;
     this.transitionTo(next, false, bubble);
   }
@@ -299,13 +333,22 @@ export class PetStateMachine {
         let rnd = Math.random() * total;
         for (const item of this.pack.idlePool) {
           if (rnd < item.weight) {
+            const isRoam = item.anim === this.pack.states.roam || /roam|patrol/i.test(item.anim);
+            if (isRoam) {
+              this.currentState = 'roam';
+              this.bubbleText = this.pickBubble('roam', '出来巡逻一圈');
+            } else if (Math.random() < 0.35) {
+              this.bubbleText = this.pickBubble('idle');
+            }
             this.currentAnim = item.anim;
             this.notify();
             this.clearTimer('idleActionTimer');
             this.idleActionTimer = setTimeout(() => {
               this.idleActionTimer = null;
-              if (!this.transientState && !this.reactionAnim && this.currentState === 'idle') {
+              if (!this.transientState && !this.reactionAnim && (this.currentState === 'idle' || this.currentState === 'roam')) {
+                this.currentState = 'idle';
                 this.currentAnim = this.animFor('idle');
+                this.bubbleText = undefined;
                 this.notify();
               }
             }, this.pack.timings.autoReturnMs);

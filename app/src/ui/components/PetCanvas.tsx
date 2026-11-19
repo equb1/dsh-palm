@@ -1,15 +1,80 @@
 import React from 'react';
-import { Animated, Easing, Image, View } from 'react-native';
+import { Animated, Easing, Image } from 'react-native';
 
 import { getPetPack } from '../../pet';
 import { PetRuntime } from '../../pet/PetRuntime';
 import { PET_SHEETS } from '../../pet/sheets';
 import type { PetRole, PetState } from '../../pet/types';
 
+type MotionPreset =
+  | 'idle'
+  | 'thinking'
+  | 'working'
+  | 'fastWork'
+  | 'attention'
+  | 'error'
+  | 'sleeping'
+  | 'carrying'
+  | 'roam'
+  | 'celebrate'
+  | 'waking'
+  | 'tickle'
+  | 'tapLeft'
+  | 'tapRight'
+  | 'drag';
+
+function resolveMotionPreset(animation: string, petState?: PetState): MotionPreset | null {
+  if (animation === 'react-tickle') return 'tickle';
+  if (animation === 'react-left') return 'tapLeft';
+  if (animation === 'react-right') return 'tapRight';
+  if (animation === 'react-drag') return 'drag';
+  if (!petState) return null;
+  if (petState === 'notification') return 'celebrate';
+  if (petState === 'waking') return 'waking';
+  if (petState === 'carrying') return 'carrying';
+  if (petState === 'roam') return 'roam';
+  if (petState === 'sweeping' || petState === 'juggling') return 'fastWork';
+  if (petState === 'working') return 'working';
+  if (petState === 'thinking') return 'thinking';
+  if (petState === 'attention') return 'attention';
+  if (petState === 'error') return 'error';
+  if (petState === 'sleeping') return 'sleeping';
+  return 'idle';
+}
+
+function periodForPreset(preset: MotionPreset): number {
+  switch (preset) {
+    case 'error':
+      return 240;
+    case 'tickle':
+      return 280;
+    case 'tapLeft':
+    case 'tapRight':
+      return 420;
+    case 'celebrate':
+    case 'waking':
+      return 500;
+    case 'fastWork':
+      return 560;
+    case 'attention':
+      return 700;
+    case 'working':
+    case 'carrying':
+      return 820;
+    case 'drag':
+      return 900;
+    case 'roam':
+      return 1800;
+    case 'sleeping':
+      return 3400;
+    default:
+      return 2500;
+  }
+}
+
 /**
  * 内置 sprite sheet 渲染器：按 pack 的 frames[].ms 逐帧裁剪，并叠加
- * 轻量的原生动画驱动姿态律动（呼吸/思考歪头/干活跳跃/睡觉深呼吸），
- * 让单帧角色（如小寄）同样具备生命感。
+ * 按「交互动作 + 状态」实时切换的程序化骨骼动画，确保单帧与多帧角色都灵动有神。
  */
 export function PetCanvas({
   role,
@@ -28,21 +93,15 @@ export function PetCanvas({
   const runtime = React.useRef<PetRuntime | null>(null);
   const [cell, setCell] = React.useState(0);
   const motionPhase = React.useRef(new Animated.Value(0)).current;
+  const preset = resolveMotionPreset(animation, petState);
 
   React.useEffect(() => {
-    if (!petState) {
+    if (!preset) {
       motionPhase.setValue(0);
       return;
     }
     motionPhase.setValue(0);
-    const periodMs =
-      petState === 'working' || petState === 'juggling' || petState === 'sweeping'
-        ? 900
-        : petState === 'attention' || petState === 'error'
-          ? 700
-          : petState === 'sleeping'
-            ? 3400
-            : 2600;
+    const periodMs = periodForPreset(preset);
     const loop = Animated.loop(
       Animated.sequence([
         Animated.timing(motionPhase, {
@@ -61,7 +120,7 @@ export function PetCanvas({
     );
     loop.start();
     return () => loop.stop();
-  }, [petState, motionPhase]);
+  }, [preset, motionPhase]);
 
   React.useEffect(() => {
     if (!anim) return;
@@ -71,7 +130,6 @@ export function PetCanvas({
     rt.play(anim, { restart: true });
     setCell(anim.frames[0]?.i ?? 0);
 
-    // 单帧状态图（如小寄）：不需要逐帧时钟，省掉常驻 RAF
     if (anim.frames.length <= 1) return;
 
     let raf = 0;
@@ -87,85 +145,78 @@ export function PetCanvas({
   }, [anim, role]);
 
   const rigTransform = React.useMemo(() => {
-    if (!petState) return [];
-    if (petState === 'thinking') {
-      return [
-        {
-          translateY: motionPhase.interpolate({
-            inputRange: [0, 1],
-            outputRange: [0, -2.5],
-          }),
-        },
-        {
-          rotate: motionPhase.interpolate({
-            inputRange: [0, 1],
-            outputRange: ['-3.5deg', '3.5deg'],
-          }),
-        },
-      ];
+    if (!preset) return [];
+    switch (preset) {
+      case 'tickle':
+        return [
+          { scale: motionPhase.interpolate({ inputRange: [0, 1], outputRange: [1, 1.09] }) },
+          { rotate: motionPhase.interpolate({ inputRange: [0, 1], outputRange: ['-8deg', '8deg'] }) },
+        ];
+      case 'tapLeft':
+        return [
+          { translateY: motionPhase.interpolate({ inputRange: [0, 1], outputRange: [0, -5] }) },
+          { rotate: motionPhase.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '-8deg'] }) },
+        ];
+      case 'tapRight':
+        return [
+          { translateY: motionPhase.interpolate({ inputRange: [0, 1], outputRange: [0, -5] }) },
+          { rotate: motionPhase.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '8deg'] }) },
+        ];
+      case 'drag':
+        return [
+          { translateY: motionPhase.interpolate({ inputRange: [0, 1], outputRange: [-2, -6] }) },
+          { rotate: motionPhase.interpolate({ inputRange: [0, 1], outputRange: ['-6deg', '6deg'] }) },
+        ];
+      case 'celebrate':
+        return [
+          { translateY: motionPhase.interpolate({ inputRange: [0, 1], outputRange: [0, -8] }) },
+          { scale: motionPhase.interpolate({ inputRange: [0, 1], outputRange: [1, 1.07] }) },
+        ];
+      case 'waking':
+        return [
+          { translateY: motionPhase.interpolate({ inputRange: [0, 1], outputRange: [0, -5] }) },
+          { scaleY: motionPhase.interpolate({ inputRange: [0, 1], outputRange: [0.92, 1.07] }) },
+        ];
+      case 'carrying':
+        return [
+          { translateX: motionPhase.interpolate({ inputRange: [0, 1], outputRange: [-3, 3] }) },
+          { translateY: motionPhase.interpolate({ inputRange: [0, 1], outputRange: [0, -3] }) },
+        ];
+      case 'roam':
+        return [
+          { translateX: motionPhase.interpolate({ inputRange: [0, 1], outputRange: [-6, 6] }) },
+          { rotate: motionPhase.interpolate({ inputRange: [0, 1], outputRange: ['-2.5deg', '2.5deg'] }) },
+        ];
+      case 'thinking':
+        return [
+          { translateY: motionPhase.interpolate({ inputRange: [0, 1], outputRange: [0, -3] }) },
+          { rotate: motionPhase.interpolate({ inputRange: [0, 1], outputRange: ['-4deg', '4deg'] }) },
+        ];
+      case 'working':
+      case 'fastWork':
+        return [
+          { translateY: motionPhase.interpolate({ inputRange: [0, 1], outputRange: [0, -5.5] }) },
+          { rotate: motionPhase.interpolate({ inputRange: [0, 1], outputRange: ['-3deg', '3deg'] }) },
+        ];
+      case 'attention':
+        return [
+          { translateY: motionPhase.interpolate({ inputRange: [0, 1], outputRange: [0, -4] }) },
+          { scale: motionPhase.interpolate({ inputRange: [0, 1], outputRange: [1, 1.08] }) },
+        ];
+      case 'error':
+        return [{ translateX: motionPhase.interpolate({ inputRange: [0, 1], outputRange: [-4, 4] }) }];
+      case 'sleeping':
+        return [
+          { scaleY: motionPhase.interpolate({ inputRange: [0, 1], outputRange: [0.94, 1.03] }) },
+          { rotate: '3deg' },
+        ];
+      default:
+        return [
+          { translateY: motionPhase.interpolate({ inputRange: [0, 1], outputRange: [0, -2.5] }) },
+          { scaleY: motionPhase.interpolate({ inputRange: [0, 1], outputRange: [0.985, 1.015] }) },
+        ];
     }
-    if (petState === 'working' || petState === 'juggling' || petState === 'sweeping') {
-      return [
-        {
-          translateY: motionPhase.interpolate({
-            inputRange: [0, 1],
-            outputRange: [0, -5],
-          }),
-        },
-        {
-          rotate: motionPhase.interpolate({
-            inputRange: [0, 1],
-            outputRange: ['-2.5deg', '2.5deg'],
-          }),
-        },
-      ];
-    }
-    if (petState === 'attention') {
-      return [
-        {
-          scale: motionPhase.interpolate({
-            inputRange: [0, 1],
-            outputRange: [1, 1.07],
-          }),
-        },
-      ];
-    }
-    if (petState === 'error') {
-      return [
-        {
-          translateX: motionPhase.interpolate({
-            inputRange: [0, 1],
-            outputRange: [-2.5, 2.5],
-          }),
-        },
-      ];
-    }
-    if (petState === 'sleeping') {
-      return [
-        {
-          scaleY: motionPhase.interpolate({
-            inputRange: [0, 1],
-            outputRange: [0.95, 1.03],
-          }),
-        },
-        { rotate: '2deg' },
-      ];
-    }
-    return [
-      {
-        translateY: motionPhase.interpolate({
-          inputRange: [0, 1],
-          outputRange: [0, -2],
-        }),
-      },
-      {
-        scaleY: motionPhase.interpolate({
-          inputRange: [0, 1],
-          outputRange: [0.98, 1.02],
-        }),
-      },
-    ];
-  }, [petState, motionPhase]);
+  }, [preset, motionPhase]);
 
   if (!anim) return <></>;
 
