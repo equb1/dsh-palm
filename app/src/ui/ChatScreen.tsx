@@ -87,6 +87,8 @@ function selectChatScreenState(state: StoreAppState) {
     speakingTurnId: state.speakingTurnId,
     recordingVoice: state.recordingVoice,
     transcribingVoice: state.transcribingVoice,
+    voicePartialText: state.voicePartialText,
+    voiceResult: state.voiceResult,
   };
 }
 
@@ -114,7 +116,9 @@ function chatScreenStateEqual(a: ChatScreenSlice, b: ChatScreenSlice): boolean {
     a.speechSupported === b.speechSupported &&
     a.speakingTurnId === b.speakingTurnId &&
     a.recordingVoice === b.recordingVoice &&
-    a.transcribingVoice === b.transcribingVoice
+    a.transcribingVoice === b.transcribingVoice &&
+    a.voicePartialText === b.voicePartialText &&
+    a.voiceResult === b.voiceResult
   );
 }
 
@@ -129,17 +133,25 @@ type ChatComposerAreaProps = Omit<
   'draft' | 'onChangeDraft' | 'onSend' | 'onToggleVoice'
 > & {
   onSendDraft: (draftText: string) => void;
+  voiceResult?: { seq: number; text: string } | null;
 };
 
 /** 将草稿输入态隔离在底部输入区，避免长会话每次按键重渲染整个 ChatScreen 与 FlatList */
 const ChatComposerArea = React.memo(
   React.forwardRef<ChatComposerHandle, ChatComposerAreaProps>(function ChatComposerArea(
-    { onSendDraft, ...composerProps },
+    { onSendDraft, voiceResult, ...composerProps },
     ref,
   ) {
     const [draft, setDraft] = React.useState('');
     const draftRef = React.useRef('');
     draftRef.current = draft;
+    const lastVoiceSeqRef = React.useRef(voiceResult?.seq ?? 0);
+
+    React.useEffect(() => {
+      if (!voiceResult || voiceResult.seq <= lastVoiceSeqRef.current) return;
+      lastVoiceSeqRef.current = voiceResult.seq;
+      setDraft((prev) => (prev.trim() ? `${prev.trimEnd()} ${voiceResult.text}` : voiceResult.text));
+    }, [voiceResult]);
 
     React.useImperativeHandle(
       ref,
@@ -165,10 +177,7 @@ const ChatComposerArea = React.memo(
     }, [onSendDraft]);
 
     const handleToggleVoice = React.useCallback(() => {
-      void store.toggleVoiceRecording().then((text) => {
-        if (!text) return;
-        setDraft((prev) => (prev.trim() ? `${prev.trimEnd()} ${text}` : text));
-      });
+      void store.toggleVoiceRecording();
     }, []);
 
     return (
@@ -1597,6 +1606,8 @@ function ChatScreenInner({
           speechSupported={state.speechSupported}
           recordingVoice={state.recordingVoice}
           transcribingVoice={state.transcribingVoice}
+          voicePartialText={state.voicePartialText}
+          voiceResult={state.voiceResult}
         />
       </SmoothKeyboardAvoid>
     </View>

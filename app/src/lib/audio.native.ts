@@ -1,9 +1,9 @@
 import { DeviceEventEmitter, NativeModules, Platform } from 'react-native';
 import { Directory, File, Paths } from 'expo-file-system';
 
-import type { RecordedAudio } from './audio';
+import type { RecordedAudio, SpeechRecognitionEvent } from './audio';
 
-export type { RecordedAudio };
+export type { RecordedAudio, SpeechRecognitionEvent };
 
 interface HostAudioNativeModule {
   requestAudioPermission?(): Promise<boolean>;
@@ -11,6 +11,10 @@ interface HostAudioNativeModule {
   stopAudioRecord?(): Promise<RecordedAudio | null>;
   playAudioFile?(pathOrUri: string): Promise<boolean>;
   stopAudioPlayback?(): Promise<boolean>;
+  isNativeSpeechAvailable?(): Promise<boolean>;
+  startSpeechRecognition?(localeTag: string | null): Promise<boolean>;
+  stopSpeechRecognition?(): Promise<{ text?: string } | null>;
+  cancelSpeechRecognition?(): Promise<boolean>;
 }
 
 const native: HostAudioNativeModule | null =
@@ -58,6 +62,58 @@ export async function stopAudioPlayback(): Promise<boolean> {
 export function onAudioPlaybackEnded(listener: () => void): () => void {
   if (Platform.OS !== 'android') return () => undefined;
   const sub = DeviceEventEmitter.addListener('dshPalmAudioPlaybackEnded', listener);
+  return () => sub.remove();
+}
+
+export async function isNativeSpeechAvailable(): Promise<boolean> {
+  if (!native?.isNativeSpeechAvailable) return false;
+  try {
+    return Boolean(await native.isNativeSpeechAvailable());
+  } catch {
+    return false;
+  }
+}
+
+export async function startSpeechRecognition(localeTag = 'zh-CN'): Promise<boolean> {
+  if (!native?.startSpeechRecognition) return false;
+  return Boolean(await native.startSpeechRecognition(localeTag));
+}
+
+export async function stopSpeechRecognition(): Promise<{ text: string } | null> {
+  if (!native?.stopSpeechRecognition) return null;
+  const result = await native.stopSpeechRecognition();
+  if (!result) return null;
+  return { text: typeof result.text === 'string' ? result.text : '' };
+}
+
+export async function cancelSpeechRecognition(): Promise<boolean> {
+  if (!native?.cancelSpeechRecognition) return false;
+  try {
+    return Boolean(await native.cancelSpeechRecognition());
+  } catch {
+    return false;
+  }
+}
+
+export function onSpeechRecognitionEvent(listener: (event: SpeechRecognitionEvent) => void): () => void {
+  if (Platform.OS !== 'android') return () => undefined;
+  const sub = DeviceEventEmitter.addListener('dshPalmSpeechEvent', (raw: unknown) => {
+    const map = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+    const type =
+      map.type === 'ready' ||
+      map.type === 'partial' ||
+      map.type === 'end' ||
+      map.type === 'result' ||
+      map.type === 'error'
+        ? map.type
+        : 'error';
+    listener({
+      type,
+      ...(typeof map.text === 'string' ? { text: map.text } : {}),
+      ...(typeof map.code === 'number' ? { code: map.code } : {}),
+      ...(typeof map.message === 'string' ? { message: map.message } : {}),
+    });
+  });
   return () => sub.remove();
 }
 

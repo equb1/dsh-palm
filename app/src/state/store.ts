@@ -85,12 +85,17 @@ import { supportsVisionModel } from '../engine/light/vision';
 import { synthesizeSpeechWithDeepSeek, transcribeAudioWithDeepSeek } from '../engine/light/speech';
 import {
   audioNativeAvailable,
+  cancelSpeechRecognition,
+  isNativeSpeechAvailable,
   onAudioPlaybackEnded,
+  onSpeechRecognitionEvent,
   playAudioFile,
   requestAudioPermission,
   startAudioRecord,
+  startSpeechRecognition,
   stopAudioPlayback,
   stopAudioRecord,
+  stopSpeechRecognition,
   writeTempTtsWav,
 } from '../lib/audio';
 import {
@@ -291,6 +296,11 @@ function resolveOptionDefaultEffort(
   return option.defaultEffort;
 }
 
+/** 原生语音能力就绪后（系统 SpeechRecognizer / 录音），全模式（轻/完整/账号/电脑）均可使用语音转文字。 */
+export function resolveSpeechSupported(audioNative: boolean): boolean {
+  return audioNative;
+}
+
 export interface AppState {
   /** 每次变化自增；getSnapshot 靠它换引用来触发重渲染 */
   version: number;
@@ -413,10 +423,12 @@ export interface AppState {
   composerFocusNonce: number;
   /** 电脑宿主托管的手机 Vault 会话条目数 */
   remoteVaultCount: number;
-  /** 轻引擎 DeepSeek API Key 语音能力是否就绪 */
+  /** 语音输入能力是否就绪（Android 原生全模式可用，不再卡 API Key） */
   speechSupported: boolean;
   recordingVoice: boolean;
   transcribingVoice: boolean;
+  voicePartialText: string;
+  voiceResult: { seq: number; text: string } | null;
   speakingTurnId: string | null;
 }
 
@@ -647,9 +659,11 @@ export class Store {
     inAppNotice: null,
     composerFocusNonce: 0,
     remoteVaultCount: 0,
-    speechSupported: false,
+    speechSupported: resolveSpeechSupported(audioNativeAvailable),
     recordingVoice: false,
     transcribingVoice: false,
+    voicePartialText: '',
+    voiceResult: null,
     speakingTurnId: null,
   };
 
@@ -761,10 +775,7 @@ export class Store {
    */
   private patch(next: Partial<AppState>): void {
     const merged: AppState = { ...this.state, ...next };
-    const speechReady =
-      audioNativeAvailable &&
-      merged.engineKind === 'light' &&
-      Boolean(this.lightSetup && supportsDeepSeekSpeech(this.lightSetup));
+    const speechReady = resolveSpeechSupported(audioNativeAvailable);
     if (merged.speechSupported !== speechReady) {
       merged.speechSupported = speechReady;
     }
@@ -5137,7 +5148,29 @@ export class Store {
     this.patch({ pendingAttachments: this.state.pendingAttachments.filter((a) => a.id !== id) });
   }
 
-  /* ---------------------------- 语音（DeepSeek ASR / TTS） ---------------------------- */
+  /* ---------------------------- 语音（系统 SpeechRecognizer + DeepSeek ASR fallback / TTS） ---------------------------- */
+
+  private voiceMode: 'native' | 'api' | null = null;
+  private speechUnsub: (() => void) | null = null;
+  private voiceResultSeq = 0;
+
+  private clearSpeechListener(): void {
+    if (this.speechUnsub) {
+      this.speechUnsub();
+      this.speechUnsub = null;
+    }
+  }
+
+  private commitVoiceText(rawText: string): string | null {
+    const text = rawText.trim();
+    if (!text) return null;
+    this.voiceResultSeq += 1;
+    this.patch({
+      voicePartialText: '',
+      voiceResult: { seq: this.voiceResultSeq, text },
+    });
+    return text;
+  }
 
   async toggleVoiceRecording(): Promise<string | null> {
     if (this.state.transcribingVoice) return null;
@@ -5147,20 +5180,93 @@ export class Store {
         this.setError('需要麦克风权限才能使用语音输入');
         return null;
       }
+
+      const nativeAvailable = await isNativeSpeechAvailable().catch(() => false);
+      if (nativeAvailable) {
+        this.clearSpeechListener();
+        this.speechUnsub = onSpeechRecognitionEvent((evt) => {
+          if (evt.type === 'partial') {
+            if (typeof evt.text === 'string' && this.state.recordingVoice) {
+              this.patch({ voicePartialText: evt.text });
+            }
+            return;
+          }
+          if (evt.type === 'result') {
+            this.clearSpeechListener();
+            this.voiceMode = null;
+            this.patch({ recordingVoice: false, transcribingVoice: false });
+            const committed = this.commitVoiceText(evt.text ?? '');
+            if (!committed) this.setError('没听清刚才的话，请再试一次');
+            return;
+          }
+          if (evt.type === 'error') {
+            this.clearSpeechListener();
+            this.voiceMode = null;
+            this.patch({ recordingVoice: false, transcribingVoice: false, voicePartialText: '' });
+            if (evt.message) this.setError(evt.message);
+          }
+        });
+        try {
+          const started = await startSpeechRecognition('zh-CN');
+          if (started) {
+            this.voiceMode = 'native';
+            this.patch({ recordingVoice: true, voicePartialText: '', error: null });
+            return null;
+          }
+        } catch (err) {
+          this.clearSpeechListener();
+          if (!(this.lightSetup && supportsDeepSeekSpeech(this.lightSetup))) {
+            this.fail(err);
+            return null;
+          }
+        }
+        this.clearSpeechListener();
+      }
+
+      if (!(this.lightSetup && supportsDeepSeekSpeech(this.lightSetup))) {
+        this.setError('当前系统未开启语音识别服务，且未配置 DeepSeek ASR API Key');
+        return null;
+      }
       try {
         const started = await startAudioRecord();
         if (!started) {
           this.setError('当前设备不支持原生录音');
           return null;
         }
-        this.patch({ recordingVoice: true, error: null });
+        this.voiceMode = 'api';
+        this.patch({ recordingVoice: true, voicePartialText: '', error: null });
       } catch (err) {
         this.fail(err);
       }
       return null;
     }
 
+    const mode = this.voiceMode;
+    this.voiceMode = null;
     this.patch({ recordingVoice: false, transcribingVoice: true });
+    if (mode === 'native') {
+      try {
+        const fallbackPartial = this.state.voicePartialText;
+        const result = await stopSpeechRecognition();
+        this.clearSpeechListener();
+        const text = (result?.text || fallbackPartial).trim();
+        if (!text) {
+          this.patch({ voicePartialText: '' });
+          this.setError('未识别出语音内容，请再试一次');
+          return null;
+        }
+        return this.commitVoiceText(text);
+      } catch (err) {
+        this.clearSpeechListener();
+        void cancelSpeechRecognition();
+        this.patch({ voicePartialText: '' });
+        this.fail(err);
+        return null;
+      } finally {
+        this.patch({ transcribingVoice: false });
+      }
+    }
+
     try {
       const recorded = await stopAudioRecord();
       if (!recorded || recorded.bytes <= 44) {
@@ -5177,12 +5283,12 @@ export class Store {
         this.setError('未识别出语音内容，请重试');
         return null;
       }
-      return text;
+      return this.commitVoiceText(text);
     } catch (err) {
       this.fail(err);
       return null;
     } finally {
-      this.patch({ transcribingVoice: false });
+      this.patch({ transcribingVoice: false, voicePartialText: '' });
     }
   }
 

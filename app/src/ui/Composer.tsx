@@ -109,6 +109,7 @@ export function Composer({
   speechSupported = false,
   recordingVoice = false,
   transcribingVoice = false,
+  voicePartialText = '',
   onToggleVoice,
   activeCapability,
   onClearCapability,
@@ -148,6 +149,7 @@ export function Composer({
   speechSupported?: boolean;
   recordingVoice?: boolean;
   transcribingVoice?: boolean;
+  voicePartialText?: string;
   onToggleVoice?: () => void;
   activeCapability?: { id: string; label: string; icon: BrandIconName } | null;
   onClearCapability?: () => void;
@@ -415,6 +417,17 @@ export function Composer({
             }}
             onClose={() => onChangeDraft('')}
           />
+        ) : null}
+
+        {recordingVoice ? (
+          <View style={styles.voiceLivePill}>
+            <View style={styles.voiceLiveDot} />
+            <Text numberOfLines={2} style={styles.voiceLiveText}>
+              {voicePartialText.trim()
+                ? `正在识别：${voicePartialText.trim()}`
+                : '正在聆听…说完停顿或点右侧停止'}
+            </Text>
+          </View>
         ) : null}
 
         {running ? (
@@ -750,6 +763,30 @@ const createStyles = ({ palette: c }: Theme) =>
     backgroundColor: c.textFaint,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  voiceLivePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    marginBottom: 6,
+    borderRadius: radius.md,
+    backgroundColor: c.dangerSoft,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: c.dangerBorderSoft,
+  },
+  voiceLiveDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+    backgroundColor: c.danger,
+  },
+  voiceLiveText: {
+    flex: 1,
+    color: c.text,
+    fontSize: 12,
+    lineHeight: 17,
   },
   key: {
     width: 40,

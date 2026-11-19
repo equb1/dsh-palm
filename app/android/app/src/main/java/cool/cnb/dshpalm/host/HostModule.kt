@@ -57,7 +57,11 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
 
     @Volatile private var pendingPickPromise: Promise? = null
     private val runKeepaliveStarted = AtomicBoolean(false)
-    private val hostAudio = HostAudio(ctx) { emitJsEvent("dshPalmAudioPlaybackEnded", null) }
+    private val hostAudio = HostAudio(
+        ctx,
+        onPlaybackDone = { emitJsEvent("dshPalmAudioPlaybackEnded", null) },
+        onSpeechEvent = { evt -> emitJsEvent("dshPalmSpeechEvent", evt) },
+    )
     private val stopRunReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == HostService.BROADCAST_STOP_RUN) {
@@ -218,6 +222,26 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
     @ReactMethod
     fun stopAudioPlayback(promise: Promise) {
         hostAudio.stopPlayback(promise)
+    }
+
+    @ReactMethod
+    fun isNativeSpeechAvailable(promise: Promise) {
+        promise.resolve(hostAudio.isSpeechRecognitionAvailable())
+    }
+
+    @ReactMethod
+    fun startSpeechRecognition(localeTag: String?, promise: Promise) {
+        hostAudio.startSpeechRecognition(localeTag, promise)
+    }
+
+    @ReactMethod
+    fun stopSpeechRecognition(promise: Promise) {
+        hostAudio.stopSpeechRecognition(promise)
+    }
+
+    @ReactMethod
+    fun cancelSpeechRecognition(promise: Promise) {
+        hostAudio.cancelSpeechRecognition(promise)
     }
 
     override fun invalidate() {

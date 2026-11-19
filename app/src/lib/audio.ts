@@ -5,6 +5,13 @@ export interface RecordedAudio {
   durationMs: number;
 }
 
+export interface SpeechRecognitionEvent {
+  type: 'ready' | 'partial' | 'end' | 'result' | 'error';
+  text?: string;
+  code?: number;
+  message?: string;
+}
+
 export const audioNativeAvailable = false;
 
 export async function requestAudioPermission(): Promise<boolean> {
@@ -28,6 +35,26 @@ export async function stopAudioPlayback(): Promise<boolean> {
 }
 
 export function onAudioPlaybackEnded(_listener: () => void): () => void {
+  return () => undefined;
+}
+
+export async function isNativeSpeechAvailable(): Promise<boolean> {
+  return false;
+}
+
+export async function startSpeechRecognition(_localeTag?: string): Promise<boolean> {
+  return false;
+}
+
+export async function stopSpeechRecognition(): Promise<{ text: string } | null> {
+  return null;
+}
+
+export async function cancelSpeechRecognition(): Promise<boolean> {
+  return false;
+}
+
+export function onSpeechRecognitionEvent(_listener: (event: SpeechRecognitionEvent) => void): () => void {
   return () => undefined;
 }
 
