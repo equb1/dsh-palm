@@ -27,6 +27,7 @@ import {
 import { SessionDrawer } from './SessionDrawer';
 import { ModelSheet } from './ModelSheet';
 import { Composer } from './Composer';
+import { shouldShowComposerPresets } from './composerPresets';
 import { SmoothKeyboardAvoid } from './SmoothKeyboardAvoid';
 import { modelReadiness } from '../lib/readiness';
 import {
@@ -526,6 +527,7 @@ export function HomeScreen(): React.ReactElement {
           placeholder={planMode ? '计划模式：描述任务，我只出计划、不动手…' : '给 Crabstack 发消息…'}
           presets={presets}
           activePresetId={state.draftPresetId}
+          showPresets={shouldShowComposerPresets(state.engineKind, presets)}
           onPickPreset={(id) => store.setDraftPreset(id)}
           permissions={state.permissions}
           activePermission={state.defaultPermission}
