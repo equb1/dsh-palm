@@ -458,7 +458,7 @@ export function Composer({
                 onPress={onDismissVoiceHint}
                 style={({ pressed }) => [styles.voiceHintClose, pressed && { opacity: 0.7 }]}
               >
-                <BrandIcon name="x" size={11} color={palette.textFaint} />
+                <BrandIcon name="close" size={11} color={palette.textFaint} />
               </Pressable>
             ) : null}
           </View>

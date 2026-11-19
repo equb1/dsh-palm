@@ -5599,7 +5599,7 @@ export class Store {
       this.patch({
         error: null,
         voiceHint:
-          '该系统未自带语音识别弹窗 · 点右侧「填 Key」配免费硅基流动 SenseVoice / Groq 即可直接录音，或直接点键盘输入法 🎤',
+          '系统未自带语音弹窗 · 点右侧「填 Key」配免费硅基流动 / Groq 直录，或用键盘 🎤',
         composerFocusNonce: this.state.composerFocusNonce + 1,
       });
       return null;
