@@ -32,5 +32,6 @@ export { PopoverOverlayProvider } from './PopoverOverlayContext';
 export { TopNoticeBanner } from './TopNoticeBanner';
 export { CompanionPet } from './CompanionPet';
 export { InAppBrowserModal } from './InAppBrowserModal';
+export { ImageLightboxModal } from './ImageLightboxModal';
 export { AccountAuthModal } from './AccountAuthModal';
 export { WebViewSearchBridge } from './WebViewSearchBridge';
