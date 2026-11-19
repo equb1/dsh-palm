@@ -305,7 +305,9 @@ function ChatScreenInner({
       : foreignEngine === 'light'
         ? '这个会话在轻引擎里，完整引擎只能只读查看；点这里切回轻引擎，或点下方「用完整模式继续」 ›'
         : foreignEngine === 'full'
-          ? '这个会话在完整引擎里，当前轻引擎只能只读查看；点这里切回完整引擎继续 ›'
+          ? state.engine.target === 'full'
+            ? '完整模式引擎正在启动恢复，就绪后会自动接管当前会话…'
+            : '这个会话属于完整模式，当前轻引擎只能只读查看；点这里切回完整引擎继续 ›'
           : '已切换引擎，这个会话只读；点这里切回原引擎继续 ›';
   // M2.6：只读横幅一键回到会话所在的引擎并重开（完整侧会先起 proot）
   const resumeOnActiveSide = React.useCallback((): void => {
