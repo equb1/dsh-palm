@@ -185,15 +185,21 @@ export type ApprovalBlockView =
 export function approvalBlockView(
   block: Extract<Block, { kind: 'approval' }>,
   approvals: Record<string, Approval>,
+  options?: { isPastTurn?: boolean },
 ): ApprovalBlockView | null {
   const live = approvals[block.approvalId];
   if (live && !live.resolution) return { mode: 'interactive', approval: live };
   const snapshot = live?.resolution ? live : block.snapshot;
   if (!snapshot) return null;
-  // App 重启后内存里的 pending 已经没了；提问只要不是用户亲手答过，
-  // 都恢复成交互卡，answerQuestion 会走"作为新消息继续"的恢复路径。
-  // 超时（by=timeout）也恢复：手机端用户只是没来得及点，不该永远失去这张卡。
-  // 普通审批不恢复，避免一个已经失效的 bash 批准按钮还能点。
+  if (options?.isPastTurn) {
+    const resolvedSnapshot = snapshot.resolution
+      ? snapshot
+      : { ...snapshot, resolution: { decision: 'approve' as const, by: 'timeout' } };
+    const qa = qaViewFromApproval(resolvedSnapshot);
+    return qa ? { mode: 'readonly', qa } : null;
+  }
+  // App 重启后内存里的 pending 已经没了；仅最后这一轮未处理的提问才允许恢复成交互卡，
+  // 已有后续对话轮次的历史提问（isPastTurn=true）固定收成只读记录，避免反复打开永远能点。
   const recoverableQuestion =
     snapshot.kind === 'question' &&
     (!snapshot.resolution || snapshot.resolution.by === 'timeout');

@@ -11,15 +11,34 @@ import { ChatCard, ChatCardCodeBox, type ChatCardTone } from './ChatCard';
  * 提问卡片：官方卡片的样子——推荐选项竖排（带说明）、可以自己输入、也可以跳过。
  * dsh 的答案 schema 本来就有 custom 字段，之前只用了 selected。
  */
-function QuestionActions({ approval }: { approval: Approval }): React.ReactElement {
+function QuestionActions({
+  approval,
+  disabled = false,
+}: {
+  approval: Approval;
+  disabled?: boolean;
+}): React.ReactElement {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
   const [draft, setDraft] = React.useState('');
+  const [submitting, setSubmitting] = React.useState(false);
+  const locked = disabled || submitting;
   const options = approval.options ?? [];
   const questionId = approval.questionId ?? '';
   // 只有"确认型"提问才有推荐项：引擎用 intent.approve 指明了哪个选项是批准。
   // 普通提问不标推荐——引擎不排优先级，标了就是编的。
   const recommended = approval.intent?.approve ?? null;
+
+  const submitAnswer = React.useCallback(
+    (selected: string[], custom?: string): void => {
+      if (locked) return;
+      setSubmitting(true);
+      void store.answerQuestion(approval.id, questionId, selected, custom).finally(() => {
+        setSubmitting(false);
+      });
+    },
+    [approval.id, locked, questionId],
+  );
 
   return (
     <View style={styles.qWrap}>
@@ -27,8 +46,13 @@ function QuestionActions({ approval }: { approval: Approval }): React.ReactEleme
         <Pressable
           key={opt.label}
           accessibilityRole="button"
-          onPress={() => void store.answerQuestion(approval.id, questionId, [opt.label])}
-          style={({ pressed }) => [styles.qOption, pressed && styles.qOptionPressed]}
+          disabled={locked}
+          onPress={() => submitAnswer([opt.label])}
+          style={({ pressed }) => [
+            styles.qOption,
+            locked && { opacity: 0.52 },
+            pressed && !locked && styles.qOptionPressed,
+          ]}
         >
           <View style={styles.qOptionHead}>
             <Text style={styles.qOptionLabel}>{opt.label}</Text>
@@ -43,22 +67,28 @@ function QuestionActions({ approval }: { approval: Approval }): React.ReactEleme
       <View style={styles.qInputRow}>
         <TextInput
           style={styles.qInput}
+          editable={!locked}
           value={draft}
           onChangeText={setDraft}
-          placeholder="或者直接说你的需求…"
+          placeholder={disabled ? '切回所属引擎后可继续作答…' : '或者直接说你的需求…'}
           placeholderTextColor={palette.textFaint}
           multiline
           numberOfLines={2}
         />
         <Pressable
           accessibilityRole="button"
+          disabled={locked}
           onPress={() => {
             const text = draft.trim();
-            if (!text) return;
+            if (!text || locked) return;
             setDraft('');
-            void store.answerQuestion(approval.id, questionId, [], text);
+            submitAnswer([], text);
           }}
-          style={({ pressed }) => [styles.qSend, pressed && { opacity: 0.7 }]}
+          style={({ pressed }) => [
+            styles.qSend,
+            locked && { opacity: 0.5 },
+            pressed && !locked && { opacity: 0.7 },
+          ]}
         >
           <Text style={styles.qSendText}>发送</Text>
         </Pressable>
@@ -66,10 +96,13 @@ function QuestionActions({ approval }: { approval: Approval }): React.ReactEleme
 
       <Pressable
         accessibilityRole="button"
-        onPress={() => void store.answerQuestion(approval.id, questionId, [])}
-        style={styles.qSkip}
+        disabled={locked}
+        onPress={() => submitAnswer([])}
+        style={[styles.qSkip, locked && { opacity: 0.45 }]}
       >
-        <Text style={styles.qSkipText}>跳过这个问题</Text>
+        <Text style={styles.qSkipText}>
+          {disabled ? '当前只读展示（需对应引擎）' : submitting ? '正在提交…' : '跳过这个问题'}
+        </Text>
       </Pressable>
     </View>
   );
@@ -90,7 +123,13 @@ function badgeTone(approval: Approval): ChatCardTone {
   return 'success';
 }
 
-export function ApprovalCard({ approval }: { approval: Approval }): React.ReactElement {
+export function ApprovalCard({
+  approval,
+  disabled = false,
+}: {
+  approval: Approval;
+  disabled?: boolean;
+}): React.ReactElement {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
   const isQuestion = approval.kind === 'question';
@@ -101,7 +140,7 @@ export function ApprovalCard({ approval }: { approval: Approval }): React.ReactE
       tone={cardTone(approval)}
       badge={
         isQuestion
-          ? { label: '等你选', tone: badgeTone(approval) }
+          ? { label: disabled ? '只读' : '等你选', tone: badgeTone(approval) }
           : { label: risk.label, tone: badgeTone(approval) }
       }
       actions={
@@ -110,11 +149,13 @@ export function ApprovalCard({ approval }: { approval: Approval }): React.ReactE
             <Btn
               label="拒绝"
               kind="ghost"
+              disabled={disabled}
               onPress={() => void store.resolveApproval(approval.id, 'reject')}
               style={{ flex: 1 }}
             />
             <Btn
               label="批准"
+              disabled={disabled}
               onPress={() => void store.resolveApproval(approval.id, 'approve')}
               style={{ flex: 1.2 }}
             />
@@ -143,7 +184,7 @@ export function ApprovalCard({ approval }: { approval: Approval }): React.ReactE
         </ChatCardCodeBox>
       ) : null}
 
-      {isQuestion ? <QuestionActions approval={approval} /> : null}
+      {isQuestion ? <QuestionActions approval={approval} disabled={disabled} /> : null}
     </ChatCard>
   );
 }
