@@ -11,18 +11,75 @@ import {
 
 import { store, useStore } from '../useStore';
 import { IconButton } from '../parts';
+import { BrandIcon, type BrandIconName } from '../components';
 import { SmoothKeyboardAvoid } from '../SmoothKeyboardAvoid';
 import { radius, space, topInset, useTheme, useThemedStyles, type Theme } from '../theme';
-import { SettingsGroup, type SettingsRow } from './SettingsTile';
-import type { ThemeMode } from '../theme/palette';
+import {
+  PALETTES,
+  THEME_LABELS,
+  type ThemeMode,
+} from '../theme/palette';
 
-const OPTIONS: Array<{ id: ThemeMode; title: string; hint: string; icon: string; tone: SettingsRow['tone'] }> = [
-  { id: 'system', title: '跟随系统', hint: '随手机深浅色设置自动无感切换', icon: '◐', tone: 'slate' },
-  { id: 'light', title: '浅色 (极简白)', hint: '干净素雅的经典浅色界面', icon: '☀', tone: 'slate' },
-  { id: 'dark', title: '深色 (极夜黑)', hint: 'OLED 纯黑沉浸感，低光环境护眼', icon: '☾', tone: 'slate' },
-  { id: 'deepy', title: '深海蓝 (Deepy 专属)', hint: '湛蓝深海搭配天蓝伴侣荧光强调色', icon: '🐋', tone: 'blue' },
-  { id: 'violet', title: '极光紫 (赛博梦境)', hint: '深邃暗夜与优雅柔和紫色', icon: '✦', tone: 'violet' },
-  { id: 'emerald', title: '森系绿 (薄荷清爽)', hint: '自然墨绿与清新薄荷绿', icon: '☘', tone: 'green' },
+interface ThemeOptionMeta {
+  id: ThemeMode;
+  title: string;
+  hint: string;
+  icon: BrandIconName;
+  swatches: [string, string, string];
+  badge?: string;
+}
+
+const OPTIONS: ThemeOptionMeta[] = [
+  {
+    id: 'system',
+    title: THEME_LABELS.system,
+    hint: '跟随系统深浅色自动切换',
+    icon: 'moon',
+    swatches: ['#FFFFFF', '#2563EB', '#0D1117'],
+  },
+  {
+    id: 'seaside',
+    title: `${THEME_LABELS.seaside} · 海岸动态`,
+    hint: '晴空淡蓝、轻柔海浪与暖沙海岸线，低饱和不遮字',
+    icon: 'globe',
+    swatches: ['#F3FAFE', '#0284C7', '#EAD0A0'],
+    badge: '动态',
+  },
+  {
+    id: 'light',
+    title: `${THEME_LABELS.light} · 素雅浅色`,
+    hint: '清晰高对比素白纸感，长时间阅读清爽不累眼',
+    icon: 'sparkles',
+    swatches: ['#FFFFFF', '#2563EB', '#EAF2FF'],
+  },
+  {
+    id: 'dark',
+    title: `${THEME_LABELS.dark} · 护眼暗夜`,
+    hint: '柔和深炭黑底色，夜间与低光环境专注读写',
+    icon: 'moon',
+    swatches: ['#0D1117', '#60A5FA', '#172840'],
+  },
+  {
+    id: 'deepy',
+    title: `${THEME_LABELS.deepy} · Deepy`,
+    hint: '深潜海蓝配天青高亮，灵感源自 DSH 品牌主色',
+    icon: 'orbit',
+    swatches: ['#071324', '#38BDF8', '#11325A'],
+  },
+  {
+    id: 'violet',
+    title: `${THEME_LABELS.violet} · 暗夜紫`,
+    hint: '暮色丝绒底搭配柔光鸢尾紫强调色',
+    icon: 'layers',
+    swatches: ['#120E1D', '#A78BFA', '#2D2150'],
+  },
+  {
+    id: 'emerald',
+    title: `${THEME_LABELS.emerald} · 自然青`,
+    hint: '松烟青黛配温润薄荷绿，沉稳冷静不刺眼',
+    icon: 'zap',
+    swatches: ['#081915', '#34D399', '#133C31'],
+  },
 ];
 
 export function ThemeScreen({ onClose }: { onClose: () => void }): React.ReactElement {
@@ -31,15 +88,8 @@ export function ThemeScreen({ onClose }: { onClose: () => void }): React.ReactEl
   const styles = useThemedStyles(createStyles);
   const [copied, setCopied] = React.useState(false);
 
-  const rows: SettingsRow[] = OPTIONS.map((option) => ({
-    id: option.id,
-    title: option.title,
-    hint: option.hint,
-    icon: option.icon,
-    tone: option.tone,
-    selected: state.themeMode === option.id,
-    onPress: () => store.setThemeMode(option.id),
-  }));
+  const resolvedPreviewBg =
+    state.themeMode === 'system' ? PALETTES.light.bg : PALETTES[state.themeMode].bg;
 
   const themeJson = JSON.stringify(
     {
@@ -48,6 +98,7 @@ export function ThemeScreen({ onClose }: { onClose: () => void }): React.ReactEl
       bubble: theme.palette.bubble,
       blue: theme.palette.blue,
       text: theme.palette.text,
+      previewSurface: resolvedPreviewBg,
     },
     null,
     2,
@@ -62,30 +113,83 @@ export function ThemeScreen({ onClose }: { onClose: () => void }): React.ReactEl
   return (
     <View style={styles.root}>
       <View style={styles.header}>
-        <IconButton glyph="‹" label="返回设置" onPress={onClose} />
+        <IconButton icon="back" label="返回设置" onPress={onClose} />
         <Text style={styles.title}>主题与外观</Text>
         <View style={{ width: 36 }} />
       </View>
 
       <SmoothKeyboardAvoid style={styles.body}>
         <ScrollView contentContainerStyle={styles.scroll}>
-          <SettingsGroup title="精选预设色盘" rows={rows} />
+          <Text style={styles.sectionLabel}>精选色盘与动态氛围</Text>
+          <View style={styles.listCard}>
+            {OPTIONS.map((option, index) => {
+              const selected = state.themeMode === option.id;
+              return (
+                <Pressable
+                  key={option.id}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected }}
+                  accessibilityLabel={option.title}
+                  onPress={() => store.setThemeMode(option.id)}
+                  style={({ pressed }) => [
+                    styles.optionRow,
+                    index < OPTIONS.length - 1 && styles.optionDivider,
+                    selected && styles.optionRowActive,
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <View style={styles.swatchStack}>
+                    <View
+                      style={[
+                        styles.swatchMain,
+                        { backgroundColor: option.swatches[0], borderColor: theme.palette.borderStrong },
+                      ]}
+                    >
+                      <BrandIcon name={option.icon} size={15} color={option.swatches[1]} strokeWidth={2} />
+                    </View>
+                    <View style={[styles.swatchDot, { backgroundColor: option.swatches[1] }]} />
+                    <View style={[styles.swatchDotSecondary, { backgroundColor: option.swatches[2] }]} />
+                  </View>
 
-          {/* DSH 官方主题配置协议 */}
+                  <View style={styles.optionMeta}>
+                    <View style={styles.optionTitleRow}>
+                      <Text style={styles.optionTitle}>{option.title}</Text>
+                      {option.badge ? (
+                        <View style={styles.badge}>
+                          <Text style={styles.badgeText}>{option.badge}</Text>
+                        </View>
+                      ) : null}
+                    </View>
+                    <Text style={styles.optionHint}>{option.hint}</Text>
+                  </View>
+
+                  <View style={styles.checkSlot}>
+                    {selected ? (
+                      <BrandIcon name="check" size={18} color={theme.palette.blue} strokeWidth={2.4} />
+                    ) : null}
+                  </View>
+                </Pressable>
+              );
+            })}
+          </View>
+
           <View style={styles.card}>
             <View style={styles.cardHeader}>
-              <Text style={styles.cardTitle}>DSH 官方主题协议 (ui-theme)</Text>
+              <Text style={styles.cardTitle}>当前主题 Token</Text>
               <Pressable onPress={handleCopyJson} style={styles.copyBtn}>
-                <Text style={styles.copyBtnText}>
-                  {copied ? '✓ 已复制 JSON' : '❐ 复制配色'}
-                </Text>
+                <Text style={styles.copyBtnText}>{copied ? '已复制' : '复制配置'}</Text>
               </Pressable>
             </View>
             <Text style={styles.cardHint}>
-              当前主题完全基于官方 DSH Design Tokens 映射。切换即时生效，无需重启 App，支持代码块语法高亮与组件联动。
+              色板已对正文与次级文字做 WCAG 对比度校准；碧海晴空主题会在导航底层呈低透明动态海浪与暖沙。
             </Text>
             <View style={styles.jsonBox}>
-              <Text style={styles.jsonText}>{themeJson}</Text>
+              <TextInput
+                value={themeJson}
+                editable={false}
+                multiline
+                style={styles.jsonText}
+              />
             </View>
           </View>
         </ScrollView>
@@ -94,9 +198,13 @@ export function ThemeScreen({ onClose }: { onClose: () => void }): React.ReactEl
   );
 }
 
-const createStyles = ({ palette: c }: Theme) =>
+const createStyles = ({ palette: c, resolved }: Theme) =>
   StyleSheet.create({
-    root: { flex: 1, backgroundColor: c.bg, paddingTop: topInset },
+    root: {
+      flex: 1,
+      backgroundColor: resolved === 'seaside' ? 'transparent' : c.bg,
+      paddingTop: topInset,
+    },
     body: { flex: 1 },
     header: {
       flexDirection: 'row',
@@ -107,6 +215,103 @@ const createStyles = ({ palette: c }: Theme) =>
     },
     title: { flex: 1, color: c.text, fontSize: 17, fontWeight: '700' },
     scroll: { padding: space.lg, gap: 14, paddingBottom: space.xxl },
+    sectionLabel: {
+      color: c.textFaint,
+      fontSize: 12,
+      fontWeight: '600',
+      paddingHorizontal: 4,
+    },
+    listCard: {
+      backgroundColor: c.glass,
+      borderRadius: radius.lg,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: c.border,
+      overflow: 'hidden',
+    },
+    optionRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      paddingHorizontal: space.md,
+      paddingVertical: 13,
+      gap: 12,
+    },
+    optionDivider: {
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: c.border,
+    },
+    optionRowActive: {
+      backgroundColor: c.blueSoft,
+    },
+    swatchStack: {
+      width: 44,
+      height: 36,
+      position: 'relative',
+      justifyContent: 'center',
+    },
+    swatchMain: {
+      width: 32,
+      height: 32,
+      borderRadius: 10,
+      borderWidth: StyleSheet.hairlineWidth,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    swatchDot: {
+      position: 'absolute',
+      right: 2,
+      top: 4,
+      width: 12,
+      height: 12,
+      borderRadius: 6,
+      borderWidth: 1.5,
+      borderColor: c.bg,
+    },
+    swatchDotSecondary: {
+      position: 'absolute',
+      right: 2,
+      bottom: 4,
+      width: 12,
+      height: 12,
+      borderRadius: 6,
+      borderWidth: 1.5,
+      borderColor: c.bg,
+    },
+    optionMeta: {
+      flex: 1,
+      minWidth: 0,
+      gap: 2,
+    },
+    optionTitleRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+    },
+    optionTitle: {
+      color: c.text,
+      fontSize: 14.5,
+      fontWeight: '600',
+    },
+    optionHint: {
+      color: c.textDim,
+      fontSize: 12,
+      lineHeight: 17,
+    },
+    badge: {
+      paddingHorizontal: 6,
+      paddingVertical: 1,
+      borderRadius: radius.pill,
+      backgroundColor: c.blueSoft,
+    },
+    badgeText: {
+      color: c.blue,
+      fontSize: 10.5,
+      fontWeight: '600',
+    },
+    checkSlot: {
+      width: 24,
+      alignItems: 'flex-end',
+    },
+    pressed: { opacity: 0.72 },
     card: {
       backgroundColor: c.glass,
       borderRadius: radius.lg,

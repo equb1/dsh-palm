@@ -99,7 +99,7 @@ import {
   type SessionSource,
 } from './sessionList';
 import { reconcileTurns } from './turnReconcile';
-import type { ThemeMode } from '../ui/theme/palette';
+import { isThemeMode, type ThemeMode } from '../ui/theme/presets';
 import type { AttachmentEngine, AttachmentKind, IntakeSource } from '../lib/attachments/types';
 import {
   appendImportIdFor,
@@ -1347,14 +1347,7 @@ export class Store {
         if (typeof parsed.chatFontScale === 'number' && parsed.chatFontScale >= 1) {
           nextPatch.chatFontScale = Math.min(parsed.chatFontScale, 1.3);
         }
-        if (
-          parsed.themeMode === 'system' ||
-          parsed.themeMode === 'light' ||
-          parsed.themeMode === 'dark' ||
-          parsed.themeMode === 'deepy' ||
-          parsed.themeMode === 'violet' ||
-          parsed.themeMode === 'emerald'
-        ) {
+        if (isThemeMode(parsed.themeMode)) {
           nextPatch.themeMode = parsed.themeMode;
         }
         if (parsed.draftPresetId && !this.state.draftPresetId) {

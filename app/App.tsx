@@ -14,6 +14,7 @@ import { PluginsScreen } from './src/ui/PluginsScreen';
 import { ScreenStack } from './src/ui/components/ScreenStack';
 import {
   TopNoticeBanner,
+  ThemeBackdrop,
   InAppBrowserModal,
   AccountAuthModal,
   WebViewSearchBridge,
@@ -231,7 +232,7 @@ function AppShell(): React.ReactElement {
     </ScreenStack>
   );
 
-  const statusBar = <StatusBar barStyle={theme.resolved === 'dark' ? 'light-content' : 'dark-content'} />;
+  const statusBar = <StatusBar barStyle={theme.isDark ? 'light-content' : 'dark-content'} />;
 
   if (Platform.OS === 'web') {
     return (
@@ -239,6 +240,7 @@ function AppShell(): React.ReactElement {
         {statusBar}
         <View style={styles.webFrame}>
           <PopoverOverlayProvider>
+            <ThemeBackdrop />
             {shown}
             <TopNoticeBanner />
             {hostAvailable && shell.startingProot ? <LaunchOverlay /> : null}
@@ -252,6 +254,7 @@ function AppShell(): React.ReactElement {
     <View style={styles.root}>
       <PopoverOverlayProvider>
         {statusBar}
+        <ThemeBackdrop />
         {shown}
         <TopNoticeBanner />
         <InAppBrowserModal />
