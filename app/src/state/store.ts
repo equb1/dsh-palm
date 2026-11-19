@@ -1,5 +1,5 @@
 import { EngineClient, type ConnectionState, type EngineTransport } from '../lib/client';
-import { resolveColdResumeTarget } from './coldResume';
+import { resolveColdResumeTarget, type EngineOrigin } from './coldResume';
 import { DirectDshTransport } from '../lib/directDshTransport';
 import { isLoopbackHost, parsePcConnectInput } from '../lib/pcConnect';
 import { clearDeviceKey, loadDeviceKey, saveDeviceKey } from '../lib/deviceKey';
@@ -1269,6 +1269,9 @@ export class Store {
         chatFontScale: this.state.chatFontScale,
         themeMode: this.state.themeMode,
         lastActiveSessionId: this.state.currentId ?? null,
+        preferredEngineMode:
+          this.state.engine.target === 'full' || this.state.engine.mode === 'full' ? 'full' : 'light',
+        sessionEngineMap: this.compactSessionEngineMap(),
         remoteHost: this.state.remoteHost,
         pendingRemoteSeeds: Object.fromEntries(this.pendingRemoteSeeds.entries()),
       });
@@ -1281,6 +1284,25 @@ export class Store {
   /** 独立持久化的自用语音转写 Key（不干扰主对话模型或完整模式启动） */
   private speechSetup: StoredSpeechConfig | null = null;
   private voiceHintShownThisSession = false;
+  /** 记录每个会话所属引擎（light / proot / remote），防止新建后未及刷列表被杀导致冷启动误开在错误引擎里 */
+  private sessionEngineMap: Record<string, EngineOrigin> = {};
+  /** 上次退出前处于完整模式时，冷启动在轻引擎就绪后自动切回完整模式 */
+  private pendingRestoreEngineMode: 'full' | null = null;
+  /** 冷启动检测到被杀前仍在生成中的会话 ID，在所属引擎就绪并加载后自动续写 */
+  private interruptedResumeSessionId: string | null = null;
+  private readonly autoContinuedTurnKeys = new Set<string>();
+
+  private recordSessionEngine(sessionId: string, kind: EngineOrigin | null | undefined): void {
+    if (!sessionId || !kind) return;
+    if (this.sessionEngineMap[sessionId] === kind) return;
+    this.sessionEngineMap[sessionId] = kind;
+  }
+
+  private compactSessionEngineMap(): Record<string, EngineOrigin> {
+    const entries = Object.entries(this.sessionEngineMap);
+    if (entries.length <= 80) return { ...this.sessionEngineMap };
+    return Object.fromEntries(entries.slice(-80));
+  }
 
   /** 启动时瞬间恢复本地缓存的会话列表与设备密钥，保证首屏 0 秒直达 */
   async hydrateLocalCache(): Promise<void> {
@@ -1323,6 +1345,8 @@ export class Store {
           chatFontScale?: number;
           themeMode?: ThemeMode;
           lastActiveSessionId?: string | null;
+          preferredEngineMode?: 'light' | 'full';
+          sessionEngineMap?: Record<string, EngineOrigin>;
           remoteHost?: { url: string; name: string; hostId: string; lastSeenAt: number } | null;
           pendingRemoteSeeds?: Record<string, string>;
         };
@@ -1434,10 +1458,22 @@ export class Store {
         ) {
           nextPatch.remoteHost = parsed.remoteHost;
         }
+        if (parsed.sessionEngineMap && typeof parsed.sessionEngineMap === 'object') {
+          for (const [sid, kind] of Object.entries(parsed.sessionEngineMap)) {
+            if (kind === 'light' || kind === 'proot' || kind === 'remote') {
+              this.sessionEngineMap[sid] = kind;
+            }
+          }
+        }
+        if (parsed.preferredEngineMode === 'full') {
+          this.pendingRestoreEngineMode = 'full';
+        }
         if (!this.state.currentId && !this.pendingNotificationSessionId) {
           const allCache = nextPatch.sessionCache ?? this.state.sessionCache;
           const resolution = resolveColdResumeTarget({
             lastActiveSessionId: parsed.lastActiveSessionId,
+            preferredEngineMode: parsed.preferredEngineMode,
+            sessionEngineMap: this.sessionEngineMap,
             sessions: nextPatch.sessions ?? this.state.sessions,
             sessionCache: allCache,
             detailSnapshots: this.detailCache,
@@ -1448,10 +1484,17 @@ export class Store {
             nextPatch.currentId = resolution.sessionId;
             nextPatch.detail = resolution.detail;
             nextPatch.detailLoading = !hasFullDetail;
-            if (resolution.source === 'phone-proot' && this.state.engine.mode !== 'full') {
+            if (
+              (resolution.engineOrigin === 'proot' && this.state.engine.mode !== 'full') ||
+              resolution.engineOrigin === 'remote'
+            ) {
               nextPatch.detailReadOnlyEngine = 'full';
-            } else if (resolution.source === 'computer') {
-              nextPatch.detailReadOnlyEngine = 'full';
+            }
+            if (resolution.wasInterruptedRun) {
+              this.interruptedResumeSessionId = resolution.sessionId;
+              appendHostLog(
+                `[resume] interrupted run detected sid=${resolution.sessionId} origin=${resolution.engineOrigin ?? 'unknown'}`,
+              );
             }
           }
         }
@@ -1890,7 +1933,7 @@ export class Store {
         void this.openSession(navId);
       } else if (this.state.currentId && !this.suppressAutoOpen) {
         // 如果用户在引擎连接前已经点开或冷启动自动恢复了某个缓存会话，连上后刷新详情；
-        // 若它属于另一引擎且有本地缓存，保持只读展示而不误向当前引擎发 sessions.get。
+        // 若它属于另一引擎，保持只读展示而不误向当前引擎发 sessions.get。
         const resumeId = this.state.currentId;
         const linkForCurrent = this.linkForSession(resumeId);
         const currentSrc = this.sessionSource();
@@ -1900,18 +1943,41 @@ export class Store {
           (['phone-light', 'phone-proot', 'computer'] as const).find(
             (src) => src !== currentSrc && this.state.sessionCache[src].some((s) => s.id === resumeId),
           );
-        if (inOtherSource && this.detailCache.has(resumeId)) {
+        const mappedOrigin = this.sessionEngineMap[resumeId];
+        const belongsToFullOrRemote =
+          !linkForCurrent &&
+          (inOtherSource === 'phone-proot' ||
+            inOtherSource === 'computer' ||
+            (link === 'light' &&
+              (mappedOrigin === 'proot' ||
+                mappedOrigin === 'remote' ||
+                this.state.detailReadOnlyEngine === 'full')));
+        const belongsToLightOnFull =
+          !linkForCurrent &&
+          (inOtherSource === 'phone-light' ||
+            (link !== 'light' && mappedOrigin === 'light'));
+        if ((inOtherSource && this.detailCache.has(resumeId)) || belongsToFullOrRemote || belongsToLightOnFull) {
           this.patch({
             detail: this.detailCache.get(resumeId) ?? this.state.detail,
             detailLoading: false,
-            detailReadOnlyEngine: inOtherSource === 'phone-light' ? 'light' : 'full',
+            detailReadOnlyEngine: belongsToLightOnFull ? 'light' : 'full',
           });
+          appendHostLog(
+            `[engine] defer foreign session sid=${resumeId} on=${link} expected=${belongsToLightOnFull ? 'light' : 'full'}`,
+          );
         } else {
           void this.openSession(resumeId);
         }
       }
-      if (link === 'light') this.emitEngine({ type: 'LIGHT_READY', now: this.now() });
-      else if (link === 'proot') {
+      if (link === 'light') {
+        this.emitEngine({ type: 'LIGHT_READY', now: this.now() });
+        if (this.pendingRestoreEngineMode === 'full' && this.engineDeps.hostAvailable) {
+          this.pendingRestoreEngineMode = null;
+          appendHostLog('[engine] auto-restoring full mode after cold boot');
+          void this.switchEngine('full');
+        }
+      } else if (link === 'proot') {
+        this.pendingRestoreEngineMode = null;
         // 一旦完整引擎成功跑过，后续回轻默认热备 proot；不再每次重新冷启动。
         this.keepFullWarm = true;
         this.persistUiCache();
@@ -2749,9 +2815,16 @@ export class Store {
       const baseTurns = this.state.currentId === id ? (this.state.detail?.turns ?? []) : [];
       const stableTurns = reconcileTurns(baseTurns, turns);
       const nextDetail = { ...session, turns: stableTurns };
+      this.recordSessionEngine(id, this.state.engineKind);
       this.rememberDetail(id, nextDetail);
       this.persistUiCache();
-      this.patch({ detail: nextDetail, currentId: id, busy: false, detailLoading: false });
+      this.patch({
+        detail: nextDetail,
+        currentId: id,
+        busy: false,
+        detailLoading: false,
+        detailReadOnlyEngine: null,
+      });
       // 重新打开会话时把还没回答的提问捞回来（真引擎那边由桥维护）
       const { approvals } = await this.client.request('approvals.list', { sessionId: id });
       if (this.openSessionSeq !== seq) return;
@@ -2760,12 +2833,45 @@ export class Store {
         if (a.sessionId === id) map[a.id] = a;
       }
       this.patch({ approvals: map });
+      this.maybeAutoContinueInterruptedRun(nextDetail, map);
     } catch (err) {
       if (this.openSessionSeq === seq) {
         this.patch({ detailLoading: false });
         this.fail(err);
       }
     }
+  }
+
+  private maybeAutoContinueInterruptedRun(
+    detail: SessionDetail,
+    approvals: Record<string, Approval>,
+  ): void {
+    if (this.interruptedResumeSessionId !== detail.id) return;
+    this.interruptedResumeSessionId = null;
+    if (this.state.currentId !== detail.id || this.state.detailReadOnlyEngine) return;
+    if (detail.status === 'running' || detail.status === 'waiting_approval') return;
+    if (Object.keys(approvals).length > 0) return;
+
+    const lastTurn = detail.turns[detail.turns.length - 1];
+    if (!lastTurn) return;
+    const hasPendingQuestion = lastTurn.blocks.some(
+      (b) => b.kind === 'approval' && (!b.snapshot?.resolution || b.snapshot.resolution.by === 'timeout'),
+    );
+    if (hasPendingQuestion) return;
+
+    const wasInterruptedTurn =
+      lastTurn.role === 'user' ||
+      (lastTurn.role === 'assistant' &&
+        (lastTurn.status === 'streaming' || lastTurn.status === 'stopped' || lastTurn.status === 'error'));
+    if (!wasInterruptedTurn) return;
+
+    const turnKey = `${detail.id}:${lastTurn.id ?? detail.turns.length}`;
+    if (this.autoContinuedTurnKeys.has(turnKey)) return;
+    this.autoContinuedTurnKeys.add(turnKey);
+    appendHostLog(`[resume] auto-continue sid=${detail.id} key=${turnKey}`);
+    void this.send('应用刚才被系统回收导致生成中断，请接着上文未完成的部分继续完成（已输出的内容不要重复）。', {
+      skipRoute: true,
+    });
   }
 
   /**
@@ -3871,6 +3977,7 @@ export class Store {
     const { detail } = this.state;
     const now = this.now();
     this.lastStreamActivityAt = now;
+    this.recordSessionEngine(logicalId, this.state.engineKind);
     const nextDetail =
       detail && detail.id === logicalId
         ? { ...detail, status: 'running' as const, updatedAt: Date.now() }
@@ -6190,8 +6297,11 @@ export class Store {
       return false;
     }
     this.noteUserActivity();
-    // 用户主动切轻引擎：清掉「先用完整模式」的跳过标记，下次启动回轻引擎
-    if (target === 'light') void saveLightSetupSkipped(false);
+    // 用户主动切轻引擎：清掉「先用完整模式」与自动回全标记，下次启动回轻引擎
+    if (target === 'light') {
+      this.pendingRestoreEngineMode = null;
+      void saveLightSetupSkipped(false);
+    }
     const effects = this.emitEngine({ type: 'SWITCH', target, now: this.now() });
     if (effects.length === 0) {
       this.setError('现在不能切换引擎');
@@ -6260,6 +6370,7 @@ export class Store {
           break;
       }
     }
+    this.schedulePersistUiCache(60);
     return target === 'full' ? this.state.engine.mode === 'full' : this.state.engine.mode === 'light';
   }
 

@@ -102,4 +102,64 @@ describe('冷启动会话恢复决策（策略 A）', () => {
     });
     assert.equal(resLatest.sessionId, 's-idle');
   });
+
+  it('能正确识别完整模式刚新建的会话来源，并区分中断生成与等待提问', () => {
+    const resFullRunning = resolveColdResumeTarget({
+      lastActiveSessionId: 's-new-proot',
+      preferredEngineMode: 'full',
+      sessionEngineMap: { 's-new-proot': 'proot' },
+      sessions: [],
+      sessionCache: {},
+      detailSnapshots: new Map([
+        ['s-new-proot', makeDetail('s-new-proot', { status: 'running' })],
+      ]),
+      links: [],
+    });
+    assert.equal(resFullRunning.engineOrigin, 'proot');
+    assert.equal(resFullRunning.wasInterruptedRun, true);
+
+    const resWaitingQuestion = resolveColdResumeTarget({
+      lastActiveSessionId: 's-q',
+      sessionEngineMap: { 's-q': 'light' },
+      sessions: [],
+      sessionCache: {},
+      detailSnapshots: new Map([
+        [
+          's-q',
+          makeDetail('s-q', {
+            status: 'running',
+            turns: [
+              {
+                id: 't1',
+                role: 'assistant',
+                status: 'streaming',
+                createdAt: 1000,
+                blocks: [
+                  {
+                    id: 'b1',
+                    kind: 'approval',
+                    approvalId: 'a1',
+                    snapshot: {
+                      id: 'a1',
+                      sessionId: 's-q',
+                      runId: 'r1',
+                      kind: 'question',
+                      title: '选哪个',
+                      summary: '选哪个',
+                      risk: 'low',
+                      actions: [],
+                      createdAt: 1000,
+                    },
+                  },
+                ],
+              },
+            ],
+          }),
+        ],
+      ]),
+      links: [],
+    });
+    assert.equal(resWaitingQuestion.engineOrigin, 'light');
+    assert.equal(resWaitingQuestion.wasInterruptedRun, false);
+  });
 });
