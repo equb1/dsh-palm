@@ -261,8 +261,18 @@ export class LightHost {
           let dirty = false;
           for (const turn of session.turns) {
             if (turn.status !== 'streaming') continue;
-            turn.status = 'stopped';
+            turn.status = 'error';
             dirty = true;
+            const hasNotice = turn.blocks.some(
+              (b) => b.kind === 'text' && b.text.includes('应用在生成过程中被系统回收'),
+            );
+            if (!hasNotice) {
+              turn.blocks.push({
+                kind: 'text',
+                id: `${turn.id}-recovered-err`,
+                text: '\n\n> [中断] 应用在生成过程中被系统回收，回到前台后将自动或可点击继续对话。',
+              });
+            }
           }
           if (dirty) {
             await this.repo.save(session).catch(() => undefined);

@@ -1272,6 +1272,9 @@ export class Store {
         preferredEngineMode:
           this.state.engine.target === 'full' || this.state.engine.mode === 'full' ? 'full' : 'light',
         sessionEngineMap: this.compactSessionEngineMap(),
+        resolvedApprovals: Object.fromEntries(
+          Object.entries(this.resolvedApprovalCache).slice(-64),
+        ),
         remoteHost: this.state.remoteHost,
         pendingRemoteSeeds: Object.fromEntries(this.pendingRemoteSeeds.entries()),
       });
@@ -1291,6 +1294,32 @@ export class Store {
   /** 冷启动检测到被杀前仍在生成中的会话 ID，在所属引擎就绪并加载后自动续写 */
   private interruptedResumeSessionId: string | null = null;
   private readonly autoContinuedTurnKeys = new Set<string>();
+  /** 已处理/回答过的审批/提问持久化记录，避免重启加载服务端旧快照后卡片再度变回可点击 */
+  private resolvedApprovalCache: Record<string, ApprovalResolution> = {};
+
+  private applyResolvedApprovalsToTurns(turns: Turn[]): Turn[] {
+    if (Object.keys(this.resolvedApprovalCache).length === 0) return turns;
+    let out = turns;
+    for (let ti = 0; ti < out.length; ti += 1) {
+      const turn = out[ti]!;
+      let nextBlocks = turn.blocks;
+      for (let bi = 0; bi < nextBlocks.length; bi += 1) {
+        const block = nextBlocks[bi]!;
+        if (block.kind !== 'approval' || !block.snapshot) continue;
+        const cachedRes = this.resolvedApprovalCache[block.approvalId];
+        if (!cachedRes) continue;
+        const merged = withApprovalResolution(block.snapshot, cachedRes);
+        if (merged === block.snapshot) continue;
+        if (nextBlocks === turn.blocks) nextBlocks = turn.blocks.slice();
+        nextBlocks[bi] = { ...block, snapshot: merged };
+      }
+      if (nextBlocks !== turn.blocks) {
+        if (out === turns) out = turns.slice();
+        out[ti] = { ...turn, blocks: nextBlocks };
+      }
+    }
+    return out;
+  }
 
   private recordSessionEngine(sessionId: string, kind: EngineOrigin | null | undefined): void {
     if (!sessionId || !kind) return;
@@ -1347,6 +1376,7 @@ export class Store {
           lastActiveSessionId?: string | null;
           preferredEngineMode?: 'light' | 'full';
           sessionEngineMap?: Record<string, EngineOrigin>;
+          resolvedApprovals?: Record<string, ApprovalResolution>;
           remoteHost?: { url: string; name: string; hostId: string; lastSeenAt: number } | null;
           pendingRemoteSeeds?: Record<string, string>;
         };
@@ -1457,6 +1487,13 @@ export class Store {
           && typeof parsed.remoteHost.hostId === 'string'
         ) {
           nextPatch.remoteHost = parsed.remoteHost;
+        }
+        if (parsed.resolvedApprovals && typeof parsed.resolvedApprovals === 'object') {
+          for (const [aid, res] of Object.entries(parsed.resolvedApprovals)) {
+            if (res && typeof res === 'object' && (res.decision === 'approve' || res.decision === 'reject')) {
+              this.resolvedApprovalCache[aid] = res;
+            }
+          }
         }
         if (parsed.sessionEngineMap && typeof parsed.sessionEngineMap === 'object') {
           for (const [sid, kind] of Object.entries(parsed.sessionEngineMap)) {
@@ -2813,7 +2850,7 @@ export class Store {
         }
       }
       const baseTurns = this.state.currentId === id ? (this.state.detail?.turns ?? []) : [];
-      const stableTurns = reconcileTurns(baseTurns, turns);
+      const stableTurns = this.applyResolvedApprovalsToTurns(reconcileTurns(baseTurns, turns));
       const nextDetail = { ...session, turns: stableTurns };
       this.recordSessionEngine(id, this.state.engineKind);
       this.rememberDetail(id, nextDetail);
@@ -5900,8 +5937,10 @@ export class Store {
     return undefined;
   }
 
-  /** 把处理结果写进时间线快照；后续即使 approvals 被清掉，也只画只读卡 */
+  /** 把处理结果写进时间线快照与持久化缓存；后续即使重启重载，也只画只读卡 */
   private markApprovalResolved(approvalId: string, resolution: ApprovalResolution): void {
+    this.resolvedApprovalCache[approvalId] = resolution;
+    this.schedulePersistUiCache(60);
     const detail = this.state.detail;
     if (!detail) return;
     const base = this.state.approvals[approvalId] ?? this.approvalSnapshot(approvalId);
@@ -5966,16 +6005,25 @@ export class Store {
   async answerQuestion(callId: string, questionId: string, selected: string[], custom?: string): Promise<void> {
     const { currentId } = this.state;
     if (!this.client || !currentId) return;
-    const sessionStatus = this.state.detail?.status;
-    if (sessionStatus && sessionStatus !== 'running' && sessionStatus !== 'waiting_approval') {
-      // 轻引擎是进程内引擎：App 被杀后原来的 await 已经没了，问题只剩历史快照。
-      // 不能假装还能 questions.answer；把用户的选择作为一条新消息发回去，让 agent 继续。
+    const link = this.linkForSession(currentId);
+    if (
+      this.state.detailReadOnlyEngine ||
+      (link && isConversationReadOnly(link, this.state.engine.mode))
+    ) {
+      this.setError('当前引擎与会话所属引擎不一致，请先点上方横幅切回对应引擎后再作答。');
+      return;
+    }
+
+    const sendFallbackAnswer = async (): Promise<void> => {
       const snapshot = this.approvalSnapshot(callId);
       const answer = custom?.trim() || selected.join('、');
       const subject = snapshot?.summary || snapshot?.title || '刚才的问题';
       const text = answer
         ? `关于「${subject}」，我选择：${answer}。请继续。`
         : `关于「${subject}」，我先跳过，你按自己的判断继续。`;
+      if (this.state.detail && this.state.detail.id === currentId && this.state.detail.status === 'waiting_approval') {
+        this.patch({ detail: { ...this.state.detail, status: 'idle' } });
+      }
       const ok = await this.send(text);
       if (!ok) return;
       this.markApprovalResolved(callId, {
@@ -5988,6 +6036,11 @@ export class Store {
       const next = { ...this.state.approvals };
       delete next[callId];
       this.patch({ approvals: next });
+    };
+
+    const sessionStatus = this.state.detail?.status;
+    if (sessionStatus && sessionStatus !== 'running' && sessionStatus !== 'waiting_approval') {
+      await sendFallbackAnswer();
       return;
     }
     try {
@@ -6006,11 +6059,10 @@ export class Store {
       const next = { ...this.state.approvals };
       delete next[callId];
       this.patch({ approvals: next });
-    } catch (err) {
-      const next = { ...this.state.approvals };
-      delete next[callId];
-      this.patch({ approvals: next });
-      this.fail(err);
+    } catch {
+      // 若应用重启导致原本挂起的提问 await 已失效，降级为按新消息发送答案并永久收口该卡
+      appendHostLog(`[qa] questions.answer expired for ${callId}, falling back to send`);
+      await sendFallbackAnswer();
     }
   }
 

@@ -389,6 +389,8 @@ function renderBlock(
   live?: boolean,
   fontScale = 1,
   selectionResetKey?: number,
+  isPastTurn = false,
+  interactiveDisabled = false,
 ): React.ReactElement | null {
   switch (block.kind) {
     case 'thinking':
@@ -420,10 +422,10 @@ function renderBlock(
         />
       );
     case 'approval': {
-      const view = approvalBlockView(block, approvals);
+      const view = approvalBlockView(block, approvals, { isPastTurn });
       if (!view) return null;
       return view.mode === 'interactive' ? (
-        <ApprovalCard key={block.id} approval={view.approval} />
+        <ApprovalCard key={block.id} approval={view.approval} disabled={interactiveDisabled} />
       ) : (
         <ReadonlyQaCard key={block.id} qa={view.qa} />
       );
@@ -649,6 +651,8 @@ const AssistantTurn = React.memo(function AssistantTurn({
   speechSupported,
   speakingTurnId,
   onToggleSpeak,
+  isPastTurn = false,
+  interactiveDisabled = false,
 }: {
   turn: Turn;
   approvals: Record<string, Approval>;
@@ -671,6 +675,8 @@ const AssistantTurn = React.memo(function AssistantTurn({
   speechSupported?: boolean;
   speakingTurnId?: string | null;
   onToggleSpeak?: (turnId: string, text: string) => void;
+  isPastTurn?: boolean;
+  interactiveDisabled?: boolean;
 }): React.ReactElement {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
@@ -827,6 +833,8 @@ const AssistantTurn = React.memo(function AssistantTurn({
                     false,
                     fontScale,
                     selectionResetKey,
+                    isPastTurn,
+                    interactiveDisabled,
                   )}
                 </React.Fragment>
               ),
@@ -847,6 +855,8 @@ const AssistantTurn = React.memo(function AssistantTurn({
                   undefined,
                   fontScale,
                   selectionResetKey,
+                  isPastTurn,
+                  interactiveDisabled,
                 )}
               </React.Fragment>
             )),
@@ -889,6 +899,8 @@ const AssistantTurn = React.memo(function AssistantTurn({
                     !(isPlanTurn && answerBlocks.length > 0),
                   fontScale,
                   selectionResetKey,
+                  isPastTurn,
+                  interactiveDisabled,
                 )}
               </React.Fragment>
             )),
@@ -945,6 +957,8 @@ interface TurnViewProps {
   speechSupported?: boolean;
   speakingTurnId?: string | null;
   onToggleSpeak?: (turnId: string, text: string) => void;
+  isPastTurn?: boolean;
+  interactiveDisabled?: boolean;
 }
 
 function TurnViewImpl({
@@ -968,6 +982,8 @@ function TurnViewImpl({
   speechSupported,
   speakingTurnId,
   onToggleSpeak,
+  isPastTurn = false,
+  interactiveDisabled = false,
 }: TurnViewProps): React.ReactElement {
   const styles = useThemedStyles(createStyles);
   if (turn.role === 'user') {
@@ -1038,6 +1054,8 @@ function TurnViewImpl({
       planStatus={planStatus}
       onApprovePlan={onApprovePlan}
       onOpenPlanReview={onOpenPlanReview}
+      isPastTurn={isPastTurn}
+      interactiveDisabled={interactiveDisabled}
       speechSupported={speechSupported}
       speakingTurnId={speakingTurnId}
       onToggleSpeak={onToggleSpeak}

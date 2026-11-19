@@ -1137,6 +1137,8 @@ function ChatScreenInner({
           speechSupported={state.speechSupported}
           speakingTurnId={state.speakingTurnId}
           onToggleSpeak={handleToggleSpeak}
+          isPastTurn={index < turns.length - 1}
+          interactiveDisabled={readOnly}
           onRegenerate={
             previousUserTurnId && previousUserText && item.status !== 'streaming'
               ? handleRegenerateTurn
@@ -1158,6 +1160,7 @@ function ChatScreenInner({
       handleToggleThinking,
       lastAssistantIndex,
       openPlanReview,
+      readOnly,
       selectionResetKey,
       session.title,
       session.updatedAt,
@@ -1167,6 +1170,7 @@ function ChatScreenInner({
       state.speechSupported,
       state.speakingTurnId,
       timelineMeta,
+      turns.length,
     ],
   );
 

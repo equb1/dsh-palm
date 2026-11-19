@@ -205,3 +205,42 @@ test('本机完整引擎配对不受远程 deviceKey / 旧 pairCode 阻塞，且
   assert.match(localUrl, /pair=654321/);
   assert.match(localUrl, /key=remote-pc-key/);
 });
+
+test('已有后续轮次的历史 ask_user_question 与已落盘答案在杀后台重载后不再可点击', () => {
+  const snapshot = question('q-stale');
+  const block: Extract<Block, { kind: 'approval' }> = {
+    kind: 'approval',
+    id: 'ap-q-stale',
+    approvalId: 'q-stale',
+    snapshot,
+  };
+
+  // 最新一轮未作答时仍可点，已有后续对话（isPastTurn: true）时收成只读
+  assert.equal(approvalBlockView(block, {}, { isPastTurn: false })?.mode, 'interactive');
+  const pastView = approvalBlockView(block, {}, { isPastTurn: true });
+  assert.equal(pastView?.mode, 'readonly');
+
+  // 即使服务端历史未持久化 resolution，本地 resolvedApprovalCache 也负责把它合并为只读
+  const store = new Store();
+  const priv = store as unknown as {
+    resolvedApprovalCache: Record<string, { decision: 'approve'; selected?: string[]; by?: string; at?: number }>;
+    applyResolvedApprovalsToTurns: (turns: SessionDetail['turns']) => SessionDetail['turns'];
+  };
+  priv.resolvedApprovalCache['q-stale'] = {
+    decision: 'approve',
+    selected: ['写代码'],
+    by: 'user',
+    at: 123456,
+  };
+  const merged = priv.applyResolvedApprovalsToTurns([
+    {
+      id: 't1',
+      role: 'assistant',
+      createdAt: 1000,
+      status: 'done',
+      blocks: [block],
+    },
+  ]);
+  const mergedBlock = merged[0]!.blocks[0] as Extract<Block, { kind: 'approval' }>;
+  assert.equal(approvalBlockView(mergedBlock, {}, { isPastTurn: false })?.mode, 'readonly');
+});
