@@ -12,7 +12,13 @@ import { WorkspaceScreen } from './src/ui/WorkspaceScreen';
 import { TerminalScreen } from './src/ui/TerminalScreen';
 import { PluginsScreen } from './src/ui/PluginsScreen';
 import { ScreenStack } from './src/ui/components/ScreenStack';
-import { TopNoticeBanner, InAppBrowserModal, AccountAuthModal, WebViewSearchBridge } from './src/ui/components';
+import {
+  TopNoticeBanner,
+  InAppBrowserModal,
+  AccountAuthModal,
+  WebViewSearchBridge,
+  PopoverOverlayProvider,
+} from './src/ui/components';
 import { store, useStoreSelector } from './src/ui/useStore';
 import { ThemeProvider, useTheme, useThemedStyles, type Theme } from './src/ui/theme';
 import { hostAvailable, setFloatingPetVisible } from './src/lib/host';
@@ -232,9 +238,11 @@ function AppShell(): React.ReactElement {
       <View style={styles.webOuter}>
         {statusBar}
         <View style={styles.webFrame}>
-          {shown}
-          <TopNoticeBanner />
-          {hostAvailable && shell.startingProot ? <LaunchOverlay /> : null}
+          <PopoverOverlayProvider>
+            {shown}
+            <TopNoticeBanner />
+            {hostAvailable && shell.startingProot ? <LaunchOverlay /> : null}
+          </PopoverOverlayProvider>
         </View>
       </View>
     );
@@ -242,13 +250,15 @@ function AppShell(): React.ReactElement {
 
   return (
     <View style={styles.root}>
-      {statusBar}
-      {shown}
-      <TopNoticeBanner />
-      <InAppBrowserModal />
-      <AccountAuthModal />
-      <WebViewSearchBridge />
-      {hostAvailable && shell.startingProot ? <LaunchOverlay /> : null}
+      <PopoverOverlayProvider>
+        {statusBar}
+        {shown}
+        <TopNoticeBanner />
+        <InAppBrowserModal />
+        <AccountAuthModal />
+        <WebViewSearchBridge />
+        {hostAvailable && shell.startingProot ? <LaunchOverlay /> : null}
+      </PopoverOverlayProvider>
     </View>
   );
 }
