@@ -1,4 +1,5 @@
 import { EngineClient, type ConnectionState, type EngineTransport } from '../lib/client';
+import { resolveColdResumeTarget } from './coldResume';
 import { DirectDshTransport } from '../lib/directDshTransport';
 import { isLoopbackHost, parsePcConnectInput } from '../lib/pcConnect';
 import { clearDeviceKey, loadDeviceKey, saveDeviceKey } from '../lib/deviceKey';
@@ -1186,13 +1187,16 @@ export class Store {
   private collectDetailSnapshots(): Record<string, SessionDetail> {
     const out: Record<string, SessionDetail> = {};
     const entries: Array<[string, SessionDetail]> = [...this.detailCache.entries()];
-    if (this.state.currentId && this.state.detail && this.state.detail.turns.length > 0) {
+    if (this.state.currentId && this.state.detail) {
       entries.push([this.state.currentId, this.state.detail]);
     }
-    // 仅持久化最近 8 个非空会话的最后 24 个回合，避免本地缓存膨胀
+    // 保留最近 8 个有对话轮次或正在当前展示/运行中的会话，确保新建刚发出首句的会话也能瞬间恢复
     const recent = entries.slice(-8);
     for (const [id, d] of recent) {
-      if (!id || !Array.isArray(d?.turns) || d.turns.length === 0) continue;
+      if (!id || !Array.isArray(d?.turns)) continue;
+      const keepEmpty =
+        id === this.state.currentId || d.status === 'running' || d.status === 'waiting_approval';
+      if (d.turns.length === 0 && !keepEmpty) continue;
       out[id] = {
         ...d,
         turns: d.turns.slice(-24),
@@ -1398,53 +1402,22 @@ export class Store {
         }
         if (!this.state.currentId && !this.pendingNotificationSessionId) {
           const allCache = nextPatch.sessionCache ?? this.state.sessionCache;
-          const findCachedSession = (
-            targetId: string,
-          ): { summary?: SessionSummary; source?: SessionSource } => {
-            const linked = (nextPatch.links ?? this.state.links).find(
-              (l) => l.id === targetId || l.lightSessionId === targetId || l.fullSessionId === targetId,
-            );
-            const resolvedId = linked?.id ?? targetId;
-            const sources: SessionSource[] = ['phone-light', 'phone-proot', 'computer'];
-            for (const src of sources) {
-              const hit = allCache[src].find((s) => s.id === resolvedId || s.id === targetId);
-              if (hit) return { summary: hit, source: src };
-            }
-            const top = (nextPatch.sessions ?? this.state.sessions).find(
-              (s) => s.id === resolvedId || s.id === targetId,
-            );
-            return top ? { summary: top } : {};
-          };
-          let resumeId: string | null = null;
-          if (parsed.lastActiveSessionId === null) {
-            resumeId = null;
-          } else if (typeof parsed.lastActiveSessionId === 'string' && parsed.lastActiveSessionId) {
-            resumeId = parsed.lastActiveSessionId;
-          } else if (parsed.lastActiveSessionId === undefined) {
-            const pool = [
-              ...(nextPatch.sessions ?? this.state.sessions),
-              ...allCache['phone-light'],
-              ...allCache['phone-proot'],
-              ...allCache.computer,
-            ].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
-            resumeId = pool[0]?.id ?? null;
-          }
-          if (resumeId) {
-            const cachedDetail = this.detailCache.get(resumeId);
-            const found = findCachedSession(resumeId);
-            if (cachedDetail || found.summary) {
-              nextPatch.currentId = resumeId;
-              nextPatch.detail = cachedDetail ?? {
-                ...(found.summary as SessionSummary),
-                turns: [],
-                contract: { tools: [], net: 'allow' },
-              };
-              nextPatch.detailLoading = !cachedDetail;
-              if (found.source === 'phone-proot' && this.state.engine.mode !== 'full') {
-                nextPatch.detailReadOnlyEngine = 'full';
-              } else if (found.source === 'computer') {
-                nextPatch.detailReadOnlyEngine = 'full';
-              }
+          const resolution = resolveColdResumeTarget({
+            lastActiveSessionId: parsed.lastActiveSessionId,
+            sessions: nextPatch.sessions ?? this.state.sessions,
+            sessionCache: allCache,
+            detailSnapshots: this.detailCache,
+            links: nextPatch.links ?? this.state.links,
+          });
+          if (resolution.sessionId && resolution.detail) {
+            const hasFullDetail = this.detailCache.has(resolution.sessionId);
+            nextPatch.currentId = resolution.sessionId;
+            nextPatch.detail = resolution.detail;
+            nextPatch.detailLoading = !hasFullDetail;
+            if (resolution.source === 'phone-proot' && this.state.engine.mode !== 'full') {
+              nextPatch.detailReadOnlyEngine = 'full';
+            } else if (resolution.source === 'computer') {
+              nextPatch.detailReadOnlyEngine = 'full';
             }
           }
         }
@@ -3859,19 +3832,62 @@ export class Store {
     }
   }
 
-  /** 发送/排队成功后的统一收尾：清附件、停 busy、让停止按钮立刻出现 */
+  /** 发送/排队成功后的统一收尾：清附件、停 busy、立刻持久化以防强退丢失恢复标记 */
   private finishSendAccepted(logicalId: string): void {
     const { detail } = this.state;
-    this.lastStreamActivityAt = this.now();
+    const now = this.now();
+    this.lastStreamActivityAt = now;
+    const nextDetail =
+      detail && detail.id === logicalId
+        ? { ...detail, status: 'running' as const, updatedAt: Date.now() }
+        : undefined;
+    if (nextDetail) {
+      this.rememberDetail(logicalId, nextDetail);
+    }
+    const statusPatch = this.syncSessionStatusInCaches(logicalId, 'running', Date.now());
     this.patch({
       busy: false,
       pendingAttachments: [],
-    recentScreenshot: null,
-      ...(detail && detail.id === logicalId
-        ? { detail: { ...detail, status: 'running' as const } }
-        : {}),
+      recentScreenshot: null,
+      ...(nextDetail ? { detail: nextDetail } : {}),
+      ...statusPatch,
     });
+    this.persistUiCache();
     this.ensureRunReconciler();
+  }
+
+  /** 将指定会话的最新运行状态同步回 sessions 与分引擎 sessionCache，保证冷启列表状态精确 */
+  private syncSessionStatusInCaches(
+    sessionId: string,
+    status: SessionSummary['status'],
+    updatedAt: number,
+  ): { sessions: SessionSummary[]; sessionCache: Record<SessionSource, SessionSummary[]> } {
+    const updateList = (list: SessionSummary[]): SessionSummary[] => {
+      let hit = false;
+      const mapped = list.map((s) => {
+        if (s.id !== sessionId) return s;
+        hit = true;
+        return { ...s, status, updatedAt };
+      });
+      return hit ? mapped : list;
+    };
+    const sessions = updateList(this.state.sessions);
+    const src = this.sessionSource();
+    const sessionCache: Record<SessionSource, SessionSummary[]> = {
+      'phone-light':
+        src === 'phone-light'
+          ? updateList(this.state.sessionCache['phone-light'])
+          : this.state.sessionCache['phone-light'],
+      'phone-proot':
+        src === 'phone-proot'
+          ? updateList(this.state.sessionCache['phone-proot'])
+          : this.state.sessionCache['phone-proot'],
+      computer:
+        src === 'computer'
+          ? updateList(this.state.sessionCache.computer)
+          : this.state.sessionCache.computer,
+    };
+    return { sessions, sessionCache };
   }
 
   /** 本地乐观插话回合；返回 id 供排队/失败回滚定位 */
@@ -6985,10 +7001,17 @@ export class Store {
         // 原生 onTrimMemory 回收 proot 前会先问这里：有活跃回合就先不动
         this.reportRunActive(true);
         const d = this.state.detail;
-        const sessions = this.state.sessions.map((s) =>
-          s.id === data.sessionId ? { ...s, status: 'running' as const, updatedAt: Date.now() } : s
+        const { sessions, sessionCache } = this.syncSessionStatusInCaches(
+          data.sessionId,
+          'running',
+          Date.now(),
         );
-        this.patch({ sessions, ...(d && data.sessionId === currentId ? { detail: { ...d, status: 'running' }, busy: true } : {}) });
+        this.patch({
+          sessions,
+          sessionCache,
+          ...(d && data.sessionId === currentId ? { detail: { ...d, status: 'running' }, busy: true } : {}),
+        });
+        this.schedulePersistUiCache(150);
         // 轻出身会话临时在完整侧跑：租约进入 running（full 出身不动）
         this.onFullRunStarted(data.sessionId, startedRunId);
         this.ensureRunReconciler();
@@ -7093,11 +7116,9 @@ export class Store {
             status: staleFinish ? anyDetail.status : 'idle',
           };
         }
-        const sessions = staleFinish
-          ? this.state.sessions
-          : this.state.sessions.map((s) =>
-              s.id === data.sessionId ? { ...s, status: 'idle' as const, updatedAt: Date.now() } : s
-            );
+        const synced = staleFinish
+          ? { sessions: this.state.sessions, sessionCache: this.state.sessionCache }
+          : this.syncSessionStatusInCaches(data.sessionId, 'idle', Date.now());
         // 401/429/断网这类模型错误要在聊天页横幅里给人话，而不是只在回合上显示“出错”
         const runError = (data as { error?: unknown }).error;
         const banner =
@@ -7106,16 +7127,17 @@ export class Store {
             : {};
         this.patch({
           approvals,
-          sessions,
+          sessions: synced.sessions,
+          sessionCache: synced.sessionCache,
           ...(staleFinish ? {} : { busy: false }),
           ...(nextDetail ? { detail: nextDetail } : {}),
           ...banner,
         });
         if (nextDetail && currentId && data.sessionId === currentId && nextDetail.turns.length > 0) {
           this.rememberDetail(currentId, nextDetail);
-          this.schedulePersistUiCache();
         }
         if (!staleFinish) {
+          this.schedulePersistUiCache(150);
           this.scheduleAutoVaultBackup();
         }
         // 轻出身会话跑完一轮：满足条件就 append 回原轻会话并切回轻引擎。
