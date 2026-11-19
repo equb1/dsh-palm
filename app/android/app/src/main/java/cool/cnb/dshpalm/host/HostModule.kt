@@ -56,6 +56,7 @@ import com.facebook.react.bridge.WritableMap
 class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJavaModule(ctx) {
 
     @Volatile private var pendingPickPromise: Promise? = null
+    @Volatile private var pendingSpeechDialogPromise: Promise? = null
     private val runKeepaliveStarted = AtomicBoolean(false)
     private val hostAudio = HostAudio(
         ctx,
@@ -86,6 +87,28 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
         }
         ctx.addActivityEventListener(object : BaseActivityEventListener() {
             override fun onActivityResult(activity: Activity, requestCode: Int, resultCode: Int, data: Intent?) {
+                if (requestCode == SPEECH_DIALOG_REQ) {
+                    val speechPromise = pendingSpeechDialogPromise ?: return
+                    pendingSpeechDialogPromise = null
+                    if (resultCode != Activity.RESULT_OK || data == null) {
+                        speechPromise.resolve(
+                            Arguments.createMap().apply {
+                                putBoolean("cancelled", true)
+                                putString("text", "")
+                            },
+                        )
+                        return
+                    }
+                    val list = data.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)
+                    val text = list?.firstOrNull()?.trim().orEmpty()
+                    speechPromise.resolve(
+                        Arguments.createMap().apply {
+                            putBoolean("cancelled", false)
+                            putString("text", text)
+                        },
+                    )
+                    return
+                }
                 if (requestCode != PICK_FILE_REQ) return
                 val promise = pendingPickPromise ?: return
                 pendingPickPromise = null
@@ -227,6 +250,37 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
     @ReactMethod
     fun isNativeSpeechAvailable(promise: Promise) {
         promise.resolve(hostAudio.isSpeechRecognitionAvailable())
+    }
+
+    @ReactMethod
+    fun isSpeechDialogAvailable(promise: Promise) {
+        promise.resolve(hostAudio.isSpeechDialogAvailable())
+    }
+
+    @ReactMethod
+    fun launchSpeechDialog(localeTag: String?, promise: Promise) {
+        val activity = ctx.currentActivity
+        if (activity == null) {
+            promise.reject("no_activity", "当前没有可见页面，无法打开系统语音弹窗")
+            return
+        }
+        if (!hostAudio.isSpeechDialogAvailable()) {
+            promise.reject("speech_dialog_unavailable", "设备未安装系统语音识别弹窗组件")
+            return
+        }
+        pendingSpeechDialogPromise?.resolve(
+            Arguments.createMap().apply {
+                putBoolean("cancelled", true)
+                putString("text", "")
+            },
+        )
+        pendingSpeechDialogPromise = promise
+        try {
+            activity.startActivityForResult(hostAudio.buildSpeechDialogIntent(localeTag), SPEECH_DIALOG_REQ)
+        } catch (t: Throwable) {
+            pendingSpeechDialogPromise = null
+            promise.reject("speech_dialog_failed", t.message ?: "启动系统语音识别弹窗失败", t)
+        }
     }
 
     @ReactMethod
@@ -1558,6 +1612,7 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
         private const val PICK_FILE_REQ = 4712
         private const val LAN_PERM_REQ = 4713
         private const val AUDIO_PERM_REQ = 4714
+        private const val SPEECH_DIALOG_REQ = 4715
         private const val UI_CACHE_FILE = "ui-cache.json"
     }
 

@@ -38,8 +38,21 @@ export function onAudioPlaybackEnded(_listener: () => void): () => void {
   return () => undefined;
 }
 
+export interface SpeechDialogResult {
+  cancelled: boolean;
+  text: string;
+}
+
 export async function isNativeSpeechAvailable(): Promise<boolean> {
   return false;
+}
+
+export async function isSpeechDialogAvailable(): Promise<boolean> {
+  return false;
+}
+
+export async function launchSpeechDialog(_localeTag?: string): Promise<SpeechDialogResult | null> {
+  return null;
 }
 
 export async function startSpeechRecognition(_localeTag?: string): Promise<boolean> {

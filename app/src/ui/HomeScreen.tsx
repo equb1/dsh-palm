@@ -541,9 +541,12 @@ export function HomeScreen(): React.ReactElement {
           recordingVoice={state.recordingVoice}
           transcribingVoice={state.transcribingVoice}
           voicePartialText={state.voicePartialText}
+          voiceHint={state.voiceHint}
           onToggleVoice={() => {
             void store.toggleVoiceRecording();
           }}
+          onDismissVoiceHint={() => store.dismissVoiceHint()}
+          onOpenVoiceSettings={() => store.openVoiceApiSettings()}
         />
       </SmoothKeyboardAvoid>
       </Animated.View>

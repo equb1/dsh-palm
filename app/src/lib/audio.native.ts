@@ -1,9 +1,9 @@
 import { DeviceEventEmitter, NativeModules, Platform } from 'react-native';
 import { Directory, File, Paths } from 'expo-file-system';
 
-import type { RecordedAudio, SpeechRecognitionEvent } from './audio';
+import type { RecordedAudio, SpeechDialogResult, SpeechRecognitionEvent } from './audio';
 
-export type { RecordedAudio, SpeechRecognitionEvent };
+export type { RecordedAudio, SpeechDialogResult, SpeechRecognitionEvent };
 
 interface HostAudioNativeModule {
   requestAudioPermission?(): Promise<boolean>;
@@ -12,6 +12,8 @@ interface HostAudioNativeModule {
   playAudioFile?(pathOrUri: string): Promise<boolean>;
   stopAudioPlayback?(): Promise<boolean>;
   isNativeSpeechAvailable?(): Promise<boolean>;
+  isSpeechDialogAvailable?(): Promise<boolean>;
+  launchSpeechDialog?(localeTag: string | null): Promise<{ cancelled?: boolean; text?: string } | null>;
   startSpeechRecognition?(localeTag: string | null): Promise<boolean>;
   stopSpeechRecognition?(): Promise<{ text?: string } | null>;
   cancelSpeechRecognition?(): Promise<boolean>;
@@ -72,6 +74,25 @@ export async function isNativeSpeechAvailable(): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+export async function isSpeechDialogAvailable(): Promise<boolean> {
+  if (!native?.isSpeechDialogAvailable) return false;
+  try {
+    return Boolean(await native.isSpeechDialogAvailable());
+  } catch {
+    return false;
+  }
+}
+
+export async function launchSpeechDialog(localeTag = 'zh-CN'): Promise<SpeechDialogResult | null> {
+  if (!native?.launchSpeechDialog) return null;
+  const result = await native.launchSpeechDialog(localeTag);
+  if (!result) return null;
+  return {
+    cancelled: Boolean(result.cancelled),
+    text: typeof result.text === 'string' ? result.text.trim() : '',
+  };
 }
 
 export async function startSpeechRecognition(localeTag = 'zh-CN'): Promise<boolean> {

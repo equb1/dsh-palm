@@ -1,18 +1,131 @@
 /**
- * DeepSeek 语音能力客户端：
- *  - POST /v1/tools/asr（音频转文字）
- *  - POST /v1/tools/tts（文字合成语音 WAV）
+ * 云端语音能力客户端（全模式共用）：
+ *  - DeepSeek 标准 API Key：POST /v1/tools/asr（转写）与 /v1/tools/tts（朗读）
+ *  - 第三方 / 自用 OpenAI 兼容语音（如 硅基流动 SenseVoiceSmall、Groq Whisper、OpenAI Whisper）：
+ *    POST {baseURL}/audio/transcriptions
  *
- * 注意：实测仅支持标准 DeepSeek API Key（Authorization: Bearer）；
- * DSH 账号 token（x-dsh-auth-token）会返回 401 missing key。
+ * 注意：DeepSeek /v1/tools/asr 仅支持 sk-... 标准 API Key；账号 token（x-dsh-auth-token）会返回 401。
  */
-import { deepSeekAuthHeaders, deepSeekRootUrl, supportsDeepSeekSpeech } from './deepseekCaps';
+import {
+  deepSeekAuthHeaders,
+  deepSeekRootUrl,
+  isDeepSeekEndpoint,
+  supportsDeepSeekSpeech,
+} from './deepseekCaps';
 import type { LightModelConfig } from './types';
 
 export const MAX_ASR_BYTES = 8 * 1024 * 1024;
 export const MAX_TTS_CHARS = 10_000;
 
 export type DeepSeekVoiceId = 'stella' | 'tide';
+
+export interface SpeechProviderPreset {
+  id: 'siliconflow' | 'groq' | 'deepseek' | 'openai';
+  label: string;
+  baseURL: string;
+  model: string;
+  hint: string;
+}
+
+export const SPEECH_PROVIDER_PRESETS: readonly SpeechProviderPreset[] = [
+  {
+    id: 'siliconflow',
+    label: '硅基流动 (免费 SenseVoice)',
+    baseURL: 'https://api.siliconflow.cn/v1',
+    model: 'FunAudioLLM/SenseVoiceSmall',
+    hint: '注册送额度且 SenseVoiceSmall 免费层支持高精中英混读',
+  },
+  {
+    id: 'groq',
+    label: 'Groq (Whisper Turbo)',
+    baseURL: 'https://api.groq.com/openai/v1',
+    model: 'whisper-large-v3-turbo',
+    hint: '注册免费 API Key 即可高速转写',
+  },
+  {
+    id: 'deepseek',
+    label: 'DeepSeek 官方',
+    baseURL: 'https://api.deepseek.com/v1',
+    model: '',
+    hint: '需 DeepSeek sk-... 付费 API Key（不支持账号 OAuth 登录态）',
+  },
+  {
+    id: 'openai',
+    label: 'OpenAI / 自定义兼容',
+    baseURL: 'https://api.openai.com/v1',
+    model: 'whisper-1',
+    hint: '标准 OpenAI /audio/transcriptions 接口',
+  },
+] as const;
+
+export interface CloudAsrConfigInput {
+  baseURL?: string;
+  apiKey?: string;
+  authToken?: string;
+  asrBaseURL?: string;
+  asrApiKey?: string;
+  asrModel?: string;
+}
+
+export interface ResolvedCloudAsrTarget {
+  kind: 'deepseek' | 'openai-stt';
+  baseURL: string;
+  apiKey: string;
+  model?: string;
+}
+
+export function defaultAsrModelForBaseUrl(baseURL: string): string {
+  const lower = baseURL.toLowerCase();
+  if (lower.includes('siliconflow')) return 'FunAudioLLM/SenseVoiceSmall';
+  if (lower.includes('groq.com')) return 'whisper-large-v3-turbo';
+  return 'whisper-1';
+}
+
+function normalizeSttBaseUrl(baseURL: string): string {
+  const trimmed = baseURL.trim().replace(/\/+$/, '').replace(/\/audio\/transcriptions$/i, '');
+  if (/\/v1$/i.test(trimmed)) return trimmed;
+  return `${trimmed}/v1`;
+}
+
+function isKnownSttBaseUrl(baseURL: string): boolean {
+  return /siliconflow|groq\.com|openai\.com/i.test(baseURL);
+}
+
+/** 解析可用的自用语音 API Key 配置：优先独立语音配置，其次自动复用支持 STT 的主渠道 Key */
+export function resolveCloudAsrTarget(
+  config: CloudAsrConfigInput | null | undefined,
+): ResolvedCloudAsrTarget | null {
+  if (!config) return null;
+  const dedicatedKey = config.asrApiKey?.trim() ?? '';
+  const dedicatedBase = config.asrBaseURL?.trim() ?? '';
+  if (dedicatedKey && dedicatedBase) {
+    if (isDeepSeekEndpoint(dedicatedBase)) {
+      return { kind: 'deepseek', baseURL: dedicatedBase, apiKey: dedicatedKey };
+    }
+    return {
+      kind: 'openai-stt',
+      baseURL: normalizeSttBaseUrl(dedicatedBase),
+      apiKey: dedicatedKey,
+      model: config.asrModel?.trim() || defaultAsrModelForBaseUrl(dedicatedBase),
+    };
+  }
+
+  const primaryKey = config.apiKey?.trim() ?? '';
+  const primaryBase = config.baseURL?.trim() ?? '';
+  if (!primaryKey || !primaryBase) return null;
+  if (isDeepSeekEndpoint(primaryBase)) {
+    return { kind: 'deepseek', baseURL: primaryBase, apiKey: primaryKey };
+  }
+  if (isKnownSttBaseUrl(primaryBase)) {
+    return {
+      kind: 'openai-stt',
+      baseURL: normalizeSttBaseUrl(primaryBase),
+      apiKey: primaryKey,
+      model: config.asrModel?.trim() || defaultAsrModelForBaseUrl(primaryBase),
+    };
+  }
+  return null;
+}
 
 export interface AsrOptions {
   fileName?: string;
@@ -39,14 +152,14 @@ export function speechUnsupportedHint(config: Pick<LightModelConfig, 'baseURL' |
   return '语音转写与朗读仅在配置 DeepSeek API Key 后可用';
 }
 
-export async function transcribeAudioWithDeepSeek(
-  config: LightModelConfig,
-  fileUri: string,
-  options: AsrOptions = {},
-): Promise<string> {
-  const hint = speechUnsupportedHint(config);
-  if (hint) throw new Error(hint);
-
+async function postAsrMultipart(params: {
+  endpoint: string;
+  headers: Record<string, string>;
+  model?: string;
+  fileUri: string;
+  options: AsrOptions;
+}): Promise<string> {
+  const { endpoint, headers, model, fileUri, options } = params;
   const fetchImpl = options.fetchImpl ?? fetch;
   const form = new FormData();
   const fileName = options.fileName ?? 'recording.wav';
@@ -63,6 +176,9 @@ export async function transcribeAudioWithDeepSeek(
     const uri = fileUri.startsWith('file://') ? fileUri : `file://${fileUri}`;
     form.append('file', { uri, name: fileName, type: mimeType } as unknown as Blob);
   }
+  if (model) {
+    form.append('model', model);
+  }
 
   const controller = new AbortController();
   const onAbort = (): void => controller.abort();
@@ -70,9 +186,9 @@ export async function transcribeAudioWithDeepSeek(
   const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 30_000);
 
   try {
-    const res = await fetchImpl(`${deepSeekRootUrl(config.baseURL)}/v1/tools/asr`, {
+    const res = await fetchImpl(endpoint, {
       method: 'POST',
-      headers: deepSeekAuthHeaders(config),
+      headers,
       body: form as unknown as RequestInit['body'],
       signal: controller.signal as unknown as RequestInit['signal'],
     });
@@ -99,6 +215,43 @@ export async function transcribeAudioWithDeepSeek(
     clearTimeout(timer);
     options.signal?.removeEventListener('abort', onAbort);
   }
+}
+
+export async function transcribeAudioWithCloudAsr(
+  config: CloudAsrConfigInput,
+  fileUri: string,
+  options: AsrOptions = {},
+): Promise<string> {
+  const target = resolveCloudAsrTarget(config);
+  if (!target) {
+    throw new Error('未配置可用的自用语音 API Key（支持硅基流动 / Groq / DeepSeek）');
+  }
+  const endpoint =
+    target.kind === 'deepseek'
+      ? `${deepSeekRootUrl(target.baseURL)}/v1/tools/asr`
+      : `${target.baseURL}/audio/transcriptions`;
+  return postAsrMultipart({
+    endpoint,
+    headers: { Authorization: `Bearer ${target.apiKey}` },
+    ...(target.model ? { model: target.model } : {}),
+    fileUri,
+    options,
+  });
+}
+
+export async function transcribeAudioWithDeepSeek(
+  config: LightModelConfig,
+  fileUri: string,
+  options: AsrOptions = {},
+): Promise<string> {
+  const hint = speechUnsupportedHint(config);
+  if (hint) throw new Error(hint);
+  return postAsrMultipart({
+    endpoint: `${deepSeekRootUrl(config.baseURL)}/v1/tools/asr`,
+    headers: deepSeekAuthHeaders(config),
+    fileUri,
+    options,
+  });
 }
 
 /** 清理 Markdown 标记以便语音更自然 */

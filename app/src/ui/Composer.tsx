@@ -110,7 +110,10 @@ export function Composer({
   recordingVoice = false,
   transcribingVoice = false,
   voicePartialText = '',
+  voiceHint = null,
   onToggleVoice,
+  onDismissVoiceHint,
+  onOpenVoiceSettings,
   activeCapability,
   onClearCapability,
 }: {
@@ -150,7 +153,10 @@ export function Composer({
   recordingVoice?: boolean;
   transcribingVoice?: boolean;
   voicePartialText?: string;
+  voiceHint?: string | null;
   onToggleVoice?: () => void;
+  onDismissVoiceHint?: () => void;
+  onOpenVoiceSettings?: () => void;
   activeCapability?: { id: string; label: string; icon: BrandIconName } | null;
   onClearCapability?: () => void;
 }): React.ReactElement {
@@ -427,6 +433,34 @@ export function Composer({
                 ? `正在识别：${voicePartialText.trim()}`
                 : '正在聆听…说完停顿或点右侧停止'}
             </Text>
+          </View>
+        ) : voiceHint ? (
+          <View style={styles.voiceHintBanner}>
+            <BrandIcon name="mic" size={13} color={palette.blue} />
+            <Text numberOfLines={2} style={styles.voiceHintText}>
+              {voiceHint}
+            </Text>
+            {onOpenVoiceSettings ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="填写自用语音 API Key"
+                onPress={onOpenVoiceSettings}
+                style={({ pressed }) => [styles.voiceHintAction, pressed && { opacity: 0.72 }]}
+              >
+                <Text style={styles.voiceHintActionText}>填 Key</Text>
+              </Pressable>
+            ) : null}
+            {onDismissVoiceHint ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="关闭提示"
+                hitSlop={6}
+                onPress={onDismissVoiceHint}
+                style={({ pressed }) => [styles.voiceHintClose, pressed && { opacity: 0.7 }]}
+              >
+                <BrandIcon name="x" size={11} color={palette.textFaint} />
+              </Pressable>
+            ) : null}
           </View>
         ) : null}
 
@@ -787,6 +821,41 @@ const createStyles = ({ palette: c }: Theme) =>
     color: c.text,
     fontSize: 12,
     lineHeight: 17,
+  },
+  voiceHintBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    marginBottom: 6,
+    borderRadius: radius.md,
+    backgroundColor: c.blueSoft,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: c.infoBorder,
+  },
+  voiceHintText: {
+    flex: 1,
+    color: c.textDim,
+    fontSize: 11.5,
+    lineHeight: 16,
+  },
+  voiceHintAction: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: radius.sm,
+    backgroundColor: c.blue,
+  },
+  voiceHintActionText: {
+    color: c.onAccent,
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  voiceHintClose: {
+    width: 20,
+    height: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   key: {
     width: 40,
