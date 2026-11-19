@@ -69,6 +69,7 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
     private val receiverRegistered = AtomicBoolean(false)
 
     init {
+        activeInstance = java.lang.ref.WeakReference(this)
         val filter = IntentFilter(HostService.BROADCAST_STOP_RUN)
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -221,6 +222,7 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
 
     override fun invalidate() {
         hostAudio.release()
+        if (activeInstance?.get() === this) activeInstance = null
         if (receiverRegistered.compareAndSet(true, false)) {
             runCatching { ctx.unregisterReceiver(stopRunReceiver) }
         }
@@ -1429,6 +1431,86 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
 
         @Volatile private var pendingLanPermission: Promise? = null
         @Volatile private var pendingAudioPermission: Promise? = null
+        @Volatile private var activeInstance: java.lang.ref.WeakReference<HostModule>? = null
+        @Volatile private var lastScreenshotNotifiedAt = 0L
+
+        /** Android 14+ ScreenCaptureCallback 触发后异步查最近截屏元数据并通知 JS。 */
+        fun notifyScreenCaptured(context: Context) {
+            val now = System.currentTimeMillis()
+            if (now - lastScreenshotNotifiedAt < 1200L) return
+            lastScreenshotNotifiedAt = now
+            Thread {
+                runCatching { Thread.sleep(360L) }
+                val module = activeInstance?.get() ?: return@Thread
+                val payload = Arguments.createMap().apply {
+                    putDouble("ts", now.toDouble())
+                }
+                runCatching {
+                    val hasMediaPerm =
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            context.checkSelfPermission(android.Manifest.permission.READ_MEDIA_IMAGES) ==
+                                PackageManager.PERMISSION_GRANTED
+                        } else {
+                            context.checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) ==
+                                PackageManager.PERMISSION_GRANTED
+                        }
+                    if (hasMediaPerm) {
+                        val cutoffSec = (now / 1000L) - 15L
+                        val projection = arrayOf(
+                            MediaStore.Images.Media._ID,
+                            MediaStore.Images.Media.DISPLAY_NAME,
+                            MediaStore.Images.Media.MIME_TYPE,
+                            MediaStore.Images.Media.SIZE,
+                            MediaStore.Images.Media.DATE_ADDED,
+                            MediaStore.Images.Media.RELATIVE_PATH,
+                        )
+                        val selection = "${MediaStore.Images.Media.DATE_ADDED} >= ?"
+                        val args = arrayOf(cutoffSec.toString())
+                        val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} DESC"
+                        context.contentResolver.query(
+                            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                            projection,
+                            selection,
+                            args,
+                            sortOrder,
+                        )?.use { cursor ->
+                            val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
+                            val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)
+                            val mimeCol = cursor.getColumnIndex(MediaStore.Images.Media.MIME_TYPE)
+                            val sizeCol = cursor.getColumnIndex(MediaStore.Images.Media.SIZE)
+                            val relCol = cursor.getColumnIndex(MediaStore.Images.Media.RELATIVE_PATH)
+                            while (cursor.moveToNext()) {
+                                val relPath = if (relCol >= 0) cursor.getString(relCol).orEmpty() else ""
+                                val name = cursor.getString(nameCol).orEmpty()
+                                val looksScreenshot =
+                                    relPath.contains("screenshot", ignoreCase = true) ||
+                                        name.contains("screenshot", ignoreCase = true) ||
+                                        name.contains("截屏")
+                                if (!looksScreenshot) continue
+                                val id = cursor.getLong(idCol)
+                                val uri = android.content.ContentUris.withAppendedId(
+                                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                                    id,
+                                ).toString()
+                                payload.putString("uri", uri)
+                                if (name.isNotEmpty()) payload.putString("name", name)
+                                if (mimeCol >= 0) {
+                                    cursor.getString(mimeCol)?.takeIf { it.isNotEmpty() }?.let {
+                                        payload.putString("mime", it)
+                                    }
+                                }
+                                if (sizeCol >= 0) {
+                                    val sz = cursor.getLong(sizeCol)
+                                    if (sz > 0L) payload.putDouble("bytes", sz.toDouble())
+                                }
+                                break
+                            }
+                        }
+                    }
+                }
+                module.emitJsEvent("dshPalmScreenshotCaptured", payload)
+            }.start()
+        }
 
         /** MainActivity 转发权限结果；只处理本地网络权限。 */
         fun onLanPermissionResult(granted: Boolean) {

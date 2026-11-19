@@ -111,6 +111,29 @@ export function onHostStopRunRequest(listener: () => void): () => void {
   return () => sub.remove();
 }
 
+export interface CapturedScreenshot {
+  ts: number;
+  uri?: string;
+  name?: string;
+  mime?: string;
+  bytes?: number;
+}
+
+export function onScreenshotCaptured(listener: (shot: CapturedScreenshot) => void): () => void {
+  if (Platform.OS !== 'android') return () => undefined;
+  const sub = DeviceEventEmitter.addListener('dshPalmScreenshotCaptured', (payload: unknown) => {
+    const raw = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
+    listener({
+      ts: typeof raw.ts === 'number' ? raw.ts : Date.now(),
+      ...(typeof raw.uri === 'string' && raw.uri ? { uri: raw.uri } : {}),
+      ...(typeof raw.name === 'string' && raw.name ? { name: raw.name } : {}),
+      ...(typeof raw.mime === 'string' && raw.mime ? { mime: raw.mime } : {}),
+      ...(typeof raw.bytes === 'number' && raw.bytes > 0 ? { bytes: raw.bytes } : {}),
+    });
+  });
+  return () => sub.remove();
+}
+
 /** 读充电 / WiFi 状态；问不到返回 null（智能预热就不会触发） */
 export async function deviceConditions(): Promise<DeviceConditions | null> {
   if (!native?.deviceConditions) return null;

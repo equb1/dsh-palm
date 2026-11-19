@@ -51,6 +51,7 @@ interface PetSnapshot {
   isThinking: boolean;
   activeTool?: string;
   carryingCount: number;
+  recentScreenshotTs: number;
   hasError: boolean;
   detailTitle?: string;
   engineKind: StoreAppState['engineKind'];
@@ -139,6 +140,7 @@ function selectPetSnapshot(state: StoreAppState): PetSnapshot {
     isThinking,
     activeTool,
     carryingCount: state.pendingAttachments.length,
+    recentScreenshotTs: state.recentScreenshot?.ts ?? 0,
     hasError: Boolean(state.error),
     detailTitle: state.detail?.title,
     engineKind: state.engineKind,
@@ -151,6 +153,7 @@ function petSnapshotEqual(a: PetSnapshot, b: PetSnapshot): boolean {
     a.isThinking !== b.isThinking ||
     a.activeTool !== b.activeTool ||
     a.carryingCount !== b.carryingCount ||
+    a.recentScreenshotTs !== b.recentScreenshotTs ||
     a.hasError !== b.hasError ||
     a.detailTitle !== b.detailTitle ||
     a.engineKind !== b.engineKind ||
@@ -417,6 +420,13 @@ export function CompanionPet({
       activeTool: snap.activeTool,
     });
   }, [runningCount, waitingCount, snap.hasError, snap.isThinking, snap.carryingCount, snap.detailTitle, snap.activeTool]);
+
+  const lastScreenshotTsRef = React.useRef(0);
+  React.useEffect(() => {
+    if (!snap.recentScreenshotTs || snap.recentScreenshotTs === lastScreenshotTsRef.current) return;
+    lastScreenshotTsRef.current = snap.recentScreenshotTs;
+    smRef.current?.notifyMoment('attention', '刚截好屏，要发我看看？', 3600);
+  }, [snap.recentScreenshotTs]);
 
   // 贴边睡眠时轻微探头（Peek），有新活动/唤醒时立刻回正
   React.useEffect(() => {

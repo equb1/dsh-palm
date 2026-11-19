@@ -21,6 +21,7 @@ import {
   BrandMark,
   EmptyState,
   RotatingHint,
+  ScreenshotPromptBanner,
   TypewriterText,
 } from './components';
 import { SessionDrawer } from './SessionDrawer';
@@ -503,6 +504,8 @@ export function HomeScreen(): React.ReactElement {
             </Pressable>
           </View>
         ) : null}
+
+        <ScreenshotPromptBanner />
 
         <Composer
           draft={draft}
