@@ -496,6 +496,7 @@ export function Composer({
       <AnchoredPopover
         visible={presetMenuOpen}
         anchor={presetAnchor}
+        anchorRef={presetBtnRef}
         title="对话预设"
         options={presets.map((p) => ({
           id: p.id,
@@ -519,6 +520,7 @@ export function Composer({
       <AnchoredPopover
         visible={permissionMenuOpen}
         anchor={permissionAnchor}
+        anchorRef={permissionBtnRef}
         title="工作权限"
         options={permissions.map((p) => ({
           id: p.value,
