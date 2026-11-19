@@ -632,9 +632,9 @@ export function HomeScreen(): React.ReactElement {
   );
 }
 
-const createStyles = ({ palette: c }: Theme) =>
+const createStyles = ({ palette: c, resolved }: Theme) =>
   StyleSheet.create({
-    root: { flex: 1, backgroundColor: c.bg, paddingTop: topInset },
+    root: { flex: 1, backgroundColor: resolved === 'seaside' ? 'transparent' : c.bg, paddingTop: topInset },
     bodyWrap: { flex: 1 },
     header: {
       flexDirection: 'row',

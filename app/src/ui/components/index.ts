@@ -30,6 +30,7 @@ export type { AnchoredPopoverProps, PopoverAnchorRect } from './AnchoredPopover'
 export { PopoverOverlayProvider } from './PopoverOverlayContext';
 
 export { TopNoticeBanner } from './TopNoticeBanner';
+export { ThemeBackdrop } from './ThemeBackdrop';
 export { CompanionPet } from './CompanionPet';
 export { InAppBrowserModal } from './InAppBrowserModal';
 export { ImageLightboxModal } from './ImageLightboxModal';

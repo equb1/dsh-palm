@@ -1,0 +1,38 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+
+import {
+  contrastRatio,
+  isDarkResolvedTheme,
+  isThemeMode,
+  PALETTES,
+  THEME_LABELS,
+  THEME_MODE_ORDER,
+  type ResolvedTheme,
+} from '../app/src/ui/theme/presets';
+
+describe('主题色板与碧海晴空校验', () => {
+  it('所有预设主题支持枚举校验与中文展示名', () => {
+    for (const mode of THEME_MODE_ORDER) {
+      assert.equal(isThemeMode(mode), true);
+      assert.ok(THEME_LABELS[mode].length > 0);
+    }
+    assert.equal(isThemeMode('unknown-theme'), false);
+    assert.equal(isDarkResolvedTheme('seaside'), false);
+    assert.equal(isDarkResolvedTheme('light'), false);
+    assert.equal(isDarkResolvedTheme('deepy'), true);
+    assert.equal(isDarkResolvedTheme('violet'), true);
+    assert.equal(isDarkResolvedTheme('emerald'), true);
+  });
+
+  it('全部 6 套主题主正文对比度满足 WCAG AA (>= 4.5)', () => {
+    const keys = Object.keys(PALETTES) as ResolvedTheme[];
+    for (const key of keys) {
+      const p = PALETTES[key];
+      const textOnBg = contrastRatio(p.text, p.bg);
+      const dimOnBg = contrastRatio(p.textDim, p.bg);
+      assert.ok(textOnBg >= 7, `${key} 主文字在底色对比度应 >=7，实际 ${textOnBg.toFixed(2)}`);
+      assert.ok(dimOnBg >= 4.5, `${key} 次级文字在底色对比度应 >=4.5，实际 ${dimOnBg.toFixed(2)}`);
+    }
+  });
+});

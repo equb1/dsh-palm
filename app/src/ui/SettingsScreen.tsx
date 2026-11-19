@@ -16,7 +16,7 @@ import { store, useStore } from './useStore';
 import { IconButton } from './parts';
 import { BottomSheet, BrandIcon } from './components';
 import { SmoothKeyboardAvoid } from './SmoothKeyboardAvoid';
-import { radius, space, topInset, useTheme, useThemedStyles, type Theme } from './theme';
+import { radius, space, THEME_LABELS, topInset, useTheme, useThemedStyles, type Theme } from './theme';
 import {
   hostAvailable,
   hostBatteryWhitelisted,
@@ -436,12 +436,7 @@ export function SettingsScreen(): React.ReactElement {
         {
           id: 'theme',
           title: '主题',
-          value:
-            state.themeMode === 'system'
-              ? '跟随系统'
-              : state.themeMode === 'dark'
-                ? '深色'
-                : '浅色',
+          value: THEME_LABELS[state.themeMode] ?? '跟随系统',
           icon: '◐',
           tone: 'violet',
           onPress: () => setRoute('theme'),
@@ -645,9 +640,9 @@ export function SettingsScreen(): React.ReactElement {
   );
 }
 
-const createStyles = ({ palette: c }: Theme) =>
+const createStyles = ({ palette: c, resolved }: Theme) =>
   StyleSheet.create({
-    root: { flex: 1, backgroundColor: c.bg, paddingTop: topInset },
+    root: { flex: 1, backgroundColor: resolved === 'seaside' ? 'transparent' : c.bg, paddingTop: topInset },
     bodyWrap: { flex: 1 },
     header: {
       flexDirection: 'row',
