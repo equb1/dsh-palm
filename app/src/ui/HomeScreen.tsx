@@ -36,6 +36,11 @@ import {
   type CommandDef,
 } from '../lib/commands';
 import { buildPlanPrompt, markNextStartPlan } from '../lib/planMode';
+import {
+  findHomeCapability,
+  HOME_CAPABILITIES,
+  visibleHomeCapabilities,
+} from '../lib/homeSkills';
 import { motion, radius, space, topInset, useTheme, useThemedStyles, type Palette, type Theme } from './theme';
 import { DRAWER_WIDTH, drawerProgress, shouldOpenDrawer } from './drawerGeometry';
 
@@ -85,6 +90,9 @@ export function HomeScreen(): React.ReactElement {
   const styles = useThemedStyles(createStyles);
   const [draft, setDraft] = React.useState('');
   const [planMode, setPlanMode] = React.useState(false);
+  const [capabilityPage, setCapabilityPage] = React.useState(0);
+  const [activeCapabilityId, setActiveCapabilityId] = React.useState<string | null>(null);
+  const [localFocusNonce, setLocalFocusNonce] = React.useState(0);
   const [drawer, setDrawer] = React.useState(false);
   const [modeSheetOpen, setModeSheetOpen] = React.useState(false);
   // 抽屉 0→1 进度；首页主体同步轻微右移，形成“推开”而不是一张死板的面板。
@@ -311,16 +319,19 @@ export function HomeScreen(): React.ReactElement {
       store.setError(UNKNOWN_COMMAND_HINT);
       return;
     }
+    const activeCapability = findHomeCapability(activeCapabilityId);
+    const effectivePlanMode = planMode || Boolean(activeCapability?.planMode);
     const outgoing =
-      planMode && state.engineKind !== 'light' ? buildPlanPrompt(text) : text;
-    if (planMode) markNextStartPlan(true);
+      effectivePlanMode && state.engineKind !== 'light' ? buildPlanPrompt(text) : text;
+    if (effectivePlanMode) markNextStartPlan(true);
     // 发送成功才清空草稿：引擎没连上/切完整引擎失败时，用户这句话不能丢
-    void store.startWith(outgoing, planMode && state.engineKind === 'light' ? { planOnly: true } : undefined).then((ok) => {
+    void store.startWith(outgoing, effectivePlanMode && state.engineKind === 'light' ? { planOnly: true } : undefined).then((ok) => {
       if (ok) {
         setDraft((current) => (current === draft ? '' : current));
         if (planMode) setPlanMode(false);
+        setActiveCapabilityId(null);
       } else {
-        if (planMode) markNextStartPlan(false);
+        if (effectivePlanMode) markNextStartPlan(false);
         setDraft((current) => (current.trim().length > 0 ? current : text));
       }
     });
@@ -393,23 +404,90 @@ export function HomeScreen(): React.ReactElement {
       ) : null}
 
       <SmoothKeyboardAvoid style={styles.bodyWrap}>
-        <ScrollView
-          style={{ flex: 1 }}
-          contentContainerStyle={styles.scrollOuter}
-          keyboardShouldPersistTaps="handled"
-          keyboardDismissMode="on-drag"
-        >
-          <View style={styles.greeting}>
-            <TypewriterText text="需要我做点什么？" style={styles.greetingTitle} />
-            <RotatingHint items={HOME_HINTS} style={styles.greetingSub} />
-          </View>
+        {(() => {
+          const activeCapability = findHomeCapability(activeCapabilityId);
+          const visibleCaps = visibleHomeCapabilities(capabilityPage);
+          const showSwap = HOME_CAPABILITIES.length > visibleCaps.length;
+          return (
+            <ScrollView
+              style={{ flex: 1 }}
+              contentContainerStyle={[
+                styles.scrollOuter,
+                activeCapability ? styles.scrollOuterActiveCap : undefined,
+              ]}
+              keyboardShouldPersistTaps="handled"
+              keyboardDismissMode="on-drag"
+            >
+              {activeCapability ? (
+                <View style={styles.starterList}>
+                  {activeCapability.prompts.map((prompt, index) => (
+                    <Pressable
+                      key={`${activeCapability.id}-${index}`}
+                      accessibilityRole="button"
+                      accessibilityLabel={`填入示例提示词：${prompt}`}
+                      onPress={() => {
+                        setDraft(prompt);
+                        setLocalFocusNonce((n) => n + 1);
+                      }}
+                      style={({ pressed }) => [
+                        styles.starterRow,
+                        index === activeCapability.prompts.length - 1 && styles.starterRowLast,
+                        pressed && styles.pressed,
+                      ]}
+                    >
+                      <Text numberOfLines={1} ellipsizeMode="tail" style={styles.starterText}>
+                        {prompt}
+                      </Text>
+                      <BrandIcon name="cornerDownLeft" size={16} color={palette.textFaint} strokeWidth={1.8} />
+                    </Pressable>
+                  ))}
+                </View>
+              ) : (
+                <View style={styles.hubWrap}>
+                  <View style={styles.greeting}>
+                    <TypewriterText text="需要我做点什么？" style={styles.greetingTitle} />
+                    <RotatingHint items={HOME_HINTS} style={styles.greetingSub} />
+                  </View>
 
-          {Boolean(state.error) ? (
-            <Pressable onPress={() => store.clearError()}>
-              <Text style={styles.error}>{state.error}</Text>
-            </Pressable>
-          ) : null}
-        </ScrollView>
+                  <View style={styles.capList}>
+                    {visibleCaps.map((cap) => (
+                      <Pressable
+                        key={cap.id}
+                        accessibilityRole="button"
+                        accessibilityLabel={`选择能力 ${cap.label}`}
+                        onPress={() => {
+                          setActiveCapabilityId(cap.id);
+                          setLocalFocusNonce((n) => n + 1);
+                        }}
+                        style={({ pressed }) => [styles.capPill, pressed && styles.pressed]}
+                      >
+                        <BrandIcon name={cap.icon} size={17} color={palette.text} strokeWidth={1.8} />
+                        <Text style={styles.capLabel}>{cap.label}</Text>
+                      </Pressable>
+                    ))}
+                    {showSwap ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel="换一换"
+                        onPress={() => setCapabilityPage((p) => p + 1)}
+                        style={({ pressed }) => [styles.swapPill, pressed && styles.pressed]}
+                      >
+                        <BrandIcon name="refresh" size={15} color={palette.textDim} strokeWidth={1.8} />
+                        <Text style={styles.swapLabel}>换一换</Text>
+                      </Pressable>
+                    ) : null}
+                  </View>
+                </View>
+              )}
+
+              {Boolean(state.error) ? (
+                <Pressable onPress={() => store.clearError()}>
+                  <Text style={styles.error}>{state.error}</Text>
+                </Pressable>
+              ) : null}
+            </ScrollView>
+          );
+        })()}
 
         {planMode ? (
           <View style={styles.planBanner}>
@@ -444,7 +522,9 @@ export function HomeScreen(): React.ReactElement {
           attaching={state.attaching}
           onPickAttachment={handlePickAttachment}
           onRemoveAttachment={(id) => store.removeAttachment(id)}
-          focusSignal={state.composerFocusNonce}
+          focusSignal={(state.composerFocusNonce ?? 0) + localFocusNonce}
+          activeCapability={findHomeCapability(activeCapabilityId) ?? null}
+          onClearCapability={() => setActiveCapabilityId(null)}
           speechSupported={state.speechSupported}
           recordingVoice={state.recordingVoice}
           transcribingVoice={state.transcribingVoice}
@@ -675,7 +755,79 @@ const createStyles = ({ palette: c }: Theme) =>
     connText: { color: c.textFaint, fontSize: 11 },
     disconnect: { color: c.textDim, fontSize: 12 },
 
-    scrollOuter: { paddingBottom: space.lg, flexGrow: 1 },
+    scrollOuter: { paddingBottom: space.md, flexGrow: 1 },
+    scrollOuterActiveCap: { justifyContent: 'flex-end', paddingBottom: space.sm },
+    hubWrap: {
+      paddingHorizontal: space.xl,
+      paddingTop: 40,
+      gap: 22,
+    },
+    capList: {
+      alignItems: 'flex-start',
+      gap: 11,
+    },
+    capPill: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
+      paddingHorizontal: 18,
+      paddingVertical: 11,
+      borderRadius: radius.pill,
+      backgroundColor: c.glass,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: c.border,
+      shadowColor: c.shadow,
+      shadowOpacity: 0.04,
+      shadowRadius: 6,
+      shadowOffset: { width: 0, height: 2 },
+      elevation: 1,
+    },
+    capLabel: {
+      color: c.text,
+      fontSize: 15,
+      fontWeight: '500',
+    },
+    swapPill: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      paddingHorizontal: 16,
+      paddingVertical: 9,
+      marginTop: 4,
+      borderRadius: radius.pill,
+      backgroundColor: c.glassStrong,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: c.border,
+    },
+    swapLabel: {
+      color: c.textDim,
+      fontSize: 14,
+      fontWeight: '500',
+    },
+    starterList: {
+      paddingHorizontal: space.xl,
+      paddingTop: space.lg,
+    },
+    starterRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 12,
+      paddingVertical: 15,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: c.border,
+    },
+    starterRowLast: {
+      borderBottomWidth: 0,
+    },
+    starterText: {
+      flex: 1,
+      minWidth: 0,
+      color: c.textDim,
+      fontSize: 15,
+      lineHeight: 22,
+    },
+    pressed: { opacity: 0.68 },
     planBanner: {
       marginHorizontal: space.lg,
       marginBottom: 6,
@@ -698,23 +850,22 @@ const createStyles = ({ palette: c }: Theme) =>
     },
     planBannerCloseText: { color: c.textDim, fontSize: 11 },
 
-    greeting: { paddingHorizontal: space.xl, paddingTop: 64, paddingBottom: 40, alignItems: 'center', gap: 10 },
+    greeting: { alignItems: 'flex-start', gap: 6 },
     greetingTitle: {
       color: c.text,
-      fontSize: 24,
-      lineHeight: 32,
-      minHeight: 32,
-      fontWeight: '600',
+      fontSize: 26,
+      lineHeight: 34,
+      minHeight: 34,
+      fontWeight: '700',
       letterSpacing: 0.2,
-      textAlign: 'center',
+      textAlign: 'left',
     },
     greetingSub: {
       color: c.textFaint,
       fontSize: 13,
       lineHeight: 20,
-      minHeight: 40,
-      textAlign: 'center',
-      maxWidth: 320,
+      minHeight: 20,
+      textAlign: 'left',
     },
 
     list: { paddingHorizontal: space.lg, gap: 8 },

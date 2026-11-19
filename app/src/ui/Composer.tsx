@@ -110,6 +110,8 @@ export function Composer({
   recordingVoice = false,
   transcribingVoice = false,
   onToggleVoice,
+  activeCapability,
+  onClearCapability,
 }: {
   draft: string;
   onChangeDraft: (t: string) => void;
@@ -147,6 +149,8 @@ export function Composer({
   recordingVoice?: boolean;
   transcribingVoice?: boolean;
   onToggleVoice?: () => void;
+  activeCapability?: { id: string; label: string; icon: BrandIconName } | null;
+  onClearCapability?: () => void;
 }): React.ReactElement {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
@@ -424,83 +428,105 @@ export function Composer({
         ) : null}
 
         <View style={styles.box}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="添加附件"
-            onPress={handlePlus}
-            disabled={!onPickAttachment && !onAttach}
-            style={({ pressed }) => [styles.key, pressed && { opacity: 0.65 }]}
-          >
-            <BrandIcon
-              name={plusOpen ? 'close' : 'plus'}
-              size={18}
-              color={palette.textDim}
-              strokeWidth={2}
-            />
-          </Pressable>
+          {activeCapability ? (
+            <View style={styles.capabilityRow}>
+              <View style={styles.capabilityChip}>
+                <BrandIcon name={activeCapability.icon} size={14} color={palette.text} strokeWidth={1.9} />
+                <Text style={styles.capabilityText}>{activeCapability.label}</Text>
+                {onClearCapability ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`清除能力 ${activeCapability.label}`}
+                    hitSlop={6}
+                    onPress={onClearCapability}
+                    style={({ pressed }) => [styles.capabilityClose, pressed && { opacity: 0.65 }]}
+                  >
+                    <BrandIcon name="close" size={11} color={palette.bg} strokeWidth={2.5} />
+                  </Pressable>
+                ) : null}
+              </View>
+            </View>
+          ) : null}
 
-          <TextInput
-            ref={inputRef}
-            style={styles.input}
-            value={draft}
-            onChangeText={onChangeDraft}
-            onFocus={() => {
-              if (plusOpen) setPlusOpen(false);
-            }}
-            placeholder={placeholder}
-            placeholderTextColor={palette.textFaint}
-            multiline
-            scrollEnabled
-            textAlignVertical="top"
-            accessibilityLabel="输入框"
-            // 面板打开时空格旁的回车直接执行第一个匹配项；平时保持换行
-            submitBehavior={commandOpen ? 'submit' : 'newline'}
-            onSubmitEditing={commandOpen ? handleSubmitCommand : undefined}
-          />
-
-          {speechSupported && onToggleVoice ? (
+          <View style={styles.boxRow}>
             <Pressable
-              onPress={onToggleVoice}
-              disabled={transcribingVoice}
               accessibilityRole="button"
-              accessibilityLabel={
-                recordingVoice ? '停止录音并转写' : transcribingVoice ? '正在语音转写' : '语音输入'
-              }
-              style={({ pressed }) => [
-                styles.key,
-                recordingVoice && { backgroundColor: palette.dangerSoft },
-                { opacity: transcribingVoice ? 0.5 : pressed ? 0.7 : 1 },
-              ]}
+              accessibilityLabel="添加附件"
+              onPress={handlePlus}
+              disabled={!onPickAttachment && !onAttach}
+              style={({ pressed }) => [styles.key, pressed && { opacity: 0.65 }]}
             >
               <BrandIcon
-                name={recordingVoice ? 'square' : transcribingVoice ? 'loader' : 'mic'}
-                size={recordingVoice ? 14 : 17}
-                color={recordingVoice ? palette.danger : palette.textDim}
+                name={plusOpen ? 'close' : 'plus'}
+                size={18}
+                color={palette.textDim}
                 strokeWidth={2}
               />
             </Pressable>
-          ) : null}
 
-          <Pressable
-            onPress={showStop ? onStop : onSend}
-            disabled={!showStop && !canSend}
-            accessibilityRole="button"
-            accessibilityLabel={
-              showStop ? '停止' : running && hasText && canSteer ? '插话并继续' : '发送'
-            }
-            style={({ pressed }) => [
-              styles.send,
-              showStop && { backgroundColor: palette.glassStrong },
-              { opacity: showStop || canSend ? (pressed ? 0.75 : 1) : 0.3 },
-            ]}
-          >
-            <BrandIcon
-              name={showStop ? 'square' : 'arrowUp'}
-              size={16}
-              color={showStop ? palette.text : palette.bg}
-              strokeWidth={2.4}
+            <TextInput
+              ref={inputRef}
+              style={styles.input}
+              value={draft}
+              onChangeText={onChangeDraft}
+              onFocus={() => {
+                if (plusOpen) setPlusOpen(false);
+              }}
+              placeholder={placeholder}
+              placeholderTextColor={palette.textFaint}
+              multiline
+              scrollEnabled
+              textAlignVertical="top"
+              accessibilityLabel="输入框"
+              // 面板打开时空格旁的回车直接执行第一个匹配项；平时保持换行
+              submitBehavior={commandOpen ? 'submit' : 'newline'}
+              onSubmitEditing={commandOpen ? handleSubmitCommand : undefined}
             />
-          </Pressable>
+
+            {speechSupported && onToggleVoice ? (
+              <Pressable
+                onPress={onToggleVoice}
+                disabled={transcribingVoice}
+                accessibilityRole="button"
+                accessibilityLabel={
+                  recordingVoice ? '停止录音并转写' : transcribingVoice ? '正在语音转写' : '语音输入'
+                }
+                style={({ pressed }) => [
+                  styles.key,
+                  recordingVoice && { backgroundColor: palette.dangerSoft },
+                  { opacity: transcribingVoice ? 0.5 : pressed ? 0.7 : 1 },
+                ]}
+              >
+                <BrandIcon
+                  name={recordingVoice ? 'square' : transcribingVoice ? 'loader' : 'mic'}
+                  size={recordingVoice ? 14 : 17}
+                  color={recordingVoice ? palette.danger : palette.textDim}
+                  strokeWidth={2}
+                />
+              </Pressable>
+            ) : null}
+
+            <Pressable
+              onPress={showStop ? onStop : onSend}
+              disabled={!showStop && !canSend}
+              accessibilityRole="button"
+              accessibilityLabel={
+                showStop ? '停止' : running && hasText && canSteer ? '插话并继续' : '发送'
+              }
+              style={({ pressed }) => [
+                styles.send,
+                showStop && { backgroundColor: palette.glassStrong },
+                { opacity: showStop || canSend ? (pressed ? 0.75 : 1) : 0.3 },
+              ]}
+            >
+              <BrandIcon
+                name={showStop ? 'square' : 'arrowUp'}
+                size={16}
+                color={showStop ? palette.text : palette.bg}
+                strokeWidth={2.4}
+              />
+            </Pressable>
+          </View>
         </View>
       </View>
 
@@ -675,10 +701,9 @@ const createStyles = ({ palette: c }: Theme) =>
     paddingBottom: 4,
   },
   box: {
-    flexDirection: 'row',
-    alignItems: 'flex-end',
+    flexDirection: 'column',
     flexShrink: 0,
-    gap: 8,
+    gap: 6,
     backgroundColor: c.glass,
     borderRadius: radius.panel,
     borderWidth: 1,
@@ -689,6 +714,42 @@ const createStyles = ({ palette: c }: Theme) =>
     shadowRadius: 8,
     shadowOffset: { width: 0, height: 2 },
     elevation: 2,
+  },
+  boxRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    gap: 8,
+  },
+  capabilityRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 4,
+    paddingTop: 2,
+  },
+  capabilityChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingLeft: 10,
+    paddingRight: 8,
+    paddingVertical: 5,
+    borderRadius: radius.pill,
+    backgroundColor: c.glassStrong,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: c.border,
+  },
+  capabilityText: {
+    color: c.text,
+    fontSize: 13,
+    fontWeight: '500',
+  },
+  capabilityClose: {
+    width: 17,
+    height: 17,
+    borderRadius: 9,
+    backgroundColor: c.textFaint,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   key: {
     width: 40,
