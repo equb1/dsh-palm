@@ -1,0 +1,769 @@
+import type {
+  AccountState,
+  Approval,
+  Capabilities,
+  EngineEvent,
+  EventName,
+  EventPayloads,
+  Method,
+  ModelOption,
+  Preset,
+  ProtocolError,
+  RequestParams,
+  RequestResults,
+  SessionDetail,
+  SessionSummary,
+  Workspace,
+} from '../protocol';
+import { PROTOCOL_VERSION } from '../protocol';
+import type { ConnectionState, EngineTransport } from './client';
+import {
+  assistantMessageInfo,
+  contentText,
+  projectRecords,
+  readContent,
+  type RealRecord,
+} from '../../../engine/src/real/project';
+
+type Listener<K extends EventName> = (data: EventPayloads[K], event: EngineEvent<K>) => void;
+
+export interface DirectDshOptions {
+  baseUrl: string;
+  token: string;
+  webSocketImpl?: new (url: string, protocols?: string | string[], options?: unknown) => WebSocketLike;
+  fetchImpl?: typeof fetch;
+}
+
+type WebSocketLike = {
+  readyState: number;
+  close(): void;
+  send(data: string): void;
+  onopen: ((ev: unknown) => void) | null;
+  onmessage: ((ev: { data: unknown }) => void) | null;
+  onerror: ((ev: unknown) => void) | null;
+  onclose: ((ev: unknown) => void) | null;
+};
+
+interface DshSessionRow {
+  sessionId: string;
+  updatedAt?: number;
+  running?: boolean;
+  cwd?: string;
+  projections?: {
+    values?: {
+      title?: string | null;
+      agentPreset?: string;
+      permissions?: { currentValue?: string };
+      workingDirectory?: string;
+      modelSelection?: {
+        lastUsed?: { provider?: string; model?: string; reasoningEffort?: string } | null;
+        next?: { provider?: string; model?: string; reasoningEffort?: string } | null;
+      };
+    };
+  };
+}
+
+function makeUuid(): string {
+  const c = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto;
+  if (typeof c?.randomUUID === 'function') return c.randomUUID();
+  return `id-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function resolveLowEffort(
+  efforts: Array<{ id?: string }> | undefined,
+  rawDefault: unknown,
+): string | undefined {
+  const ids = (efforts ?? [])
+    .map((e) => (typeof e.id === 'string' ? e.id : ''))
+    .filter(Boolean);
+  if (ids.includes('low')) return 'low';
+  return typeof rawDefault === 'string' && rawDefault ? rawDefault : undefined;
+}
+
+function defaultPreset(id: string): Preset {
+  return {
+    id,
+    name: id === 'standard' ? '标准' : id,
+    glyph: '⚡',
+    tagline: '桌面端预设',
+    version: '1',
+    builtin: true,
+    contract: { tools: [] },
+    modelPolicy: {},
+  };
+}
+
+/**
+ * 方案 A：免脚本直连原生桌面版 DSH Web（`http(s)://.../?token=...`）。
+ *
+ * 直接对接官方 HTTP `/api/*` 与 WebSocket `/api/remote.mux`，复用 `engine/src/real/project`
+ * 做回合投影，不需要在电脑运行额外的桥接进程。
+ */
+export class DirectDshTransport implements EngineTransport {
+  private readonly baseUrl: string;
+  private readonly token: string;
+  private readonly fetchFn: typeof fetch;
+  private readonly wsCtor?: DirectDshOptions['webSocketImpl'];
+
+  private cookie = '';
+  private state: ConnectionState = 'idle';
+  private _caps: Capabilities | null = null;
+  private seq = 0;
+  private muxWs: WebSocketLike | null = null;
+  private closed = false;
+  private activeFollow: { sessionId: string; streamId: string } | null = null;
+  private lastAssistantSeq = new Map<string, number>();
+  private workspaceBySession = new Map<string, string>();
+  private workspacesCache: Workspace[] = [];
+  private listeners = new Map<string, Set<(data: unknown, event: EngineEvent) => void>>();
+  private anyListeners = new Set<(event: EngineEvent) => void>();
+  private stateListeners = new Set<(s: ConnectionState, detail?: string) => void>();
+
+  constructor(options: DirectDshOptions) {
+    this.baseUrl = options.baseUrl.replace(/\/$/, '');
+    this.token = options.token;
+    this.fetchFn = options.fetchImpl ?? fetch;
+    this.wsCtor = options.webSocketImpl;
+  }
+
+  get connectionState(): ConnectionState {
+    return this.state;
+  }
+
+  get caps(): Capabilities | null {
+    return this._caps;
+  }
+
+  get lastSeq(): number {
+    return this.seq;
+  }
+
+  async connect(): Promise<Capabilities> {
+    this.closed = false;
+    this.setState('connecting');
+    await this.authenticate();
+
+    const [presetsRes] = await Promise.all([
+      this.rpc<{ presets?: Array<{ id: string }> }>('agentPresets/list').catch(() => ({ presets: [] })),
+      this.openMux(),
+    ]);
+
+    const presets: Preset[] = (presetsRes.presets ?? []).map((p) => defaultPreset(p.id));
+    const caps: Capabilities = {
+      protocol: PROTOCOL_VERSION,
+      host: {
+        id: `dsh-direct:${this.baseUrl}`,
+        name: '电脑 DeepSeek (直连)',
+        kind: 'desktop',
+        platform: 'desktop',
+        engineVersion: 'direct',
+      },
+      events: ['session.created', 'session.updated', 'block.delta', 'run.finished', 'approval.requested'],
+      actions: ['approve', 'reject', 'steer', 'stop', 'create_session'],
+      presets: presets.length > 0 ? presets : [defaultPreset('standard')],
+      workspaces: this.workspacesCache,
+      limits: { maxAttachmentMB: 20, maxFetchFileMB: 10 },
+    };
+    this._caps = caps;
+    this.setState('connected');
+    return caps;
+  }
+
+  async request<M extends Method>(method: M, params: RequestParams[M]): Promise<RequestResults[M]> {
+    switch (method) {
+      case 'capabilities.get':
+        return (this._caps ?? (await this.connect())) as RequestResults[M];
+      case 'sessions.list': {
+        const { items } = await this.rpc<{ items?: DshSessionRow[] }>('session/list', { _request: {} });
+        const sessions: SessionSummary[] = (items ?? []).map((item) => this.toSummary(item));
+        return { sessions } as RequestResults[M];
+      }
+      case 'sessions.get': {
+        const { sessionId } = params as RequestParams['sessions.get'];
+        this.startSessionFollow(sessionId);
+        const detail = await this.fetchSessionDetail(sessionId);
+        return { session: detail } as RequestResults[M];
+      }
+      case 'sessions.create': {
+        const { presetId, workspaceId } = params as RequestParams['sessions.create'];
+        let targetWs = workspaceId || this.workspacesCache[0]?.id;
+        if (!targetWs) {
+          const init = await this.rpc<{ workspace?: { workspaceId?: string } }>(
+            'workspace/initializeDefault',
+            {},
+          ).catch(() => undefined);
+          targetWs = init?.workspace?.workspaceId;
+        }
+        if (!targetWs) throw new Error('电脑端 DSH 暂无可用工作区，请先在桌面端新建工作区');
+        const sessionId = `session-${makeUuid()}`;
+        await this.rpc('session/create', {
+          request: {
+            workspaceId: targetWs,
+            sessionId,
+            agentPreset: presetId || 'standard',
+          },
+        });
+        const session = this.toSummary({
+          sessionId,
+          updatedAt: Date.now(),
+          running: false,
+          projections: { values: { title: '新会话', agentPreset: presetId || 'standard' } },
+        });
+        this.emit('session.created', { session });
+        return { session } as RequestResults[M];
+      }
+      case 'sessions.send': {
+        const { sessionId, text } = params as RequestParams['sessions.send'];
+        this.startSessionFollow(sessionId);
+        await this.rpc('session/prompt', {
+          request: {
+            requestId: makeUuid(),
+            sessionId,
+            mode: 'queue',
+            content: [{ type: 'text', text: text.trim() || '请查看当前会话上下文。' }],
+          },
+        });
+        return { accepted: true, runId: makeUuid() } as RequestResults[M];
+      }
+      case 'sessions.steer': {
+        const { sessionId, text } = params as RequestParams['sessions.steer'];
+        this.startSessionFollow(sessionId);
+        await this.rpc('session/prompt', {
+          request: {
+            requestId: makeUuid(),
+            sessionId,
+            mode: 'steer',
+            content: [{ type: 'text', text: text.trim() }],
+          },
+        });
+        return { accepted: true } as RequestResults[M];
+      }
+      case 'sessions.stop': {
+        const { sessionId } = params as RequestParams['sessions.stop'];
+        await this.rpc('session/cancel', { request: { sessionId } });
+        return { accepted: true } as RequestResults[M];
+      }
+      case 'sessions.rename': {
+        const { sessionId, title } = params as RequestParams['sessions.rename'];
+        await this.rpc('session/rename', { request: { sessionId, title: title.trim() } });
+        const session = await this.fetchSessionDetail(sessionId);
+        return { session } as RequestResults[M];
+      }
+      case 'sessions.delete': {
+        const { sessionId } = params as RequestParams['sessions.delete'];
+        await this.rpc('session/delete', { request: { sessionId } });
+        return { ok: true } as RequestResults[M];
+      }
+      case 'models.list': {
+        type Catalog = {
+          default?: { provider?: string; model?: string; reasoningEffort?: string };
+          groups?: Array<{
+            id?: string;
+            name?: string;
+            models?: Array<{
+              id?: string;
+              name?: string;
+              description?: string;
+              reasoning?: {
+                efforts?: Array<{ id?: string; name?: string; description?: string }>;
+                defaultEffort?: string;
+              };
+            }>;
+          }>;
+        };
+        const catalog = await this.rpc<Catalog>('session/modelCatalog', {});
+        const models: ModelOption[] = [];
+        for (const group of catalog.groups ?? []) {
+          for (const item of group.models ?? []) {
+            const efforts = (item.reasoning?.efforts ?? [])
+              .map((e) => ({
+                id: String(e.id ?? ''),
+                name: String(e.name ?? e.id ?? ''),
+                ...(typeof e.description === 'string' ? { description: e.description } : {}),
+              }))
+              .filter((e) => e.id.length > 0);
+            models.push({
+              provider: String(group.id ?? ''),
+              providerName: String(group.name ?? group.id ?? ''),
+              id: String(item.id ?? ''),
+              name: String(item.name ?? item.id ?? ''),
+              ...(typeof item.description === 'string' ? { description: item.description } : {}),
+              efforts,
+              defaultEffort: resolveLowEffort(efforts, item.reasoning?.defaultEffort),
+            });
+          }
+        }
+        const first = models[0];
+        return {
+          models,
+          default: first
+            ? {
+                provider: first.provider,
+                model: first.id,
+                ...(first.defaultEffort ? { reasoningEffort: first.defaultEffort } : {}),
+              }
+            : undefined,
+        } as RequestResults[M];
+      }
+      case 'sessions.setModel': {
+        const { sessionId, provider, model, reasoningEffort } =
+          params as RequestParams['sessions.setModel'];
+        await this.rpc('session/selectModel', {
+          request: { sessionId, provider, model, ...(reasoningEffort ? { reasoningEffort } : {}) },
+        });
+        const session = await this.fetchSessionDetail(sessionId);
+        return { session } as RequestResults[M];
+      }
+      case 'permissions.list': {
+        const catalog = await this.rpc<{
+          options?: Array<{ value?: string; name?: string; description?: string }>;
+          defaultPreset?: string;
+        }>('permissionPresets/catalog', {});
+        const options = (catalog.options ?? [])
+          .map((o) => ({
+            value: String(o.value ?? ''),
+            name: String(o.name ?? o.value ?? ''),
+            ...(typeof o.description === 'string' ? { description: o.description } : {}),
+          }))
+          .filter((o) => o.value.length > 0);
+        return { options, default: catalog.defaultPreset } as RequestResults[M];
+      }
+      case 'sessions.setPermission': {
+        const { sessionId, preset } = params as RequestParams['sessions.setPermission'];
+        await this.rpc('commands/execute', {
+          agentId: sessionId,
+          line: `/permission ${preset}`,
+          submittedAttachments: [],
+        });
+        const session = await this.fetchSessionDetail(sessionId);
+        return { session } as RequestResults[M];
+      }
+      case 'workspaces.list': {
+        if (this.workspacesCache.length === 0) {
+          const init = await this.rpc<{ workspace?: { workspaceId?: string; title?: string; path?: string } }>(
+            'workspace/initializeDefault',
+            {},
+          ).catch(() => undefined);
+          if (init?.workspace?.workspaceId) {
+            this.workspacesCache = [
+              {
+                id: init.workspace.workspaceId,
+                name: init.workspace.title || init.workspace.path || '默认工作区',
+                root: init.workspace.path || '',
+                presetIds: [],
+              },
+            ];
+          }
+        }
+        return { workspaces: this.workspacesCache } as RequestResults[M];
+      }
+      case 'approvals.list':
+        return { approvals: [] } as unknown as RequestResults[M];
+      case 'approvals.resolve': {
+        const { approvalId, decision } = params as RequestParams['approvals.resolve'];
+        await this.rpc('$events/result', {
+          eventId: approvalId,
+          outcome: { kind: 'result', value: decision === 'approve' ? 'allowed-once' : 'denied' },
+        });
+        return { ok: true } as unknown as RequestResults[M];
+      }
+      case 'questions.answer': {
+        const { sessionId, callId, answers } = params as RequestParams['questions.answer'];
+        await this.rpc('userQuestions/answer', {
+          agentId: sessionId,
+          callId,
+          answer: { answers },
+        });
+        return { accepted: true } as unknown as RequestResults[M];
+      }
+      case 'account.state': {
+        const account = await this.rpc<AccountState>('account/getState', {}).catch(
+          () => ({ status: 'signed-out', attempt: null, links: { usageUrl: '', topUpUrl: '' } } satisfies AccountState),
+        );
+        return { account } as RequestResults[M];
+      }
+      case 'events.since':
+        return { events: [], latestSeq: this.seq, truncated: false } as unknown as RequestResults[M];
+      default:
+        throw Object.assign(new Error(`直连模式暂不支持 ${method}`), {
+          code: 'unsupported' satisfies ProtocolError['code'],
+        });
+    }
+  }
+
+  on<K extends EventName>(event: K, listener: Listener<K>): () => void {
+    let set = this.listeners.get(event);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(event, set);
+    }
+    const wrapped = listener as unknown as (data: unknown, ev: EngineEvent) => void;
+    set.add(wrapped);
+    return () => {
+      set?.delete(wrapped);
+    };
+  }
+
+  onAny(listener: (event: EngineEvent) => void): () => void {
+    this.anyListeners.add(listener);
+    return () => this.anyListeners.delete(listener);
+  }
+
+  onStateChange(listener: (s: ConnectionState, detail?: string) => void): () => void {
+    this.stateListeners.add(listener);
+    listener(this.state);
+    return () => this.stateListeners.delete(listener);
+  }
+
+  close(): void {
+    this.closed = true;
+    this.activeFollow = null;
+    try {
+      this.muxWs?.close();
+    } catch {
+      /* ignore */
+    }
+    this.muxWs = null;
+    this.setState('closed');
+  }
+
+  /* --------------------------------- 内部 --------------------------------- */
+
+  private async authenticate(): Promise<void> {
+    const res = await this.fetchFn(`${this.baseUrl}/?token=${encodeURIComponent(this.token)}`, {
+      method: 'GET',
+      redirect: 'manual',
+    });
+    const headerCookie = res.headers.get?.('set-cookie');
+    if (headerCookie) {
+      this.cookie = headerCookie
+        .split(/,(?=\s*[^;]+=)/)
+        .map((part) => part.split(';')[0]?.trim() ?? '')
+        .filter(Boolean)
+        .join('; ');
+    }
+    await this.rpc('session/list', { _request: {} });
+  }
+
+  private async rpc<T = unknown>(method: string, args: unknown = {}): Promise<T> {
+    const headers: Record<string, string> = { 'content-type': 'application/json' };
+    if (this.cookie) headers.cookie = this.cookie;
+    const res = await this.fetchFn(`${this.baseUrl}/api/${method}`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        type: 'client-request',
+        rpcId: makeUuid(),
+        method,
+        payload: { args },
+      }),
+    });
+    if (!res.ok) throw new Error(`直连 ${method} 失败（HTTP ${res.status}）`);
+    const body = (await res.json()) as {
+      result: { ok: true; value: T } | { ok: false; error?: { message?: string } };
+    };
+    if (!body.result?.ok) {
+      throw new Error(body.result?.error?.message || `直连 ${method} 调用被拒绝`);
+    }
+    return body.result.value;
+  }
+
+  private toSummary(item: DshSessionRow): SessionSummary {
+    const v = item.projections?.values;
+    const ms = v?.modelSelection;
+    const picked = ms?.next ?? ms?.lastUsed ?? undefined;
+    return {
+      id: item.sessionId,
+      title: v?.title?.trim() || '新会话',
+      presetId: v?.agentPreset || 'standard',
+      workspaceId: this.workspaceBySession.get(item.sessionId) || v?.workingDirectory || 'default',
+      hostId: this._caps?.host.id ?? `dsh-direct:${this.baseUrl}`,
+      status: item.running ? 'running' : 'idle',
+      updatedAt: item.updatedAt ?? Date.now(),
+      unread: 0,
+      preview: '',
+      ...(v?.permissions?.currentValue ? { permission: v.permissions.currentValue } : {}),
+      ...(picked?.provider && picked?.model
+        ? {
+            model: {
+              provider: picked.provider,
+              model: picked.model,
+              ...(picked.reasoningEffort ? { reasoningEffort: picked.reasoningEffort } : {}),
+            },
+          }
+        : {}),
+    };
+  }
+
+  private openMux(): Promise<void> {
+    return new Promise((resolve) => {
+      const wsUrl = this.baseUrl.replace(/^http/i, 'ws') + '/api/remote.mux';
+      const Ctor = this.wsCtor ?? (WebSocket as unknown as DirectDshOptions['webSocketImpl']);
+      if (!Ctor) {
+        resolve();
+        return;
+      }
+      const ws = this.cookie
+        ? new Ctor(wsUrl, undefined, { headers: { cookie: this.cookie } })
+        : new Ctor(wsUrl);
+      this.muxWs = ws;
+      const wsFollowId = makeUuid();
+      const eventsId = makeUuid();
+      let settled = false;
+      const done = (): void => {
+        if (settled) return;
+        settled = true;
+        resolve();
+      };
+
+      ws.onopen = () => {
+        ws.send(JSON.stringify({ type: 'open', streamId: wsFollowId, endpoint: 'workspace/follow', payload: { args: {} } }));
+        ws.send(JSON.stringify({ type: 'open', streamId: eventsId, endpoint: '$events', payload: { args: {} } }));
+        if (this.activeFollow) {
+          ws.send(
+            JSON.stringify({
+              type: 'open',
+              streamId: this.activeFollow.streamId,
+              endpoint: 'session/follow',
+              payload: {
+                args: {
+                  request: {
+                    address: { kind: 'session', sessionId: this.activeFollow.sessionId },
+                    assistantStream: true,
+                    maxMessages: 200,
+                  },
+                },
+              },
+            }),
+          );
+        }
+        done();
+      };
+
+      ws.onmessage = (ev) => {
+        try {
+          const frame = JSON.parse(String(ev.data)) as {
+            streamId?: string;
+            value?: Record<string, unknown>;
+          };
+          if (!frame.streamId || !frame.value) return;
+          if (frame.streamId === wsFollowId) {
+            this.handleWorkspaceFollow(frame.value);
+            return;
+          }
+          if (this.activeFollow && frame.streamId === this.activeFollow.streamId) {
+            this.handleSessionFollowValue(this.activeFollow.sessionId, frame.value);
+            return;
+          }
+          if (frame.streamId === eventsId) {
+            this.handleMuxEvent(frame.value);
+          }
+        } catch {
+          /* ignore */
+        }
+      };
+
+      ws.onerror = () => done();
+      ws.onclose = () => {
+        if (!this.closed && this.state === 'connected') {
+          this.setState('reconnecting');
+        }
+        done();
+      };
+    });
+  }
+
+  private handleWorkspaceFollow(val: Record<string, unknown>): void {
+    const items = (val.value as { items?: Array<{ workspaceId?: string; title?: string; path?: string; sessionIds?: string[] }> })?.items;
+    if (!Array.isArray(items)) return;
+    this.workspacesCache = items
+      .filter((w) => typeof w.workspaceId === 'string')
+      .map((w) => ({
+        id: String(w.workspaceId),
+        name: w.title || w.path || String(w.workspaceId),
+        root: w.path || '',
+        presetIds: [],
+      }));
+    for (const w of items) {
+      if (!w.workspaceId || !Array.isArray(w.sessionIds)) continue;
+      for (const sid of w.sessionIds) this.workspaceBySession.set(sid, w.workspaceId);
+    }
+  }
+
+  private startSessionFollow(sessionId: string): void {
+    if (this.activeFollow?.sessionId === sessionId) return;
+    const streamId = makeUuid();
+    this.activeFollow = { sessionId, streamId };
+    if (this.muxWs && this.muxWs.readyState === 1) {
+      this.muxWs.send(
+        JSON.stringify({
+          type: 'open',
+          streamId,
+          endpoint: 'session/follow',
+          payload: {
+            args: {
+              request: {
+                address: { kind: 'session', sessionId },
+                assistantStream: true,
+                maxMessages: 200,
+              },
+            },
+          },
+        }),
+      );
+    }
+  }
+
+  private fetchSessionDetail(sessionId: string): Promise<SessionDetail> {
+    return new Promise((resolve, reject) => {
+      const wsUrl = this.baseUrl.replace(/^http/i, 'ws') + '/api/remote.mux';
+      const Ctor = this.wsCtor ?? (WebSocket as unknown as DirectDshOptions['webSocketImpl']);
+      if (!Ctor) {
+        reject(new Error('当前环境缺少 WebSocket 支持'));
+        return;
+      }
+      const ws = this.cookie
+        ? new Ctor(wsUrl, undefined, { headers: { cookie: this.cookie } })
+        : new Ctor(wsUrl);
+      const streamId = makeUuid();
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        try { ws.close(); } catch { /* ignore */ }
+        reject(new Error('拉取会话详情超时'));
+      }, 12_000);
+
+      ws.onopen = () => {
+        ws.send(
+          JSON.stringify({
+            type: 'open',
+            streamId,
+            endpoint: 'session/follow',
+            payload: {
+              args: {
+                request: {
+                  address: { kind: 'session', sessionId },
+                  assistantStream: true,
+                  maxMessages: 200,
+                },
+              },
+            },
+          }),
+        );
+      };
+      ws.onmessage = (ev) => {
+        try {
+          const frame = JSON.parse(String(ev.data)) as {
+            streamId?: string;
+            value?: {
+              header?: { agentPreset?: string };
+              records?: RealRecord[];
+              projections?: { values?: { title?: string | null } };
+            };
+          };
+          if (frame.streamId !== streamId || !frame.value?.header) return;
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          try { ws.close(); } catch { /* ignore */ }
+          const records = frame.value.records ?? [];
+          const proj = projectRecords(records, { finalizeUnfinished: true });
+          const title = frame.value.projections?.values?.title?.trim() || '新会话';
+          resolve({
+            id: sessionId,
+            title,
+            presetId: frame.value.header.agentPreset || 'standard',
+            workspaceId: this.workspaceBySession.get(sessionId) || 'default',
+            hostId: this._caps?.host.id ?? `dsh-direct:${this.baseUrl}`,
+            status: 'idle',
+            updatedAt: Date.now(),
+            unread: 0,
+            preview: '',
+            turns: proj.turns,
+            contract: { tools: [], net: 'allow' },
+          });
+        } catch {
+          /* ignore */
+        }
+      };
+      ws.onerror = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(new Error('直连会话读取失败'));
+      };
+    });
+  }
+
+  private handleSessionFollowValue(sessionId: string, value: Record<string, unknown>): void {
+    const rev = typeof value.seq === 'number' ? value.seq : undefined;
+    const kind = typeof value.type === 'string' ? value.type : '';
+    const data = (value.data ?? {}) as Record<string, unknown>;
+    if (kind === 'assistant/message') {
+      if (rev !== undefined && (this.lastAssistantSeq.get(sessionId) ?? -1) >= rev) return;
+      if (rev !== undefined) this.lastAssistantSeq.set(sessionId, rev);
+      const content = readContent(data.content);
+      const info = assistantMessageInfo(undefined, data);
+      const text = contentText(content);
+      if (info && text) {
+        const turnId = `t-${info.turn}`;
+        this.emit('block.delta', {
+          sessionId,
+          runId: turnId,
+          turnId,
+          blockId: `${turnId}:text`,
+          op: 'replace',
+          text,
+        });
+      }
+    } else if (kind === 'turn/completed') {
+      const turnNum = typeof data.turn === 'number' ? data.turn : 0;
+      const runId = `t-${turnNum}`;
+      this.emit('run.finished', {
+        sessionId,
+        runId,
+        reason: 'done',
+      });
+    }
+  }
+
+  private handleMuxEvent(frame: Record<string, unknown>): void {
+    if (frame.type === 'waterfall' && typeof frame.eventId === 'string') {
+      const approval: Approval = {
+        id: frame.eventId,
+        sessionId: String(frame.agentId ?? ''),
+        runId: String(frame.eventId),
+        createdAt: Date.now(),
+        kind: 'approval',
+        title: String(frame.event ?? '等待确认'),
+        risk: 'medium',
+        summary: '请在电脑端或此处确认放行',
+        actions: ['approve', 'reject'],
+      };
+      this.emit('approval.requested', { approval });
+    }
+  }
+
+  private setState(next: ConnectionState, detail?: string): void {
+    this.state = next;
+    for (const fn of this.stateListeners) fn(next, detail);
+  }
+
+  private emit<K extends EventName>(event: K, data: EventPayloads[K]): void {
+    this.seq += 1;
+    const envelope: EngineEvent<K> = {
+      type: 'event',
+      v: PROTOCOL_VERSION,
+      event,
+      seq: this.seq,
+      data,
+    };
+    for (const fn of this.listeners.get(event) ?? []) {
+      fn(data, envelope);
+    }
+    for (const fn of this.anyListeners) {
+      fn(envelope as EngineEvent);
+    }
+  }
+}

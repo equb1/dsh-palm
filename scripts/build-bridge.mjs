@@ -57,6 +57,12 @@ copyFileSync(OUT, ASSET);
 for (const launcher of ['start-pc-host.ps1', 'start-pc-host.bat', 'start-pc-host.command']) {
   copyFileSync(`scripts/host-launcher/${launcher}`, `dist/${launcher}`);
 }
+mkdirSync('dist/dsh-plugin-palm', { recursive: true });
+copyFileSync(OUT, 'dist/dsh-plugin-palm/dsh-palm-bridge.cjs');
+for (const pluginFile of ['package.json', 'index.cjs', 'install-plugin.ps1', 'install-plugin.sh']) {
+  copyFileSync(`scripts/dsh-plugin-palm/${pluginFile}`, `dist/dsh-plugin-palm/${pluginFile}`);
+}
 console.log(`\n打包完成: ${OUT}  ${(size / 1024).toFixed(1)} KB`);
 console.log(`APK 补丁: ${ASSET}`);
 console.log('启动脚本: dist/start-pc-host.{ps1,bat,command}');
+console.log('桌面端插件包: dist/dsh-plugin-palm/');

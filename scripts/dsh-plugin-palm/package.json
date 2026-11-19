@@ -1,0 +1,14 @@
+{
+  "name": "dsh-plugin-palm",
+  "version": "0.2.15",
+  "description": "Crabstack (dsh-palm) 桌面端原生伴侣插件：随 DeepSeek Desktop 启动自动拉起局域网发现与扫码桥接，无需每天手动打开终端脚本。",
+  "type": "commonjs",
+  "main": "index.cjs",
+  "dsh": {
+    "plugin": {
+      "id": "dsh-plugin-palm",
+      "displayName": "Crabstack 手机互联",
+      "description": "随桌面端 DSH 自动提供局域网扫码配对与同步服务"
+    }
+  }
+}
