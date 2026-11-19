@@ -165,7 +165,7 @@ export function LaunchOverlay({ state: propState }: Props): React.ReactElement |
             ]}
           />
           <Animated.View style={[styles.emblem, { transform: [{ scale: badgeScale }] }]}>
-            <Text style={styles.emblemGlyph}>蟹</Text>
+            <Text style={styles.emblemGlyph}>锦</Text>
           </Animated.View>
         </View>
         <Text style={styles.title}>Crabstack</Text>
