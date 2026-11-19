@@ -24,6 +24,7 @@ import { badgeFor, canSwitch } from '../state/engineManager';
 import { isConversationReadOnly, stripEngineNoticeTurns } from '../lib/handoff';
 import { engineTagForLink } from '../state/sessionList';
 import { Composer } from './Composer';
+import { shouldShowComposerPresets } from './composerPresets';
 import { ScreenshotPromptBanner } from './components';
 import { SmoothKeyboardAvoid } from './SmoothKeyboardAvoid';
 import { ModelSheet } from './ModelSheet';
@@ -1603,8 +1604,8 @@ function ChatScreenInner({
           }
           presets={state.caps?.presets ?? EMPTY_PRESETS}
           activePresetId={session.presetId}
-          // 真宿主没有会话内换预设的接口时，只显示当前锦囊，不给点
-          showPresets={(state.caps?.presets?.length ?? 0) > 0}
+          // 轻引擎隐藏冗余「预设 · 轻引擎」胶囊；完整/远程模式展示真实人设预设
+          showPresets={shouldShowComposerPresets(state.engineKind, state.caps?.presets)}
           presetsInteractive={state.caps?.actions.includes('switch_preset') ?? false}
           onPickPreset={handlePickPreset}
           permissions={state.permissions}
