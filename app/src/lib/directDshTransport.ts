@@ -23,7 +23,7 @@ import {
   projectRecords,
   readContent,
   type RealRecord,
-} from '../../../engine/src/real/project';
+} from './dshProject';
 
 type Listener<K extends EventName> = (data: EventPayloads[K], event: EngineEvent<K>) => void;
 

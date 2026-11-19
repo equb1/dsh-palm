@@ -1,6 +1,6 @@
 # 锦囊 · 产品路线与待办总览 (Roadmap & Backlog)
 
-> 更新时间：2026-11-19（同步至 `0.2.14` 基线与新一轮体验/连接重构规划；**本文件为后续工作与发版排期的唯一入口**）  
+> 更新时间：2026-11-19（已合入 `0.2.15` 交互、主题、桌宠、语音与电脑直连代码实现，待真机回归验收与发版；**本文件为后续工作与发版排期的唯一入口**）  
 > 需求底座：[REQUIREMENTS](REQUIREMENTS.md) · 技术实现：[TECHNICAL](TECHNICAL.md) · 任务台账与规则：[AI-TASKS](AI-TASKS.md) · 踩坑记录：[PITFALLS](PITFALLS.md) · 多端/历史架构：[SESSION-SYNC](SESSION-SYNC.md) · 发布与热更新：[RELEASE](RELEASE.md)
 
 ---
@@ -32,27 +32,21 @@
   - `ShareTurnSheet` 启 `forShareCard` 比例列宽折行渲染全表，配合 `HostModule.computeFullBounds()` 限制子 `HorizontalScrollView` 宽度消除长图右侧空白与表格截断；
   - 修复上游 `dsh` `workspace/initializeDefault` 合法返回 `undefined` 引起的崩溃，及 `workspace/follow` 超时清空完整侧工作区缓存的问题。
 
+### `0.2.15`（体验批处理、原声/直连增强）
+- **交互与首屏闭环**：`PopoverOverlayProvider` 同窗口浮层消除键盘弹起时弹窗窜位；完整模式模型默认推理等级改为 `low`；待发图片圆角缩略图 + 全屏放大与文档紧凑预览卡；冷启动自动回到最近会话，无会话进入 WorkBuddy 风格纵向能力胶囊首页。
+- **视觉与伴侣体系**：6 套主题高对比度校准 + 碧海晴空 `seaside` 低扰动动态海岸主题；重设计桌宠状态（`carrying`/`roam`/`notifyMoment`）、程序化骨骼微动效与三角色精简文案；Android 14+ `ScreenCaptureCallback` 应用内截屏快捷附入浮条。
+- **语音与免脚本电脑直连**：接入 Android 系统原生 `SpeechRecognizer`（免 API Key、全模式通用，保留 `/v1/tools/asr` 回退）；新增原生 DSH Web `/?token=` 直连传输（方案 A）与桌面 Cordis 插件 `dsh-plugin-palm`（方案 B），同步对齐 `strings.xml` `expo_runtime_version` 至 `0.2.15`。
+
 ---
 
 ## 三、接下来工作内容（按优先级排序）
 
-### P0 · 近期重点（当前体验重构闭环 & `0.2.15` 真机验收）
+### P0 · 近期重点（`0.2.15` 真机回归验收）
 
-1. **交互与界面体验批处理（按「一需求一分支」从 `develop` 推进并合回 `develop` / `main`）**
-   - **`fix/popover-keyboard-anchor`**：修复键盘顶起时点「工作区内修改 / 预设·标准」弹窗窜位及收键盘回弹（同窗口根级浮层 + 键盘态实时重测）。
-   - **`fix/full-default-effort-low`**：完整模式模型默认推理等级统一改为 `low`（兼容用户手动切换）。
-   - **`feat/attachment-preview`**：输入区附件改版——图片渲染方形圆角缩略图且点击全屏放大；文档/文件渲染紧凑卡片且点击直接预览。
-   - **`feat/home-skills-resume`**：启动若有最近打开的会话则直接展示该会话；否则进入新版首页（参考 WorkBuddy 纵向能力胶囊排列，基于真实能力注册表驱动、可扩展，点击进入推荐提示与输入框模式标签态）。
-   - **`feat/themes-seaside`**：重设计全套预设主题色盘（`light / dark / deepy / violet / emerald`），并新增海/沙/蓝天元素的动态微动效主题 **`seaside`（碧海晴空）**，确保底纹绝不遮挡正文阅读。
-   - **`feat/pet-rework`**：重设计桌宠状态逻辑、原生微动效与三角色气泡文案（含截屏反应、搬运、长任务鼓励等）。
-   - **`feat/screenshot-detect`**：接入 Android 14+ 官方 `ScreenCaptureCallback`（`DETECT_SCREEN_CAPTURE`）识别应用内截屏行为并提供快捷提问/附入浮条。
-   - **`feat/native-voice-asr`**：接入免 API Key 的 Android 系统原生 `SpeechRecognizer` 实时语音输入识别（轻/完整/账号模式全通用），保留 WAV + `/v1/tools/asr` 回退。
-   - **`feat/pc-connect-ux`（方案 A + B）**：手机端直接适配原版 DSH Web 协议（免桥连接） + 电脑侧打包为 **DSH 原生插件**（装一次随电脑桌面 DSH 自动启动，免终端运行脚本），并简化 `ConnectScreen` 入口。
-
-2. **真机全链路回归验收（随 `0.2.15` 正式签名包一起验收）**
-   - 本批 P0 新增改动实机核验（键盘弹窗、默认 `low`、附件预览、启动续聊与首页胶囊、`seaside` 主题不挡字、桌宠新动效、截屏检测、双模式语音输入、免脚本电脑直连）；
+1. **真机全链路回归验收（随 `0.2.15` 正式签名包一起验收）**
+   - 本批 `0.2.15` 新增改动实机核验（键盘弹窗、默认 `low`、附件预览、启动续聊与首页胶囊、`seaside` 主题不挡字、桌宠新动效、截屏检测、双模式语音输入、免脚本电脑直连）；
    - 既有核心链路复测：完整模式多工作区与用时、`TurnView` 折叠不闪烁、正文超链接打开与已删除删除线、长图表格无右侧空白、保活通知「停止」、`seq` 断网续传、Vault 还原与 DeepSeek 轻引擎工具。
-   - 发版对齐：同步 `strings.xml` 的 `expo_runtime_version`、上传最新签名 APK 到 GitHub Releases 并推送更新 `site/assets/release.json`。
+   - 发版上传：上传 `0.2.15` 签名 APK 到 GitHub Releases 并推送更新 `site/assets/release.json`。
 
 ---
 
