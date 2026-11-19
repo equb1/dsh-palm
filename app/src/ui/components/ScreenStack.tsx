@@ -3,15 +3,17 @@ import { Animated, StyleSheet, View, useWindowDimensions } from 'react-native';
 
 import { motion } from '../theme';
 import { ScreenActiveContext } from '../useStore';
+import { resolveStackSlideRange } from './screenStackGeometry';
 
 /**
  * 轻量页面栈（U7 动效重做）。
  *
  * 旧实现是 ScreenFade：只有一个容器，切页时旧页瞬间卸载、新页先画一帧再
  * opacity.setValue(0)，视觉上就是“闪一下/雪花”。这里改成真正的栈：
- *  - 前进：新页从右侧滑入，旧页左移 24% + 轻微压暗，保留挂载；
- *  - 返回：当前页向右滑出，目标页从 -24% 回到 0，滚回原来的滚动位置；
- *  - 只动 translateX/opacity，全部 useNativeDriver。
+ *  - 前进：新页从右侧 [width -> 0] 滑入，旧页同步 [0 -> -width] 滑出（等距并排推拉，永不重叠）；
+ *  - 返回：当前页向右 [0 -> width] 滑出，目标页从 [-width -> 0] 回到原位；
+ *  - 这样在 seaside 等透明动效背景主题下，切换任意页面都不会发生底层文字/桌宠透出重影。
+ *  - 只动 translateX，全部 useNativeDriver。
  *
  * 非当前页用 ScreenActiveContext 冻结 useStore 订阅，避免详情页流式输出时
  * 底下首页/设置页跟着重渲染。
@@ -112,32 +114,19 @@ export function ScreenStack({
         if (isCurrentScreen) page.node = children;
         const node = isCurrentScreen ? children : page.node;
 
-        let translateX: Animated.AnimatedInterpolation<number> | number = 0;
-        if (transition) {
-          if (isTarget) {
-            translateX =
-              transition.direction === 'forward'
-                ? progress.interpolate({ inputRange: [0, 1], outputRange: [widthRef.current, 0] })
-                : progress.interpolate({
-                    inputRange: [0, 1],
-                    outputRange: [-widthRef.current * 0.24, 0],
-                  });
-          } else if (isOutgoing) {
-            translateX =
-              transition.direction === 'forward'
-                ? progress.interpolate({
-                    inputRange: [0, 1],
-                    outputRange: [0, -widthRef.current * 0.24],
-                  })
-                : progress.interpolate({ inputRange: [0, 1], outputRange: [0, widthRef.current] });
-          } else if (index < transition.targetIndex) {
-            translateX = -widthRef.current * 0.24;
-          } else {
-            translateX = widthRef.current;
-          }
-        } else if (index < stack.length - 1) {
-          translateX = -widthRef.current * 0.24;
-        }
+        const range = resolveStackSlideRange({
+          width: widthRef.current,
+          index,
+          stackLength: stack.length,
+          transition,
+        });
+        const translateX: Animated.AnimatedInterpolation<number> | number =
+          transition && range.from !== range.to
+            ? progress.interpolate({
+                inputRange: [0, 1],
+                outputRange: [range.from, range.to],
+              })
+            : range.to;
 
         return (
           <ScreenActiveContext.Provider key={page.key} value={isActive}>
@@ -158,21 +147,6 @@ export function ScreenStack({
               >
                 {node}
               </View>
-              {transition && isOutgoing && transition.direction === 'forward' ? (
-                <Animated.View
-                  pointerEvents="none"
-                  style={[
-                    StyleSheet.absoluteFill,
-                    styles.shade,
-                    {
-                      opacity: progress.interpolate({
-                        inputRange: [0, 1],
-                        outputRange: [0, 0.18],
-                      }),
-                    },
-                  ]}
-                />
-              ) : null}
             </Animated.View>
           </ScreenActiveContext.Provider>
         );
@@ -183,7 +157,6 @@ export function ScreenStack({
 
 const styles = StyleSheet.create({
   fill: { flex: 1 },
-  page: { backgroundColor: 'transparent' },
+  page: { backgroundColor: 'transparent', overflow: 'hidden' },
   hidden: { display: 'none' },
-  shade: { backgroundColor: '#000000' },
 });
