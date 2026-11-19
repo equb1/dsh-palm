@@ -49,6 +49,8 @@ function joinRoot(root: string, relPath: string): string {
 export interface FilePromptOptions {
   /** 这些 relPath 会作为视觉输入发给模型 */
   visionPaths?: ReadonlySet<string>;
+  /** 这些 relPath 已通过 DeepSeek Files API 上传解析 */
+  parsedPaths?: ReadonlySet<string>;
   /** 视觉降级/超限时追加的一句说明 */
   visionNote?: string;
 }
@@ -62,7 +64,11 @@ export function buildFileLines(
   return files.map((file) => {
     const relPath = assertSafeRelPath(file.relPath);
     const mime = file.mime?.trim() || 'application/octet-stream';
-    const state = options.visionPaths?.has(relPath) ? '视觉输入' : '未解析';
+    const state = options.visionPaths?.has(relPath)
+      ? '视觉输入'
+      : options.parsedPaths?.has(relPath)
+        ? '已云端解析'
+        : '未解析';
     return `- ${joinRoot(root, relPath)} (${mime}, ${formatBytes(file.bytes)}, ${state})`;
   });
 }

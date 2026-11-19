@@ -27,6 +27,7 @@ export class LocalEngineClient implements EngineTransport {
   private anyListeners = new Set<(event: EngineEvent) => void>();
   private stateListeners = new Set<(state: ConnectionState, detail?: string) => void>();
   private detach: (() => void) | null = null;
+  private seq = 0;
 
   constructor(host: LightHost) {
     this.host = host;
@@ -38,6 +39,10 @@ export class LocalEngineClient implements EngineTransport {
 
   get caps(): Capabilities | null {
     return this.capabilities;
+  }
+
+  get lastSeq(): number {
+    return this.seq;
   }
 
   async connect(): Promise<Capabilities> {
@@ -94,6 +99,7 @@ export class LocalEngineClient implements EngineTransport {
   }
 
   private dispatch(event: EngineEvent): void {
+    this.seq = event.seq;
     const listeners = this.listeners.get(event.event);
     if (listeners) {
       for (const listener of [...listeners]) listener(event.data, event);

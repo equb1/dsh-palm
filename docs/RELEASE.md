@@ -1,22 +1,43 @@
 # 发布、首装与升级（E8）
 
-> 状态：2026-11-06。当前设备装的是 **debug** 包，`app-release.apk` 还没上过设备。
+## 0. GitHub 镜像 / Pages / Release
+
+- 仓库：<https://github.com/equb1/dsh-palm>（默认分支 `main`，AGPL-3.0）
+- 落地页：<https://equb1.github.io/dsh-palm/>（GitHub Actions 部署 `site/`）
+- 最新 APK：<https://github.com/equb1/dsh-palm/releases/latest>
+- 构建运行时：GitHub Release `runtime-v1`（pre-release）包含 `rootfs.bin` / `payload.bin` / `python.bin`；
+  `scripts/setup-android.sh` 默认从这里下载，`DSH_PALM_RUNTIME_BASE` 可覆盖，失败回退 cnb。
+- 当前 `main` 源码是 0.2.2（versionCode 18）；已上传的 APK 资产以 Releases 页面为准。
+  0.2.2 重新生成了应用图标并改写了落地页，APK 需要在有 release keystore 的机器上重建后上传。
+
+> 状态：2026-11-06 夜间。当前设备装的是 **release** 包（签名 `55df28b9`），
+> 新版 `0.2.0 (2)` 正在用同签名覆盖升级（`adb install -r`，保留数据）。
 > 本文只写发布流程和已确认的签名/数据迁移事实；**卸载/安装前必须让用户确认**。
 
 ## 1. 当前制品
 
 | 项 | 值 |
 |---|---|
-| APK | `app/android/app/build/outputs/apk/release/app-release.apk` |
-| 大小 / sha256 | 243.6 MiB（255,472,630 B）/ `FD7843540A885410A332659B77B6155A5389D53BAB497BD5F9787A0FAD25DCFC` |
+| APK | `dist/dsh-palm-0.2.2-arm64.apk`（构建产物在 `app/android/app/build/outputs/apk/release/app-release.apk`） |
+| 大小 / sha256 | 248.4 MiB（260,473,021 B）/ `e82483d99415f2324fe07a0cfacd399579b5fc13fe024d37630478da67edccf1` |
 | applicationId | `cool.cnb.dshpalm` |
-| versionName / versionCode | `0.1.0` / `1` |
+| versionName / versionCode | `0.2.2` / `18` |
 | 签名 | V2，`CN=DSH Palm`，证书 SHA-256 `50de0609c1f781651301906c0781fe0dd039288bd5efc32883d03b9dac86628c` |
 | keystore | `app/android/keystore/release.jks` + `app/android/keystore.properties`（gitignore） |
 | 签名备份 | `D:\dsh-palm-backup\keystore-2026-11-05\`、`C:\Users\chenf\Desktop\dsh-palm-keystore-backup-2026-11-05\` |
 
-构建：`cd app/android && sh gradlew :app:assembleRelease`；版本号用
+构建：`powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release-android.ps1`；脚本会清 Metro 缓存、
+递增版本、把 APK 复制到 `dist/dsh-palm-<version>-arm64.apk`，并写出 `site/assets/release.json`
+（落地页读取版本、大小、SHA-256 与直链）。版本号也可用
 `DSH_PALM_VERSION_CODE` / `DSH_PALM_VERSION_NAME` 覆盖（升级 release 必须递增 versionCode）。
+
+> 2026-11-09：新图标（锦囊袋 + 抽绳 + 四芒星）、Material Design 3 落地页、明暗双语 README 展示图；
+> versionCode `18` / versionName `0.2.2`，APK 需上传到同一个 GitHub Release 后落地页直链才会生效。
+>
+> 2026-11-09 已用 `scripts/upload-release.ps1 -Draft` 创建 `v0.2.2` **draft** release 并上传
+> `dsh-palm-0.2.2-arm64.apk`（260,473,021 B，GitHub 侧 SHA-256 校验一致）。推送代码触发 Pages
+> 部署后，到 GitHub Releases 点 **Publish**；发布后
+> `/releases/latest/download/dsh-palm-0.2.2-arm64.apk` 直链生效。
 
 > 2026-11-06 05:05 用合并后的 `feat/settings-pages`（含 U2/U4/U5/U6/U8/E2/E3/E5）重新构建，
 > 新 sha256 见上表；versionCode 仍是 1，首装可用，覆盖升级前必须 bump。
@@ -31,6 +52,11 @@
 > 2026-11-06 06:10 又修了 release 发消息报错：patch 脚本 CRLF + 完整引擎默认 provider
 > `deepseek-official` 不可路由（缺 `DEEPSEEK_API_KEY`）。现在 bridge 会自动切到
 > `deepseek-account`，真机完整引擎 `hi` 正常回复。当前 sha256 见上表。
+>
+> 2026-11-06 夜间：versionCode `2` / versionName `0.2.0`，同签名 `adb install -r`
+> 覆盖升级（保留 release 数据）；包含完整引擎 delete/search/shell、深色主题、M2.1–M2.4、
+> LAN 发现、QS/小组件/通知直达。升级后先跑 `npm run release:preflight` 和
+> `npm run device:regression`。
 
 ## 2. 预检（只读，随时可跑）
 
@@ -38,10 +64,11 @@
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release-preflight.ps1
 ```
 
-2026-11-06 输出摘要：APK/元数据/签名/设备/keystore 备份全部 PASS；
-设备已装 `0.1.0 (1)`，设备签名与 release 证书**不一致**（WARN）。
+2026-11-06 夜间输出摘要：APK/元数据/签名/设备/keystore 备份全部 PASS；
+设备已装 `0.2.0 (2)`（release 证书 `55df28b9`），预检仍会打一条“debug/release 证书不同”
+的通用 WARN（脚本按 debug 基线比较，设备本身是 release）。
 
-## 3. 关键事实：debug → release 不能直接覆盖
+## 3. 关键事实：debug → release 不能直接覆盖（当前设备已经是 release）
 
 - 设备当前 debug 包签名与 release 证书不同，`adb install -r app-release.apk` 会报
   `INSTALL_FAILED_UPDATE_INCOMPATIBLE`。
@@ -98,3 +125,69 @@ adb shell am start -W -n cool.cnb.dshpalm/.MainActivity
 4. keystore + 密码两处备份存在且可解密；
 5. 用户确认后再执行路径 A 的卸载/安装；
 6. 装完跑「验收清单」，失败按回滚步骤退回 debug。
+
+## 7. 0.2.8 运行时资产更新清单（2026-11-12）
+
+0.2.8 重新裁剪了 `payload.bin`（158.6MB → 113.7MB，sha256
+`d8058301c0885a343ca6ee9652bfd77861f0c6988db383a574f683c7cad75802`）。
+这次裁剪修掉了误删 `yaml/dist/doc` / `linux-arm64` 原生模块的问题；如果还用旧
+106.8MB 的 payload，完整引擎会启动失败。
+
+发布前按顺序：
+
+1. `npm run runtime:prune:check`（有 stage 时）；
+2. `npm run runtime:verify`（payload/rootfs/python 三个资产）；
+3. 重打 APK（`scripts/release-android.ps1` 已内置上面两步）；
+4. 把新 `payload.bin` 上传到 GitHub Release `runtime-v1`，并**同时**更新
+   `scripts/setup-android.sh` 的 `fetch payload.bin <sha256>`；
+5. 上传 APK 到 `v0.2.8` release，确认 `site/assets/release.json` 的版本/大小/sha256；
+6. 真机升级后先切一次完整模式，看 `logs/engine.log` 是否出现 `token=`；若出现
+   「运行时缺关键文件」，先修 payload 再发版。
+
+> 注意：新 payload 没上传前不要先改 setup 脚本的 hash，否则新环境 setup 会下载失败。
+> 本分支暂时保留旧 hash，注释里已写新值。
+
+
+## 8. 2026-11-12 新 release keystore 与 0.2.8 本机签名
+
+- 本机原来没有 dsh-palm 的 release keystore（只有 `debug.keystore`）。2026-11-12 重新生成：
+  - 文件：`app/android/keystore/release.jks`（alias `dshpalm`，PKCS12）
+  - 密码：`app/android/keystore.properties`（gitignore）
+  - 备份：`~/dsh-palm-keystore-backup-2026-11-12/`（含 jks + properties + README，权限 600）
+  - 证书 SHA-256：`5D:07:32:30:9F:7C:CC:CE:FF:5D:70:E2:76:54:BF:2F:38:C4:82:A1:A2:08:13:30:D2:0B:A5:39:7F:BB:45:8C`
+- 旧 0.2.8 的签名是 Windows 机器上的 `50:DE:06:09…`，私钥不在这台 Mac；新签名无法覆盖升级，
+  2026-11-12 已按用户确认卸载重装（旧 data/会话/凭据清空）。
+- 构建：`bash scripts/release-android.sh 0.2.8 28`；产物 `dist/dsh-palm-0.2.8-arm64.apk`
+  （216.1MB，sha256 `9e7530ab…`），已安装到 PLR110；完整引擎首解压、Python/Office、
+  轻出身自动回轻均已真机验证。
+- 关于 Expo/EAS：这是带 `app/android` 原生工程和 Kotlin/proot 的 bare 项目。`eas build`
+  本质也是在云端跑 Gradle，但会把项目上传；`rootfs.bin/payload.bin/python.bin` 被 `.gitignore`
+  忽略，EAS 默认不会带上（需要 `.easignore` 显式反排除，约 180MB），且 EAS 需要上传 keystore
+  或使用 EAS 托管的新密钥。当前继续用本地 `scripts/release-android.sh`（Gradle + Expo autolinking）。
+
+### 8.1 发布步骤（0.2.8 历史归档）
+
+完整 0.2.8 阶段命令与发布说明已归档至 [archive/57-release-runbook-0.2.8.md](archive/57-release-runbook-0.2.8.md) 与 [archive/56-release-notes-0.2.8.md](archive/56-release-notes-0.2.8.md)。核心上传脚本要点：
+
+1. `node scripts/upload-release.mjs status` 检查本地 APK/payload 哈希与签名证书；
+2. `node scripts/upload-release.mjs payload --replace` 上传新 `payload.bin` 到 `runtime-v1`；
+3. `node scripts/upload-release.mjs apk --target …` 创建 draft release 并校验 digest 后发布。
+
+---
+
+## 9. EAS OTA 热更新与 0.2.9 原生基线（整合自原 `UPDATES.md`）
+
+从 `0.2.4` 起接入 `expo-updates`（EAS Update 通道 `production`）。纯 JS/TS/资源修改可直接发 OTA；涉及 Kotlin、权限、原生包或 `runtimeVersion` 时必须重新打 APK：
+
+- **Project ID**：`ad6383fb-4e39-4086-b79a-789f22d84eba`（`https://u.expo.dev/ad6383fb-4e39-4086-b79a-789f22d84eba`）
+- **发布纯 JS OTA**（在 `app/` 目录执行）：
+
+```powershell
+$env:NODE_OPTIONS='--max-old-space-size=4096'
+npx expo export --platform android --output-dir dist
+npx eas-cli update --skip-bundler --input-dir dist --branch production --platform android --environment production --message "<更新说明>"
+```
+
+- **必须重打 APK 的条件**：修改 `app/android/**`（Kotlin/Gradle/Manifest/权限，如 `0.2.9` 修改 `LanDiscovery.kt`、新增 `CAMERA` 权限）或增删原生依赖（如 `0.2.9` 引入 `expo-camera`）。
+- **版本升级四件套**：同步提升 `app/app.json`（`version` / `runtimeVersion`）、`app/package.json`（`version`）、`app/android/app/src/main/res/values/strings.xml`（`expo_runtime_version`）和 `app/android/app/build.gradle`（`versionCode` / `versionName`），随后在仓库根目录跑 `scripts/release-android.ps1`（Windows）或 `scripts/release-android.sh`（macOS/Linux）。
+- **本地构建注意**：`createReleaseUpdatesResources` 在 `build.gradle` 中配置了强制重算，避免新图片/asset hash 过期；OTA 包按 `runtimeVersion` 严格隔离。

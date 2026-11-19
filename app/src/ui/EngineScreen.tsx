@@ -3,7 +3,7 @@ import { ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-nati
 
 import { store, useStore } from './useStore';
 import { Btn, IconButton } from './parts';
-import { SmoothKeyboardAvoid } from './SmoothKeyboardAvoid';
+import { SmoothKeyboardAvoid, useKeyboardScrollAssist } from './SmoothKeyboardAvoid';
 import { font, radius, space, topInset, useTheme, useThemedStyles, type Theme } from './theme';
 import {
   hostAvailable,
@@ -30,6 +30,7 @@ export function EngineScreen({ onClose }: { onClose: () => void }): React.ReactE
   const state = useStore();
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
+  const kbScroll = useKeyboardScrollAssist();
   const [batteryOk, setBatteryOk] = React.useState<boolean | null>(null);
 
   const host = state.host;
@@ -118,8 +119,18 @@ export function EngineScreen({ onClose }: { onClose: () => void }): React.ReactE
         <View style={{ width: 36 }} />
       </View>
 
-      <SmoothKeyboardAvoid style={styles.body}>
-        <ScrollView contentContainerStyle={styles.scroll}>
+      <SmoothKeyboardAvoid
+        style={styles.body}
+        scrollRef={kbScroll.scrollRef}
+        scrollOffsetY={kbScroll.scrollOffsetY}
+      >
+        <ScrollView
+          ref={kbScroll.scrollRef}
+          onScroll={kbScroll.onScroll}
+          scrollEventThrottle={16}
+          contentContainerStyle={styles.scroll}
+          keyboardShouldPersistTaps="handled"
+        >
           <View style={styles.hero}>
             <View style={[styles.ring, { borderColor: ringColor }]}>
               <Text style={styles.ringTitle}>{ringTitle}</Text>
@@ -218,7 +229,7 @@ export function EngineScreen({ onClose }: { onClose: () => void }): React.ReactE
               </Text>
             </View>
             <Text style={styles.hint}>
-              受限制时系统可能在息屏后杀掉宿主；把锦囊加入「电池优化白名单」可减少断连。
+              受限制时系统可能在息屏后杀掉宿主；把 Crabstack 加入「电池优化白名单」可减少断连。
             </Text>
             <Btn label="打开保活设置" kind="ghost" onPress={() => void openHostBatterySettings()} />
           </View>

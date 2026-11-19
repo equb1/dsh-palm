@@ -16,5 +16,20 @@ export type { EmptyStateProps } from './EmptyState';
 export { SectionHeader } from './SectionHeader';
 export type { SectionHeaderProps } from './SectionHeader';
 
+export { BottomSheet } from './BottomSheet';
+
+export { BrandIcon, BrandMark } from './BrandIcon';
+export type { BrandIconName } from './BrandIcon';
+
+export { TypewriterText, RotatingHint } from './TypewriterText';
+
 export { PickerSheet } from './PickerSheet';
 export type { PickerOption, PickerSheetProps } from './PickerSheet';
+export { AnchoredPopover } from './AnchoredPopover';
+export type { AnchoredPopoverProps, PopoverAnchorRect } from './AnchoredPopover';
+
+export { TopNoticeBanner } from './TopNoticeBanner';
+export { CompanionPet } from './CompanionPet';
+export { InAppBrowserModal } from './InAppBrowserModal';
+export { AccountAuthModal } from './AccountAuthModal';
+export { WebViewSearchBridge } from './WebViewSearchBridge';

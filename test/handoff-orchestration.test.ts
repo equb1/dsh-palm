@@ -152,6 +152,7 @@ interface FakeOptions {
 function makeHarness(options: FakeOptions = {}) {
   const counts = { create: 0, send: 0, get: 0, rename: 0, permission: 0, model: 0 };
   let handoff: HandoffV1 | null = null;
+  let capturedModel: Record<string, unknown> | null = null;
   const fullRequests: string[] = [];
 
   const requestLight = (async (method: string) => {
@@ -181,7 +182,7 @@ function makeHarness(options: FakeOptions = {}) {
     return handoff;
   }) as unknown as HandoffDeps['requestLight'];
 
-  const requestFull = (async (method: string) => {
+  const requestFull = (async (method: string, params?: Record<string, unknown>) => {
     fullRequests.push(method);
     const current = handoff;
     if (!current) throw new Error('handoff 还没生成');
@@ -190,7 +191,19 @@ function makeHarness(options: FakeOptions = {}) {
         return options.modelsEmpty
           ? { models: [] }
           : {
-              models: [{ provider: 'deepseek', providerName: 'DeepSeek', id: 'deepseek-chat', name: 'chat' }],
+              models: [
+                {
+                  provider: 'deepseek',
+                  providerName: 'DeepSeek',
+                  id: 'deepseek-chat',
+                  name: 'chat',
+                  efforts: [
+                    { id: 'low', name: 'Low' },
+                    { id: 'high', name: 'High' },
+                  ],
+                  defaultEffort: 'high',
+                },
+              ],
               default: { provider: 'deepseek', model: 'deepseek-chat' },
             };
       case 'sessions.create': {
@@ -208,6 +221,7 @@ function makeHarness(options: FakeOptions = {}) {
         return { session: fullDetail(current, '') };
       case 'sessions.setModel':
         counts.model += 1;
+        capturedModel = params ?? null;
         return { session: fullDetail(current, '') };
       case 'sessions.send':
         counts.send += 1;
@@ -270,7 +284,14 @@ function makeHarness(options: FakeOptions = {}) {
     blockId: 'cap_call',
     escalate: true,
   };
-  return { store, counts, fullRequests, input, marker: () => handoff?.seedMarker ?? '' };
+  return {
+    store,
+    counts,
+    fullRequests,
+    input,
+    marker: () => handoff?.seedMarker ?? '',
+    modelRequest: () => capturedModel,
+  };
 }
 
 describe('Handoff 编排', () => {
@@ -327,6 +348,25 @@ describe('Handoff 编排', () => {
     assert.equal(snapshot.busy, false);
   });
 
+  it('轻会话占位模型不会覆盖完整侧 Low 偏好', async () => {
+    const harness = makeHarness();
+    (harness.store as unknown as { patch: (next: unknown) => void }).patch({
+      defaultModel: { provider: 'light', model: 'chat' },
+      fullModelPreference: {
+        provider: 'deepseek',
+        model: 'deepseek-chat',
+        reasoningEffort: 'low',
+      },
+    });
+    assert.equal(await harness.store.beginHandoff(harness.input), true);
+    assert.deepEqual(harness.modelRequest(), {
+      sessionId: FULL_ID,
+      provider: 'deepseek',
+      model: 'deepseek-chat',
+      reasoningEffort: 'low',
+    });
+  });
+
   it('seed send 报错但 marker 已在完整引擎：认定成功，不重发', async () => {
     const harness = makeHarness({ sendFail: true, markerFound: true });
     const ok = await harness.store.beginHandoff(harness.input);
@@ -377,5 +417,22 @@ describe('Handoff 编排', () => {
     assert.equal(harness.store.getSnapshot().currentId, SOURCE_ID);
     assert.equal(harness.store.getSnapshot().detail?.id, SOURCE_ID);
     assert.equal(harness.store.getSnapshot().links[0]?.status, 'failed');
+  });
+
+  it('continueCurrentInFull：seed 前失败返回 before-seed，可安全降级', async () => {
+    const harness = makeHarness({ switchOk: false });
+    const outcome = await harness.store.continueCurrentInFull('新消息');
+    assert.equal(outcome.ok, false);
+    assert.equal(outcome.stage, 'before-seed');
+    assert.equal(harness.counts.send, 0);
+  });
+
+  it('continueCurrentInFull：新消息随 seed 一次发出，成功返回 linked', async () => {
+    const harness = makeHarness();
+    const outcome = await harness.store.continueCurrentInFull('新消息');
+    assert.equal(outcome.ok, true);
+    assert.equal(outcome.stage, 'linked');
+    assert.equal(harness.counts.send, 1, '新消息只随 seed 发一次');
+    assert.equal(harness.store.getSnapshot().links[0]?.status, 'active');
   });
 });

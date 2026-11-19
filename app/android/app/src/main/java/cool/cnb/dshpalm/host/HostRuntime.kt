@@ -1,6 +1,7 @@
 package cool.cnb.dshpalm.host
 
 import android.content.Context
+import android.os.PowerManager
 import java.io.BufferedReader
 import java.io.File
 import java.io.FileOutputStream
@@ -43,9 +44,9 @@ object HostRuntime {
     )
 
     private val TOKEN_RE = Regex("token=([A-Za-z0-9_\\\\-]+)")
-    private val PAIR_RE = Regex("配对码\\s+(\\d{6})")
+    private val PAIR_RE = Regex("配对码\\s*[:：]?\\s*(\\d{6})")
     private const val LOG_LIMIT = 500
-    private const val READY_TIMEOUT_MS = 40_000L
+    private const val READY_TIMEOUT_MS = 60_000L
 
     /**
      * onTrimMemory 的两个档位（和 ComponentCallbacks2 里的常量同值）。
@@ -97,6 +98,8 @@ object HostRuntime {
     @Volatile private var lastPublished = ""
     /** 有没有回合在跑（JS 的 run.started / run.finished 会同步过来） */
     @Volatile private var activeRun = false
+    /** 后台长任务期间保 CPU：run.started 拿，run.finished / stop 放 */
+    private var runWakeLock: PowerManager.WakeLock? = null
     /** 连续启动失败次数：到 3 次就标记"下次安全模式" */
     @Volatile private var consecutiveFailures = 0
     private var appContext: Context? = null
@@ -109,18 +112,45 @@ object HostRuntime {
         if (activeRun == active) return
         activeRun = active
         log("[host] activeRun=$active")
+        if (active) acquireRunWakeLock() else releaseRunWakeLock()
+    }
+
+    private fun acquireRunWakeLock() {
+        if (runWakeLock?.isHeld == true) return
+        try {
+            val pm = appContext?.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+            runWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "dsh-palm:active-run").apply {
+                setReferenceCounted(false)
+                // 上限 6h：正常 run 结束时 release；异常没收到 run.finished 也不会永久占着
+                acquire(6 * 60 * 60 * 1000L)
+            }
+            log("[host] activeRun wakeLock acquired")
+        } catch (t: Throwable) {
+            log("[host] activeRun wakeLock failed: ${t.message}")
+        }
+    }
+
+    private fun releaseRunWakeLock() {
+        try {
+            if (runWakeLock?.isHeld == true) runWakeLock?.release()
+        } catch (_: Throwable) {
+        }
+        runWakeLock = null
     }
 
     fun hasActiveRun(): Boolean = activeRun
 
     /**
      * 这一内存级别要不要停 proot（纯函数，方便日志/测试）。
-     * critical/complete 无条件停；moderate 档只在没有活跃回合时停。
+     * 有活跃回合时一律不停：后台任务可能在等审批/跑长命令，停 proot 会 abort 整轮。
+     * 没有活跃回合时，critical/complete 无条件停，moderate 档也停。
      */
-    fun shouldStopOnTrim(level: Int, runActive: Boolean = activeRun): Boolean = when (level) {
-        TRIM_STOP_COMPLETE, TRIM_STOP_ALWAYS -> true
-        TRIM_STOP_MODERATE, TRIM_STOP_NO_RUN -> !runActive
-        else -> false
+    fun shouldStopOnTrim(level: Int, runActive: Boolean = activeRun): Boolean {
+        if (runActive) return false
+        return level == TRIM_STOP_COMPLETE ||
+            level == TRIM_STOP_ALWAYS ||
+            level == TRIM_STOP_MODERATE ||
+            level == TRIM_STOP_NO_RUN
     }
 
     /**
@@ -326,6 +356,7 @@ object HostRuntime {
     @Synchronized
     fun stop() {
         stopping = true
+        releaseRunWakeLock()
         log("[host] 正在停止")
         adoptedWatcher?.interrupt()
         adoptedWatcher = null
@@ -344,15 +375,19 @@ object HostRuntime {
 
     private fun runEngine(engineCmd: String, bridgeCmd: String, prepare: (() -> Boolean)?) {
         if (prepare != null) {
+            var prepareError: String? = null
             val installed = try {
                 prepare()
             } catch (t: Throwable) {
+                prepareError = t.message ?: t.toString()
                 log("[runtime] 准备异常: ${android.util.Log.getStackTraceString(t)}")
                 false
             }
             if (!installed) {
                 engine = "failed"
-                lastError = "运行时镜像没装好"
+                // 优先显示 prepare 抛出的具体原因（缺哪个文件/存储不足），
+                // 别让用户只看到含糊的「运行时镜像没装好」。
+                lastError = prepareError ?: "运行时镜像没装好"
                 phase = "运行时安装失败"
                 publish()
                 return

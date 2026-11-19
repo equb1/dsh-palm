@@ -26,10 +26,13 @@ function file(overrides: Partial<FileRef> = {}): FileRef {
 describe('轻引擎 · 图片视觉（M2.4）', () => {
   it('视觉模型名识别；未知模型按不支持', () => {
     assert.equal(supportsVisionModel('gpt-4o'), true);
-    assert.equal(supportsVisionModel('DeepSeek-V4.1-Flash'), false);
+    assert.equal(supportsVisionModel('DeepSeek-V4.1-Flash'), true);
+    assert.equal(supportsVisionModel('deepseek-flash'), true);
+    assert.equal(supportsVisionModel('deepseek-v4-pro'), true);
     assert.equal(supportsVisionModel('qwen2.5-vl-72b'), true);
     assert.equal(supportsVisionModel('claude-3-5-sonnet'), true);
     assert.equal(supportsVisionModel('deepseek-chat'), false);
+    assert.equal(supportsVisionModel('llama-3.3-70b'), false);
   });
 
   it('非视觉模型：图片全部降级并给一句人话', () => {

@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- 4x1 桌面搜索栏预览卡片 -->
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="#FFFFFF" />
+            <corners android:radius="26dp" />
+            <stroke android:width="1dp" android:color="#E5E7EB" />
+            <size android:width="280dp" android:height="52dp" />
+        </shape>
+    </item>
+    <item android:left="14dp" android:top="12dp" android:bottom="12dp" android:right="238dp">
+        <shape android:shape="oval">
+            <solid android:color="#2563EB" />
+            <size android:width="28dp" android:height="28dp" />
+        </shape>
+    </item>
+    <item android:left="52dp" android:top="16dp" android:bottom="22dp" android:right="84dp">
+        <shape android:shape="rectangle">
+            <solid android:color="#1F2937" />
+            <corners android:radius="4dp" />
+        </shape>
+    </item>
+    <item android:left="52dp" android:top="33dp" android:bottom="13dp" android:right="140dp">
+        <shape android:shape="rectangle">
+            <solid android:color="#9CA3AF" />
+            <corners android:radius="3dp" />
+        </shape>
+    </item>
+    <item android:left="240dp" android:top="12dp" android:bottom="12dp" android:right="12dp">
+        <shape android:shape="oval">
+            <solid android:color="#EFF6FF" />
+            <size android:width="28dp" android:height="28dp" />
+        </shape>
+    </item>
+</layer-list>
+

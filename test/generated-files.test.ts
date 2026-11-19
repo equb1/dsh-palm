@@ -6,7 +6,12 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import type { Block, Turn } from '../app/src/protocol';
-import { collectGeneratedFiles } from '../app/src/lib/generatedFiles';
+import {
+  collectGeneratedFiles,
+  generatedFilesFromWorkspace,
+  looksLikeWorkspaceFileRef,
+  normalizeWorkspaceRelPath,
+} from '../app/src/lib/generatedFiles';
 
 type ToolBlock = Extract<Block, { kind: 'tool' }>;
 
@@ -120,5 +125,71 @@ describe('collectGeneratedFiles', () => {
       ]),
     ]);
     assert.deepEqual(files, []);
+  });
+
+  it('完整引擎 /root/work 与 full tool 名称也能识别', () => {
+    const files = collectGeneratedFiles([
+      turn([
+        tool('write', 'Wrote file /root/work/docs/完整 报告 #1.docx'),
+        tool('edit', 'updated /root/work/src/app.ts'),
+        tool('create_pptx', '已生成 PPT /root/work/deck/汇报.pptx'),
+      ]),
+    ]);
+    assert.deepEqual(
+      files.map((file) => [file.relPath, file.kind]),
+      [
+        ['docs/完整 报告 #1.docx', 'docx'],
+        ['src/app.ts', 'file'],
+        ['deck/汇报.pptx', 'pptx'],
+      ],
+    );
+  });
+
+  it('normalizeWorkspaceRelPath：三种根、scheme 与相对路径统一，拒绝越界与外链', () => {
+    assert.equal(normalizeWorkspaceRelPath('/workspace/a/b.docx'), 'a/b.docx');
+    assert.equal(normalizeWorkspaceRelPath('/root/work/a/b.docx'), 'a/b.docx');
+    assert.equal(normalizeWorkspaceRelPath('files/workspace/a/b.docx'), 'a/b.docx');
+    assert.equal(normalizeWorkspaceRelPath('workspace/a/b.docx'), 'a/b.docx');
+    assert.equal(normalizeWorkspaceRelPath('./a/b.docx'), 'a/b.docx');
+    assert.equal(normalizeWorkspaceRelPath('file:///workspace/docs/方案.docx'), 'docs/方案.docx');
+    assert.equal(normalizeWorkspaceRelPath('sandbox:/root/work/docs/方案.docx?download=1'), 'docs/方案.docx');
+    assert.equal(normalizeWorkspaceRelPath('dshfile://docs/%E6%B5%8B%E8%AF%95.xlsx'), 'docs/测试.xlsx');
+    assert.equal(normalizeWorkspaceRelPath('https://example.com/a/b.docx'), null);
+    assert.equal(normalizeWorkspaceRelPath('/workspace/../evil.docx'), null);
+    assert.equal(normalizeWorkspaceRelPath('/workspace/a//b.docx'), null);
+    assert.equal(normalizeWorkspaceRelPath('/tmp/outside.docx'), null);
+  });
+
+  it('looksLikeWorkspaceFileRef：识别正文工作区文档路径，排除代码符号', () => {
+    assert.equal(
+      looksLikeWorkspaceFileRef('docs/在职仲裁方案与取舍.docx'),
+      'docs/在职仲裁方案与取舍.docx',
+    );
+    assert.equal(
+      looksLikeWorkspaceFileRef('/workspace/docs/解除劳动合同通知书_模板.docx'),
+      'docs/解除劳动合同通知书_模板.docx',
+    );
+    assert.equal(looksLikeWorkspaceFileRef('report.xlsx'), 'report.xlsx');
+    assert.equal(looksLikeWorkspaceFileRef('package.json'), null);
+    assert.equal(looksLikeWorkspaceFileRef('user.name'), null);
+    assert.equal(looksLikeWorkspaceFileRef('foo.ts'), null);
+  });
+
+  it('工作区列表兜底：只取文件，按 mtime 最新优先', () => {
+    const files = generatedFilesFromWorkspace(
+      '/docs',
+      [
+        { name: 'old.md', kind: 'file', size: 10, mtime: 100 },
+        { name: 'new.png', kind: 'file', size: 20, mtime: 300 },
+        { name: 'sub', kind: 'dir', size: 0, mtime: 400 },
+      ],
+    );
+    assert.deepEqual(
+      files.map((file) => [file.relPath, file.kind, file.name]),
+      [
+        ['docs/new.png', 'image', 'new.png'],
+        ['docs/old.md', 'file', 'old.md'],
+      ],
+    );
   });
 });

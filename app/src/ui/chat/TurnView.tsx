@@ -1,7 +1,18 @@
 import React from 'react';
-import { Clipboard, Pressable, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
+import {
+  Animated,
+  Clipboard,
+  Easing,
+  Pressable,
+  ScrollView,
+  Share,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 
 import type { Approval, Block, Turn } from '../../protocol';
+import { type PlanTurnLifecycle } from '../../lib/planMode';
 import {
   approvalBlockView,
   qaViewFromToolBlock,
@@ -9,99 +20,233 @@ import {
 } from '../../protocol/qa';
 import { MarkdownView } from '../MarkdownView';
 import { font, radius, useTheme, useThemedStyles, type Theme } from '../theme';
+import { BrandIcon, type BrandIconName } from '../components/BrandIcon';
+import { useStoreSelector } from '../useStore';
 import { ApprovalCard } from './ApprovalCard';
 import { CapabilityCard } from './CapabilityCard';
+import { PlanCard } from './PlanCard';
 import { ReadonlyQaCard } from './ReadonlyQaCard';
+import { ShareTurnSheet } from './ShareTurnSheet';
+
+/**
+ * 共享折叠动效：全部走 useNativeDriver: true，且 renderBody 与 open 严格同步，
+ * 不使用延迟卸载也不在列表内触发原生 LayoutAnimation，避免收起时下方正文在 Android Fabric
+ * 上出现重排闪烁回弹，以及流式输出期间展开/收起卡顿。
+ */
+function useCollapsibleMotion(open: boolean, _defaultMaxHeight: number) {
+  const chevronAnim = React.useRef(new Animated.Value(open ? 1 : 0)).current;
+  const opacityAnim = React.useRef(new Animated.Value(open ? 1 : 0)).current;
+  const prevOpenRef = React.useRef(open);
+
+  React.useEffect(() => {
+    const toggled = prevOpenRef.current !== open;
+    prevOpenRef.current = open;
+    Animated.timing(chevronAnim, {
+      toValue: open ? 1 : 0,
+      duration: 140,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start();
+    if (!open) {
+      opacityAnim.setValue(0);
+      return;
+    }
+    if (toggled) {
+      opacityAnim.setValue(0);
+      Animated.timing(opacityAnim, {
+        toValue: 1,
+        duration: 120,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }).start();
+    } else {
+      opacityAnim.setValue(1);
+    }
+  }, [chevronAnim, opacityAnim, open]);
+
+  const onBodyLayout = React.useCallback((_height: number) => {}, []);
+
+  const chevronRotate = chevronAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: ['-90deg', '90deg'],
+  });
+  const bodyAnimatedStyle = {
+    opacity: opacityAnim,
+  };
+
+  return { renderBody: open, chevronRotate, bodyAnimatedStyle, onBodyLayout };
+}
+
+function toolIconName(name: string): BrandIconName {
+  const key = name.toLowerCase();
+  if (/(bash|shell|exec|command|terminal|python|node)/.test(key)) return 'terminal';
+  if (/(read|write|edit|patch|file|doc|office)/.test(key)) return 'fileText';
+  if (/(search|grep|glob|find|web|fetch)/.test(key)) return 'search';
+  if (/(image|vision|photo)/.test(key)) return 'image';
+  return 'wrench';
+}
+
+function ThinkingGlyph({ live }: { live: boolean }): React.ReactElement {
+  const { palette } = useTheme();
+  return (
+    <BrandIcon
+      name="sparkles"
+      size={13}
+      color={live ? palette.blue : palette.textFaint}
+      strokeWidth={1.6}
+    />
+  );
+}
+
+function ThinkingDots(): React.ReactElement {
+  const { palette } = useTheme();
+  const opacity = React.useRef(new Animated.Value(0.35)).current;
+
+  React.useEffect(() => {
+    const animation = Animated.loop(
+      Animated.sequence([
+        Animated.timing(opacity, {
+          toValue: 1,
+          duration: 550,
+          easing: Easing.inOut(Easing.quad),
+          useNativeDriver: true,
+        }),
+        Animated.timing(opacity, {
+          toValue: 0.35,
+          duration: 550,
+          easing: Easing.inOut(Easing.quad),
+          useNativeDriver: true,
+        }),
+      ]),
+    );
+    animation.start();
+    return () => animation.stop();
+  }, [opacity]);
+
+  return (
+    <Animated.View
+      style={{
+        width: 5,
+        height: 5,
+        borderRadius: 2.5,
+        marginLeft: 2,
+        backgroundColor: palette.blue,
+        opacity,
+      }}
+    />
+  );
+}
+
+function thinkingPreviewLines(text: string, live?: boolean): string {
+  // O(1) 预览提取：避免流式时对 24k 字符全量 split('\n')
+  const slice = live ? text.slice(-240) : text.slice(0, 320);
+  const lines = slice
+    .trim()
+    .split('\n')
+    .map((l) => l.replace(/\*\*/g, '').trim())
+    .filter(Boolean);
+  if (live) return (lines[lines.length - 1] ?? '').slice(-120);
+  return (lines[0] ?? '').slice(0, 120);
+}
 
 const ThinkingRow = React.memo(function ThinkingRow({
   text,
+  open,
   onToggle,
   live,
 }: {
   text: string;
-  onToggle?: () => void;
+  open: boolean;
+  onToggle: () => void;
   live?: boolean;
 }): React.ReactElement {
+  const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
-  const [open, setOpen] = React.useState(false);
-  const scrollRef = React.useRef<React.ComponentRef<typeof ScrollView>>(null);
-  const MAX_OPEN = 12000;
-  const LIVE_WINDOW = 2000;
-  // 思考中展开时跟官方一样继续流，但只渲染最后 2000 字，避免每 token 重排 12k
-  const shownRaw = open && live ? text.slice(-LIVE_WINDOW) : text;
-  const shown = shownRaw.length > MAX_OPEN ? shownRaw.slice(-MAX_OPEN) : shownRaw;
-  const truncated = text.length > MAX_OPEN;
-  const preview = text.trim().split('\n')[0]?.replace(/\*\*/g, '').slice(0, 120) ?? '';
-  // 实时思考收成 3 行窗：只跟最后几行，不再每 token 重排前面已读的内容
-  const livePreview = text
-    .trim()
-    .split('\n')
-    .slice(-3)
-    .join('\n')
-    .replace(/\*\*/g, '')
-    .slice(-240);
+  const [copied, setCopied] = React.useState(false);
+  const previewText = React.useMemo(() => (open ? '' : thinkingPreviewLines(text, live)), [open, text, live]);
+  const liveTruncated = live && text.length > 2400;
+  const visibleThinking = liveTruncated ? `……\n${text.slice(-2400)}` : text;
+  const { renderBody, chevronRotate, bodyAnimatedStyle } = useCollapsibleMotion(open, 328);
 
-  // dsh-go 的做法：一轮结束就把展开的全文收回去，过程收进一行摘要。
-  React.useEffect(() => {
-    if (!live) setOpen(false);
-  }, [live]);
+  const handleTogglePress = React.useCallback((): void => {
+    onToggle();
+  }, [onToggle]);
 
-  const handleToggle = (): void => {
-    onToggle?.();
-    setOpen((v) => !v);
+  const copyThinking = (): void => {
+    Clipboard.setString(text);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1500);
   };
 
-  const header = (
-    <Pressable
-      onPress={handleToggle}
-      accessibilityRole="button"
-      accessibilityLabel={open ? '收起思考' : '展开思考'}
-      style={styles.row}
-    >
-      <Text style={styles.rowGlyph}>✳</Text>
-      <Text style={[styles.thinkingLabel, live && styles.thinkingActive]}>
-        {live ? '思考中' : '思考'}
-      </Text>
-      {!open ? (
-        <Text style={[styles.rowText, live && styles.rowTextLive]} numberOfLines={live ? 3 : 1}>
-          {live ? livePreview : preview}
-        </Text>
-      ) : (
-        <View style={{ flex: 1 }} />
-      )}
-      {live && !open ? <Text style={styles.liveDot}>●</Text> : null}
-      <Text style={styles.chevron}>{open ? '▴' : '▾'}</Text>
-    </Pressable>
-  );
-
-  if (!open) {
-    return header;
-  }
-
+  // 固定外层 View 与 header 节点，用原生 heightAnim（useNativeDriver: false）驱动 maxHeight，
+  // 即使 50ms 流式 delta 持续刷新也能在 Android Fabric 上平滑展开/收起。
   return (
-    <View style={styles.thinkingOpenBox}>
-      {header}
-      {/* 展开态限高 + 内部滚动，不改变外层列表高度 */}
-      <ScrollView
-        ref={scrollRef}
-        style={styles.thinkingScroll}
-        nestedScrollEnabled
-        onContentSizeChange={() => {
-          if (live && open) scrollRef.current?.scrollToEnd({ animated: false });
-        }}
-      >
-        <Text style={styles.thinkingBody} selectable>
-          {shown}
-        </Text>
-        {truncated ? (
-          <Text style={styles.thinkingMore}>思考太长，这里只显示最后 {MAX_OPEN} 字。</Text>
-        ) : null}
-        {live ? (
-          <Text style={styles.thinkingMore}>
-            思考仍在输出，当前只跟最后 {LIVE_WINDOW} 字；收起后再展开可看全文。
+    <View style={open ? styles.thinkingOpenBox : styles.thinkingBox}>
+      <View style={styles.thinkingHeaderRow}>
+        <Pressable
+          onPress={handleTogglePress}
+          accessibilityRole="button"
+          accessibilityLabel={open ? '收起思考' : '展开思考'}
+          style={styles.thinkingHeaderPress}
+        >
+          <ThinkingGlyph live={live === true} />
+          <Text style={[styles.thinkingLabel, live && styles.thinkingActive]}>
+            {live ? '思考中' : '思考'}
           </Text>
+          {live ? <ThinkingDots /> : null}
+          {!open ? (
+            <Text style={[styles.rowText, live && styles.rowTextLive]} numberOfLines={1}>
+              {previewText}
+            </Text>
+          ) : (
+            <View style={{ flex: 1 }} />
+          )}
+          <Animated.View
+            style={{
+              transform: [{ rotate: chevronRotate }],
+              marginLeft: 2,
+            }}
+          >
+            <BrandIcon name="back" size={14} color={palette.textFaint} strokeWidth={1.8} />
+          </Animated.View>
+        </Pressable>
+        {open ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="复制思考内容"
+            onPress={copyThinking}
+            hitSlop={6}
+            style={({ pressed }) => [styles.thinkingCopyBtn, pressed && { opacity: 0.65 }]}
+          >
+            <BrandIcon
+              name={copied ? 'check' : 'copy'}
+              size={12}
+              color={copied ? palette.ok : palette.textFaint}
+            />
+          </Pressable>
         ) : null}
-      </ScrollView>
+      </View>
+
+      {renderBody ? (
+        <Animated.View style={bodyAnimatedStyle}>
+          <ScrollView
+            style={styles.thinkingScroll}
+            nestedScrollEnabled
+            showsVerticalScrollIndicator
+          >
+            <Text selectable={!live} style={styles.thinkingBody}>
+              {visibleThinking}
+            </Text>
+            {live ? (
+              <Text style={styles.thinkingMore}>
+                {liveTruncated
+                  ? '思考实时预览最近片段，完成后可展开全文 / 复制'
+                  : '思考仍在输出…'}
+              </Text>
+            ) : null}
+          </ScrollView>
+        </Animated.View>
+      ) : null}
     </View>
   );
 });
@@ -115,6 +260,10 @@ const ToolRow = React.memo(function ToolRow({
   const styles = useThemedStyles(createStyles);
   const [open, setOpen] = React.useState(false);
   const detail = block.detail?.slice(0, 4000);
+  const { renderBody, chevronRotate, bodyAnimatedStyle, onBodyLayout } = useCollapsibleMotion(
+    open && Boolean(detail),
+    260,
+  );
   const color =
     block.state === 'running' ? palette.blue : block.state === 'error' ? palette.danger : palette.textFaint;
 
@@ -126,22 +275,31 @@ const ToolRow = React.memo(function ToolRow({
         accessibilityLabel={detail ? `${block.name} 详情` : undefined}
         style={styles.row}
       >
-        <Text style={[styles.rowGlyph, { color }]}>▤</Text>
+        <BrandIcon name={toolIconName(block.name)} size={15} color={color} strokeWidth={1.7} />
         <Text style={styles.toolName}>{block.name}</Text>
         <Text style={styles.rowText} numberOfLines={1}>
           {block.summary}
         </Text>
-        {detail ? <Text style={styles.chevron}>{open ? '▴' : '▾'}</Text> : null}
+        {detail ? (
+          <Animated.View style={{ transform: [{ rotate: chevronRotate }] }}>
+            <BrandIcon name="back" size={14} color={palette.textFaint} />
+          </Animated.View>
+        ) : null}
         <Text style={[styles.rowState, { color }]}>
           {block.state === 'running' ? '·' : block.state === 'error' ? '×' : '✓'}
         </Text>
       </Pressable>
-      {open && detail ? (
-        <View style={styles.toolDetail}>
-          <Text style={styles.toolDetailText} selectable>
-            {detail}
-          </Text>
-        </View>
+      {renderBody && detail ? (
+        <Animated.View style={bodyAnimatedStyle}>
+          <View
+            style={styles.toolDetail}
+            onLayout={(e) => onBodyLayout(e.nativeEvent.layout.height)}
+          >
+            <Text style={styles.toolDetailText} selectable>
+              {detail}
+            </Text>
+          </View>
+        </Animated.View>
       ) : null}
     </View>
   );
@@ -161,6 +319,10 @@ const ToolGroupRow = React.memo(function ToolGroupRow({
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
   const [open, setOpen] = React.useState(false);
+  const { renderBody, chevronRotate, bodyAnimatedStyle, onBodyLayout } = useCollapsibleMotion(
+    open,
+    Math.max(180, tools.length * 42 + 40),
+  );
   const names = Array.from(new Set(tools.map((tool) => tool.name)));
   const errors = tools.filter((tool) => tool.state === 'error').length;
   return (
@@ -171,15 +333,25 @@ const ToolGroupRow = React.memo(function ToolGroupRow({
         accessibilityLabel={open ? '收起工具组' : '展开工具组'}
         style={styles.row}
       >
-        <Text style={styles.rowGlyph}>▤</Text>
+        <BrandIcon name="layers" size={15} color={palette.textFaint} />
         <Text style={styles.toolGroupTitle}>{tools.length} 个工具</Text>
         <Text style={styles.rowText} numberOfLines={1}>
           {names.join(' · ')}
         </Text>
         {errors > 0 ? <Text style={[styles.rowState, { color: palette.danger }]}>×{errors}</Text> : null}
-        <Text style={styles.chevron}>{open ? '▴' : '▾'}</Text>
+        <Animated.View style={{ transform: [{ rotate: chevronRotate }] }}>
+          <BrandIcon name="back" size={14} color={palette.textFaint} />
+        </Animated.View>
       </Pressable>
-      {open ? tools.map((tool) => <ToolRow key={tool.id} block={tool} />) : null}
+      {renderBody ? (
+        <Animated.View style={bodyAnimatedStyle}>
+          <View onLayout={(e) => onBodyLayout(e.nativeEvent.layout.height)}>
+            {tools.map((tool) => (
+              <ToolRow key={tool.id} block={tool} />
+            ))}
+          </View>
+        </Animated.View>
+      ) : null}
     </View>
   );
 });
@@ -212,14 +384,22 @@ function groupProcessBlocks(blocks: Block[]): ProcessEntry[] {
 function renderBlock(
   block: Block,
   approvals: Record<string, Approval>,
-  onToggleThinking?: () => void,
+  expandedThinking: Record<string, boolean>,
+  onToggleThinkingId: (id: string) => void,
   live?: boolean,
-  fontScale = 1
+  fontScale = 1,
+  selectionResetKey?: number,
 ): React.ReactElement | null {
   switch (block.kind) {
     case 'thinking':
       return (
-        <ThinkingRow key={block.id} text={block.text} onToggle={onToggleThinking} live={live} />
+        <ThinkingRow
+          key={block.id}
+          text={block.text}
+          open={Boolean(expandedThinking[block.id])}
+          onToggle={() => onToggleThinkingId(block.id)}
+          live={live}
+        />
       );
     case 'tool': {
       const qa = qaViewFromToolBlock(block);
@@ -230,7 +410,15 @@ function renderBlock(
       );
     }
     case 'text':
-      return <MarkdownView key={block.id} text={block.text} streaming={live} fontScale={fontScale} />;
+      return (
+        <MarkdownView
+          key={block.id}
+          text={block.text}
+          streaming={live}
+          fontScale={fontScale}
+          selectionResetKey={selectionResetKey}
+        />
+      );
     case 'approval': {
       const view = approvalBlockView(block, approvals);
       if (!view) return null;
@@ -247,10 +435,30 @@ function renderBlock(
   }
 }
 
-function AssistantActions({ text }: { text: string }): React.ReactElement | null {
+function AssistantActions({
+  text,
+  userText,
+  sessionTitle,
+  onRegenerate,
+  speechSupported,
+  speaking,
+  onToggleSpeak,
+}: {
+  text: string;
+  userText?: string;
+  sessionTitle?: string;
+  onRegenerate?: () => void;
+  speechSupported?: boolean;
+  speaking?: boolean;
+  onToggleSpeak?: () => void;
+}): React.ReactElement | null {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
+  const running = useStoreSelector(
+    (s) => s.detail?.status === 'running' || s.detail?.status === 'waiting_approval',
+  );
   const [copied, setCopied] = React.useState(false);
+  const [shareOpen, setShareOpen] = React.useState(false);
   if (!text.trim()) return null;
 
   const copy = (): void => {
@@ -260,19 +468,75 @@ function AssistantActions({ text }: { text: string }): React.ReactElement | null
   };
 
   return (
-    <View style={styles.actions}>
-      <Pressable accessibilityRole="button" accessibilityLabel="复制回答" onPress={copy} hitSlop={8}>
-        <Text style={[styles.actionGlyph, copied && { color: palette.ok }]}>{copied ? '✓' : '⧉'}</Text>
-      </Pressable>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel="分享回答"
-        onPress={() => void Share.share({ message: text })}
-        hitSlop={8}
-      >
-        <Text style={styles.actionGlyph}>↗</Text>
-      </Pressable>
-    </View>
+    <>
+      <View style={styles.actions}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="复制回答"
+          onPress={copy}
+          hitSlop={6}
+          style={({ pressed }) => [styles.actionPill, pressed && { opacity: 0.7 }]}
+        >
+          <BrandIcon
+            name={copied ? 'check' : 'copy'}
+            size={13}
+            color={copied ? palette.ok : palette.textDim}
+          />
+          <Text style={[styles.actionLabel, copied && { color: palette.ok }]}>
+            {copied ? '已复制' : '复制'}
+          </Text>
+        </Pressable>
+        {onRegenerate && !running ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="重新生成"
+            onPress={onRegenerate}
+            hitSlop={6}
+            style={({ pressed }) => [styles.actionPill, pressed && { opacity: 0.7 }]}
+          >
+            <BrandIcon name="refresh" size={13} color={palette.textDim} />
+            <Text style={styles.actionLabel}>重生成</Text>
+          </Pressable>
+        ) : null}
+        {speechSupported && onToggleSpeak ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={speaking ? '停止朗读' : '朗读回答'}
+            onPress={onToggleSpeak}
+            hitSlop={6}
+            style={({ pressed }) => [styles.actionPill, pressed && { opacity: 0.7 }]}
+          >
+            <BrandIcon
+              name={speaking ? 'square' : 'volume'}
+              size={13}
+              color={speaking ? palette.blue : palette.textDim}
+            />
+            <Text style={[styles.actionLabel, speaking && { color: palette.blue }]}>
+              {speaking ? '停止' : '朗读'}
+            </Text>
+          </Pressable>
+        ) : null}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="分享回答"
+          onPress={() => setShareOpen(true)}
+          hitSlop={6}
+          style={({ pressed }) => [styles.actionPill, pressed && { opacity: 0.7 }]}
+        >
+          <BrandIcon name="share" size={13} color={palette.textDim} />
+          <Text style={styles.actionLabel}>分享</Text>
+        </Pressable>
+      </View>
+      {shareOpen ? (
+        <ShareTurnSheet
+          visible={shareOpen}
+          onClose={() => setShareOpen(false)}
+          userText={userText || ''}
+          assistantText={text}
+          sessionTitle={sessionTitle}
+        />
+      ) : null}
+    </>
   );
 }
 
@@ -308,6 +572,63 @@ function processSummary(blocks: Block[]): string {
   return parts.length > 0 ? parts.join('，') + '等' : '';
 }
 
+/**
+ * 流式空档心跳：思考结束到 write/工具出现之间、模型慢响应时，
+ * 给用户一个“还在继续”的明确信号，避免误以为卡死。
+ */
+const StreamingHeartbeat = React.memo(function StreamingHeartbeat({
+  turn,
+}: {
+  turn: Turn;
+}): React.ReactElement | null {
+  const styles = useThemedStyles(createStyles);
+  const [now, setNow] = React.useState(() => Date.now());
+  const lastChange = React.useRef(Date.now());
+  const signature = React.useMemo(
+    () =>
+      turn.blocks
+        .map((b) => {
+          if (b.kind === 'text' || b.kind === 'thinking') return `${b.kind}:${b.text.length}`;
+          if (b.kind === 'tool') return `tool:${b.state}:${b.summary.length}`;
+          return b.kind;
+        })
+        .join('|'),
+    [turn.blocks],
+  );
+
+  React.useEffect(() => {
+    lastChange.current = Date.now();
+    setNow(Date.now());
+  }, [signature]);
+
+  React.useEffect(() => {
+    if (turn.status !== 'streaming') return undefined;
+    const timer = setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(timer);
+  }, [turn.status]);
+
+  if (turn.status !== 'streaming') return null;
+  const quietMs = now - lastChange.current;
+  const last = turn.blocks[turn.blocks.length - 1];
+  const label =
+    turn.blocks.length === 0
+      ? '正在等待模型'
+      : last?.kind === 'tool' && last.state === 'running'
+        ? '工具执行中'
+        : last?.kind === 'text' || last?.kind === 'thinking'
+          ? '正在输出内容'
+          : '正在准备下一步';
+  const seconds = Math.max(1, Math.round(quietMs / 1000));
+  return (
+    <View style={styles.heartbeat}>
+      <View style={styles.heartbeatDot} />
+      <Text style={styles.heartbeatText}>
+        {quietMs < 1500 ? `${label}…` : `${label}… 已等待 ${seconds} 秒`}
+      </Text>
+    </View>
+  );
+});
+
 const AssistantTurn = React.memo(function AssistantTurn({
   turn,
   approvals,
@@ -315,6 +636,19 @@ const AssistantTurn = React.memo(function AssistantTurn({
   fallbackDurationMs,
   expandProcess,
   fontScale = 1,
+  selectionResetKey,
+  previousUserTurnId,
+  previousUserText,
+  sessionTitle,
+  onRegenerate,
+  isPlanTurn = false,
+  planApproved = false,
+  planStatus,
+  onApprovePlan,
+  onOpenPlanReview,
+  speechSupported,
+  speakingTurnId,
+  onToggleSpeak,
 }: {
   turn: Turn;
   approvals: Record<string, Approval>;
@@ -324,9 +658,33 @@ const AssistantTurn = React.memo(function AssistantTurn({
   expandProcess?: boolean;
   /** U7 对话字号倍率 */
   fontScale?: number;
+  selectionResetKey?: number;
+  previousUserTurnId?: string;
+  previousUserText?: string;
+  sessionTitle?: string;
+  onRegenerate?: (userTurnId: string, userText: string) => void;
+  isPlanTurn?: boolean;
+  planApproved?: boolean;
+  planStatus?: PlanTurnLifecycle;
+  onApprovePlan?: (turnId: string) => void;
+  onOpenPlanReview?: (turnId: string, auto?: boolean) => void;
+  speechSupported?: boolean;
+  speakingTurnId?: string | null;
+  onToggleSpeak?: (turnId: string, text: string) => void;
 }): React.ReactElement {
+  const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
   const [open, setOpen] = React.useState(expandProcess === true);
+  const [expandedThinking, setExpandedThinking] = React.useState<Record<string, boolean>>({});
+
+  const toggleThinkingId = React.useCallback(
+    (id: string) => {
+      setExpandedThinking((prev) => ({ ...prev, [id]: !prev[id] }));
+      onToggleThinking?.();
+    },
+    [onToggleThinking],
+  );
+
   const completed = turn.status !== 'streaming';
   const visibleBlocks = React.useMemo(
     () => turn.blocks.filter((b) => !(b.kind === 'thinking' && !b.text.trim())),
@@ -365,8 +723,61 @@ const AssistantTurn = React.memo(function AssistantTurn({
     () => answerBlocks.map((b) => b.text).join('\n'),
     [answerBlocks],
   );
+  const streamingBlocks = React.useMemo(
+    () => (isPlanTurn ? visibleBlocks.filter((b) => b.kind !== 'text') : visibleBlocks),
+    [isPlanTurn, visibleBlocks],
+  );
   const duration = formatDuration(turn.meta?.durationMs ?? fallbackDurationMs);
-  const summary = React.useMemo(() => processSummary(turn.blocks), [turn.blocks]);
+  const summary = React.useMemo(
+    () => (completed ? processSummary(turn.blocks) : ''),
+    [completed, turn.blocks],
+  );
+
+  const prevCompletedRef = React.useRef(completed);
+  const autoOpenedPlanRef = React.useRef(false);
+  React.useEffect(() => {
+    const wasCompleted = prevCompletedRef.current;
+    prevCompletedRef.current = completed;
+    if (!isPlanTurn || planApproved || !onOpenPlanReview) return;
+    // 计划回合开始生成时立即弹出独立窗口实时生成；若用户尚未见过且刚完成，也弹出一次。
+    // 已完成的历史计划回看（挂载时就是 completed）不自动弹窗，点卡片即可查看。
+    if (!completed && !autoOpenedPlanRef.current) {
+      autoOpenedPlanRef.current = true;
+      onOpenPlanReview(turn.id, true);
+      return;
+    }
+    if (!wasCompleted && completed && !autoOpenedPlanRef.current && answerText.trim().length > 0) {
+      autoOpenedPlanRef.current = true;
+      onOpenPlanReview(turn.id, true);
+    }
+  }, [answerText, completed, isPlanTurn, onOpenPlanReview, planApproved, turn.id]);
+
+  const showPlanCard = isPlanTurn && (!completed || answerText.trim().length > 0);
+  const handleOpenPlanReview = React.useCallback(
+    () => onOpenPlanReview?.(turn.id, false),
+    [onOpenPlanReview, turn.id],
+  );
+  const handleApprovePlan = React.useMemo(
+    () => (onApprovePlan && planStatus === 'pending' ? () => onApprovePlan(turn.id) : undefined),
+    [onApprovePlan, planStatus, turn.id],
+  );
+  const handleRegenerate = React.useMemo(
+    () =>
+      onRegenerate && previousUserTurnId && previousUserText
+        ? () => onRegenerate(previousUserTurnId, previousUserText)
+        : undefined,
+    [onRegenerate, previousUserText, previousUserTurnId],
+  );
+  const handleToggleSpeak = React.useMemo(
+    () => (onToggleSpeak ? () => onToggleSpeak(turn.id, answerText) : undefined),
+    [answerText, onToggleSpeak, turn.id],
+  );
+  const {
+    renderBody: renderProcessBody,
+    chevronRotate: processChevronRotate,
+    bodyAnimatedStyle: processBodyAnimatedStyle,
+    onBodyLayout: onProcessBodyLayout,
+  } = useCollapsibleMotion(completed && open && processEntries.length > 0, 420);
 
   return (
     <View style={styles.assistant}>
@@ -378,58 +789,163 @@ const AssistantTurn = React.memo(function AssistantTurn({
           style={styles.summary}
         >
           <View style={styles.summaryHead}>
-            <Text style={styles.summaryCheck}>✓</Text>
+            <BrandIcon
+              name={turn.status === 'error' ? 'close' : 'check'}
+              size={14}
+              color={turn.status === 'error' ? palette.danger : palette.ok}
+              strokeWidth={2}
+            />
             <Text style={styles.summaryTitle}>
               {turn.status === 'stopped' ? '已停止' : turn.status === 'error' ? '出错' : '已完成'}
             </Text>
             {duration ? <Text style={styles.summaryDuration}>，用时 {duration}</Text> : null}
             <View style={{ flex: 1 }} />
-            <Text style={styles.chevron}>{open ? '▴' : '▾'}</Text>
+            <Animated.View style={{ transform: [{ rotate: processChevronRotate }] }}>
+              <BrandIcon name="back" size={14} color={palette.textFaint} />
+            </Animated.View>
           </View>
           {summary ? <Text style={styles.summarySub}>{summary}</Text> : null}
         </Pressable>
       ) : null}
 
-      {completed && open &&
-        processEntries.map((entry) =>
-          entry.kind === 'tools' ? (
-            <ToolGroupRow key={entry.key} tools={entry.tools} />
-          ) : (
-            <React.Fragment key={entry.key}>
-              {renderBlock(entry.block, approvals, onToggleThinking, false, fontScale)}
-            </React.Fragment>
-          ),
-        )}
+      {completed && renderProcessBody ? (
+        <Animated.View style={processBodyAnimatedStyle}>
+          <View
+            style={{ gap: 8 }}
+            onLayout={(e) => onProcessBodyLayout(e.nativeEvent.layout.height)}
+          >
+            {processEntries.map((entry) =>
+              entry.kind === 'tools' ? (
+                <ToolGroupRow key={entry.key} tools={entry.tools} />
+              ) : (
+                <React.Fragment key={entry.key}>
+                  {renderBlock(
+                    entry.block,
+                    approvals,
+                    expandedThinking,
+                    toggleThinkingId,
+                    false,
+                    fontScale,
+                    selectionResetKey,
+                  )}
+                </React.Fragment>
+              ),
+            )}
+          </View>
+        </Animated.View>
+      ) : null}
 
       {completed
         ? [
-            ...noticeBlocks.map((b, i) => (
-              <React.Fragment key={`notice-${b.id}-${i}`}>
-                {renderBlock(b, approvals, onToggleThinking, undefined, fontScale)}
+            ...noticeBlocks.map((b) => (
+              <React.Fragment key={`notice-${b.id}`}>
+                {renderBlock(
+                  b,
+                  approvals,
+                  expandedThinking,
+                  toggleThinkingId,
+                  undefined,
+                  fontScale,
+                  selectionResetKey,
+                )}
               </React.Fragment>
             )),
-            ...answerBlocks.map((b, i) => (
-              <React.Fragment key={`${b.id}-${i}`}>
-                {renderBlock(b, approvals, onToggleThinking, undefined, fontScale)}
-              </React.Fragment>
-            )),
+            ...(showPlanCard
+              ? [
+                  <PlanCard
+                    key={`plan-${turn.id}`}
+                    text={answerText}
+                    approved={planApproved}
+                    status={planStatus}
+                    fontScale={fontScale}
+                    onOpenReview={handleOpenPlanReview}
+                    onApprove={handleApprovePlan}
+                  />,
+                ]
+              : answerBlocks.map((b) => (
+                  <React.Fragment key={b.id}>
+                    {renderBlock(
+                      b,
+                      approvals,
+                      expandedThinking,
+                      toggleThinkingId,
+                      undefined,
+                      fontScale,
+                      selectionResetKey,
+                    )}
+                  </React.Fragment>
+                ))),
           ]
-        : visibleBlocks.map((b, i) => (
-            <React.Fragment key={`${b.id}-${i}`}>
-              {renderBlock(
-                b,
-                approvals,
-                onToggleThinking,
-                turn.status === 'streaming' && i === visibleBlocks.length - 1,
-                fontScale
-              )}
-            </React.Fragment>
-          ))}
+        : [
+            ...streamingBlocks.map((b, i) => (
+              <React.Fragment key={b.id}>
+                {renderBlock(
+                  b,
+                  approvals,
+                  expandedThinking,
+                  toggleThinkingId,
+                  turn.status === 'streaming' &&
+                    i === streamingBlocks.length - 1 &&
+                    !(isPlanTurn && answerBlocks.length > 0),
+                  fontScale,
+                  selectionResetKey,
+                )}
+              </React.Fragment>
+            )),
+            ...(showPlanCard
+              ? [
+                  <PlanCard
+                    key={`plan-${turn.id}`}
+                    text={answerText}
+                    streaming
+                    approved={planApproved}
+                    status={planStatus}
+                    fontScale={fontScale}
+                    onOpenReview={handleOpenPlanReview}
+                  />,
+                ]
+              : []),
+          ]}
 
-      {completed ? <AssistantActions text={answerText} /> : null}
+      {!completed ? <StreamingHeartbeat turn={turn} /> : null}
+
+      {completed ? (
+        <AssistantActions
+          text={answerText}
+          userText={previousUserText}
+          sessionTitle={sessionTitle}
+          onRegenerate={handleRegenerate}
+          speechSupported={speechSupported}
+          speaking={speakingTurnId === turn.id}
+          onToggleSpeak={handleToggleSpeak}
+        />
+      ) : null}
     </View>
   );
 });
+
+interface TurnViewProps {
+  turn: Turn;
+  approvals: Record<string, Approval>;
+  onToggleThinking?: () => void;
+  fallbackDurationMs?: number;
+  expandProcess?: boolean;
+  fontScale?: number;
+  onPressUserTurn?: (turn: Turn, text: string) => void;
+  selectionResetKey?: number;
+  previousUserTurnId?: string;
+  previousUserText?: string;
+  sessionTitle?: string;
+  onRegenerate?: (userTurnId: string, userText: string) => void;
+  isPlanTurn?: boolean;
+  planApproved?: boolean;
+  planStatus?: PlanTurnLifecycle;
+  onApprovePlan?: (turnId: string) => void;
+  onOpenPlanReview?: (turnId: string, auto?: boolean) => void;
+  speechSupported?: boolean;
+  speakingTurnId?: string | null;
+  onToggleSpeak?: (turnId: string, text: string) => void;
+}
 
 function TurnViewImpl({
   turn,
@@ -438,23 +954,59 @@ function TurnViewImpl({
   fallbackDurationMs,
   expandProcess,
   fontScale = 1,
-}: {
-  turn: Turn;
-  approvals: Record<string, Approval>;
-  onToggleThinking?: () => void;
-  fallbackDurationMs?: number;
-  expandProcess?: boolean;
-  fontScale?: number;
-}): React.ReactElement {
+  onPressUserTurn,
+  selectionResetKey,
+  previousUserTurnId,
+  previousUserText,
+  sessionTitle,
+  onRegenerate,
+  isPlanTurn,
+  planApproved,
+  planStatus,
+  onApprovePlan,
+  onOpenPlanReview,
+  speechSupported,
+  speakingTurnId,
+  onToggleSpeak,
+}: TurnViewProps): React.ReactElement {
   const styles = useThemedStyles(createStyles);
   if (turn.role === 'user') {
     const text = turn.blocks
       .map((b) => (b.kind === 'text' ? b.text : ''))
       .join('')
       .trim();
+    // 运行中插话的本地乐观回合：插话中 → 已排队（steer 失败回退 sessions.send）
+    const steerTag =
+      turn.meta?.pending === true && turn.meta.steer === true
+        ? turn.meta.queued === true
+          ? '已排队'
+          : '插话'
+        : null;
     return (
       <View style={styles.userRow}>
-        <View style={styles.userBubble}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`${steerTag ? `${steerTag}，` : ''}用户消息：${text}，点击回填到输入框`}
+          onPress={onPressUserTurn ? () => onPressUserTurn(turn, text) : undefined}
+          style={({ pressed }) => [styles.userBubble, pressed && styles.userBubblePressed]}
+        >
+          {steerTag ? (
+            <View
+              style={[
+                styles.userTag,
+                steerTag === '已排队' ? styles.userTagQueued : styles.userTagSteer,
+              ]}
+            >
+              <Text
+                style={[
+                  styles.userTagText,
+                  steerTag === '已排队' ? styles.userTagTextQueued : styles.userTagTextSteer,
+                ]}
+              >
+                {steerTag}
+              </Text>
+            </View>
+          ) : null}
           <Text
             style={[
               styles.userText,
@@ -463,7 +1015,7 @@ function TurnViewImpl({
           >
             {text}
           </Text>
-        </View>
+        </Pressable>
       </View>
     );
   }
@@ -476,11 +1028,51 @@ function TurnViewImpl({
       fallbackDurationMs={fallbackDurationMs}
       expandProcess={expandProcess}
       fontScale={fontScale}
+      selectionResetKey={selectionResetKey}
+      previousUserTurnId={previousUserTurnId}
+      previousUserText={previousUserText}
+      sessionTitle={sessionTitle}
+      onRegenerate={onRegenerate}
+      isPlanTurn={isPlanTurn}
+      planApproved={planApproved}
+      planStatus={planStatus}
+      onApprovePlan={onApprovePlan}
+      onOpenPlanReview={onOpenPlanReview}
+      speechSupported={speechSupported}
+      speakingTurnId={speakingTurnId}
+      onToggleSpeak={onToggleSpeak}
     />
   );
 }
 
-export const TurnView = React.memo(TurnViewImpl);
+function areTurnViewPropsEqual(prev: TurnViewProps, next: TurnViewProps): boolean {
+  const prevSpeaking = prev.speakingTurnId === prev.turn.id;
+  const nextSpeaking = next.speakingTurnId === next.turn.id;
+  return (
+    prev.turn === next.turn &&
+    prev.approvals === next.approvals &&
+    prev.fallbackDurationMs === next.fallbackDurationMs &&
+    prev.expandProcess === next.expandProcess &&
+    prev.fontScale === next.fontScale &&
+    prev.selectionResetKey === next.selectionResetKey &&
+    prev.previousUserTurnId === next.previousUserTurnId &&
+    prev.previousUserText === next.previousUserText &&
+    prev.sessionTitle === next.sessionTitle &&
+    prev.isPlanTurn === next.isPlanTurn &&
+    prev.planApproved === next.planApproved &&
+    prev.planStatus === next.planStatus &&
+    prev.speechSupported === next.speechSupported &&
+    prevSpeaking === nextSpeaking &&
+    prev.onToggleThinking === next.onToggleThinking &&
+    prev.onPressUserTurn === next.onPressUserTurn &&
+    prev.onRegenerate === next.onRegenerate &&
+    prev.onApprovePlan === next.onApprovePlan &&
+    prev.onOpenPlanReview === next.onOpenPlanReview &&
+    prev.onToggleSpeak === next.onToggleSpeak
+  );
+}
+
+export const TurnView = React.memo(TurnViewImpl, areTurnViewPropsEqual);
 
 const createStyles = ({ palette: c }: Theme) =>
   StyleSheet.create({
@@ -492,6 +1084,21 @@ const createStyles = ({ palette: c }: Theme) =>
     borderRadius: radius.lg,
     maxWidth: '84%',
   },
+  userBubblePressed: {
+    opacity: 0.75,
+  },
+  userTag: {
+    alignSelf: 'flex-start',
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: radius.pill,
+    marginBottom: 5,
+  },
+  userTagSteer: { backgroundColor: c.blueSoft },
+  userTagQueued: { backgroundColor: c.warnSoft },
+  userTagText: { fontSize: 10, lineHeight: 14, fontWeight: '600' },
+  userTagTextSteer: { color: c.blue },
+  userTagTextQueued: { color: c.warn },
   userText: { color: c.text, fontSize: 14, lineHeight: 22 },
 
   assistant: { gap: 8 },
@@ -506,22 +1113,73 @@ const createStyles = ({ palette: c }: Theme) =>
   summaryTitle: { color: c.text, fontSize: 13, fontWeight: '600' },
   summaryDuration: { color: c.textDim, fontSize: 12 },
   summarySub: { color: c.textFaint, fontSize: 11.5, lineHeight: 16 },
-  actions: { flexDirection: 'row', alignItems: 'center', gap: 18, paddingVertical: 2 },
-  actionGlyph: { color: c.textFaint, fontSize: 15 },
+  heartbeat: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingVertical: 3,
+  },
+  heartbeatDot: {
+    width: 5,
+    height: 5,
+    borderRadius: 2.5,
+    backgroundColor: c.blue,
+    opacity: 0.8,
+  },
+  heartbeatText: { color: c.textFaint, fontSize: 11.5, lineHeight: 16 },
+  actions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, paddingVertical: 4 },
+  actionPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: radius.pill,
+    backgroundColor: c.glass,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: c.border,
+  },
+  actionLabel: { color: c.textDim, fontSize: 11.5, fontWeight: '500' },
 
   row: { flexDirection: 'row', alignItems: 'center', gap: 7, paddingVertical: 2 },
   rowGlyph: { color: c.textFaint, fontSize: 11 },
   rowText: { color: c.textDim, fontSize: 13, flex: 1 },
-  rowTextLive: { fontSize: 12, lineHeight: 17 },
+  rowTextLive: { fontSize: 12, lineHeight: 16 },
   toolGroupTitle: { color: c.textDim, fontSize: 12, fontWeight: '600' },
-  thinkingLabel: { color: c.textFaint, fontSize: 13 },
+  thinkingLabel: { color: c.textFaint, fontSize: 12, lineHeight: 16 },
   toolName: { color: c.textFaint, fontSize: 11, fontFamily: font.mono },
   rowState: { fontSize: 11 },
   chevron: { color: c.textFaint, fontSize: 11 },
 
+  thinkingBox: {
+    paddingVertical: 0,
+  },
   thinkingOpenBox: {
     gap: 6,
     paddingVertical: 2,
+  },
+  thinkingHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  thinkingHeaderPress: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingVertical: 2,
+  },
+  thinkingCopyBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: radius.pill,
+    backgroundColor: c.glass,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: c.border,
   },
   thinkingActive: { color: c.blue },
   liveDot: { color: c.blue, fontSize: 8, paddingHorizontal: 2 },

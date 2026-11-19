@@ -28,10 +28,28 @@ export interface UiNode {
 
 export function adb(args: string[], binary = false): Buffer | string {
   const full = SERIAL ? ['-s', SERIAL, ...args] : args;
-  return execFileSync('adb', full, {
-    encoding: binary ? 'buffer' : 'utf8',
-    maxBuffer: 32 * 1024 * 1024,
-  }) as Buffer | string;
+  const run = (): Buffer | string =>
+    execFileSync('adb', full, {
+      encoding: binary ? 'buffer' : 'utf8',
+      maxBuffer: 32 * 1024 * 1024,
+    }) as Buffer | string;
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    try {
+      return run();
+    } catch (error) {
+      lastError = error;
+      // 无线 adb 会因息屏/省电掉线：设了 ADB_SERIAL 就自动重连并等它恢复
+      if (!SERIAL) break;
+      try {
+        execFileSync('adb', ['connect', SERIAL], { encoding: 'utf8' });
+      } catch {
+        /* 下一轮再试 */
+      }
+      sleepSync(1200);
+    }
+  }
+  throw lastError;
 }
 
 function decodeAttr(value: string): string {

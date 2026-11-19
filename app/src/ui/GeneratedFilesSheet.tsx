@@ -5,7 +5,9 @@
  * 视觉沿用 `ModelSheet` 的底部弹层。
  */
 import React from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+
+import { BottomSheet } from './components/BottomSheet';
 
 import { openWorkspaceFile, shareWorkspaceFile } from '../lib/fileActions';
 import {
@@ -19,12 +21,18 @@ export interface GeneratedFilesSheetProps {
   visible: boolean;
   files: GeneratedFile[];
   onClose: () => void;
+  /** 当前引擎物理工作区根：完整 /root/work，轻 /workspace */
+  workspaceRoot?: string;
+  /** true 表示 files 是工作区最近文件兜底，不是本会话工具解析结果 */
+  fallback?: boolean;
 }
 
 export function GeneratedFilesSheet({
   visible,
   files,
   onClose,
+  workspaceRoot = '/workspace',
+  fallback = false,
 }: GeneratedFilesSheetProps): React.ReactElement {
   const styles = useThemedStyles(createStyles);
   const [opening, setOpening] = React.useState<string | null>(null);
@@ -39,6 +47,8 @@ export function GeneratedFilesSheet({
   }, [visible]);
 
   const busy = opening !== null || sharing !== null;
+  const deletedCount = files.filter((file) => file.deleted).length;
+  const activeCount = files.length - deletedCount;
 
   const open = async (file: GeneratedFile): Promise<void> => {
     if (busy) return;
@@ -67,9 +77,7 @@ export function GeneratedFilesSheet({
   };
 
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
-      <Pressable style={styles.backdrop} onPress={onClose}>
-        <Pressable style={styles.sheet} onPress={() => undefined}>
+    <BottomSheet visible={visible} onClose={onClose} sheetStyle={styles.sheet}>
           <View style={styles.head}>
             <Text style={styles.title}>生成文件</Text>
             <Pressable accessibilityRole="button" accessibilityLabel="关闭生成文件面板" onPress={onClose} style={styles.close}>
@@ -80,39 +88,59 @@ export function GeneratedFilesSheet({
           <ScrollView style={styles.list} contentContainerStyle={styles.listContent}>
             {files.length === 0 ? (
               <Text style={styles.empty}>
-                这个会话还没有生成文件。让模型用 create_docx / create_xlsx / generate_image 生成一个试试。
+                这个会话还没有解析到生成文件。文件在工作区里的话，可以直接在「文件/工作区」里浏览；
+                轻引擎生成文件会写到 /workspace，完整引擎写到 /root/work。
               </Text>
             ) : (
               <>
-                <Text style={styles.count}>共 {files.length} 个文件 · 可打开或分享</Text>
+                <Text style={styles.count}>
+                  {fallback
+                    ? `本会话工具记录未解析到文件，以下是工作区最近文件（${activeCount} 个）`
+                    : deletedCount > 0
+                      ? `可用 ${activeCount} 个 · 已删除 ${deletedCount} 个（已用删除线标出）`
+                      : `共 ${files.length} 个文件 · 可打开或分享`}
+                </Text>
                 {files.map((file) => {
+                  const isDeleted = Boolean(file.deleted);
                   const openingThis = opening === file.relPath;
                   const sharingThis = sharing === file.relPath;
                   return (
-                    <View key={file.relPath} style={styles.row}>
-                      <View style={styles.badge}>
-                        <Text style={styles.badgeText}>{generatedFileLabel(file.kind)}</Text>
+                    <View key={file.relPath} style={[styles.row, isDeleted && styles.rowDeleted]}>
+                      <View style={[styles.badge, isDeleted && styles.badgeDeleted]}>
+                        <Text style={[styles.badgeText, isDeleted && styles.badgeTextDeleted]}>
+                          {generatedFileLabel(file.kind)}
+                        </Text>
                       </View>
                       <View style={styles.meta}>
-                        <Text style={styles.name} numberOfLines={1}>
-                          {file.name}
-                        </Text>
-                        <Text style={styles.path} numberOfLines={1}>
-                          /workspace/{file.relPath}
+                        <View style={styles.nameRow}>
+                          <Text
+                            style={[styles.name, isDeleted && styles.nameDeleted]}
+                            numberOfLines={1}
+                          >
+                            {file.name}
+                          </Text>
+                          {isDeleted ? (
+                            <View style={styles.deletedTag}>
+                              <Text style={styles.deletedTagText}>已删除</Text>
+                            </View>
+                          ) : null}
+                        </View>
+                        <Text style={[styles.path, isDeleted && styles.pathDeleted]} numberOfLines={1}>
+                          {`${workspaceRoot}/${file.relPath}`}
                         </Text>
                       </View>
                       <View style={styles.actions}>
                         <Btn
                           label={openingThis ? '打开中…' : '打开'}
                           kind="ghost"
-                          disabled={busy}
+                          disabled={busy || isDeleted}
                           onPress={() => void open(file)}
                           style={styles.openBtn}
                         />
                         <Btn
                           label={sharingThis ? '分享中…' : '分享'}
                           kind="ghost"
-                          disabled={busy}
+                          disabled={busy || isDeleted}
                           onPress={() => void share(file)}
                           style={styles.openBtn}
                         />
@@ -126,11 +154,10 @@ export function GeneratedFilesSheet({
 
           {notice ? <Text style={styles.notice}>{notice}</Text> : null}
           <Text style={styles.footer}>
-            “打开”交给系统查看器；“分享”走系统分享面板（带临时读权限）。文件仍保存在工作区 /workspace 下。
+            “打开”交给系统查看器；“分享”走系统分享面板（带临时读权限）。文件仍保存在工作区
+            {` ${workspaceRoot} `}下。
           </Text>
-        </Pressable>
-      </Pressable>
-    </Modal>
+    </BottomSheet>
   );
 }
 
@@ -170,6 +197,9 @@ const createStyles = ({ palette: c, semantic: s }: Theme) =>
     paddingVertical: 6,
     borderRadius: radius.sm,
   },
+  rowDeleted: {
+    opacity: 0.72,
+  },
   badge: {
     minWidth: 46,
     paddingHorizontal: 8,
@@ -178,10 +208,29 @@ const createStyles = ({ palette: c, semantic: s }: Theme) =>
     backgroundColor: s.accentSoft,
     alignItems: 'center',
   },
+  badgeDeleted: {
+    backgroundColor: c.glassStrong,
+  },
   badgeText: { color: c.blue, fontSize: 11, fontWeight: '600' },
+  badgeTextDeleted: { color: c.textFaint },
   meta: { flex: 1, gap: 2 },
-  name: { color: c.text, fontSize: 14, fontWeight: '500' },
+  nameRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  name: { color: c.text, fontSize: 14, fontWeight: '500', flexShrink: 1 },
+  nameDeleted: {
+    color: c.textFaint,
+    textDecorationLine: 'line-through',
+  },
+  deletedTag: {
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    borderRadius: radius.xs,
+    backgroundColor: c.glassStrong,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: c.border,
+  },
+  deletedTagText: { color: c.textFaint, fontSize: 10, fontWeight: '500' },
   path: { color: c.textFaint, fontSize: 11 },
+  pathDeleted: { textDecorationLine: 'line-through' },
   actions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   openBtn: { height: 34, paddingHorizontal: 8 },
   notice: { color: c.textDim, fontSize: 12, lineHeight: 18, paddingHorizontal: 18, paddingTop: 6 },

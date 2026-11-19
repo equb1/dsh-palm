@@ -13,6 +13,7 @@ import {
   sameBlock,
 } from '../app/src/protocol/turns';
 import { Store } from '../app/src/state/store';
+import { reconcileTurns } from '../app/src/state/turnReconcile';
 import { projectRecords, type RealRecord } from '../engine/src/real/project';
 
 function assistant(overrides: Partial<Turn> = {}): Turn {
@@ -399,4 +400,113 @@ test('block.updated 不修改旧 detail 数组，并标记文本 block done', ()
     before.turns[0]!.blocks[0]!.kind === 'text' ? before.turns[0]!.blocks[0]!.text : '',
     '半段',
   );
+});
+
+test('后台会话收到 block.appended / run.finished 时清理 detailCache，避免切回时被旧回合覆盖', () => {
+  const active = assistant({
+    id: 'turn-old',
+    runId: 'run:1',
+    blocks: [{ kind: 'thinking', id: 'b-old', text: '旧思考' }],
+  });
+  const { store, feed } = setupStore([active]);
+  const detailCache = (store as unknown as { detailCache: Map<string, SessionDetail> }).detailCache;
+  detailCache.set('session-bg', {
+    id: 'session-bg',
+    title: '后台会话',
+    presetId: 'standard',
+    workspaceId: 'ws',
+    hostId: 'host',
+    status: 'running',
+    updatedAt: 10,
+    unread: 0,
+    preview: '',
+    turns: [active],
+    contract: { tools: [], net: 'allow' },
+  });
+
+  feed('block.appended', {
+    sessionId: 'session-bg',
+    runId: 'run:2',
+    turn: assistant({ id: 'turn-new', runId: 'run:2' }),
+  });
+  assert.equal(detailCache.has('session-bg'), false);
+
+  detailCache.set('session-bg', {
+    id: 'session-bg',
+    title: '后台会话',
+    presetId: 'standard',
+    workspaceId: 'ws',
+    hostId: 'host',
+    status: 'running',
+    updatedAt: 10,
+    unread: 0,
+    preview: '',
+    turns: [active],
+    contract: { tools: [], net: 'allow' },
+  });
+
+  feed('run.finished', {
+    sessionId: 'session-bg',
+    runId: 'run:2',
+    reason: 'done',
+  });
+  assert.equal(detailCache.has('session-bg'), false);
+});
+
+test('block.delta 遇到尚未初始化的 block 时自愈补齐', async () => {
+  const active = assistant({
+    id: 'turn-active',
+    runId: 'run:1',
+    blocks: [],
+  });
+  const { store, feed } = setupStore([active]);
+  feed('block.delta', {
+    sessionId: 'session-1',
+    turnId: 'turn-active',
+    blockId: 'run:1:live:0:b0-thinking',
+    op: 'append',
+    text: '正在深入思考...',
+  });
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  const detail = store.getSnapshot().detail!;
+  const turn = detail.turns.find((t) => t.id === 'turn-active');
+  assert.ok(turn);
+  const block = turn.blocks.find((b) => b.id === 'run:1:live:0:b0-thinking');
+  assert.ok(block);
+  assert.equal(block.kind, 'thinking');
+  assert.equal(block.text, '正在深入思考...');
+});
+
+test('reconcileTurns 复用未变动历史轮次引用，消除异步重拉列表闪跳', () => {
+  const cachedTurns: Turn[] = [
+    {
+      id: 't1',
+      role: 'user',
+      createdAt: 1,
+      status: 'done',
+      blocks: [{ kind: 'text', id: 'b1', text: '问题一' }],
+    },
+    {
+      id: 't2',
+      role: 'assistant',
+      createdAt: 2,
+      status: 'done',
+      blocks: [{ kind: 'text', id: 'b2', text: '回答一' }],
+    },
+  ];
+  const identicalCopy = JSON.parse(JSON.stringify(cachedTurns)) as Turn[];
+  const reconciledSame = reconcileTurns(cachedTurns, identicalCopy);
+  assert.equal(reconciledSame, cachedTurns);
+
+  const updatedTail = [
+    JSON.parse(JSON.stringify(cachedTurns[0])) as Turn,
+    {
+      ...JSON.parse(JSON.stringify(cachedTurns[1])) as Turn,
+      blocks: [{ kind: 'text' as const, id: 'b2', text: '回答一（增量追加）' }],
+    },
+  ];
+  const reconciledPartial = reconcileTurns(cachedTurns, updatedTail);
+  assert.notEqual(reconciledPartial, cachedTurns);
+  assert.equal(reconciledPartial[0], cachedTurns[0]);
+  assert.notEqual(reconciledPartial[1], cachedTurns[1]);
 });

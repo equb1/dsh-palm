@@ -17,6 +17,8 @@ export interface LightEngineSetup {
   authToken?: string;
   /** 展示名，例如 DeepSeek / OpenRouter */
   providerName?: string;
+  /** 思考档位（low / medium / high）；只在模型支持时透传给服务端 */
+  reasoningEffort?: string;
   /** 可选：生图渠道 */
   imageBaseURL?: string;
   imageApiKey?: string;
@@ -49,6 +51,7 @@ export function normalizeSetup(input: Partial<LightEngineSetup>): LightEngineSet
     ...(input.authMode === 'account' ? { authMode: 'account' } : {}),
     ...(input.authToken?.trim() ? { authToken: input.authToken.trim() } : {}),
     ...(input.providerName?.trim() ? { providerName: input.providerName.trim() } : {}),
+    ...(input.reasoningEffort?.trim() ? { reasoningEffort: input.reasoningEffort.trim() } : {}),
     ...(imageBaseURL ? { imageBaseURL } : {}),
     ...(imageApiKey ? { imageApiKey } : {}),
     ...(imageModel ? { imageModel } : {}),

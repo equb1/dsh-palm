@@ -36,6 +36,42 @@ export interface HandoffHistoryMessage {
 export type ConversationSide = 'light' | 'full';
 
 /**
+ * 逻辑会话的出身：
+ * - `light`：从轻引擎发起，临时租给完整引擎跑完一轮后可以自动回轻；
+ * - `full`：完整引擎原生会话（含「在轻引擎继续」复制出来的），永远不自动回轻。
+ */
+export type ConversationOrigin = 'light' | 'full';
+
+/** 轻出身会话在完整侧的租约状态（持久化在 link / UI cache） */
+export type ConversationLeaseState = 'starting' | 'running' | 'waiting_approval' | 'returning';
+
+export interface ConversationLease {
+  state: ConversationLeaseState;
+  /**
+   * 一次自动回轻的尝试 id。手动切引擎/新回合开始时用它作废在途的自动回轻，
+   * 避免 append 之后又把用户拽回轻引擎，或者重复 append。
+   */
+  attemptId: string;
+  startedAt: number;
+  /** 当前（或最近一轮）完整侧 run id */
+  runId?: string;
+}
+
+/**
+ * 自动回轻失败后的现场：
+ * - `appendId` 是幂等键，重试必须复用，不能重复追加；
+ * - 正文仍在完整会话里，切回完整模式即可继续，不丢内容。
+ */
+export interface PendingReturn {
+  fullSessionId: string;
+  appendId: string;
+  runId?: string;
+  error?: string;
+  attempts: number;
+  at: number;
+}
+
+/**
  * 一条逻辑会话对应两个物理会话。
  *
  * `id` / `activeSide` 是 UI 唯一的入口：列表、发送、审批都只认逻辑 id；
@@ -57,6 +93,12 @@ export interface ConversationLink {
    * 这类逻辑会话以轻引擎回合为唯一正文，避免 mergeDetail 再把完整侧追加一遍。
    */
   handoffDirection?: 'light_to_full' | 'full_to_light';
+  /** 出身；旧缓存没有这个字段时用 handoffDirection / lightSessionId 推断 */
+  origin?: ConversationOrigin;
+  /** 轻出身会话临时在完整侧跑时的租约；full 出身不使用 */
+  lease?: ConversationLease;
+  /** 自动回轻失败，保留现场供重试 */
+  pendingReturn?: PendingReturn;
   lastError?: string;
   updatedAt: number;
 }
@@ -965,6 +1007,38 @@ export function upsertConversationLink(
   return copy;
 }
 
+/**
+ * 同一个完整会话可能被多次「在轻引擎继续」，每次都会建一条新 link。
+ * 列表/事件只认最新那条：优先仍在轻侧的 link，其次 updatedAt 更大的。
+ * 旧 link 保留在 state.links 里，用来把旧的轻会话继续隐藏掉。
+ */
+export function preferredLinks(links: ConversationLink[]): ConversationLink[] {
+  const groups = new Map<string, ConversationLink[]>();
+  const singles: ConversationLink[] = [];
+  for (const link of links) {
+    if (!link.fullSessionId) {
+      singles.push(link);
+      continue;
+    }
+    const group = groups.get(link.fullSessionId);
+    if (group) group.push(link);
+    else groups.set(link.fullSessionId, [link]);
+  }
+  const result = [...singles];
+  for (const group of groups.values()) {
+    if (group.length === 1) {
+      result.push(group[0]!);
+      continue;
+    }
+    const preferred = group.slice().sort((a, b) => {
+      if (a.activeSide !== b.activeSide) return a.activeSide === 'light' ? -1 : 1;
+      return b.updatedAt - a.updatedAt;
+    })[0]!;
+    result.push(preferred);
+  }
+  return result;
+}
+
 /** 清空两边的 seed 用户消息；full 快照里如果还有别的轮次也保留。 */
 export function stripSeedTurns(turns: Turn[], seedMarker: string, seedTurnId?: string): Turn[] {
   return turns.filter((turn) => {
@@ -1120,4 +1194,248 @@ export function mapPresetForTarget(sourcePresetId: string, targetPresetIds: stri
   if (targetPresetIds.includes(sourcePresetId)) return sourcePresetId;
   if (sourcePresetId === 'reader' && targetPresetIds.includes('minimal')) return 'minimal';
   return targetPresetIds[0] as string;
+}
+
+/* ------------------------------------------------------------------ *
+ * 出身 / 租约（轻出身临时跑完整，跑完自动回轻）
+ * ------------------------------------------------------------------ */
+
+const LEASE_STATES: ConversationLeaseState[] = [
+  'starting',
+  'running',
+  'waiting_approval',
+  'returning',
+];
+
+/**
+ * 旧 link 没有 origin：反向交接（完整 → 轻）一定是完整出身；
+ * 正向交接（轻 → 完整）或带轻会话 id 的是轻出身。
+ */
+export function conversationOriginOf(
+  link:
+    | {
+        origin?: ConversationOrigin;
+        handoffDirection?: 'light_to_full' | 'full_to_light';
+        lightSessionId?: string;
+      }
+    | undefined,
+): ConversationOrigin {
+  if (!link) return 'light';
+  if (link.origin === 'light' || link.origin === 'full') return link.origin;
+  if (link.handoffDirection === 'full_to_light') return 'full';
+  if (link.handoffDirection === 'light_to_full') return 'light';
+  return link.lightSessionId ? 'light' : 'full';
+}
+
+function parseLease(raw: unknown): ConversationLease | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const value = raw as Record<string, unknown>;
+  const state = value.state;
+  if (typeof state !== 'string' || !LEASE_STATES.includes(state as ConversationLeaseState)) return undefined;
+  if (typeof value.attemptId !== 'string' || !value.attemptId) return undefined;
+  return {
+    state: state as ConversationLeaseState,
+    attemptId: value.attemptId,
+    startedAt: typeof value.startedAt === 'number' ? value.startedAt : 0,
+    ...(typeof value.runId === 'string' && value.runId ? { runId: value.runId } : {}),
+  };
+}
+
+function parsePendingReturn(raw: unknown): PendingReturn | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const value = raw as Record<string, unknown>;
+  if (typeof value.fullSessionId !== 'string' || !value.fullSessionId) return undefined;
+  if (typeof value.appendId !== 'string' || !value.appendId) return undefined;
+  return {
+    fullSessionId: value.fullSessionId,
+    appendId: value.appendId,
+    ...(typeof value.runId === 'string' && value.runId ? { runId: value.runId } : {}),
+    ...(typeof value.error === 'string' ? { error: value.error } : {}),
+    attempts: typeof value.attempts === 'number' ? Math.max(1, Math.trunc(value.attempts)) : 1,
+    at: typeof value.at === 'number' ? value.at : 0,
+  };
+}
+
+/**
+ * UI cache 里的旧 link 兼容：补 origin，校验 lease / pendingReturn 结构。
+ * 坏字段直接丢掉，绝不让缓存里的脏数据把会话卡在"回轻中"。
+ */
+export function normalizeConversationLink(link: ConversationLink): ConversationLink {
+  const origin = conversationOriginOf(link);
+  const next: ConversationLink = { ...link, origin };
+  const lease = origin === 'light' ? parseLease(link.lease) : undefined;
+  const pendingReturn = origin === 'light' ? parsePendingReturn(link.pendingReturn) : undefined;
+  if (lease) next.lease = lease;
+  else delete next.lease;
+  if (pendingReturn) next.pendingReturn = pendingReturn;
+  else delete next.pendingReturn;
+  return next;
+}
+
+/** 自动回轻的幂等键：同一完整会话 + 同一轮 run 重试时不变 */
+export function appendImportIdFor(fullSessionId: string, runId: string): string {
+  return `ap_${stableHash(`${fullSessionId}|${runId}`)}`;
+}
+
+/** 轻引擎里完整侧导入回合的 id 前缀；按完整会话做命名空间，避免 turn id 撞车。 */
+export const APPEND_IMPORT_PREFIX = 'imp_';
+
+export function appendImportNamespace(fullSessionId: string | undefined, fallback: string): string {
+  return `${APPEND_IMPORT_PREFIX}${stableHash((fullSessionId ?? '').trim() || fallback)}_`;
+}
+
+export interface AppendFilterOptions {
+  /** 交接 seed 的 marker：带这个 marker 的 user 回合不是用户发的 */
+  seedMarker?: string;
+  /** seed 用户回合 id 的兜底 */
+  seedTurnId?: string;
+}
+
+function turnPlainText(turn: Turn): string {
+  return turn.blocks
+    .map((block) => (block.kind === 'text' ? block.text : ''))
+    .join('\n')
+    .trim();
+}
+
+/** 追加只发生在回合边界：streaming 收口成 done，否则轻引擎里永远转圈。 */
+function finalizeAppendTurn(turn: Turn): Turn {
+  const status = turn.status === 'streaming' ? 'done' : turn.status;
+  const blocks = turn.blocks.map((block) =>
+    block.kind === 'text' || block.kind === 'thinking' ? { ...block, done: true } : block,
+  );
+  return { ...turn, status, blocks };
+}
+
+/**
+ * 完整侧回合 → 可追加进轻引擎的回合：
+ *  - 去掉交接 seed 的 user 回合（按 marker / turn id，和 stripSeedTurns 同源）；
+ *  - 去掉完整引擎切 approval policy 时自动写的 user 提示（和 fullSideTurns 同源）；
+ *  - 回合边界上收口 streaming。
+ */
+export function filterAppendTurns(
+  turns: Turn[] | undefined,
+  options: AppendFilterOptions = {},
+): Turn[] {
+  if (!turns || turns.length === 0) return [];
+  const seedMarker = options.seedMarker?.trim() ?? '';
+  const out: Turn[] = [];
+  for (const turn of turns) {
+    if (!turn) continue;
+    if (turn.role !== 'user' && turn.role !== 'assistant') continue;
+    if (options.seedTurnId && turn.id === options.seedTurnId) continue;
+    if (turn.role === 'user') {
+      const text = turnPlainText(turn);
+      if (seedMarker && text.includes(seedMarker)) continue;
+      if (ENGINE_NOTICE_PATTERN.test(text)) continue;
+    }
+    out.push(finalizeAppendTurn(turn));
+  }
+  return out;
+}
+
+/**
+ * 完整侧这一轮可能只留下 assistant/tool（例如用户中途接手、seed 被过滤）：
+ * 允许用 userText 补一条 user 回合，避免轻引擎历史从工具结果开始；
+ * 已经带 user 文本时不重复补 —— 最终历史里用户消息只出现一次。
+ */
+export function ensureAppendUserTurn(
+  turns: Turn[],
+  options: { userText?: string; now?: number; idPrefix?: string } = {},
+): Turn[] {
+  const text = options.userText?.trim() ?? '';
+  if (!text || turns.length === 0) return turns;
+  if (turns.some((turn) => turn.role === 'user' && turnPlainText(turn).length > 0)) return turns;
+  // 按文本做确定性 id：重试/新 appendId 也不会补出第二条相同的用户消息；
+  // idPrefix 用完整会话命名空间，避免不同完整会话的补全互相吞掉。
+  const id = `${options.idPrefix ?? APPEND_IMPORT_PREFIX}u_${stableHash(text)}`;
+  const userTurn: Turn = {
+    id,
+    role: 'user',
+    createdAt: options.now ?? turns[0]?.createdAt ?? 0,
+    status: 'done',
+    blocks: [{ kind: 'text', id: `${id}_b`, text, done: true }],
+  };
+  return [userTurn, ...turns];
+}
+
+/**
+ * 追加的回合 → 轻引擎 history（模型上下文）。
+ * 完整侧回合没有工具参数，只能带 name/结果；callId 与工具块保持一致。
+ */
+export function turnsToHistoryMessages(turns: Turn[]): HandoffHistoryMessage[] {
+  const out: HandoffHistoryMessage[] = [];
+  for (const turn of turns) {
+    const text = turnPlainText(turn);
+    if (turn.role === 'user') {
+      if (text) out.push({ role: 'user', content: text });
+      continue;
+    }
+    const tools = turn.blocks.filter(
+      (block): block is Extract<Block, { kind: 'tool' }> => block.kind === 'tool',
+    );
+    if (!text && tools.length === 0) continue;
+    out.push({
+      role: 'assistant',
+      content: text || null,
+      ...(tools.length > 0
+        ? {
+            tool_calls: tools.map((block) => ({
+              id: block.callId ?? `${block.id}_call`,
+              type: 'function' as const,
+              function: { name: block.name, arguments: '{}' },
+            })),
+          }
+        : {}),
+    });
+    for (const block of tools) {
+      out.push({
+        role: 'tool',
+        tool_call_id: block.callId ?? `${block.id}_call`,
+        name: block.name,
+        content:
+          block.detail ??
+          block.summary ??
+          (block.state === 'error' ? '[错误] 工具执行失败' : '[已完成]'),
+      });
+    }
+  }
+  return out;
+}
+
+/** 调用方只给 history（没有 turns）时的 seed/引擎提示过滤 */
+export function filterAppendHistory(
+  history: HandoffHistoryMessage[] | undefined,
+  options: AppendFilterOptions = {},
+): HandoffHistoryMessage[] {
+  if (!history || history.length === 0) return [];
+  const seedMarker = options.seedMarker?.trim() ?? '';
+  return history.filter((message) => {
+    if (!message) return false;
+    if (message.role !== 'user' && message.role !== 'assistant' && message.role !== 'tool') return false;
+    const text = message.content ?? '';
+    if (seedMarker && text.includes(seedMarker)) return false;
+    if (message.role === 'user' && ENGINE_NOTICE_PATTERN.test(text.trim())) return false;
+    return true;
+  });
+}
+
+/**
+ * 给导入回合做确定性 id 前缀：同一完整会话里的同一回合，重试时 id 不变，
+ * 宿主据此去重（重复 append / 重试都不会重复）；同时去掉完整侧 runId，
+ * 避免轻引擎后续 run 合并时命中别的引擎的 run。
+ */
+export function prefixAppendTurns(turns: Turn[], namespace: string): Turn[] {
+  return turns.map((turn) => ({
+    id: turn.id.startsWith(namespace) ? turn.id : `${namespace}${turn.id}`,
+    role: turn.role,
+    createdAt: turn.createdAt,
+    status: turn.status,
+    blocks: turn.blocks.map((block) => ({
+      ...block,
+      id: block.id.startsWith(namespace) ? block.id : `${namespace}${block.id}`,
+    })),
+    ...(turn.usage ? { usage: turn.usage } : {}),
+    ...(turn.meta ? { meta: turn.meta } : {}),
+  }));
 }

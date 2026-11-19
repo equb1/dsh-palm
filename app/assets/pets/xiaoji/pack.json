@@ -1,0 +1,286 @@
+{
+  "schema": 2,
+  "id": "xiaoji",
+  "name": "小寄",
+  "version": "1.0.0",
+  "canvas": {
+    "width": 512,
+    "height": 512
+  },
+  "anchor": {
+    "x": 0.5,
+    "y": 1.0
+  },
+  "contentBox": {
+    "x": 26,
+    "y": 26,
+    "width": 460,
+    "height": 460
+  },
+  "hitBoxes": {
+    "head": {
+      "x": 150,
+      "y": 110,
+      "width": 220,
+      "height": 180
+    },
+    "body": {
+      "x": 90,
+      "y": 290,
+      "width": 340,
+      "height": 190
+    }
+  },
+  "animations": {
+    "idle": {
+      "sheet": "idle.png",
+      "frameW": 512,
+      "frameH": 512,
+      "cols": 1,
+      "frames": [{ "i": 0, "ms": 1600 }],
+      "loop": false
+    },
+    "thinking": {
+      "sheet": "thinking.png",
+      "frameW": 512,
+      "frameH": 512,
+      "cols": 1,
+      "frames": [{ "i": 0, "ms": 1600 }],
+      "loop": false
+    },
+    "working": {
+      "sheet": "working.png",
+      "frameW": 512,
+      "frameH": 512,
+      "cols": 1,
+      "frames": [{ "i": 0, "ms": 1600 }],
+      "loop": false
+    },
+    "success": {
+      "sheet": "success.png",
+      "frameW": 512,
+      "frameH": 512,
+      "cols": 1,
+      "frames": [{ "i": 0, "ms": 1600 }],
+      "loop": false
+    },
+    "error": {
+      "sheet": "error.png",
+      "frameW": 512,
+      "frameH": 512,
+      "cols": 1,
+      "frames": [{ "i": 0, "ms": 1600 }],
+      "loop": false
+    },
+    "sleeping": {
+      "sheet": "sleeping.png",
+      "frameW": 512,
+      "frameH": 512,
+      "cols": 1,
+      "frames": [{ "i": 0, "ms": 1600 }],
+      "loop": false
+    },
+    "attention": {
+      "sheet": "thinking.png",
+      "frameW": 512,
+      "frameH": 512,
+      "cols": 1,
+      "frames": [{ "i": 0, "ms": 1600 }],
+      "loop": false
+    },
+    "notification": {
+      "sheet": "success.png",
+      "frameW": 512,
+      "frameH": 512,
+      "cols": 1,
+      "frames": [{ "i": 0, "ms": 1600 }],
+      "loop": false
+    },
+    "carrying": {
+      "sheet": "working.png",
+      "frameW": 512,
+      "frameH": 512,
+      "cols": 1,
+      "frames": [{ "i": 0, "ms": 1600 }],
+      "loop": false
+    },
+    "juggling": {
+      "sheet": "juggling.png",
+      "frameW": 512,
+      "frameH": 512,
+      "cols": 2,
+      "frames": [
+        { "i": 0, "ms": 420 },
+        { "i": 1, "ms": 420 }
+      ],
+      "loop": true
+    },
+    "sweeping": {
+      "sheet": "sweeping.png",
+      "frameW": 512,
+      "frameH": 512,
+      "cols": 2,
+      "frames": [
+        { "i": 0, "ms": 520 },
+        { "i": 1, "ms": 520 }
+      ],
+      "loop": true
+    },
+    "waking": {
+      "sheet": "idle.png",
+      "frameW": 512,
+      "frameH": 512,
+      "cols": 1,
+      "frames": [{ "i": 0, "ms": 1600 }],
+      "loop": false
+    },
+    "roam": {
+      "sheet": "idle.png",
+      "frameW": 512,
+      "frameH": 512,
+      "cols": 1,
+      "frames": [{ "i": 0, "ms": 1600 }],
+      "loop": false
+    },
+    "react-left": {
+      "sheet": "thinking.png",
+      "frameW": 512,
+      "frameH": 512,
+      "cols": 1,
+      "frames": [{ "i": 0, "ms": 1600 }],
+      "loop": false
+    },
+    "react-right": {
+      "sheet": "success.png",
+      "frameW": 512,
+      "frameH": 512,
+      "cols": 1,
+      "frames": [{ "i": 0, "ms": 1600 }],
+      "loop": false
+    },
+    "react-tickle": {
+      "sheet": "success.png",
+      "frameW": 512,
+      "frameH": 512,
+      "cols": 1,
+      "frames": [{ "i": 0, "ms": 1600 }],
+      "loop": false
+    },
+    "react-drag": {
+      "sheet": "working.png",
+      "frameW": 512,
+      "frameH": 512,
+      "cols": 1,
+      "frames": [{ "i": 0, "ms": 1600 }],
+      "loop": false
+    }
+  },
+  "states": {
+    "idle": "idle",
+    "thinking": "thinking",
+    "working": "working",
+    "juggling": "juggling",
+    "sweeping": "sweeping",
+    "notification": "notification",
+    "attention": "attention",
+    "error": "error",
+    "carrying": "carrying",
+    "sleeping": "sleeping",
+    "waking": "waking",
+    "roam": "roam"
+  },
+  "tiers": {
+    "working": { "minTasks": 1, "maxTasks": 1, "anim": "working" },
+    "juggling": { "minTasks": 2, "maxTasks": 2, "anim": "juggling" },
+    "sweeping": { "minTasks": 3, "maxTasks": 99, "anim": "sweeping" }
+  },
+  "idlePool": [
+    {
+      "anim": "thinking",
+      "weight": 1,
+      "intervalMinMs": 15000,
+      "intervalMaxMs": 30000
+    }
+  ],
+  "bubbles": {
+    "idle": [
+      "工具都在壳里，随时点我开工",
+      "今天想收拾哪段代码或文档？",
+      "轻巧待命中，有活尽管丢过来"
+    ],
+    "thinking": [
+      "钳子托腮…先理一理头绪",
+      "在壳里翻翻看有没有更快写法",
+      "先推演两步再动手更稳妥"
+    ],
+    "working": [
+      "小钳子咔哒咔哒推进中",
+      "工具全开，正在按步骤处理",
+      "专心干活中，结果马上出炉"
+    ],
+    "juggling": [
+      "两只钳子左右开弓，稳得很",
+      "双线并行处理中，两边都不耽误"
+    ],
+    "sweeping": [
+      "多路并发全速狂飙中！",
+      "外壳升温警告，全钳满载运转"
+    ],
+    "done": [
+      "收钳完工，结果放上面啦",
+      "妥妥搞定！还要继续下一件吗？"
+    ],
+    "error": [
+      "壳撞了个包…快看看具体报错",
+      "这条路好像卡住了，查查看原因"
+    ],
+    "attention": [
+      "卡在这里等你拍板：要放行吗？",
+      "有一步需要你确认，我不敢乱点"
+    ],
+    "carrying": [
+      "正把附件稳稳塞进工具壳里…",
+      "双手捧着资料搬运中，稍等一下"
+    ],
+    "sleeping": [
+      "缩进壳里歇会儿，有事喊我…Zzz",
+      "先合上外壳省电待命"
+    ],
+    "waking": [
+      "壳门弹开！马上进入干活状态",
+      "睡饱啦，两只钳子已擦亮！"
+    ],
+    "roam": [
+      "沿着屏幕边边巡逻一圈～",
+      "出来透口气，顺便活动下钳子"
+    ],
+    "tapLeft": [
+      "轻点壳呀，工具都在里头哐当响",
+      "左钳收到！随时听候差遣"
+    ],
+    "tapRight": [
+      "右壳敲敲，是在确认我醒着吗？",
+      "嗨呀，右钳刚想偷个懒呢"
+    ],
+    "tickle": [
+      "别挠腹甲啦，钳子要拿不稳咯",
+      "好痒好痒，差点笑得翻过身去！"
+    ],
+    "drag": [
+      "抓稳外壳！准备空降新角落～",
+      "换个不挡字的视野蹲着陪你"
+    ]
+  },
+  "reactions": {
+    "tapLeft": "react-left",
+    "tapRight": "react-right",
+    "tickle": "react-tickle",
+    "drag": "react-drag"
+  },
+  "timings": {
+    "minDisplayMs": 900,
+    "autoReturnMs": 1400,
+    "wakeMs": 1200,
+    "sleepAfterMs": 60000
+  }
+}

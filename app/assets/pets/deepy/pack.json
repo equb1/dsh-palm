@@ -1,0 +1,818 @@
+{
+  "schema": 2,
+  "id": "deepy",
+  "name": "小章鱼 Deepy",
+  "version": "2.0.0",
+  "canvas": {
+    "width": 128,
+    "height": 128
+  },
+  "anchor": {
+    "x": 0.5,
+    "y": 1.0
+  },
+  "contentBox": {
+    "x": 4,
+    "y": 4,
+    "width": 120,
+    "height": 120
+  },
+  "hitBoxes": {
+    "head": {
+      "x": 24,
+      "y": 20,
+      "width": 80,
+      "height": 56
+    },
+    "body": {
+      "x": 16,
+      "y": 70,
+      "width": 96,
+      "height": 54
+    }
+  },
+  "animations": {
+    "idle": {
+      "sheet": "sheets/idle.png",
+      "frameW": 128,
+      "frameH": 128,
+      "cols": 8,
+      "frames": [
+        {
+          "i": 0,
+          "ms": 140
+        },
+        {
+          "i": 1,
+          "ms": 140
+        },
+        {
+          "i": 2,
+          "ms": 140
+        },
+        {
+          "i": 3,
+          "ms": 140
+        },
+        {
+          "i": 4,
+          "ms": 140
+        },
+        {
+          "i": 5,
+          "ms": 140
+        },
+        {
+          "i": 6,
+          "ms": 140
+        },
+        {
+          "i": 7,
+          "ms": 140
+        }
+      ],
+      "loop": true
+    },
+    "thinking": {
+      "sheet": "sheets/thinking.png",
+      "frameW": 128,
+      "frameH": 128,
+      "cols": 8,
+      "frames": [
+        {
+          "i": 0,
+          "ms": 150
+        },
+        {
+          "i": 1,
+          "ms": 150
+        },
+        {
+          "i": 2,
+          "ms": 150
+        },
+        {
+          "i": 3,
+          "ms": 150
+        },
+        {
+          "i": 4,
+          "ms": 150
+        },
+        {
+          "i": 5,
+          "ms": 150
+        },
+        {
+          "i": 6,
+          "ms": 150
+        },
+        {
+          "i": 7,
+          "ms": 150
+        }
+      ],
+      "loop": true
+    },
+    "working": {
+      "sheet": "sheets/working.png",
+      "frameW": 128,
+      "frameH": 128,
+      "cols": 8,
+      "frames": [
+        {
+          "i": 0,
+          "ms": 90
+        },
+        {
+          "i": 1,
+          "ms": 90
+        },
+        {
+          "i": 2,
+          "ms": 90
+        },
+        {
+          "i": 3,
+          "ms": 90
+        },
+        {
+          "i": 4,
+          "ms": 90
+        },
+        {
+          "i": 5,
+          "ms": 90
+        },
+        {
+          "i": 6,
+          "ms": 90
+        },
+        {
+          "i": 7,
+          "ms": 90
+        }
+      ],
+      "loop": true
+    },
+    "juggling": {
+      "sheet": "sheets/juggling.png",
+      "frameW": 128,
+      "frameH": 128,
+      "cols": 8,
+      "frames": [
+        {
+          "i": 0,
+          "ms": 80
+        },
+        {
+          "i": 1,
+          "ms": 80
+        },
+        {
+          "i": 2,
+          "ms": 80
+        },
+        {
+          "i": 3,
+          "ms": 80
+        },
+        {
+          "i": 4,
+          "ms": 80
+        },
+        {
+          "i": 5,
+          "ms": 80
+        },
+        {
+          "i": 6,
+          "ms": 80
+        },
+        {
+          "i": 7,
+          "ms": 80
+        }
+      ],
+      "loop": true
+    },
+    "sweeping": {
+      "sheet": "sheets/sweeping.png",
+      "frameW": 128,
+      "frameH": 128,
+      "cols": 8,
+      "frames": [
+        {
+          "i": 0,
+          "ms": 70
+        },
+        {
+          "i": 1,
+          "ms": 70
+        },
+        {
+          "i": 2,
+          "ms": 70
+        },
+        {
+          "i": 3,
+          "ms": 70
+        },
+        {
+          "i": 4,
+          "ms": 70
+        },
+        {
+          "i": 5,
+          "ms": 70
+        },
+        {
+          "i": 6,
+          "ms": 70
+        },
+        {
+          "i": 7,
+          "ms": 70
+        }
+      ],
+      "loop": true
+    },
+    "attention": {
+      "sheet": "sheets/attention.png",
+      "frameW": 128,
+      "frameH": 128,
+      "cols": 8,
+      "frames": [
+        {
+          "i": 0,
+          "ms": 120
+        },
+        {
+          "i": 1,
+          "ms": 120
+        },
+        {
+          "i": 2,
+          "ms": 120
+        },
+        {
+          "i": 3,
+          "ms": 120
+        },
+        {
+          "i": 4,
+          "ms": 120
+        },
+        {
+          "i": 5,
+          "ms": 120
+        },
+        {
+          "i": 6,
+          "ms": 120
+        },
+        {
+          "i": 7,
+          "ms": 120
+        }
+      ],
+      "loop": true
+    },
+    "notification": {
+      "sheet": "sheets/notification.png",
+      "frameW": 128,
+      "frameH": 128,
+      "cols": 8,
+      "frames": [
+        {
+          "i": 0,
+          "ms": 90
+        },
+        {
+          "i": 1,
+          "ms": 90
+        },
+        {
+          "i": 2,
+          "ms": 90
+        },
+        {
+          "i": 3,
+          "ms": 90
+        },
+        {
+          "i": 4,
+          "ms": 90
+        },
+        {
+          "i": 5,
+          "ms": 90
+        },
+        {
+          "i": 6,
+          "ms": 90
+        },
+        {
+          "i": 7,
+          "ms": 90
+        }
+      ],
+      "loop": false
+    },
+    "error": {
+      "sheet": "sheets/error.png",
+      "frameW": 128,
+      "frameH": 128,
+      "cols": 8,
+      "frames": [
+        {
+          "i": 0,
+          "ms": 80
+        },
+        {
+          "i": 1,
+          "ms": 80
+        },
+        {
+          "i": 2,
+          "ms": 80
+        },
+        {
+          "i": 3,
+          "ms": 80
+        },
+        {
+          "i": 4,
+          "ms": 80
+        },
+        {
+          "i": 5,
+          "ms": 80
+        },
+        {
+          "i": 6,
+          "ms": 80
+        },
+        {
+          "i": 7,
+          "ms": 80
+        }
+      ],
+      "loop": true
+    },
+    "carrying": {
+      "sheet": "sheets/carrying.png",
+      "frameW": 128,
+      "frameH": 128,
+      "cols": 8,
+      "frames": [
+        {
+          "i": 0,
+          "ms": 130
+        },
+        {
+          "i": 1,
+          "ms": 130
+        },
+        {
+          "i": 2,
+          "ms": 130
+        },
+        {
+          "i": 3,
+          "ms": 130
+        },
+        {
+          "i": 4,
+          "ms": 130
+        },
+        {
+          "i": 5,
+          "ms": 130
+        },
+        {
+          "i": 6,
+          "ms": 130
+        },
+        {
+          "i": 7,
+          "ms": 130
+        }
+      ],
+      "loop": true
+    },
+    "sleeping": {
+      "sheet": "sheets/sleeping.png",
+      "frameW": 128,
+      "frameH": 128,
+      "cols": 8,
+      "frames": [
+        {
+          "i": 0,
+          "ms": 220
+        },
+        {
+          "i": 1,
+          "ms": 220
+        },
+        {
+          "i": 2,
+          "ms": 220
+        },
+        {
+          "i": 3,
+          "ms": 220
+        },
+        {
+          "i": 4,
+          "ms": 220
+        },
+        {
+          "i": 5,
+          "ms": 220
+        },
+        {
+          "i": 6,
+          "ms": 220
+        },
+        {
+          "i": 7,
+          "ms": 220
+        }
+      ],
+      "loop": true
+    },
+    "waking": {
+      "sheet": "sheets/waking.png",
+      "frameW": 128,
+      "frameH": 128,
+      "cols": 8,
+      "frames": [
+        {
+          "i": 0,
+          "ms": 100
+        },
+        {
+          "i": 1,
+          "ms": 100
+        },
+        {
+          "i": 2,
+          "ms": 100
+        },
+        {
+          "i": 3,
+          "ms": 100
+        },
+        {
+          "i": 4,
+          "ms": 100
+        },
+        {
+          "i": 5,
+          "ms": 100
+        },
+        {
+          "i": 6,
+          "ms": 100
+        },
+        {
+          "i": 7,
+          "ms": 100
+        }
+      ],
+      "loop": false
+    },
+    "roam": {
+      "sheet": "sheets/roam.png",
+      "frameW": 128,
+      "frameH": 128,
+      "cols": 8,
+      "frames": [
+        {
+          "i": 0,
+          "ms": 110
+        },
+        {
+          "i": 1,
+          "ms": 110
+        },
+        {
+          "i": 2,
+          "ms": 110
+        },
+        {
+          "i": 3,
+          "ms": 110
+        },
+        {
+          "i": 4,
+          "ms": 110
+        },
+        {
+          "i": 5,
+          "ms": 110
+        },
+        {
+          "i": 6,
+          "ms": 110
+        },
+        {
+          "i": 7,
+          "ms": 110
+        }
+      ],
+      "loop": true
+    },
+    "react-left": {
+      "sheet": "sheets/react-left.png",
+      "frameW": 128,
+      "frameH": 128,
+      "cols": 8,
+      "frames": [
+        {
+          "i": 0,
+          "ms": 70
+        },
+        {
+          "i": 1,
+          "ms": 70
+        },
+        {
+          "i": 2,
+          "ms": 70
+        },
+        {
+          "i": 3,
+          "ms": 70
+        },
+        {
+          "i": 4,
+          "ms": 70
+        },
+        {
+          "i": 5,
+          "ms": 70
+        },
+        {
+          "i": 6,
+          "ms": 70
+        },
+        {
+          "i": 7,
+          "ms": 70
+        }
+      ],
+      "loop": false
+    },
+    "react-right": {
+      "sheet": "sheets/react-right.png",
+      "frameW": 128,
+      "frameH": 128,
+      "cols": 8,
+      "frames": [
+        {
+          "i": 0,
+          "ms": 70
+        },
+        {
+          "i": 1,
+          "ms": 70
+        },
+        {
+          "i": 2,
+          "ms": 70
+        },
+        {
+          "i": 3,
+          "ms": 70
+        },
+        {
+          "i": 4,
+          "ms": 70
+        },
+        {
+          "i": 5,
+          "ms": 70
+        },
+        {
+          "i": 6,
+          "ms": 70
+        },
+        {
+          "i": 7,
+          "ms": 70
+        }
+      ],
+      "loop": false
+    },
+    "react-tickle": {
+      "sheet": "sheets/react-tickle.png",
+      "frameW": 128,
+      "frameH": 128,
+      "cols": 8,
+      "frames": [
+        {
+          "i": 0,
+          "ms": 80
+        },
+        {
+          "i": 1,
+          "ms": 80
+        },
+        {
+          "i": 2,
+          "ms": 80
+        },
+        {
+          "i": 3,
+          "ms": 80
+        },
+        {
+          "i": 4,
+          "ms": 80
+        },
+        {
+          "i": 5,
+          "ms": 80
+        },
+        {
+          "i": 6,
+          "ms": 80
+        },
+        {
+          "i": 7,
+          "ms": 80
+        }
+      ],
+      "loop": false
+    },
+    "react-drag": {
+      "sheet": "sheets/react-drag.png",
+      "frameW": 128,
+      "frameH": 128,
+      "cols": 8,
+      "frames": [
+        {
+          "i": 0,
+          "ms": 90
+        },
+        {
+          "i": 1,
+          "ms": 90
+        },
+        {
+          "i": 2,
+          "ms": 90
+        },
+        {
+          "i": 3,
+          "ms": 90
+        },
+        {
+          "i": 4,
+          "ms": 90
+        },
+        {
+          "i": 5,
+          "ms": 90
+        },
+        {
+          "i": 6,
+          "ms": 90
+        },
+        {
+          "i": 7,
+          "ms": 90
+        }
+      ],
+      "loop": false
+    }
+  },
+  "states": {
+    "idle": "idle",
+    "thinking": "thinking",
+    "working": "working",
+    "juggling": "juggling",
+    "sweeping": "sweeping",
+    "attention": "attention",
+    "notification": "notification",
+    "error": "error",
+    "carrying": "carrying",
+    "sleeping": "sleeping",
+    "waking": "waking",
+    "roam": "roam",
+    "react-left": "react-left",
+    "react-right": "react-right",
+    "react-tickle": "react-tickle",
+    "react-drag": "react-drag"
+  },
+  "tiers": {
+    "working": {
+      "minTasks": 1,
+      "maxTasks": 1,
+      "anim": "working"
+    },
+    "juggling": {
+      "minTasks": 2,
+      "maxTasks": 2,
+      "anim": "juggling"
+    },
+    "sweeping": {
+      "minTasks": 3,
+      "maxTasks": 99,
+      "anim": "sweeping"
+    }
+  },
+  "idlePool": [
+    {
+      "anim": "idle",
+      "weight": 75
+    },
+    {
+      "anim": "roam",
+      "weight": 25
+    }
+  ],
+  "reactions": {
+    "tapLeft": "react-left",
+    "tapRight": "react-right",
+    "tickle": "react-tickle",
+    "drag": "react-drag"
+  },
+  "timings": {
+    "minDisplayMs": 400,
+    "autoReturnMs": 1500,
+    "wakeMs": 600,
+    "sleepAfterMs": 60000
+  },
+  "bubbles": {
+    "idle": [
+      "在深海信号区安静待命，随时出航",
+      "有需要拆解的大问题尽管抛过来",
+      "声呐保持开启，随时准备下潜"
+    ],
+    "thinking": [
+      "打开声呐，顺着上下文慢慢潜下去…",
+      "先在深水区推演几种可能方案",
+      "把思路梳理通透再下笔"
+    ],
+    "working": [
+      "稳稳航行中，正在逐段吐出结果",
+      "尾鳍打水推进中，很快靠岸",
+      "正在专注下潜处理当前步骤…"
+    ],
+    "juggling": [
+      "同时盯紧两条航线，节奏不乱",
+      "左鳍一单、右鳍一单，并行护航"
+    ],
+    "sweeping": [
+      "多股洋流同时开跑，全速推进！",
+      "舰队模式启动，多任务同步冲刺"
+    ],
+    "attention": [
+      "前方发现需要你签字放行的操作",
+      "雷达亮黄灯了，等你确认后继续"
+    ],
+    "error": [
+      "遇到暗礁或断流了，快看看报错",
+      "信号刚刚抖了一下，先排查原因"
+    ],
+    "done": [
+      "顺利浮出水面，汇报已送达！",
+      "航程完成，内容帮你码整齐啦"
+    ],
+    "carrying": [
+      "正驮着大块文件游过深海隧道…",
+      "把附件稳稳打包带给模型分析"
+    ],
+    "sleeping": [
+      "沉入静水区打个盹…Zzz",
+      "收起水花小憩片刻，随时唤醒我"
+    ],
+    "waking": [
+      "吹出一串水花醒来！准备就绪",
+      "深海声呐重新开机，请指示"
+    ],
+    "roam": [
+      "在深海边际慢悠悠巡航中～",
+      "甩甩尾鳍活动一下，顺便看看风向"
+    ],
+    "tapLeft": [
+      "在和我的左鳍打招呼吗？",
+      "声呐收到你的轻拍，一切正常"
+    ],
+    "tapRight": [
+      "轻拍右背鳍，是准备起航了吗？",
+      "收到指令感信号！随时准备冲刺"
+    ],
+    "tickle": [
+      "哈哈别挠鲸鱼肚子，要喷水柱啦",
+      "痒得尾鳍都要拍起浪花了～"
+    ],
+    "drag": [
+      "拎着小蓝鲸游到新位置啦～",
+      "切换停靠锚点，继续为你护航"
+    ]
+  }
+}

@@ -12,13 +12,25 @@ import { space } from './theme';
 export function ChatSkeleton(): React.ReactElement {
   return (
     <View style={styles.chat} accessibilityLabel="聊天加载中">
-      <Skeleton width="72%" height={14} />
-      <Skeleton width="88%" height={14} />
-      <Skeleton width="54%" height={14} />
-      <View style={styles.blockGap} />
-      <Skeleton width="30%" height={11} />
-      <Skeleton width="82%" height={12} />
-      <Skeleton width="64%" height={12} />
+      <View style={styles.userBubbleRow}>
+        <Skeleton width="58%" height={36} cornerRadius={18} />
+      </View>
+      <View style={styles.assistantCard}>
+        <Skeleton width="34%" height={12} cornerRadius={6} />
+        <Skeleton width="92%" height={14} />
+        <Skeleton width="78%" height={14} />
+        <Skeleton width="46%" height={14} />
+      </View>
+      <View style={styles.userBubbleRow}>
+        <Skeleton width="44%" height={34} cornerRadius={18} />
+      </View>
+      <View style={styles.assistantCard}>
+        <Skeleton width="88%" height={14} />
+        <Skeleton width="94%" height={14} />
+        <Skeleton width="68%" height={14} />
+        <View style={styles.blockGap} />
+        <Skeleton width="100%" height={72} cornerRadius={14} />
+      </View>
     </View>
   );
 }
@@ -52,7 +64,7 @@ export function EmptySessions(): React.ReactElement {
     <EmptyState
       glyph="🗂"
       title="还没有会话"
-      description="发第一条消息，或从下面的锦囊里选一个开始。"
+      description="发第一条消息，或从下面的预设里选一个开始。"
     />
   );
 }
@@ -64,8 +76,10 @@ export function EmptyChat(): React.ReactElement {
 }
 
 const styles = StyleSheet.create({
-  chat: { padding: space.lg, gap: 10 },
-  blockGap: { height: space.md },
+  chat: { padding: space.lg, gap: 14 },
+  userBubbleRow: { alignItems: 'flex-end' },
+  assistantCard: { gap: 8 },
+  blockGap: { height: space.xs },
   home: { padding: space.xl, gap: space.md },
   cards: { gap: 10, marginTop: space.sm },
   drawer: { padding: space.lg, gap: space.sm },

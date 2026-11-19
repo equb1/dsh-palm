@@ -7,6 +7,30 @@
  *   - ws /api/remote.mux，{type:'open', streamId, endpoint} → {type:'item', streamId, value}
  */
 
+import { createHash, createHmac } from 'node:crypto';
+
+function encodeBase64Url(buf: Buffer | Uint8Array | string): string {
+  return Buffer.from(buf).toString('base64').replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/g, '');
+}
+
+function decodeBase64Url(str: string): Buffer {
+  let b64 = str.replaceAll('-', '+').replaceAll('_', '/');
+  while (b64.length % 4 !== 0) b64 += '=';
+  return Buffer.from(b64, 'base64');
+}
+
+export function generateDshCookie(authority: string, secretStr: string): string {
+  const secret = decodeBase64Url(secretStr);
+  const cName = 'dsh-auth-' + encodeBase64Url(createHash('sha256').update(authority).digest());
+  const issuedAt = Date.now();
+  const expiresAt = issuedAt + 1440 * 60 * 1000 * 30;
+  const payload = { version: 1, authority, issuedAt, expiresAt };
+  const body = encodeBase64Url(Buffer.from(JSON.stringify(payload), 'utf8'));
+  const sig = createHmac('sha256', secret).update(body).digest();
+  const cValue = `v1.${body}.${encodeBase64Url(sig)}`;
+  return `${cName}=${cValue}`;
+}
+
 export interface RealSessionListItem {
   sessionId: string;
   updatedAt: number;
@@ -55,8 +79,24 @@ export class DshRealClient {
     this.token = token;
   }
 
-  /** 用 URL 里的 token 换 cookie；/api 只认 cookie，不认 query token */
+  /** 登录换取 cookie：支持直接通过 secret 派生 cookie 或走 GET /?token= 换 cookie */
   async login(): Promise<void> {
+    if (this.cookie) return;
+
+    // 1. 如果 token 类似 base64url secret，先尝试直接派生 cookie
+    try {
+      const url = new URL(this.baseUrl);
+      const authority = url.host;
+      const derived = generateDshCookie(authority, this.token);
+      this.cookie = derived;
+      // 验证 cookie 是否有效
+      await this.rpc('session/list', { _request: {} });
+      return;
+    } catch {
+      this.cookie = '';
+    }
+
+    // 2. 回退到 GET /?token= 换 cookie
     const res = await fetch(`${this.baseUrl}/?token=${encodeURIComponent(this.token)}`, {
       redirect: 'manual',
     });
@@ -94,47 +134,13 @@ export class DshRealClient {
     return this.rpc('agentPresets/list');
   }
 
-  /** 持续跟一个会话的流，回调每个 item；返回取消函数 */
+  /** 持续跟一个会话的流，回调每个 item；断线自动重连，返回取消函数 */
   follow(sessionId: string, onValue: (value: Record<string, unknown>) => void): () => void {
-    const ws = new WebSocket(this.baseUrl.replace(/^http/, 'ws') + '/api/remote.mux', {
-      headers: { cookie: this.cookie },
-    } as never);
-    const streamId = crypto.randomUUID();
-    ws.onopen = () => {
-      ws.send(
-        JSON.stringify({
-          type: 'open',
-          streamId,
-          endpoint: 'session/follow',
-          payload: {
-            args: { request: { address: { kind: 'session', sessionId }, assistantStream: true, maxMessages: 500 } },
-          },
-        }),
-      );
-    };
-    ws.onmessage = (ev) => {
-      try {
-        const msg = JSON.parse(String((ev as MessageEvent).data)) as {
-          streamId?: string;
-          type?: string;
-          value?: Record<string, unknown>;
-        };
-        // 多路流里既有 type='item'（assistant-stream），也有别种信封（事件），
-        // 一律按 streamId 过滤，别按 type 过滤——否则 tool/call 这类事件会被丢掉。
-        if (msg.streamId !== streamId || !msg.value) return;
-
-        onValue(msg.value);
-      } catch {
-        /* ignore */
-      }
-    };
-    return () => {
-      try {
-        ws.close();
-      } catch {
-        /* ignore */
-      }
-    };
+    return this.openStream(
+      'session/follow',
+      { request: { address: { kind: 'session', sessionId }, assistantStream: true, maxMessages: 500 } },
+      onValue,
+    );
   }
 
   /**
@@ -199,36 +205,72 @@ export class DshRealClient {
     };
   }
 
-  /** 开任意 mux 流，回调每个 value；返回关闭函数 */
+  /** 开任意 mux 流，回调每个 value；断线后自动指数退避重连，返回关闭函数 */
   openStream(endpoint: string, args: Record<string, unknown>, onValue: (value: Record<string, unknown>) => void): () => void {
-    const ws = new WebSocket(this.baseUrl.replace(/^http/, 'ws') + '/api/remote.mux', {
-      headers: { cookie: this.cookie },
-    } as never);
-    const streamId = crypto.randomUUID();
-    ws.onopen = () => {
-      ws.send(JSON.stringify({ type: 'open', streamId, endpoint, payload: { args } }));
+    let disposed = false;
+    let attempt = 0;
+    let ws: { close(): void } | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const connect = (): void => {
+      if (disposed) return;
+      const streamId = crypto.randomUUID();
+      const socket = new WebSocket(this.baseUrl.replace(/^http/, 'ws') + '/api/remote.mux', {
+        headers: { cookie: this.cookie },
+      } as never);
+      ws = socket;
+
+      socket.onopen = () => {
+        attempt = 0;
+        socket.send(JSON.stringify({ type: 'open', streamId, endpoint, payload: { args } }));
+      };
+      socket.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(String((ev as MessageEvent).data)) as {
+            streamId?: string;
+            type?: string;
+            value?: Record<string, unknown>;
+            error?: unknown;
+          };
+          if (msg.streamId !== streamId) return;
+          if (msg.type === 'error') return;
+          if (msg.value) onValue(msg.value);
+        } catch {
+          /* ignore */
+        }
+      };
+      const scheduleRetry = (): void => {
+        if (disposed || ws !== socket) return;
+        ws = null;
+        if (reconnectTimer) return;
+        const delay = Math.min(800 * 2 ** attempt, 8_000);
+        attempt += 1;
+        reconnectTimer = setTimeout(() => {
+          reconnectTimer = null;
+          connect();
+        }, delay);
+      };
+      socket.onerror = () => {
+        scheduleRetry();
+      };
+      socket.onclose = () => {
+        scheduleRetry();
+      };
     };
-    ws.onmessage = (ev) => {
-      try {
-        const msg = JSON.parse(String((ev as MessageEvent).data)) as {
-          streamId?: string;
-          type?: string;
-          value?: Record<string, unknown>;
-          error?: unknown;
-        };
-        if (msg.streamId !== streamId) return;
-        if (msg.type === 'error') return;
-        if (msg.value) onValue(msg.value);
-      } catch {
-        /* ignore */
-      }
-    };
+
+    connect();
     return () => {
+      disposed = true;
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
       try {
-        ws.close();
+        ws?.close();
       } catch {
         /* ignore */
       }
+      ws = null;
     };
   }
 
@@ -250,7 +292,7 @@ export class DshRealClient {
     });
     if (!res.ok) throw new Error('$events/result -> HTTP ' + String(res.status));
   }
-  snapshot(sessionId: string, timeoutMs = 4000): Promise<RealSnapshot | null> {
+  snapshot(sessionId: string, timeoutMs = 12_000): Promise<RealSnapshot | null> {
     const wsUrl = this.baseUrl.replace(/^http/, 'ws') + '/api/remote.mux';
     return new Promise((resolve) => {
       let done = false;

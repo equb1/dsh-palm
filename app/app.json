@@ -2,12 +2,23 @@
   "expo": {
     "name": "Crabstack",
     "slug": "dsh-palm",
-    "version": "0.1.0",
+    "version": "0.2.14",
+    "runtimeVersion": "0.2.14",
     "orientation": "portrait",
+    "icon": "./assets/icon.png",
     "scheme": "dshpalm",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
     "backgroundColor": "#0B0D10",
+    "updates": {
+      "url": "https://u.expo.dev/ad6383fb-4e39-4086-b79a-789f22d84eba",
+      "enabled": true,
+      "checkAutomatically": "ON_LOAD",
+      "fallbackToCacheTimeout": 0,
+      "requestHeaders": {
+        "expo-channel-name": "production"
+      }
+    },
     "assetBundlePatterns": [
       "**/*"
     ],
@@ -19,8 +30,8 @@
       "package": "cool.cnb.dshpalm",
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
-        "backgroundColor": "#F7F3EA",
-        "monochromeImage": "./assets/monochrome-icon.png"
+        "monochromeImage": "./assets/monochrome-icon.png",
+        "backgroundColor": "#F7F3EA"
       },
       "softwareKeyboardLayoutMode": "resize"
     },
@@ -29,6 +40,12 @@
     },
     "plugins": [
       "expo-secure-store"
-    ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "ad6383fb-4e39-4086-b79a-789f22d84eba"
+      }
+    },
+    "owner": "npcdyc"
   }
 }

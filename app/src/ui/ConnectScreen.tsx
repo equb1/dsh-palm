@@ -1,20 +1,133 @@
 import React from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Clipboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
-import { hostAvailable } from '../lib/host';
+import {
+  discoverLanHosts,
+  hostAvailable,
+  requestLanPermission,
+  type DiscoveredHost,
+} from '../lib/host';
+import { QrScannerModal, qrScannerAvailable } from '../lib/qrScanner';
 import { store, useStore } from './useStore';
-import { Btn } from './parts';
-import { SmoothKeyboardAvoid } from './SmoothKeyboardAvoid';
+import { Btn, IconButton, Pill } from './parts';
+import { BrandIcon } from './components/BrandIcon';
+import { SmoothKeyboardAvoid, useKeyboardScrollAssist } from './SmoothKeyboardAvoid';
 import { font, radius, space, topInset, useTheme, useThemedStyles, type Theme } from './theme';
+
+type Tab = 'lan' | 'pair' | 'remote';
+
+function parsePairInputToWs(text: string): { wsUrl: string; pairCode?: string } {
+  const trimmed = text.trim();
+  if (!trimmed) return { wsUrl: '' };
+
+  if (trimmed.startsWith('dshpalm://pair')) {
+    try {
+      const query = trimmed.split('?')[1] || '';
+      const params = new URLSearchParams(query);
+      const httpUrl = params.get('url');
+      const code = params.get('code') ?? params.get('pairCode') ?? undefined;
+      if (httpUrl) {
+        const u = new URL(httpUrl);
+        return {
+          wsUrl: `ws://${u.hostname}:${u.port || 8787}/ws`,
+          ...(code ? { pairCode: code } : {}),
+        };
+      }
+    } catch {
+      // fall through
+    }
+  }
+  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+    const scheme = trimmed.startsWith('https://') ? 'wss://' : 'ws://';
+    const base = trimmed.replace(/^https?:\/\//i, '').replace(/\/$/, '');
+    return { wsUrl: base.endsWith('/ws') ? `${scheme}${base}` : `${scheme}${base}/ws` };
+  }
+  if (trimmed.startsWith('ws://') || trimmed.startsWith('wss://')) {
+    return { wsUrl: trimmed.endsWith('/ws') ? trimmed : `${trimmed.replace(/\/$/, '')}/ws` };
+  }
+  const clean = trimmed.replace(/\/$/, '');
+  return { wsUrl: `ws://${clean.endsWith('/ws') ? clean : `${clean}/ws`}` };
+}
 
 export function ConnectScreen(): React.ReactElement {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
   const state = useStore();
+  const kbScroll = useKeyboardScrollAssist();
   const host = state.host;
   const engine = state.engine;
-  // 本机模式：完整引擎启动中才挡一下；平时直接显示"连另一台电脑"的表单
   const booting = hostAvailable && engine.mode === 'starting-proot';
+
+  const [tab, setTab] = React.useState<Tab>('lan');
+  const [scanning, setScanning] = React.useState(false);
+  const [lanHosts, setLanHosts] = React.useState<DiscoveredHost[]>([]);
+  const [scanNote, setScanNote] = React.useState<string | null>(null);
+  const [pairCodeInput, setPairCodeInput] = React.useState(state.pairCode || '');
+
+  // 扫码 / 快捷输入
+  const [qrOpen, setQrOpen] = React.useState(false);
+  const [manualIp, setManualIp] = React.useState('');
+  const [manualPort, setManualPort] = React.useState('8787');
+  const [pairInput, setPairInput] = React.useState('');
+
+  // 异地穿透 / Termux SSH 隧道
+  const [remoteUrlInput, setRemoteUrlInput] = React.useState('');
+  const [sshHelperOpen, setSshHelperOpen] = React.useState(false);
+  const [sshHost, setSshHost] = React.useState('');
+  const [sshPort, setSshPort] = React.useState('22');
+  const [sshUser, setSshUser] = React.useState('');
+  const [sshRemotePort, setSshRemotePort] = React.useState('8787');
+  const [copiedCmd, setCopiedCmd] = React.useState(false);
+
+  const syncPairCode = (code?: string): void => {
+    const next = (code ?? pairCodeInput).trim();
+    store.setPairCode(next);
+  };
+
+  const scanLan = async (): Promise<void> => {
+    if (scanning) return;
+    setScanning(true);
+    setScanNote(null);
+    try {
+      await requestLanPermission();
+      const rawList = await discoverLanHosts(8000);
+      const desktopList = rawList.filter((item) => item.kind !== 'phone');
+      setLanHosts(desktopList);
+      if (desktopList.length === 0) {
+        setScanNote(
+          '未发现电脑宿主。请确保电脑已打开 DeepSeek 并运行一键启动器（start-pc-host），且与手机在同一 Wi-Fi；若仍扫不到，请切到「扫码 / 直连」扫码或填电脑 IP。',
+        );
+      }
+    } finally {
+      setScanning(false);
+    }
+  };
+
+  const pickHost = (item: DiscoveredHost): void => {
+    syncPairCode();
+    const url = `ws://${item.host}:${item.port}/ws`;
+    store.setUrl(url);
+    setScanNote(`正在连接电脑宿主「${item.name}」(${item.host}:${item.port})…`);
+    void store.connect(url);
+  };
+
+  const handleApplyPairLink = (text: string): void => {
+    const parsed = parsePairInputToWs(text);
+    if (!parsed.wsUrl) return;
+    syncPairCode(parsed.pairCode ?? pairCodeInput);
+    store.setUrl(parsed.wsUrl);
+    setScanNote(`正在连接: ${parsed.wsUrl}`);
+    void store.connect(parsed.wsUrl);
+  };
+
+  const handleQuickIpConnect = (): void => {
+    const hostText = manualIp.trim();
+    const portNum = manualPort.trim() || '8787';
+    if (!hostText) return;
+    const raw = hostText.includes(':') ? hostText : `${hostText}:${portNum}`;
+    handleApplyPairLink(raw);
+  };
+
   const pct = engine.progress;
   const bootText =
     engine.error ||
@@ -22,218 +135,701 @@ export function ConnectScreen(): React.ReactElement {
 
   return (
     <View style={styles.root}>
-      <SmoothKeyboardAvoid style={{ flex: 1 }}>
-        <ScrollView contentContainerStyle={styles.scrollOuter} keyboardShouldPersistTaps="handled">
+      <SmoothKeyboardAvoid
+        style={{ flex: 1 }}
+        scrollRef={kbScroll.scrollRef}
+        scrollOffsetY={kbScroll.scrollOffsetY}
+      >
+        <ScrollView
+          ref={kbScroll.scrollRef}
+          onScroll={kbScroll.onScroll}
+          scrollEventThrottle={16}
+          contentContainerStyle={styles.scrollOuter}
+          keyboardShouldPersistTaps="handled"
+        >
           <View style={styles.content}>
-            <View style={styles.mark}>
-              <Text style={styles.markText}>蟹</Text>
+            <View style={styles.headerRow}>
+              {state.connectModalOpen ? (
+                <IconButton icon="back" label="返回" onPress={() => store.closeConnectModal()} />
+              ) : (
+                <View style={{ width: 36 }} />
+              )}
+              <View style={styles.brandTitleWrap}>
+                <Text style={styles.title}>连接电脑宿主</Text>
+                <Text style={styles.subtitle}>跨端算力协同 · 历史同步托管</Text>
+              </View>
+              <View style={{ width: 36 }} />
             </View>
-            <Text style={styles.title}>Crabstack</Text>
-            <Text style={styles.subtitle}>装进口袋的智能体工作台</Text>
 
             {booting ? (
               <View style={styles.bootBox}>
                 <Text style={styles.bootText}>{bootText}</Text>
                 <Text style={styles.bootHint}>
-                  完整引擎第一次启动要解压运行时（约 10 秒），之后是秒开。启动完成后可回到首页点顶栏「完整」接入。
+                  手机本地完整引擎正在冷启动中，启动完成后也可直接使用。
                 </Text>
               </View>
             ) : null}
 
-            <View style={styles.spacer} />
+            {/* 顶部分栏选择卡片 */}
+            <View style={styles.tabRow}>
+              <Pressable
+                onPress={() => setTab('lan')}
+                style={[styles.tabBtn, tab === 'lan' && styles.tabBtnActive]}
+              >
+                <BrandIcon name="orbit" size={13} color={tab === 'lan' ? palette.blue : palette.textDim} />
+                <Text style={[styles.tabText, tab === 'lan' && styles.tabTextActive]}>局域网扫描</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => setTab('pair')}
+                style={[styles.tabBtn, tab === 'pair' && styles.tabBtnActive]}
+              >
+                <BrandIcon name="laptop" size={13} color={tab === 'pair' ? palette.blue : palette.textDim} />
+                <Text style={[styles.tabText, tab === 'pair' && styles.tabTextActive]}>扫码 / 直连</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => setTab('remote')}
+                style={[styles.tabBtn, tab === 'remote' && styles.tabBtnActive]}
+              >
+                <BrandIcon name="terminal" size={13} color={tab === 'remote' ? palette.blue : palette.textDim} />
+                <Text style={[styles.tabText, tab === 'remote' && styles.tabTextActive]}>异地 / 穿透</Text>
+              </Pressable>
+            </View>
 
-            {!booting ? (
-              <>
-            <Text style={styles.label}>引擎地址</Text>
-            <View style={styles.inputWrap}>
+            {/* 配对码输入（所有模式共用，可选） */}
+            <View style={styles.pairCodeRow}>
+              <Text style={styles.pairCodeLabel}>6 位配对码（若电脑控制台有提示则填写）：</Text>
               <TextInput
-                style={styles.input}
-                value={state.url}
-                onChangeText={(t) => store.setUrl(t)}
-                placeholder="ws://192.168.1.10:8787/ws"
+                style={styles.pairCodeInput}
+                value={pairCodeInput}
+                onChangeText={(val) => {
+                  setPairCodeInput(val);
+                  store.setPairCode(val.trim());
+                }}
+                placeholder="无配对码可留空"
                 placeholderTextColor={palette.textFaint}
-                autoCapitalize="none"
-                autoCorrect={false}
-                keyboardType="url"
-                accessibilityLabel="引擎地址"
+                keyboardType="number-pad"
+                maxLength={8}
               />
             </View>
 
-            <Text style={styles.label}>配对码</Text>
-            {state.deviceKey ? (
-              <View style={styles.pairedRow}>
-                <Text style={styles.pairedText}>这台设备已配对，不用再输配对码</Text>
-                <Pressable accessibilityRole="button" onPress={() => void store.forgetDevice()}>
-                  <Text style={styles.pairedAction}>忘记这台设备</Text>
+            {/* Tab 1: 局域网扫描 */}
+            {tab === 'lan' && (
+              <View style={styles.panelBox}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="扫描局域网宿主"
+                  onPress={() => void scanLan()}
+                  style={({ pressed }) => [styles.scanBtn, pressed && styles.scanBtnPressed]}
+                >
+                  <BrandIcon name={scanning ? 'loader' : 'search'} size={15} color="#fff" />
+                  <Text style={styles.scanText}>{scanning ? '正在扫描同一 Wi-Fi 的电脑…' : '扫描附近的电脑宿主'}</Text>
                 </Pressable>
-              </View>
-            ) : (
-              <View style={styles.inputWrap}>
-                <TextInput
-                  style={styles.input}
-                  value={state.pairCode}
-                  onChangeText={(t) => store.setPairCode(t)}
-                  placeholder="6 位数字，宿主启动时会打印"
-                  placeholderTextColor={palette.textFaint}
-                  keyboardType="number-pad"
-                  maxLength={6}
-                  accessibilityLabel="配对码"
-                />
+
+                {lanHosts.length > 0 ? (
+                  <View style={styles.hostList}>
+                    <Text style={styles.sectionTitle}>发现的电脑宿主：</Text>
+                    {lanHosts.map((item) => (
+                      <Pressable
+                        key={`${item.id}:${item.host}:${item.port}`}
+                        accessibilityRole="button"
+                        accessibilityLabel={`连接宿主 ${item.name}`}
+                        onPress={() => pickHost(item)}
+                        style={({ pressed }) => [styles.hostRow, pressed && styles.hostRowPressed]}
+                      >
+                        <View style={styles.hostRowIcon}>
+                          <BrandIcon name="laptop" size={18} color={palette.blue} />
+                        </View>
+                        <View style={{ flex: 1, gap: 2 }}>
+                          <Text style={styles.hostName} numberOfLines={1}>{item.name}</Text>
+                          <Text style={styles.hostMeta} numberOfLines={1}>
+                            {item.host}:{item.port}
+                            {item.fingerprint ? ` · ${item.fingerprint.slice(0, 8)}` : ''}
+                          </Text>
+                        </View>
+                        <Pill>
+                          <Text style={styles.connectPillText}>连接</Text>
+                        </Pill>
+                      </Pressable>
+                    ))}
+                  </View>
+                ) : (
+                  <View style={styles.guideCard}>
+                    <Text style={styles.guideTitle}>电脑端准备（免安装 Node / Git）：</Text>
+                    <Text style={styles.guideItem}>1. 先在电脑打开桌面版 DeepSeek 并保持登录。</Text>
+                    <Text style={styles.guideItem}>
+                      2. 双击运行发布包中的 <Text style={styles.mono}>start-pc-host.bat</Text>（Win）或 <Text style={styles.mono}>start-pc-host.command</Text>（Mac），或在电脑终端粘贴下方命令直接启动：
+                    </Text>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="复制电脑端一键启动命令"
+                      onPress={() => {
+                        const cmd =
+                          '$d="$env:USERPROFILE\\.dsh-palm";mkdir $d -Force|Out-Null;irm https://github.com/equb1/dsh-palm/releases/latest/download/start-pc-host.ps1 -OutFile "$d\\start-pc-host.ps1";powershell -ExecutionPolicy Bypass -File "$d\\start-pc-host.ps1"';
+                        Clipboard.setString(cmd);
+                        setCopiedCmd(true);
+                        setTimeout(() => setCopiedCmd(false), 2000);
+                      }}
+                      style={({ pressed }) => [styles.copyCmdBtn, pressed && { opacity: 0.78 }]}
+                    >
+                      <BrandIcon
+                        name={copiedCmd ? 'check' : 'copy'}
+                        size={13}
+                        color={copiedCmd ? palette.ok : palette.blue}
+                      />
+                      <Text style={[styles.copyCmdText, copiedCmd && { color: palette.ok }]}>
+                        {copiedCmd ? '已复制 Windows 一键启动命令' : '复制 Windows PowerShell 一键命令'}
+                      </Text>
+                    </Pressable>
+                    <Text style={styles.guideItem}>
+                      3. 启动后可用「扫码」自动带入 6 位配对码直连，或在此页点击发现的电脑输入配对码连接（防火墙需放行 TCP 8787 / UDP 48788）。
+                    </Text>
+                  </View>
+                )}
+
+                {scanNote ? <Text style={styles.scanNote}>{scanNote}</Text> : null}
               </View>
             )}
 
-            {Boolean(state.error) ? (
-              <Pressable onPress={() => store.clearError()}>
-                <Text style={styles.error}>{state.error}</Text>
-              </Pressable>
-            ) : null}
+            {/* Tab 2: 扫码 / 直连 */}
+            {tab === 'pair' && (
+              <View style={styles.panelBox}>
+                {qrScannerAvailable ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="打开相机扫描二维码"
+                    onPress={() => setQrOpen(true)}
+                    style={({ pressed }) => [styles.scanBtn, pressed && styles.scanBtnPressed]}
+                  >
+                    <BrandIcon name="search" size={15} color="#fff" />
+                    <Text style={styles.scanText}>打开相机扫描电脑二维码</Text>
+                  </Pressable>
+                ) : (
+                  <View style={styles.guideCard}>
+                    <Text style={styles.guideTitle}>当前安装包未内置相机扫码模块</Text>
+                    <Text style={styles.guideItem}>
+                      请安装 0.2.9+ 原生安装包启用相机扫一扫；当前可直接使用下方「电脑 IP + 端口」或粘贴配对链接秒连。
+                    </Text>
+                  </View>
+                )}
 
-            <Btn
-              label={state.conn === 'connecting' ? '连接中…' : '连接'}
-              onPress={() => void store.connect()}
-              disabled={state.conn === 'connecting'}
-              style={styles.submit}
-            />
+                <Text style={styles.inputTitle}>方法一：输入电脑局域网 IP + 端口</Text>
+                <View style={styles.rowInputs}>
+                  <TextInput
+                    style={[styles.input, { flex: 3 }]}
+                    value={manualIp}
+                    onChangeText={setManualIp}
+                    placeholder="电脑 IP，如 192.168.1.105"
+                    placeholderTextColor={palette.textFaint}
+                    autoCapitalize="none"
+                    keyboardType="numbers-and-punctuation"
+                  />
+                  <TextInput
+                    style={[styles.input, { flex: 1 }]}
+                    value={manualPort}
+                    onChangeText={setManualPort}
+                    placeholder="8787"
+                    placeholderTextColor={palette.textFaint}
+                    keyboardType="number-pad"
+                  />
+                </View>
+                <Btn
+                  label="直接连接该电脑"
+                  kind="primary"
+                  onPress={handleQuickIpConnect}
+                  disabled={!manualIp.trim()}
+                />
 
-              </>
-            ) : null}
+                <Text style={[styles.inputTitle, { marginTop: 8 }]}>方法二：粘贴控制台配对链接或 WS 地址</Text>
+                <TextInput
+                  style={styles.input}
+                  value={pairInput}
+                  onChangeText={setPairInput}
+                  placeholder="粘贴 dshpalm://pair?... 或 ws://..."
+                  placeholderTextColor={palette.textFaint}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                />
+                <Btn
+                  label="解析链接并连接"
+                  kind="ghost"
+                  onPress={() => handleApplyPairLink(pairInput)}
+                  disabled={!pairInput.trim()}
+                />
 
-            {hostAvailable ? (
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => void store.switchEngine(engine.mode === 'full' ? 'light' : 'full')}
-                style={styles.settingsRow}
-              >
-                <Text style={styles.settingsText}>
-                  {engine.mode === 'full' ? '切回轻引擎（省电）' : '切换到完整引擎'}
+                {scanNote ? <Text style={styles.scanNote}>{scanNote}</Text> : null}
+              </View>
+            )}
+
+            {/* Tab 3: 异地 / 内网穿透（诚实方案） */}
+            {tab === 'remote' && (
+              <View style={styles.panelBox}>
+                <Text style={styles.inputTitle}>异地直连（Tailscale / ZeroTier / 内网穿透地址）：</Text>
+                <Text style={styles.hintText}>
+                  在外网使用时，只需让电脑与手机同处 Tailscale/ZeroTier 组网，或用 Cloudflare Tunnel / FRP 映射电脑 8787 端口，把地址贴在下方即可。
                 </Text>
-              </Pressable>
+                <TextInput
+                  style={styles.input}
+                  value={remoteUrlInput}
+                  onChangeText={setRemoteUrlInput}
+                  placeholder="如 100.64.0.8:8787 或 wss://my-pc.trycloudflare.com/ws"
+                  placeholderTextColor={palette.textFaint}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                />
+                <Btn
+                  label="连接异地电脑宿主"
+                  kind="primary"
+                  onPress={() => handleApplyPairLink(remoteUrlInput)}
+                  disabled={!remoteUrlInput.trim()}
+                />
+
+                <Pressable
+                  onPress={() => setSshHelperOpen((v) => !v)}
+                  style={styles.collapseToggle}
+                >
+                  <Text style={styles.collapseToggleText}>
+                    {sshHelperOpen ? '▾ 收起 Termux SSH 端口转发助手（进阶）' : '▸ 进阶：通过 Termux SSH 隧道连接（展开）'}
+                  </Text>
+                </Pressable>
+
+                {sshHelperOpen ? (
+                  <View style={styles.sshCard}>
+                    <Text style={styles.sshHintText}>
+                      说明：App 本身未内置 SSH 客户端，以下参数仅用于帮你生成转发命令。请先在手机 Termux 安装 openssh 并执行生成的命令，再点击下方按钮连接本地转发端口。
+                    </Text>
+                    <View style={styles.rowInputs}>
+                      <TextInput
+                        style={[styles.input, { flex: 3 }]}
+                        value={sshHost}
+                        onChangeText={setSshHost}
+                        placeholder="公网服务器 / 域名"
+                        placeholderTextColor={palette.textFaint}
+                        autoCapitalize="none"
+                      />
+                      <TextInput
+                        style={[styles.input, { flex: 1 }]}
+                        value={sshPort}
+                        onChangeText={setSshPort}
+                        placeholder="22"
+                        keyboardType="number-pad"
+                      />
+                    </View>
+                    <View style={styles.rowInputs}>
+                      <TextInput
+                        style={[styles.input, { flex: 2 }]}
+                        value={sshUser}
+                        onChangeText={setSshUser}
+                        placeholder="SSH 用户名"
+                        placeholderTextColor={palette.textFaint}
+                        autoCapitalize="none"
+                      />
+                      <TextInput
+                        style={[styles.input, { flex: 1 }]}
+                        value={sshRemotePort}
+                        onChangeText={setSshRemotePort}
+                        placeholder="8787"
+                        keyboardType="number-pad"
+                      />
+                    </View>
+                    <Text selectable style={styles.sshCmd}>
+                      {`ssh -N -L ${sshRemotePort}:127.0.0.1:${sshRemotePort} ${sshUser || 'user'}@${sshHost || 'host'} -p ${sshPort || '22'}`}
+                    </Text>
+                    <Btn
+                      label={`我已在 Termux 转发 · 连接 127.0.0.1:${sshRemotePort}`}
+                      kind="ghost"
+                      onPress={() => {
+                        syncPairCode();
+                        const ws = `ws://127.0.0.1:${sshRemotePort.trim() || '8787'}/ws`;
+                        store.setUrl(ws);
+                        void store.connect(ws, { allowLoopbackRemote: true });
+                      }}
+                    />
+                  </View>
+                ) : null}
+              </View>
+            )}
+
+            {/* 历史最近连接 */}
+            {state.remoteHost ? (
+              <View style={styles.lastHost}>
+                <View style={styles.lastHostIcon}>
+                  <BrandIcon name="laptop" size={16} color={palette.blue} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.hostName} numberOfLines={1}>
+                    {state.remoteHost.name}
+                  </Text>
+                  <Text style={styles.hostMeta} numberOfLines={1}>
+                    {state.conn === 'connected' && state.engineKind === 'remote'
+                      ? '当前连接中'
+                      : `上次连通: ${new Date(state.remoteHost.lastSeenAt).toLocaleTimeString()}`}
+                  </Text>
+                </View>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="重连上次的宿主"
+                  onPress={() => void store.connect(state.remoteHost?.url)}
+                  style={({ pressed }) => [styles.reconnect, pressed && styles.scanBtnPressed]}
+                >
+                  <Text style={styles.reconnectText}>重连</Text>
+                </Pressable>
+              </View>
             ) : null}
 
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => store.openSettings()}
-              style={styles.settingsRow}
-            >
-              <Text style={styles.settingsText}>设置 · 账号 / 引擎</Text>
-            </Pressable>
-
-            {hostAvailable && state.connectModalOpen ? (
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => store.closeConnectModal()}
-                style={styles.settingsRow}
-              >
-                <Text style={[styles.settingsText, { color: palette.blue }]}>返回首页</Text>
-              </Pressable>
+            {Boolean(state.error) ? (
+              <View style={styles.errorCard}>
+                <View style={styles.errorHeader}>
+                  <Text style={styles.errorTitle}>连接遇到问题</Text>
+                  <Pressable onPress={() => store.clearError()} hitSlop={8}>
+                    <Text style={styles.errorDismiss}>✕</Text>
+                  </Pressable>
+                </View>
+                <Text style={styles.errorBody}>{state.error}</Text>
+              </View>
             ) : null}
-
-            {!hostAvailable ? (
-            <View style={styles.hintBox}>
-              <Text style={styles.hintTitle}>先把引擎跑起来</Text>
-              <Text style={styles.hintCode}>npm run engine</Text>
-              <Text style={styles.hint}>
-                终端会打印一串 ws://192.168.x.x:8787/ws，填到上面。手机和电脑要在同一个 Wi-Fi。
-              </Text>
-            </View>
-            ) : null}
-
-            <Text style={styles.footnote}>手机是完整宿主，不是遥控器。电脑是可选的另一台。</Text>
           </View>
         </ScrollView>
       </SmoothKeyboardAvoid>
+
+      {qrOpen ? (
+        <QrScannerModal
+          onClose={() => setQrOpen(false)}
+          onScanned={(data) => {
+            setQrOpen(false);
+            setPairInput(data);
+            handleApplyPairLink(data);
+          }}
+        />
+      ) : null}
     </View>
   );
 }
 
-const createStyles = ({ palette: c }: Theme) =>
+const createStyles = (t: Theme) =>
   StyleSheet.create({
-  root: { flex: 1, backgroundColor: c.bg, paddingTop: topInset },
-  scrollOuter: { flexGrow: 1, justifyContent: 'center' },
-  content: { paddingHorizontal: space.xl, paddingVertical: space.xxl },
-  mark: {
-    width: 62,
-    height: 62,
-    borderRadius: 31,
-    backgroundColor: c.goldSoft,
-    alignItems: 'center',
-    justifyContent: 'center',
-    alignSelf: 'center',
-  },
-  markText: { color: c.gold, fontSize: 26, fontWeight: '700' },
-  title: {
-    color: c.text,
-    fontSize: 30,
-    fontWeight: '700',
-    textAlign: 'center',
-    marginTop: space.lg,
-    letterSpacing: 6,
-  },
-  subtitle: {
-    color: c.textDim,
-    fontSize: 13,
-    textAlign: 'center',
-    marginTop: space.xs,
-    letterSpacing: 1.5,
-  },
-  bootBox: {
-    marginTop: space.lg,
-    paddingHorizontal: space.md,
-    paddingVertical: 10,
-    borderRadius: radius.md,
-    backgroundColor: c.glass,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: c.border,
-    gap: 4,
-  },
-  bootText: { color: c.text, fontSize: 13, textAlign: 'center', fontWeight: '600' },
-  bootHint: { color: c.textFaint, fontSize: 11, textAlign: 'center', lineHeight: 16 },
-  spacer: { height: space.xl },
-  pairedRow: { gap: 6, paddingVertical: 4 },
-  pairedText: { color: c.textDim, fontSize: 13 },
-  pairedAction: { color: c.blue, fontSize: 13 },
-
-  label: { color: c.textDim, fontSize: 12, marginBottom: 6, letterSpacing: 0.5 },
-  inputWrap: {
-    backgroundColor: c.glass,
-    borderRadius: radius.md,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: c.border,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    marginBottom: space.md,
-  },
-  input: { color: c.text, fontSize: 14, padding: 0 },
-  submit: { marginTop: space.sm },
-  settingsRow: { alignItems: 'center', paddingVertical: 10 },
-  settingsText: { color: c.textDim, fontSize: 12.5 },
-  error: { color: c.danger, fontSize: 12, textAlign: 'center', marginBottom: space.sm },
-  hintBox: {
-    marginTop: space.xxl,
-    padding: space.md,
-    backgroundColor: c.glass,
-    borderRadius: radius.md,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: c.border,
-    gap: 4,
-  },
-  hintTitle: { color: c.text, fontSize: 12, fontWeight: '600' },
-  hintCode: {
-    fontFamily: font.mono,
-    color: c.blue,
-    fontSize: 12,
-    backgroundColor: c.glassStrong,
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 4,
-    alignSelf: 'flex-start',
-    marginVertical: 2,
-  },
-  hint: { color: c.textDim, fontSize: 11.5, lineHeight: 17 },
-  footnote: {
-    marginTop: space.lg,
-    color: c.textFaint,
-    fontSize: 11,
-    textAlign: 'center',
-  },
-});
+    root: {
+      flex: 1,
+      backgroundColor: t.palette.bg,
+    },
+    scrollOuter: {
+      flexGrow: 1,
+      paddingTop: topInset + space.sm,
+      paddingBottom: space.xl,
+    },
+    content: {
+      paddingHorizontal: space.md,
+      gap: space.md,
+    },
+    headerRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+    },
+    brandTitleWrap: {
+      alignItems: 'center',
+    },
+    title: {
+      fontSize: 18,
+      fontWeight: '700',
+      color: t.palette.text,
+    },
+    subtitle: {
+      fontSize: 12,
+      color: t.palette.textDim,
+      marginTop: 2,
+    },
+    bootBox: {
+      backgroundColor: t.palette.glassStrong,
+      borderRadius: radius.md,
+      padding: space.sm,
+      borderWidth: 1,
+      borderColor: t.palette.border,
+      gap: 4,
+    },
+    bootText: {
+      fontSize: 13,
+      fontWeight: '600',
+      color: t.palette.warn,
+    },
+    bootHint: {
+      fontSize: 12,
+      color: t.palette.textDim,
+      lineHeight: 16,
+    },
+    tabRow: {
+      flexDirection: 'row',
+      backgroundColor: t.palette.bgElevated,
+      borderRadius: radius.md,
+      padding: 3,
+      borderWidth: 1,
+      borderColor: t.palette.border,
+    },
+    tabBtn: {
+      flex: 1,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 6,
+      paddingVertical: space.sm,
+      borderRadius: radius.sm,
+    },
+    tabBtnActive: {
+      backgroundColor: t.palette.glassStrong,
+    },
+    tabText: {
+      fontSize: 13,
+      fontWeight: '500',
+      color: t.palette.textDim,
+    },
+    tabTextActive: {
+      color: t.palette.blue,
+      fontWeight: '600',
+    },
+    pairCodeRow: {
+      backgroundColor: t.palette.bgElevated,
+      borderRadius: radius.md,
+      padding: space.sm,
+      borderWidth: 1,
+      borderColor: t.palette.border,
+      gap: 6,
+    },
+    pairCodeLabel: {
+      fontSize: 12,
+      color: t.palette.textDim,
+    },
+    pairCodeInput: {
+      backgroundColor: t.palette.glassStrong,
+      borderRadius: radius.sm,
+      paddingHorizontal: space.sm,
+      paddingVertical: 8,
+      fontSize: 14,
+      fontFamily: font.mono,
+      color: t.palette.text,
+      borderWidth: 1,
+      borderColor: t.palette.border,
+    },
+    panelBox: {
+      backgroundColor: t.palette.bgElevated,
+      borderRadius: radius.lg,
+      padding: space.md,
+      borderWidth: 1,
+      borderColor: t.palette.border,
+      gap: space.sm,
+    },
+    scanBtn: {
+      backgroundColor: t.palette.blue,
+      borderRadius: radius.md,
+      paddingVertical: 12,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 8,
+    },
+    scanBtnPressed: {
+      opacity: 0.8,
+    },
+    scanText: {
+      fontSize: 14,
+      fontWeight: '600',
+      color: '#fff',
+    },
+    scanNote: {
+      fontSize: 12,
+      color: t.palette.textDim,
+      lineHeight: 17,
+      textAlign: 'center',
+      marginTop: space.xs,
+    },
+    guideCard: {
+      backgroundColor: t.palette.glassStrong,
+      borderRadius: radius.md,
+      padding: space.sm,
+      borderWidth: 1,
+      borderColor: t.palette.border,
+      gap: 4,
+    },
+    guideTitle: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: t.palette.text,
+    },
+    guideItem: {
+      fontSize: 12,
+      color: t.palette.textDim,
+      lineHeight: 17,
+    },
+    mono: {
+      fontFamily: font.mono,
+      color: t.palette.blue,
+    },
+    copyCmdBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 6,
+      marginVertical: 4,
+      paddingVertical: 8,
+      paddingHorizontal: 10,
+      borderRadius: radius.sm,
+      backgroundColor: t.palette.blueSoft,
+      borderWidth: 1,
+      borderColor: t.palette.border,
+    },
+    copyCmdText: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: t.palette.blue,
+    },
+    sectionTitle: {
+      fontSize: 13,
+      fontWeight: '600',
+      color: t.palette.textDim,
+      marginTop: space.xs,
+    },
+    hostList: {
+      gap: space.xs,
+      marginTop: space.xs,
+    },
+    hostRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      backgroundColor: t.palette.glassStrong,
+      borderRadius: radius.md,
+      padding: space.sm,
+      gap: space.sm,
+    },
+    hostRowPressed: {
+      opacity: 0.75,
+    },
+    hostRowIcon: {
+      width: 32,
+      height: 32,
+      borderRadius: radius.sm,
+      backgroundColor: t.palette.blueSoft,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    hostName: {
+      fontSize: 14,
+      fontWeight: '600',
+      color: t.palette.text,
+    },
+    hostMeta: {
+      fontSize: 11,
+      color: t.palette.textDim,
+    },
+    connectPillText: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: t.palette.blue,
+    },
+    inputTitle: {
+      fontSize: 13,
+      fontWeight: '500',
+      color: t.palette.text,
+      marginTop: 4,
+    },
+    input: {
+      backgroundColor: t.palette.glassStrong,
+      borderRadius: radius.md,
+      paddingHorizontal: space.sm,
+      paddingVertical: 10,
+      fontSize: 13,
+      color: t.palette.text,
+      borderWidth: 1,
+      borderColor: t.palette.border,
+    },
+    rowInputs: {
+      flexDirection: 'row',
+      gap: space.sm,
+    },
+    hintText: {
+      fontSize: 12,
+      color: t.palette.textDim,
+      lineHeight: 17,
+    },
+    collapseToggle: {
+      marginTop: space.xs,
+      paddingVertical: 6,
+    },
+    collapseToggleText: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: t.palette.blue,
+    },
+    sshCard: {
+      backgroundColor: t.palette.glassStrong,
+      borderRadius: radius.md,
+      padding: space.sm,
+      borderWidth: 1,
+      borderColor: t.palette.border,
+      gap: space.sm,
+    },
+    sshCmd: {
+      fontSize: 12,
+      fontFamily: font.mono,
+      color: t.palette.blue,
+      backgroundColor: t.palette.bg,
+      padding: space.xs,
+      borderRadius: radius.xs,
+    },
+    sshHintText: {
+      fontSize: 11,
+      color: t.palette.textFaint,
+      lineHeight: 16,
+    },
+    lastHost: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      backgroundColor: t.palette.bgElevated,
+      borderRadius: radius.md,
+      padding: space.sm,
+      borderWidth: 1,
+      borderColor: t.palette.border,
+      gap: space.sm,
+    },
+    lastHostIcon: {
+      width: 28,
+      height: 28,
+      borderRadius: radius.sm,
+      backgroundColor: t.palette.blueSoft,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    reconnect: {
+      backgroundColor: t.palette.glassStrong,
+      paddingHorizontal: space.md,
+      paddingVertical: 6,
+      borderRadius: radius.sm,
+    },
+    reconnectText: {
+      fontSize: 13,
+      fontWeight: '600',
+      color: t.palette.blue,
+    },
+    errorCard: {
+      backgroundColor: t.palette.dangerSoft,
+      borderRadius: radius.md,
+      padding: space.sm,
+      gap: 4,
+    },
+    errorHeader: {
+      flexDirection: 'row',
+      justifyContent: 'space-between',
+      alignItems: 'center',
+    },
+    errorTitle: {
+      fontSize: 13,
+      fontWeight: '600',
+      color: t.palette.danger,
+    },
+    errorDismiss: {
+      fontSize: 14,
+      color: t.palette.danger,
+    },
+    errorBody: {
+      fontSize: 12,
+      color: t.palette.danger,
+      lineHeight: 16,
+    },
+  });

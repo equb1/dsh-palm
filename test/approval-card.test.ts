@@ -7,8 +7,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import type { Approval, SessionDetail } from '../app/src/protocol';
-import { Store } from '../app/src/state/store';
+import type { Approval, Block, SessionDetail } from '../app/src/protocol';
+import { approvalBlockView } from '../app/src/protocol/qa';
+import { Store, extractPairCodeFromLogs } from '../app/src/state/store';
 
 function makeStore(): { store: Store; feed: (name: string, data: unknown) => void } {
   const store = new Store();
@@ -56,6 +57,19 @@ function question(id: string): Approval {
     questionId: 'q1',
   };
 }
+
+test('App 重启后未回答的提问快照仍然画成交互卡', () => {
+  const snapshot = question('q-old');
+  const block: Extract<Block, { kind: 'approval' }> = {
+    kind: 'approval',
+    id: 'ap-q-old',
+    approvalId: 'q-old',
+    snapshot,
+  };
+  const view = approvalBlockView(block, {});
+  assert.equal(view?.mode, 'interactive');
+  assert.equal(view?.mode === 'interactive' ? view.approval.id : '', 'q-old');
+});
 
 test('approval.requested 会往最后一个 assistant 回合插一个 approval block', () => {
   const { store, feed } = makeStore();
@@ -146,4 +160,48 @@ test('device.paired 会记住设备密钥（下次不用再输配对码）', asy
   assert.equal(await loadDeviceKey(), 'deadbeefdeadbeef');
   await clearDeviceKey();
   assert.equal(await loadDeviceKey(), null);
+});
+
+test('extractPairCodeFromLogs 兼容旧格式与 launcher 带冒号格式，并取最后一次配对码', () => {
+  assert.equal(extractPairCodeFromLogs(['[bridge]   配对码  123456   首次连要输']), '123456');
+  assert.equal(
+    extractPairCodeFromLogs(['[bridge]   配对码  : 654321   (首次局域网扫描/手动输入需填写，扫码自动带入)']),
+    '654321',
+  );
+  assert.equal(
+    extractPairCodeFromLogs([
+      '[bridge]   配对码  : 111111   (首次局域网扫描/手动输入需填写)',
+      '[bridge] 退出 code=1',
+      '[bridge]   配对码  : 987654   (首次局域网扫描/手动输入需填写)',
+    ]),
+    '987654',
+  );
+  assert.equal(extractPairCodeFromLogs(['[bridge]   配对码  : 已关闭鉴权（仅限可信网络/调试）']), '');
+});
+
+test('本机完整引擎配对不受远程 deviceKey / 旧 pairCode 阻塞，且优先采用宿主 pairCode', async () => {
+  const store = new Store({
+    hostAvailable: true,
+    hostStatus: async () => ({
+      engine: 'ready',
+      bridge: 'ready',
+      port: 8788,
+      error: null,
+      since: Date.now(),
+      pairCode: '654321',
+    }),
+  });
+  (store as unknown as { patch: (n: unknown) => void }).patch({
+    deviceKey: 'remote-pc-key',
+    pairCode: '111111',
+  });
+  const priv = store as unknown as {
+    ensurePairCode: () => Promise<string>;
+    authEndpoint: (target: string, preferredPairCode?: string) => string;
+  };
+  const code = await priv.ensurePairCode();
+  assert.equal(code, '654321');
+  const localUrl = priv.authEndpoint('ws://127.0.0.1:8788/ws', code);
+  assert.match(localUrl, /pair=654321/);
+  assert.match(localUrl, /key=remote-pc-key/);
 });

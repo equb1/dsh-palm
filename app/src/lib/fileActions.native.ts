@@ -33,6 +33,16 @@ function workspaceSegments(relPath: string): string[] {
   return segments;
 }
 
+export async function workspaceFileExists(relPath: string): Promise<boolean> {
+  const segments = workspaceSegments(relPath);
+  if (segments.length === 0) return false;
+  try {
+    return new File(Paths.document, 'workspace', ...segments).exists;
+  } catch {
+    return false;
+  }
+}
+
 export async function openWorkspaceFile(relPath: string, mime?: string): Promise<OpenFileResult> {
   const segments = workspaceSegments(relPath);
   if (segments.length === 0) return invalidPath();

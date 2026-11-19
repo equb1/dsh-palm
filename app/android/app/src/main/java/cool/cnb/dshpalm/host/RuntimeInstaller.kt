@@ -35,7 +35,50 @@ object RuntimeInstaller {
 
     private const val MARKER = ".installed"
     // 改过 payload / 基础层就换版本号，手机上的旧镜像会自动重装
-    private const val VERSION = "ubuntu-24.04.5-node24.22.1-dsh0.2.1rc5+frontend+bridge+py1"
+    // pruned2：修掉 0.2.8 裁剪误删 yaml/dist/doc 和 linux-arm64 原生模块的问题
+    private const val VERSION = "ubuntu-24.04.5-node24.22.1-dsh0.2.1rc5+frontend+bridge+py1-pruned2"
+
+    /**
+     * 解压/裁剪/清理共用的锁。
+     *
+     * 升级后的启动流程里，MainApplication 的 cleanupStale() 和用户点「完整模式」
+     * 触发的 install() 会并发跑：不串行化的话，清理线程可能在解压到一半时把
+     * rootfs 删掉，表现就是「完整模式启动失败」。
+     */
+    private val LOCK = Any()
+
+    /** 让 HostService 把整个 prepare 序列（解压 → 补丁 → Python → 裁剪 → 自检）放进同一把锁 */
+    fun <T> withLock(block: () -> T): T = synchronized(LOCK) { block() }
+
+    /**
+     * 完整引擎启动必须存在的文件。
+     *
+     * 和 `scripts/lib/prune-rules.mjs` 的 REQUIRED_PAYLOAD_FILES / REQUIRED_ROOTFS_FILES 同步；
+     * 这里多一个 `bin/sh`（rootfs 里的 bin 是 -> usr/bin 的软链，解压后 exists() 能走通）。
+     * 0.2.8 的 payload 裁剪误删 `yaml/dist/doc`，引擎一启动就 MODULE_NOT_FOUND；
+     * 有了这份自检，下次会直接报「运行时缺文件」而不是 40 秒后含糊的超时。
+     */
+    private val REQUIRED_FILES = listOf(
+        "bin/sh",
+        "opt/node/bin/node",
+        "opt/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js",
+        "opt/dsh/node_modules/@deepseek-ai/dsh-app-boot/lib/index.js",
+        "opt/dsh/node_modules/yaml/dist/index.js",
+        "opt/dsh/node_modules/yaml/dist/doc/Document.js",
+    )
+
+    /** 不是启动必需，但缺了终端/图片会坏；只在日志里提示 */
+    private val OPTIONAL_FILES = listOf(
+        "opt/dsh/node_modules/node-pty/prebuilds/linux-arm64/pty.node",
+        "opt/dsh/node_modules/@deepseek-ai/node-addon-system-linux-arm64/bin/glibc/system.node",
+    )
+
+    /** 返回缺失的必需文件（相对 rootfs）；空 = 完整 */
+    fun verifyRuntime(context: Context): List<String> {
+        val rootfs = paths(context).rootfs
+        if (!rootfs.exists()) return listOf("<rootfs 不存在>")
+        return REQUIRED_FILES.filter { rel -> !File(rootfs, rel).exists() }
+    }
 
     data class Paths(
         val proot: String,
@@ -65,11 +108,102 @@ object RuntimeInstaller {
         )
     }
 
-    /** 已经装好了吗 */
+    /** 已经装好了吗（marker 版本对 + 必需文件都在） */
     fun installed(context: Context): Boolean {
         val marker = File(context.filesDir, "runtime/$MARKER")
         if (!marker.exists()) return false
-        return runCatching { marker.readText().trim() == VERSION }.getOrDefault(false)
+        val versionOk = runCatching { marker.readText().trim() == VERSION }.getOrDefault(false)
+        if (!versionOk) return false
+        val missing = verifyRuntime(context)
+        if (missing.isNotEmpty()) {
+            logOnce("[runtime] marker 存在但缺文件，重新解压: " + missing.joinToString(", "))
+            return false
+        }
+        return true
+    }
+
+    private var lastMissingLog = ""
+
+    private fun logOnce(line: String) {
+        if (line == lastMissingLog) return
+        lastMissingLog = line
+        android.util.Log.w("dsh-palm", line)
+    }
+
+    /** 解压后裁掉运行时不需要的文档/apt 缓存/Python 测试与 GUI 库（每个版本只跑一次） */
+    fun pruneRuntime(context: Context, log: (String) -> Unit = {}): Long = withLock {
+        val rootfs = paths(context).rootfs
+        if (!rootfs.exists()) return@withLock 0L
+        val done = File(context.filesDir, "runtime/.pruned-$VERSION")
+        if (done.exists()) return@withLock 0L
+        val targets = listOf(
+            "usr/share/doc",
+            "usr/share/man",
+            "usr/share/info",
+            "var/lib/apt/lists",
+            "var/cache/apt",
+            "usr/lib/python3.12/test",
+            "usr/lib/python3.12/idlelib",
+            "usr/lib/python3.12/tkinter",
+            "usr/lib/python3.12/ensurepip",
+            "usr/lib/python3.12/lib2to3",
+            // 不要删 pip/_vendor：pip 本身 import pip._vendor.requests，删了 pip 就废了
+        )
+        var freed = 0L
+        for (rel in targets) {
+            val target = File(rootfs, rel)
+            if (!target.exists()) continue
+            freed += runCatching {
+                target.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+            }.getOrDefault(0L)
+            runCatching { target.deleteRecursively() }
+        }
+        // locale 只留 C/C.UTF-8/en，其余删掉
+        val locales = File(rootfs, "usr/share/locale")
+        locales.listFiles()?.forEach { entry ->
+            if (entry.name !in setOf("C", "C.UTF-8", "en", "en_US", "en_GB")) {
+                freed += runCatching {
+                    entry.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+                }.getOrDefault(0L)
+                runCatching { entry.deleteRecursively() }
+            }
+        }
+        if (freed > 0) log("[runtime] 裁剪运行时：释放 ${freed / (1024 * 1024)}MB")
+        done.writeText(VERSION)
+        freed
+    }
+
+    /**
+     * 升级后回收旧运行时：版本不一致时删掉 rootfs，只保留用户数据
+     * （home/.dsh、workspace、bridge）。下次完整引擎启动会按新版本重新解压，
+     * 不再让旧镜像长期占 1GB。
+     */
+    fun cleanupStale(context: Context, log: (String) -> Unit = {}): Long = withLock {
+        val status = HostRuntime.status()
+        if (status.engine != "stopped" || status.bridge != "stopped") {
+            log("[runtime] cleanupStale 跳过：宿主仍在运行")
+            return@withLock 0L
+        }
+        val paths = paths(context)
+        val marker = File(context.filesDir, "runtime/$MARKER")
+        val rootfs = paths.rootfs
+        val version = runCatching { marker.readText().trim() }.getOrDefault("")
+        if (version == VERSION && rootfs.exists() && verifyRuntime(context).isEmpty()) return@withLock 0L
+        if (!rootfs.exists() && !marker.exists()) return@withLock 0L
+        val freed = runCatching {
+            rootfs.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        }.getOrDefault(0L)
+        val deleted = runCatching { rootfs.deleteRecursively() }.getOrDefault(false)
+        runCatching { marker.delete() }
+        // 裁剪标记也跟着旧镜像一起删，否则下次解压会跳过裁剪
+        File(context.filesDir, "runtime").listFiles()?.forEach { entry ->
+            if (entry.name.startsWith(".pruned-")) runCatching { entry.delete() }
+        }
+        log(
+            "[runtime] 旧运行时清理：version=${version.ifBlank { "none" }} rootfs=${if (deleted) "deleted" else "failed"} " +
+                "freed=${freed / (1024 * 1024)}MB"
+        )
+        if (deleted) freed else 0L
     }
 
     /**
@@ -80,16 +214,29 @@ object RuntimeInstaller {
         context: Context,
         log: (String) -> Unit,
         progress: (String, Int) -> Unit = { _, _ -> },
-    ): Boolean {
+    ): Boolean = withLock {
         val paths = paths(context)
         val runtimeDir = File(context.filesDir, "runtime")
-        if (installed(context)) return true
+        if (installed(context)) return@withLock true
+
+        // 先算空间再删旧镜像：空间不够时保留旧镜像，至少还能诊断
+        val needBytes = estimateExtractBytes(context) + 128L * 1024 * 1024
+        val freeBytes = runCatching {
+            android.os.StatFs(context.filesDir.absolutePath).availableBytes
+        }.getOrDefault(Long.MAX_VALUE)
+        if (freeBytes < needBytes) {
+            log(
+                "[runtime] 存储不足：需要约 ${needBytes / (1024 * 1024)}MB，可用 ${freeBytes / (1024 * 1024)}MB；先清理空间再试"
+            )
+            return@withLock false
+        }
 
         if (paths.rootfs.exists()) paths.rootfs.deleteRecursively()
         runtimeDir.mkdirs()
+        progress("解压运行时", 1)
 
         // 用自研解压器：系统 tar 遇到硬链接失败会中止，而且私有目录里根本建不了硬链接
-        return try {
+        try {
             log("[runtime] 解压镜像（首次启动）…")
             val started = System.currentTimeMillis()
             // 两层分开报进度：基础层 0–16%，载荷 16–95%（按体积近似）
@@ -109,7 +256,7 @@ object RuntimeInstaller {
 
             if (!File(paths.rootfs, "bin/sh").exists()) {
                 log("[runtime] 失败：解压后没有 /bin/sh")
-                return false
+                return@withLock false
             }
             listOf("dev", "proc", "sys", "tmp", "root", "home", "run", "bridge", "root/work").forEach { name ->
                 File(paths.rootfs, name).mkdirs()
@@ -117,6 +264,16 @@ object RuntimeInstaller {
             fixRuntimeLinks(paths.rootfs, log)
             installLibs(context, paths, log)
             ensureLayout(context, log)
+            // 写 marker 之前先确认关键文件：0.2.8 的裁剪误删就是在这里被抓住的
+            val missing = verifyRuntime(context)
+            if (missing.isNotEmpty()) {
+                log("[runtime] 失败：运行时缺关键文件 -> " + missing.joinToString(", "))
+                return@withLock false
+            }
+            val optionalMissing = OPTIONAL_FILES.filter { rel -> !File(paths.rootfs, rel).exists() }
+            if (optionalMissing.isNotEmpty()) {
+                log("[runtime] 提示：可选原生模块缺失（终端/图片相关）-> " + optionalMissing.joinToString(", "))
+            }
             File(runtimeDir, MARKER).writeText(VERSION)
             // 到 95 就交棒：接下来是起引擎（96–99），别让进度条先到 100 再回退
             progress("运行时就绪", 95)
@@ -224,21 +381,31 @@ object RuntimeInstaller {
      * 安卓的 DNS 在 ConnectivityManager 里，取当前网络的，取不到用公共 DNS 兜底。
      */
     fun ensureDns(context: Context, log: (String) -> Unit = {}): Boolean {
-        val servers = LinkedHashSet<String>()
+        val v4 = LinkedHashSet<String>()
+        val v6 = LinkedHashSet<String>()
         runCatching {
             val cm = context.getSystemService(ConnectivityManager::class.java)
             val network = cm?.activeNetwork
             val props = if (cm != null && network != null) cm.getLinkProperties(network) else null
             props?.dnsServers?.forEach { addr ->
-                val ip = addr.hostAddress
-                if (!ip.isNullOrBlank()) servers.add(ip)
+                val ip = addr.hostAddress?.trim().orEmpty()
+                if (ip.isBlank()) return@forEach
+                if (ip.contains(":")) v6.add(ip) else v4.add(ip)
             }
         }.onFailure { log("[runtime] 读系统 DNS 失败: " + it.message) }
-        if (servers.isEmpty()) {
-            servers.add("223.5.5.5")
-            servers.add("119.29.29.29")
+        // 运营商/VPN 只下发 IPv6 或不可达 DNS 时补上 IPv4 公共 DNS 兜底，并限制单次探测耗时
+        if (v4.isEmpty()) {
+            v4.add("223.5.5.5")
+            v4.add("119.29.29.29")
         }
-        val text = servers.joinToString("\n") { "nameserver $it" } + "\n"
+        val servers = LinkedHashSet<String>().apply {
+            addAll(v4)
+            addAll(v6)
+        }
+        val text = buildString {
+            append("options timeout:2 attempts:2 single-request\n")
+            servers.forEach { append("nameserver ").append(it).append('\n') }
+        }
         val target = File(paths(context).rootfs, "etc/resolv.conf")
         return runCatching {
             target.parentFile?.mkdirs()
@@ -309,6 +476,17 @@ object RuntimeInstaller {
             if (dest.exists()) moved += 1
         }
         if (moved > 0) log("[runtime] 会话与凭据已迁出 rootfs → ${target.absolutePath}（$moved 项）")
+    }
+
+    /** 粗估解压后要占多少字节：AssetManager 的 available() 给的是解压后总长度 */
+    private fun estimateExtractBytes(context: Context): Long {
+        var total = 0L
+        for (asset in listOf(ASSET, PAYLOAD_ASSET, PYTHON_ASSET)) {
+            total += runCatching {
+                context.assets.open(asset).use { it.available().toLong() }
+            }.getOrDefault(0L)
+        }
+        return total
     }
 
     /**
@@ -508,19 +686,19 @@ object RuntimeInstaller {
      * 和 rootfs/payload 分开：改这一层不用重打 158MB 的 payload；已解过（marker 版本一致）直接返回。
      * 层是设备上 Ubuntu 24.04 arm64 的 deb + pip wheel 装好后打的，条目从根开始（usr/bin/python3…）。
      */
-    fun ensurePython(context: Context, log: (String) -> Unit = {}): Boolean {
+    fun ensurePython(context: Context, log: (String) -> Unit = {}): Boolean = withLock {
         val rootfs = paths(context).rootfs
         val marker = File(rootfs, PYTHON_MARKER)
         if (marker.isFile &&
             runCatching { marker.readText().trim() }.getOrDefault("") == PYTHON_LAYER_VERSION
         ) {
-            return true
+            return@withLock true
         }
         if (!hasPythonAsset(context)) {
             log("[runtime] 没有 $PYTHON_ASSET，跳过 Python/Office 层（完整引擎无 python3）")
-            return false
+            return@withLock false
         }
-        return runCatching {
+        runCatching {
             val started = System.currentTimeMillis()
             log("[runtime] 解压 Python/Office 层…")
             val count = extractAsset(context, PYTHON_ASSET, rootfs, "解压 Office 运行时", 96, 99, log) { _, _ -> }

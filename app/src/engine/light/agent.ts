@@ -17,8 +17,16 @@ import type {
   RiskLevel,
   SessionStatus,
   Turn,
+  TurnStatus,
 } from '../../protocol';
-import { streamChat } from './provider';
+import {
+  streamChat,
+  type DeepSeekServerToolCall,
+  type DeepSeekServerToolGroup,
+  type DeepSeekUrlCitation,
+} from './provider';
+import { supportsDeepSeekBuiltinWebTools, supportsDeepSeekTitle } from './deepseekCaps';
+import { SSE_IDLE_TIMEOUT_MS } from './transport.shared';
 import { newBlockId } from './sessionRepo';
 import { checkToolCapability } from './capability';
 import { closePendingToolCalls, sanitizeToolHistory } from './history';
@@ -32,6 +40,12 @@ import {
   visionDataUrl,
 } from './vision';
 import { errorKindOf, errorStatusOf } from '../../lib/errors';
+import {
+  isPlanExecutionPromptText,
+  PLAN_EXECUTE_SYSTEM_HINT,
+  PLAN_PROMPT_INSTRUCTION,
+  stripPlanPromptPrefix,
+} from '../../lib/planMode';
 import type {
   AgentTool,
   AskAnswer,
@@ -58,6 +72,7 @@ export interface RunSink {
   askUser(question: AskQuestion, callId?: string): Promise<AskAnswer>;
   setStatus(status: SessionStatus): void;
   persist(): Promise<void>;
+  onTitle?(title: string): void;
 }
 
 export interface AgentDeps {
@@ -89,7 +104,7 @@ interface TextBlock {
 }
 
 const MAX_HISTORY_CHARS = 180_000;
-const MAX_STEPS = 8;
+const MAX_STEPS = 20;
 
 /** 把历史里的 imageFiles 解析成 data URL；只读最近的消息，最多 4 张 */
 async function attachVisionImages(
@@ -166,6 +181,14 @@ function toolSummary(name: string, args: Record<string, unknown>): string {
       const prompt = typeof args.prompt === 'string' ? args.prompt : '';
       return clip(`生图：${prompt}`, 80);
     }
+    case 'web_search': {
+      const query = typeof args.query === 'string' ? args.query : '';
+      return clip(`搜索网页 ${query}`, 80);
+    }
+    case 'web_fetch': {
+      const url = typeof args.url === 'string' ? args.url : '';
+      return clip(`读取网页 ${url}`, 80);
+    }
     case 'ask_user_question': {
       const list = Array.isArray(args.questions) ? (args.questions as Array<Record<string, unknown>>) : [];
       const question = list[0]?.question;
@@ -193,14 +216,24 @@ export class Agent {
     return config.supportsVision ?? supportsVisionModel(config.model);
   }
 
+  private userMetadataNote(): string {
+    const now = new Date(this.now());
+    const dateStr = now.toISOString().slice(0, 10);
+    const weekdays = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
+    const weekday = weekdays[now.getDay()] ?? '';
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai';
+    return `用户环境：当前日期 ${dateStr}（${weekday}），时区 ${tz}，首选语言 zh-CN。`;
+  }
+
   private systemPrompt(session: StoredSession): string {
     return [
       '你是「Crabstack」（dsh-palm）手机轻引擎里的助手。你运行在用户手机上的一个沙箱里，',
       '能读写一个真实的工作区 /workspace，并能执行受限的 bash 命令。',
       '',
+      this.userMetadataNote(),
       `工作区：${toDisplayPath('/')}`,
       '如果模型支持视觉，用户发来的图片会直接作为图片输入；否则只给路径。',
-      '其他文件在 /workspace/uploads，用路径和工具读取，不要自己生成 base64。',
+      'PDF/PPTX 等文档若已通过 Files API 上传解析，可直接基于文档内容作答；否则在 /workspace/uploads 用路径和工具读取，不要自己生成 base64。',
       permissionNote(session.permission),
       '',
       TOOL_CONTEXT_HELP,
@@ -230,19 +263,30 @@ export class Agent {
   }
 
   async run(session: StoredSession, run: LightRun, sink: RunSink): Promise<RunOutcome> {
-    const tools = toolsForPermission(session.permission);
-    const toolMap = new Map(tools.map((tool) => [tool.name, tool]));
-    const maxSteps = this.deps.maxSteps ?? MAX_STEPS;
+    const planOnly = run.planOnly === true;
     // 会话里选过模型就用它（轻引擎只有一个渠道，这里只换模型名）
     const modelConfig: LightModelConfig = session.model?.model
-      ? { ...this.deps.model, model: session.model.model }
+      ? {
+          ...this.deps.model,
+          model: session.model.model,
+          ...(session.model.reasoningEffort
+            ? { reasoningEffort: session.model.reasoningEffort }
+            : {}),
+        }
       : this.deps.model;
+    let useDeepSeekWebTools = !planOnly && supportsDeepSeekBuiltinWebTools(modelConfig);
+    // 保留客户端 web_search/web_fetch：deepseek-flash 可把它们当兜底（也与系统提示一致），
+    // deepseek-v4-pro / API Key 渠道等则直接靠它们走 DeepSeek /v1/tools/search 与通用搜索引擎。
+    const tools = planOnly ? [] : toolsForPermission(session.permission);
+    const toolMap = new Map(tools.map((tool) => [tool.name, tool]));
+    const maxSteps = planOnly ? 1 : (this.deps.maxSteps ?? MAX_STEPS);
     let usage: RunOutcome['usage'];
     const visionCache = new Map<string, string>();
 
     try {
       for (let step = 0; step < maxSteps; step += 1) {
         if (run.abortKind === 'stop') {
+          this.finalizeStreamingTurns(session, 'stopped', sink, run.runId);
           return this.finish(run, { reason: 'stopped' });
         }
         // steer 之后换一个新的 step controller；否则沿用当前的
@@ -258,6 +302,7 @@ export class Agent {
           createdAt: this.now(),
           blocks: [],
           status: 'streaming',
+          ...(planOnly ? { meta: { plan: true } } : {}),
         };
         session.turns.push(turn);
         sink.emit('block.appended', { sessionId: session.id, runId: run.runId, turn: cloneTurn(turn) });
@@ -278,14 +323,34 @@ export class Agent {
           return handle;
         };
 
-        const history = await attachVisionImages(
+        const rawHistory = await attachVisionImages(
           this.trimHistory(session.history),
           this.deps.workspace,
           this.visionEnabled(modelConfig),
           visionCache,
         );
+        // 执行阶段剥离早期用户消息上残留的「只出计划不调工具」前缀，防止小模型被历史第 1 句误导连续出计划
+        const history = planOnly
+          ? rawHistory
+          : rawHistory.map((msg) =>
+              msg.role === 'user' && typeof msg.content === 'string'
+                ? { ...msg, content: stripPlanPromptPrefix(msg.content) }
+                : msg,
+            );
+        const lastUser = [...history].reverse().find((msg) => msg.role === 'user');
+        const executingApprovedPlan =
+          !planOnly &&
+          typeof lastUser?.content === 'string' &&
+          isPlanExecutionPromptText(lastUser.content);
         const messages = [
-          { role: 'system' as const, content: this.systemPrompt(session) },
+          {
+            role: 'system' as const,
+            content: planOnly
+              ? [this.systemPrompt(session), '', PLAN_PROMPT_INSTRUCTION].join('\n')
+              : executingApprovedPlan
+                ? [this.systemPrompt(session), '', PLAN_EXECUTE_SYSTEM_HINT].join('\n')
+                : this.systemPrompt(session),
+          },
           ...sanitizeToolHistory(history),
         ];
 
@@ -298,11 +363,68 @@ export class Agent {
           firstDeltaAt = this.now();
           firstKind = kind;
         };
-        try {
-          result = await this.stream(
+        const wantAutoTitle =
+          step === 0 && Boolean(session.autoTitlePending) && supportsDeepSeekTitle(modelConfig);
+        let titleApplied = false;
+        const upsertServerToolBlocks = (groups: DeepSeekServerToolGroup[]): void => {
+          for (const group of groups) {
+            for (const srvCall of group.calls) {
+              const blockId = `srv_${srvCall.id}`;
+              const summary = summarizeServerToolCall(srvCall);
+              const state: 'running' | 'done' =
+                srvCall.status === 'completed' ? 'done' : 'running';
+              const detail = formatServerToolDetail(srvCall);
+              const existingIdx = turn.blocks.findIndex((b) => b.id === blockId);
+              const nextBlock = {
+                kind: 'tool' as const,
+                id: blockId,
+                callId: srvCall.id,
+                name: srvCall.type,
+                summary,
+                state,
+                ...(detail ? { detail } : {}),
+              };
+              if (existingIdx < 0) {
+                turn.blocks.push(nextBlock);
+                sink.emit('block.appended', {
+                  sessionId: session.id,
+                  runId: run.runId,
+                  turn: cloneTurn(turn),
+                });
+              } else {
+                const prev = turn.blocks[existingIdx]!;
+                if (
+                  prev.kind === 'tool' &&
+                  prev.state === nextBlock.state &&
+                  prev.summary === nextBlock.summary &&
+                  prev.detail === nextBlock.detail
+                ) {
+                  continue;
+                }
+                turn.blocks[existingIdx] = nextBlock;
+                sink.emit('block.updated', {
+                  sessionId: session.id,
+                  runId: run.runId,
+                  turnId: turn.id,
+                  block: nextBlock,
+                });
+              }
+            }
+          }
+        };
+
+        const invokeStream = (enableBuiltinWebTools: boolean) =>
+          this.stream(
             modelConfig,
-            // 空闲超时：45s 没有新分片就当超时（transport 里重置）
-            { messages, tools, signal, idleTimeoutMs: 45_000 },
+            // 空闲超时：默认 120s 没有新分片就当超时（transport 里重置）
+            {
+              messages,
+              tools,
+              signal,
+              idleTimeoutMs: SSE_IDLE_TIMEOUT_MS,
+              ...(wantAutoTitle ? { generateTitle: true } : {}),
+              ...(enableBuiltinWebTools ? { useDeepSeekWebTools: true } : {}),
+            },
             {
               onText: (delta) => {
                 markFirst('content');
@@ -334,8 +456,37 @@ export class Agent {
               },
               // 只出工具调用、没有正文的回合也要有 ttft
               onToolCallDelta: () => markFirst('tool'),
+              onTitle: (nextTitle) => {
+                if (titleApplied || !nextTitle.trim()) return;
+                titleApplied = true;
+                session.autoTitlePending = false;
+                sink.onTitle?.(nextTitle.trim());
+              },
+              onServerToolCalls: (groups) => {
+                markFirst('tool');
+                upsertServerToolBlocks(groups);
+              },
             },
           );
+
+        try {
+          try {
+            result = await invokeStream(useDeepSeekWebTools);
+          } catch (error) {
+            const status = errorStatusOf(error);
+            if (
+              useDeepSeekWebTools &&
+              !signal.aborted &&
+              textBlocks.size === 0 &&
+              (status === 400 || status === 422)
+            ) {
+              // 若当前 DeepSeek 渠道/代理拒绝内置联网工具参数，本轮起退回客户端 web_search/web_fetch
+              useDeepSeekWebTools = false;
+              result = await invokeStream(false);
+            } else {
+              throw error;
+            }
+          }
         } catch (error) {
           if (signal.aborted) {
             turn.status = 'stopped';
@@ -365,6 +516,33 @@ export class Agent {
             `run=${run.runId}`,
         );
 
+        if (!titleApplied && result.title?.trim()) {
+          titleApplied = true;
+          session.autoTitlePending = false;
+          sink.onTitle?.(result.title.trim());
+        } else if (session.autoTitlePending) {
+          session.autoTitlePending = false;
+        }
+
+        // DeepSeek 原生联网引用：正文未内嵌 URL 时，附带去重参考来源链接
+        if (result.annotations && result.annotations.length > 0 && result.text.trim().length > 0) {
+          const suffix = formatCitationSuffix(result.annotations, result.text);
+          if (suffix) {
+            result = { ...result, text: `${result.text}${suffix}` };
+            const textBlock = ensureTextBlock('text');
+            textBlock.text += suffix;
+            textBlock.block.text += suffix;
+            sink.emit('block.delta', {
+              sessionId: session.id,
+              runId: run.runId,
+              turnId: turn.id,
+              blockId: textBlock.id,
+              op: 'append',
+              text: suffix,
+            });
+          }
+        }
+
         const toolCalls = result.toolCalls;
         if (result.text.length > 0 || toolCalls.length > 0) {
           session.history.push({
@@ -385,7 +563,7 @@ export class Agent {
 
         if (toolCalls.length === 0) {
           turn.status = 'done';
-          turn.meta = { steps: step + 1 };
+          turn.meta = { ...turn.meta, steps: step + 1 };
           sink.emit('block.appended', { sessionId: session.id, runId: run.runId, turn: cloneTurn(turn) });
           return this.finish(run, { reason: 'done', ...(usage ? { usage } : {}) });
         }
@@ -458,7 +636,7 @@ export class Agent {
             }
 
             turn.status = 'done';
-            turn.meta = { steps: step + 1 };
+            turn.meta = { ...turn.meta, steps: step + 1 };
             sink.emit('block.appended', { sessionId: session.id, runId: run.runId, turn: cloneTurn(turn) });
             await sink.persist();
             sink.emit('capability.missing', {
@@ -529,7 +707,7 @@ export class Agent {
         }
 
         turn.status = 'done';
-        turn.meta = { steps: step + 1 };
+        turn.meta = { ...turn.meta, steps: step + 1 };
         sink.emit('block.appended', { sessionId: session.id, runId: run.runId, turn: cloneTurn(turn) });
         await sink.persist();
 
@@ -542,6 +720,7 @@ export class Agent {
         }
       }
 
+      this.finalizeStreamingTurns(session, 'error', sink, run.runId);
       return this.finish(run, {
         reason: 'error',
         error: `超过最大步数（${maxSteps}），已停止`,
@@ -549,9 +728,35 @@ export class Agent {
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      if (run.step.signal.aborted) return this.finish(run, { reason: 'stopped' });
+      const isAbort = run.step.signal.aborted;
+      this.finalizeStreamingTurns(session, isAbort ? 'stopped' : 'error', sink, run.runId);
+      if (isAbort) return this.finish(run, { reason: 'stopped' });
       this.logError(run, error);
       return this.finish(run, { reason: 'error', error: message });
+    }
+  }
+
+  private finalizeStreamingTurns(
+    session: StoredSession,
+    reason: 'stopped' | 'error' | 'done',
+    sink?: RunSink,
+    runId?: string,
+  ): void {
+    const status: TurnStatus = reason === 'done' ? 'done' : reason === 'stopped' ? 'stopped' : 'error';
+    let changed = false;
+    for (const turn of session.turns) {
+      if (turn.status === 'streaming') {
+        turn.status = status;
+        changed = true;
+        sink?.emit('block.appended', {
+          sessionId: session.id,
+          runId: runId ?? turn.runId ?? 'run',
+          turn: cloneTurn(turn),
+        });
+      }
+    }
+    if (changed) {
+      sink?.persist().catch(() => {});
     }
   }
 
@@ -593,6 +798,9 @@ export class Agent {
       fs: this.deps.workspace,
       bash: this.deps.bash,
       permission: session.permission,
+      model: session.model?.model
+        ? { ...this.deps.model, model: session.model.model }
+        : this.deps.model,
       signal: run.step.signal,
       ...(this.deps.image ? { image: this.deps.image } : {}),
       requestApproval: async (input) => {
@@ -625,4 +833,46 @@ export function userTurnFromText(text: string, now: () => number = () => Date.no
     status: 'done',
     blocks: [{ kind: 'text', id: newBlockId('txt'), text }],
   };
+}
+
+function summarizeServerToolCall(call: DeepSeekServerToolCall): string {
+  if (call.action?.type === 'open_page' && call.action.url) {
+    return clip(`阅读网页 ${call.action.url}`, 80);
+  }
+  if (call.action?.queries && call.action.queries.length > 0) {
+    return clip(`联网搜索 ${call.action.queries.join(' · ')}`, 80);
+  }
+  if (call.page?.title || call.page?.url) {
+    return clip(`阅读网页 ${call.page.title || call.page.url}`, 80);
+  }
+  if (call.type === 'deepseek_read_url') return '阅读网页链接';
+  return 'DeepSeek 联网搜索';
+}
+
+function formatServerToolDetail(call: DeepSeekServerToolCall): string | undefined {
+  const lines: string[] = [];
+  if (call.page?.url) {
+    lines.push(`${call.page.title || call.page.url} (${call.page.url})`);
+  }
+  if (call.sources && call.sources.length > 0) {
+    for (const s of call.sources.slice(0, 5)) {
+      if (s.url) lines.push(`- ${s.title || s.site_name || s.url}: ${s.url}`);
+    }
+  }
+  return lines.length > 0 ? lines.join('\n').slice(0, 500) : undefined;
+}
+
+function formatCitationSuffix(citations: DeepSeekUrlCitation[], body: string): string {
+  const seen = new Set<string>();
+  const links: string[] = [];
+  for (const item of citations) {
+    const url = item.url.trim();
+    if (!url || seen.has(url) || body.includes(url)) continue;
+    seen.add(url);
+    const label = (item.title || url).replace(/[\[\]]/g, '').trim();
+    links.push(`${links.length + 1}. [${label}](${url})`);
+    if (links.length >= 8) break;
+  }
+  if (links.length === 0) return '';
+  return `\n\n---\n**参考来源**\n${links.join('\n')}`;
 }

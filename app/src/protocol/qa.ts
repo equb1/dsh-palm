@@ -188,9 +188,18 @@ export function approvalBlockView(
 ): ApprovalBlockView | null {
   const live = approvals[block.approvalId];
   if (live && !live.resolution) return { mode: 'interactive', approval: live };
-  const resolved = live?.resolution ? live : block.snapshot;
-  if (!resolved?.resolution) return null;
-  const qa = qaViewFromApproval(resolved);
+  const snapshot = live?.resolution ? live : block.snapshot;
+  if (!snapshot) return null;
+  // App 重启后内存里的 pending 已经没了；提问只要不是用户亲手答过，
+  // 都恢复成交互卡，answerQuestion 会走"作为新消息继续"的恢复路径。
+  // 超时（by=timeout）也恢复：手机端用户只是没来得及点，不该永远失去这张卡。
+  // 普通审批不恢复，避免一个已经失效的 bash 批准按钮还能点。
+  const recoverableQuestion =
+    snapshot.kind === 'question' &&
+    (!snapshot.resolution || snapshot.resolution.by === 'timeout');
+  if (recoverableQuestion) return { mode: 'interactive', approval: snapshot };
+  if (!snapshot.resolution) return null;
+  const qa = qaViewFromApproval(snapshot);
   return qa ? { mode: 'readonly', qa } : null;
 }
 

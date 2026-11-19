@@ -23,6 +23,8 @@ export interface HostInfo {
   name: string;
   platform: string;
   engineVersion: string;
+  /** 配对页展示的短指纹（不是密钥） */
+  fingerprint?: string;
 }
 
 /** 客户端连上来后必须读取；界面按这个渲染，禁止按平台硬编码 */
@@ -192,7 +194,30 @@ export interface Turn {
   blocks: Block[];
   status: TurnStatus;
   usage?: { inputTokens?: number; outputTokens?: number };
-  meta?: { durationMs?: number; steps?: number };
+  meta?: TurnMeta;
+}
+
+/**
+ * 回合元信息。
+ *
+ * pending/steer/queued 是**客户端本地乐观状态**，只在当前 detail 内存里出现：
+ * 宿主快照/持久化不认识这些字段时会直接丢弃，不影响 sessions.get。
+ */
+export interface TurnMeta {
+  durationMs?: number;
+  steps?: number;
+  /** 计划模式（/plan）生成的计划回合：用于持久化还原独立计划卡片 */
+  plan?: boolean;
+  /** 该计划回合已被后续新版计划替代（仅作历史只读展示，不可再点执行） */
+  planSuperseded?: boolean;
+  /** 该计划回合已被用户批准开始执行 */
+  planApproved?: boolean;
+  /** 本地乐观回合：还没等到宿主确认的权威 user turn */
+  pending?: boolean;
+  /** 这条本地回合来自运行中的插话（sessions.steer） */
+  steer?: boolean;
+  /** steer 失败后回退到 sessions.send 排队，等下一轮执行 */
+  queued?: boolean;
 }
 
 export interface ModelChoice {
@@ -383,6 +408,8 @@ export interface EventPayloads {
   'engine.status': { state: 'starting' | 'ready' | 'stopped' | 'error'; detail?: string };
   'session.created': { session: SessionSummary };
   'session.updated': { session: SessionSummary };
+  /** 首次配对成功；hostId 用于把设备密钥写到对应宿主名下 */
+  'device.paired': { key: string; hostId?: string };
   'run.started': { sessionId: string; runId: string; turnId: string };
   'block.appended': { sessionId: string; runId: string; turn: Turn };
   'block.delta': {
@@ -399,6 +426,7 @@ export interface EventPayloads {
     runId: string;
     reason: 'done' | 'stopped' | 'error' | 'capability_missing';
     usage?: { inputTokens?: number; outputTokens?: number };
+    durationMs?: number;
     error?: string;
     preview?: string;
   };
@@ -554,6 +582,23 @@ export interface HandoffReplay {
 
 export const HANDOFF_REPLAY_SCHEMA = 'dsh-handoff-replay/v1' as const;
 
+/**
+ * 追加导入用的历史消息（和 app/src/lib/handoff.ts 的 HandoffHistoryMessage 同形）。
+ * 自动回轻时完整侧只有 turns，history 由宿主按 turns 推导；这个类型留给
+ * 「只有历史消息」的旧/特殊调用方。
+ */
+export interface AppendHistoryMessage {
+  role: 'system' | 'user' | 'assistant' | 'tool';
+  content: string | null;
+  tool_calls?: Array<{
+    id: string;
+    type: 'function';
+    function: { name: string; arguments: string };
+  }>;
+  tool_call_id?: string;
+  name?: string;
+}
+
 export interface HandoffV1 {
   /** v1 = 摘要/最近 8 条；v2 = 额外带 replay 结构化回放 */
   version: 1 | 2;
@@ -618,7 +663,43 @@ export interface RequestParams {
     seedMarker?: string;
     replay?: HandoffReplay;
   };
-  'sessions.send': { sessionId: string; text: string; attachments?: string[]; files?: FileRef[] };
+  /**
+   * 轻引擎专用：把完整引擎这一轮新增的 turns/history **原地追加**回原会话
+   * （自动回轻用；不新建会话、不截断已有 turns）。
+   *
+   * 幂等：appendId 相同只追加一次；回合 id 按完整会话做命名空间，
+   * 重试/重复批次里已经导入过的回合会被去重。
+   * seed 用户回合与完整引擎的 approval policy 提示会在宿主侧过滤掉。
+   */
+  'sessions.appendImport': {
+    sessionId: string;
+    /** 完整侧这一轮（或自交接以来）的回合；宿主按 seedMarker 过滤 seed/引擎提示 */
+    turns?: Turn[];
+    /** 只有历史消息时直接追加这些消息；有 turns 时忽略 */
+    history?: AppendHistoryMessage[];
+    /** 幂等键：同一 appendId 只追加一次（重试必须复用） */
+    appendId: string;
+    /** 这一轮完整侧 run id（诊断用；appendId 一般由它推导） */
+    runId?: string;
+    /** 交接 seed 的 marker（过滤 seed 用户回合） */
+    seedMarker?: string;
+    /** seed 用户回合 id 的兜底 */
+    seedTurnId?: string;
+    /** 完整侧会话 id：给导入回合做命名空间，避免不同完整会话的 turn id 撞车 */
+    fullSessionId?: string;
+    /** 追加的回合里没有用户文本时补一条（完整侧只留下 assistant/tool 的情况） */
+    userText?: string;
+  };
+  'sessions.send': {
+    sessionId: string;
+    text: string;
+    attachments?: string[];
+    files?: FileRef[];
+    /** /plan：轻引擎不暴露任何工具，只让模型出计划 */
+    planOnly?: boolean;
+  };
+  /** 轻引擎专用：把较早历史压成摘要，减少下一轮上下文 */
+  'sessions.compact': { sessionId: string };
   'sessions.steer': { sessionId: string; text: string; attachments?: string[]; files?: FileRef[] };
   /**
    * 轻引擎专用：把当前会话的历史打包成 HandoffV1。
@@ -642,7 +723,7 @@ export interface RequestParams {
   'sessions.setPreset': { sessionId: string; presetId: string };
   /** 列出宿主机上可用的模型 */
   'models.list': Record<string, never>;
-  /** 注册/新建一个工作区（path 必须在宿主上存在） */
+  /** 注册/新建一个工作区（完整引擎会创建 /root/work 下的相对路径） */
   'workspaces.create': { path: string };
   /** 上传一个附件，拿到回执后可以带进 sessions.send */
   'attachments.upload': { sessionId: string; data: string; name?: string };
@@ -713,7 +794,7 @@ export interface RequestParams {
    */
   'web.session': Record<string, never>;
 
-  /** 工作区文件浏览（U8，轻引擎实现；完整引擎未接） */
+  /** 工作区文件浏览（U8；轻引擎 / 完整引擎均实现） */
   'fs.list': { path?: string };
   'fs.rename': { path: string; to: string };
   'fs.delete': { path: string };
@@ -722,12 +803,32 @@ export interface RequestParams {
   'sessions.rename': { sessionId: string; title: string };
   'sessions.pin': { sessionId: string; pinned: boolean };
   'sessions.archive': { sessionId: string; archived: boolean };
-  /** 删除会话（E3，轻引擎实现；完整引擎暂不支持） */
+  /** 删除会话（E3；完整引擎直接删 dsh 会话目录，运行中拒绝） */
   'sessions.delete': { sessionId: string };
-  /** 正文搜索（E3，轻引擎实现；完整引擎暂不支持） */
+  /** 回退会话到指定用户回合前（重跑某轮对话） */
+  'sessions.rewind': { sessionId: string; turnId: string };
+  /** 正文搜索（E3；完整引擎扫本地会话日志） */
   'sessions.search': { query: string; limit?: number };
-  /** 只读终端（U8，轻引擎实现；写操作会被沙箱拒绝） */
+  /** 只读终端（U8；写操作会被沙箱拒绝） */
   'shell.run': { command: string };
+
+  /** 跨端 Vault 备份互通（~/.dsh-palm/vault/<deviceId>/） */
+  'vault.manifest': { deviceId: string };
+  'vault.push': {
+    deviceId: string;
+    entries: Array<{
+      key: string;
+      encoding: 'utf8' | 'base64';
+      content: string;
+      updatedAt: number;
+      engine: 'light' | 'full' | 'meta';
+      title?: string;
+    }>;
+  };
+  'vault.pull': { deviceId: string; keys?: string[] };
+
+  /** P0 弱网/切后台断点续传：按最后消费的 seq 增量补齐漏掉的事件 */
+  'events.since': { sinceSeq: number; sessionId?: string };
 }
 
 export interface RequestResults {
@@ -736,7 +837,18 @@ export interface RequestResults {
   'sessions.get': { session: SessionDetail };
   'sessions.create': { session: SessionSummary };
   'sessions.import': { session: SessionSummary };
+  'sessions.appendImport': {
+    /** 追加后的会话详情（原会话 id 不变） */
+    session: SessionDetail;
+    appendId: string;
+    /** 本次是否真的追加了回合（幂等命中时为 false） */
+    appended: boolean;
+    appendedTurns: number;
+    /** 这个 appendId 之前已经追加过（重试可以据此直接收口） */
+    alreadyImported: boolean;
+  };
   'sessions.send': { accepted: true; runId: string; queued?: boolean };
+  'sessions.compact': { session: SessionDetail; compacted: boolean; removed: number };
   'sessions.steer': { accepted: true };
   'sessions.handoff': HandoffV1;
   'sessions.stop': { accepted: true };
@@ -772,6 +884,7 @@ export interface RequestResults {
   'sessions.pin': { ok: true };
   'sessions.archive': { ok: true };
   'sessions.delete': { ok: true };
+  'sessions.rewind': { session: SessionDetail; removedText?: string };
   'sessions.search': { results: SessionSearchHit[] };
   'shell.run': {
     stdout: string;
@@ -779,6 +892,31 @@ export interface RequestResults {
     exitCode: number;
     ms: number;
     timedOut: boolean;
+    truncated: boolean;
+  };
+  'vault.manifest': {
+    entries: Array<{
+      key: string;
+      updatedAt: number;
+      size: number;
+      engine: 'light' | 'full' | 'meta';
+      title?: string;
+    }>;
+  };
+  'vault.push': { stored: number; total: number };
+  'vault.pull': {
+    entries: Array<{
+      key: string;
+      encoding: 'utf8' | 'base64';
+      content: string;
+      updatedAt: number;
+      engine: 'light' | 'full' | 'meta';
+      title?: string;
+    }>;
+  };
+  'events.since': {
+    events: EngineEvent[];
+    latestSeq: number;
     truncated: boolean;
   };
 }

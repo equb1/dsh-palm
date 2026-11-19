@@ -5,6 +5,7 @@
   "description": "dsh-palm / 锦囊 — 手机上的 DSH 宿主（MVP 脚手架）",
   "scripts": {
     "engine": "tsx engine/src/main.ts",
+    "bridge:pc": "tsx engine/src/main.ts",
     "app": "npm --prefix app run start",
     "app:web": "npm --prefix app run web",
     "test": "node --import tsx --test test/*.test.ts",
@@ -12,17 +13,34 @@
     "bench:light": "node --import tsx scripts/bench-light.ts",
     "device:regression": "node --import tsx scripts/device-regression.ts",
     "release:preflight": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release-preflight.ps1",
+    "release:android": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release-android.ps1",
+    "release:upload": "node scripts/upload-release.mjs",
+    "build:android": "bash scripts/release-android.sh",
     "typecheck": "tsc --noEmit",
     "verify": "npm run typecheck && npm test",
     "plugin:check": "node --import tsx scripts/plugin-compat.ts",
-    "plugin:data": "node scripts/plugin-data.mjs"
+    "plugin:data": "node scripts/plugin-data.mjs",
+    "runtime:prune": "node scripts/prune-payload.mjs",
+    "runtime:prune:check": "node scripts/prune-payload.mjs --check",
+    "runtime:verify": "node scripts/verify-runtime.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",
     "@types/ws": "^8.5.13",
+    "esbuild": "^0.28.2",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2",
-    "ws": "^8.18.0",
-    "esbuild": "^0.28.2"
+    "ws": "^8.18.0"
+  },
+  "dependencies": {
+    "multicast-dns": "^7.2.5"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/equb1/dsh-palm.git"
+  },
+  "homepage": "https://equb1.github.io/dsh-palm/",
+  "bugs": {
+    "url": "https://github.com/equb1/dsh-palm/issues"
   }
 }

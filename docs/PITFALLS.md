@@ -1,3 +1,4 @@
+
 # 锦囊 · 踩坑记录
 
 > 状态：2026-11-03。**本文件只记“踩过的坑 + 怎么处理”**，不写需求和任务。
@@ -73,6 +74,23 @@
   再 `adb shell am force-stop cool.cnb.dshpalm && am start -n …`；验证新逻辑时加一条临时 `console.warn`
   看 `adb logcat -s ReactNativeJS`，确认后再删。
 - 验证：`[share-debug] intake -> {"text":…}` 出现、界面同步变化。
+
+### A10. Windows 的 `tar -tzf` 输出 CRLF，运行时自检全部假失败（2026-11-12）
+
+- 现象：在 Windows 上跑 `npm run runtime:verify`，三个资产都报缺文件
+  （`usr/bin/sh`、`usr/bin/python3`、`opt/node/bin/node`…），但 `tar -tzf` 明明能列出来；
+  `npm run runtime:prune -- --write` 更坑：先删了 stage，打包后才报“打包后的 payload 仍缺必需文件”，
+  asset 没更新、stage 已经被删。
+- 原因：Windows 的 `tar` 是 bsdtar，写 stdout 走文本模式，每行结尾是 CRLF；
+  两个脚本都 `output.split('\n')`，条目变成 `usr/bin/sh\r`，和 `REQUIRED_*` 里的路径不相等。
+  macOS/Linux 的 tar 是 LF，所以只在 Windows 暴露。
+- 处理：新增 `scripts/lib/tar-entries.mjs`（`normalizeTarEntry` / `listTarEntries`），
+  解析时去掉行尾 CR、前导 `./`、目录尾 `/`；`verify-runtime.mjs` 和 `prune-payload.mjs`
+  都改用它，不再各写一份 normalize。`test/runtime-tar.test.ts` 钉住 CRLF 与真实 tar 包两种输入。
+- 验证：修完在 Windows 上 `runtime:verify` 的 rootfs/python 变绿，payload 只报真正的两项
+  （缺 `yaml/dist/doc/Document.js`、缺 node-pty linux-arm64）——说明这些不是 CRLF 误报。
+- 附注：`tar -xOzf` 读文件内容不受这个影响；Python 层 `xdg-user-dir` 的 CRLF 是真 CRLF，
+  不要因为“Windows 会翻译换行”就把那条警告删掉。
 
 ## B. rootfs / proot
 
@@ -171,6 +189,61 @@
 - 处理：`app/src/lib/errors.ts` 按模式翻成人话（版本不支持/配对码/401/超时/DNS）。
 - 验证：错误卡显示中文建议。
 
+### C7. payload 裁剪误删运行时模块 → 完整模式启动失败（2026-11-12）
+
+- 现象：升级 0.2.8 后点「完整模式」一直起不来；`logs/engine.log` 里引擎刚启动就退出，
+  没有 `token=`，UI 先显示「引擎没在 40 秒内打印 token」，再回退轻引擎。
+- 原因：`scripts/prune-payload.mjs` 按目录名删 `doc/test/spec/...`，把
+  `node_modules/yaml/dist/doc`（YAML 运行时模块）也删了。dsh 启动时
+  `import { parse } from "yaml"` → `yaml/dist/index.js` → `require('./doc/Document.js')`
+  → `MODULE_NOT_FOUND`，进程直接死。同一次裁剪还删了
+  `node-pty/prebuilds/linux-arm64/pty.node`（手机架构被当成非目标平台）。
+- 关键点：**不能用 `path.extname('x.d.ts')` 判断 `.d.ts`**（得到的是 `.ts`），
+  也不能只凭目录名判断；包根和“被运行时 JS 相对引用”的目录都要保护。
+- 处理：
+  1. 裁剪规则收敛到 `scripts/lib/prune-rules.mjs`：包根 + 运行时引用保护；
+     原生二进制只删 win32/darwin/linux-x64/musl，`linux-arm64` 永远保留；
+  2. `RuntimeInstaller.install()` 写 marker 前校验
+     `yaml/dist/doc/Document.js` 等必需文件，缺了直接报具体路径；
+  3. `MainApplication.cleanupStale()` 与 `install()` 共用 `RuntimeInstaller.withLock`，
+     避免升级启动时清理线程和解压并发；
+  4. `npm run runtime:prune:check` / `npm run runtime:verify` 进发布前置检查。
+- 验证：`npm run runtime:verify` 三个资产全绿；真机重解压后 `logs/engine.log` 出现
+  `token=` 和 `bridge ready`（真机 smoke 见 OPEN-ITEMS 第 1 项）。
+
+### C8. Python 层里的 CRLF `xdg-user-dir` 覆盖 LF shim（2026-11-12）
+
+- 现象：完整引擎里发消息报
+  `workspace/initializeDefault -> gateway/internal | Command failed: xdg-user-dir DOCUMENTS`
+  `/usr/local/bin/xdg-user-dir: 8: Syntax error: word unexpected (expecting "in")`。
+- 原因：`python.bin` 里也带了一份 Windows 打的 `usr/local/bin/xdg-user-dir`（CRLF）；
+  `HostService` 先 `ensureShims` 再 `ensurePython`，Python 层解压时把 LF shim 覆盖成 CRLF，
+  dash 把 `
+` 当成 `in` 前的非法 token。
+- 处理：prepare 顺序改为 `ensurePython` → `ensurePatch` → `ensureShims`，让 LF shim 最后写；
+  已经起过一回的机器下一次 `ensurePython` 命中 marker 会跳过，`ensureShims` 自动修复。
+- 验证：完整引擎发消息不再报 xdg-user-dir；`sh -n` 检查 layer 里的脚本应无 CRLF。
+
+### C9. 插话把同一个 DSH turn 切成多段（2026-11-12）
+
+- 现象：完整引擎长任务中插话，回复正常出现，但界面上同一段回答出现两份，
+  或工具段一直显示「正在准备下一步…已等待 N 秒」，`run.finished` 后还不收口。
+- 原因：DSH 的 `session/prompt mode=steer` 把消息投递到 next-step；同一个 `turn:<n>`
+  会被切成「steer 前工具段 + steer 后文字段」两段 assistant/message。桥的快照给两段都用了
+  `canonicalTurnId(runId)`（同 id），客户端又只按 runId 收口最后一段，于是：
+  1. 两段同 id（列表 key/合并语义混乱）；
+  2. 前一段永远停在 streaming → 心跳不收口；
+  3. 实时流把文字写进前一段，快照又追加一份 → 视觉重复。
+- 处理：
+  - 桥 `project.ts` 给同 run 的 assistant 段加 `:sN` 后缀，保证 turn id 唯一；
+  - 桥 `turn/end` 把所有同 runId 的 assistant 段一起收口；
+  - 客户端 `run.finished` 也按 runId 把所有 assistant 段收口，duration 只记最后一段。
+- 注意：**不要用 `session/cancel` 模拟“中断当前 step”**。真机验证 cancel 后模型会把
+  整轮（含刚跑过的 bash）重做一遍，比 next-step 更差；完整引擎的插话语义就是
+  next-step，UI 文案已改成「当前步骤结束后会带着你的话继续」。
+- 验证：真机 sleep 15 中插话，最终只有一份文字、工具段心跳停止；`sessions.get`
+  两段 assistant 的 id 分别为 `turn-turn:1` / `turn-turn:1:s2`，状态均 done。
+
 ## D. 网络与账号
 
 ### D1. OAuth 授权链接过期，App 仍自动打开
@@ -263,6 +336,29 @@
 - 原因：`HostRuntime.stop()` 主动关掉引擎 stdout，读线程被中断；属预期，不是崩溃。
 - 处理：保留日志便于排查；看门狗只在“非主动停止”时计失败。停止后 `ps` 无 proot、通知消失即为成功。
 - 验证：trim 后 `ps -A | grep proot` 为空，UI 回「轻」。
+
+### E10. 后台活跃回合拿不到 WAKE_LOCK（2026-11-12）
+
+- 现象：logcat `activeRun wakeLock failed: Neither user … has android.permission.WAKE_LOCK`；
+  前台跑完不受影响，但后台长任务可能被省电策略冻结。
+- 原因：`HostRuntime.acquireRunWakeLock()` 用了 `PARTIAL_WAKE_LOCK`，manifest 没声明权限。
+- 处理：`AndroidManifest.xml` 补 `android.permission.WAKE_LOCK`；代码里异常已经 catch，不会再 crash。
+- 验证：真机发消息看 logcat 不再出现 wakeLock failed。
+
+### E11. 无线 adb TLS 未配对 / `adb install` 报 -99（2026-11-12）
+
+- 现象：`adb connect <ip>:<port>` 失败但 `nc` 能通；`ADB_TRACE` 里
+  `Post-handshake SSL_peek failed [SSLV3_ALERT_CERTIFICATE_UNKNOWN]`；
+  或 `adb install` 报 `Failure [-99]`。
+- 原因：这台 Mac 的 adb key 没和手机配对（无线调试的 mDNS 只会告诉你 connect 端口）；
+  ColorOS/Android 16 的 streamed install 偶尔在包管理器状态异常时失败。
+- 处理：
+  1. 手机打开「无线调试 → 使用配对码配对设备」，拿**配对端口 + 6 位码**：
+     `adb pair <ip>:<pair-port> <code>`，再 `adb connect <ip>:<connect-port>`；
+  2. `adb install` -99 时改用
+     `adb push app.apk /data/local/tmp/x.apk && adb shell pm install -r /data/local/tmp/x.apk`；
+  3. 端口会变：`dns-sd -B _adb-tls-connect._tcp local`（macOS）或手机无线调试页看当前端口。
+- 验证：`adb devices -l` 显示 `device`；`pm install` 输出 `Success`。
 
 ## F. 轻引擎 / Office
 
@@ -422,7 +518,7 @@
 - 处理：统一走 `SmoothKeyboardAvoid`；底部安全区单独留；不重复加 padding。
 - 验证：1–6 行输入、中文候选都不遮。
 
-### H7. 长会话流式仍抖 / 思考重复（2026-11-04 主体已修，20 分钟 soak 待补）
+### H7. 长会话流式仍抖 / 思考重复（2026-11-04 主体已修，2026-11-06 soak 通过）
 **现象**
 
 - 20+ 分钟的长任务，思考或正文输出时界面一跳一跳，不是连续流；
@@ -464,11 +560,13 @@
 - “回到底部”移入列表容器，键盘弹出时仍在 Composer 上方。
 - 新增 `test/stream-turns.test.ts` 与 `scripts/stream-replay.ts`；10 万 delta 回放通过。
 
-**仍然待做**
+**后续观察**
 
-1. **20 分钟真机 soak**：本轮完成 3000 字、工具密集长流和多次重进，但还没跑到连续 20 分钟。需要补一条带工具、键盘反复开关、多次退出重进的回归。
-2. **APK 直装**：设备旧包签名不一致，本轮按 E8 用 Metro + 手动更新 rootfs 桥验证；统一调试签名后再直接 `adb install -r` 验证 APK 内补丁。
-3. **VirtualizedList 警告**：真机仍偶发 `large list slow to update` 警告，暂不阻塞交互；后续结合性能基准调窗口参数。
+1. [x] **20 分钟 / 90 分钟真机 soak**：2026-11-05 20 分钟通过；2026-11-06 90 分钟、109 轮、
+   PSS 349→615MB、无 OOM（I10）。
+2. [x] **APK 直装**：设备已统一 release 签名，`adb install -r` 覆盖升级保留数据。
+3. **VirtualizedList 警告**：真机仍偶发 `large list slow to update` 警告，暂不阻塞交互；
+   后续结合 >200 轮长上下文再调窗口参数。
 
 **验证方式**
 
@@ -704,3 +802,238 @@
   拒绝 `..`、根目录改名/删除，列表跳过软链，500 条上限。UI 复用 FilesScreen。
 - 验证：`test/bridge-workspace.test.ts` 覆盖列表/改名/删除/穿越/软链；桥补丁需
   `node scripts/build-bridge.mjs` 后重打 APK；真机已验 fs.list/delete，rename 由单测覆盖。
+
+### I17. 完整引擎 delete/search 只能走 dsh 磁盘布局（2026-11-06）
+
+- 现象：dsh 远程 API 没有 session/delete、session/search；强行做会在宿主内存里留下幽灵会话。
+- 原因：会话持久化在 `$DSH_HOME/sessions/--<project>--/<encoded-id>/session.vN.jsonl.zstd`，
+  上游没有删除 seam，搜索 FTS 默认还是 `:memory:` + `openAt: never`。
+- 处理：`sessionFs.ts` 复刻 `projectKey`/`encodeSegment`，删除会话目录后加 250ms 二次确认，
+  并在桥内用 tombstone 立即过滤列表/详情/搜索；搜索按需解多帧 zstd，复用 `projectRecords`。
+- 验证：`test/bridge-session-fs.test.ts` 覆盖路径/代际选择/删除；`bridge-session-search.test.ts`
+  覆盖标题/用户/思考/正文/片段。代价是首次搜索大历史可能接近客户端 15s 超时。
+
+### I18. just-bash 进桥会拉原生 zstd/liblzma（2026-11-06）
+
+- 现象：`node scripts/build-bridge.mjs` 报 `.node` 无 loader、`node-liblzma` 解析失败。
+- 原因：`just-bash` 的 Node 入口带可选原生压缩依赖；桥只需要解释器和自己的 SandboxFs。
+- 处理：`build-bridge.mjs` 用 esbuild plugin 把 `just-bash` 固定指向
+  `dist/bundle/browser.js`；桥体积约 1.6MB，运行时不需要那些原生模块。
+- 验证：桥构建通过；`shell.run` 的 pwd/ls/写拒绝由校验用例覆盖。
+
+### I19. Android 16 局域网发现要组播锁和本地网络权限（2026-11-06）
+
+- 现象：mDNS 广播存在，但手机 NSD 扫不到；或 Android 16 直接拒绝本地网络访问。
+- 原因：Android 默认过滤组播；targetSdk 36 还要 `ACCESS_LOCAL_NETWORK`。
+- 处理：HostService 启动时持有 `WifiManager.MulticastLock`，退出释放；manifest 加
+  `ACCESS_LOCAL_NETWORK`/`CHANGE_WIFI_MULTICAST_STATE`，HostModule 提供按需请求。
+- 验证：连接页「扫描局域网」应列出桥的 `_dsh-palm._tcp`；扫不到时仍可手填地址。
+
+### I20. 设置里断开后连接页被设置页盖住（2026-11-06）
+
+- 现象：HostScreen 点「断开当前连接」后仍停在设置页，看起来像按钮没反应。
+- 原因：`disconnect()` 只设 `connectModalOpen=true`，但 `App.tsx` 先按 `view` 选屏，
+  `view='settings'` 时不会渲染 ConnectScreen。
+- 处理：`disconnect()` 同时把 `view` 置回 `main`；设置页断开后正常进入连接页。
+- 验证：设置 → 宿主 → 断开，ConnectScreen 出现；重新进 App 轻引擎自动恢复。
+
+### I21. mDNS 扫描不到：loopback / 权限 / Windows 防火墙（2026-11-06）
+
+- 现象：HostScreen 点「扫描」一直空；Node 本机查询却能看到广播。
+- 原因 1：`multicast-dns({loopback:true})` 只在本机回环广播，局域网网卡发不出去；
+  改为 `loopback:false`。
+- 原因 2：Android 13+ NSD 需要 `NEARBY_WIFI_DEVICES`；部分 Android 16 ROM 没有
+  `ACCESS_LOCAL_NETWORK`，只 request 它会静默失败。现在先请求 NEARBY_WIFI_DEVICES，
+  真机可见系统允许弹窗。
+- 原因 3：Windows 防火墙默认拒绝入站 UDP 5353/ TCP 8788；本机测试中 PC 能 ping 手机，
+  手机 ping PC 100% 丢包，mDNS 因此无法跨设备验收。要么加防火墙规则，要么换同一交换机/
+  关闭 AP 隔离。
+- 验证：手机允许附近设备权限后扫描仍空时，先查 `ping <pc>` 和防火墙，不要先怀疑代码。
+
+### I22. 会话抽屉展开卡顿（2026-11-06）
+
+- 现象：点左上角打开抽屉，展开瞬间明显掉帧；`dumpsys gfxinfo` 8 次开合
+  Janky 6.42%（14/218），每次展开约 1 帧超时。
+- 原因 1：抽屉关闭时整棵内容卸载，展开时一边启动 200ms 位移动画、一边挂载
+  129 个原生 View 并 layout，挂载和动画抢同一帧。
+- 原因 2：`renderToHardwareTextureAndroid` 在动画首帧申请整块面板纹理，
+  首帧额外卡顿。
+- 原因 3：每次 store patch 都重算 `sessionRows()`/筛选/分组；抽屉展开时
+  HomeScreen 也订阅整份 store。
+- 处理：Home 空闲 350ms 预挂载抽屉并保持挂载（关闭只移出屏幕，`pointerEvents`
+  置 none）；首次未预挂载时等一帧再启动动画；去掉 backdrop/panel 的硬件纹理；
+  `sessionRows`/搜索/筛选/分组改用 `useMemo`。
+- 验证：同机同脚本 8 次开合 Janky **3.51%（8/228）**；单独 5 次展开均
+  **0 janky frame**，5 次关闭 4 次 0、1 次 1 帧。`npm run verify` 全绿。
+
+### I23. 页面切换像“雪花/闪白”而不是进入动画（2026-11-07）
+
+- 现象：首页点会话进详情，旧页瞬间消失、新页先以 opacity 1 画一帧再变透明淡入，
+  像换台闪屏；返回也没有方向。
+- 原因：`ScreenFade` 在 `useEffect` 里才 `setValue(0)`，且 App 是单容器条件渲染，
+  旧页在切页瞬间卸载；没有 push/pop 栈。
+- 处理：`ScreenStack` 保留旧页做 24% 视差 + 新页右侧滑入；非当前页冻结 store
+  订阅并 `display:none`；点会话先推空壳详情，`sessions.get` 并行。
+- 验证：真机 push/pop 方向正确、返回保留首页滚动；每次 push 约 1 帧小 hitch，
+  比原来的闪白大幅改善（见 [archive/52](archive/52-animation.md)）。
+
+### I24. 「在电脑继续」把手机的锦囊 id 当成电脑预设（2026-11-09）
+
+- 现象：手机轻会话长按 →「在电脑继续」→ 红字
+  `session/create -> agent-preset/not-found | Unknown agent preset: light`，电脑 tab 没多会话。
+- 原因：手机轻引擎的预设 id 是 `light`（`PRESETS` 里还有只读等），电脑宿主是
+  `standard/ptc/minimal/cordis`；`pushSessionToComputer` 把 `detail.presetId` 原样传给
+  `sessions.create`，桥又原样塞进 `session/create`，宿主直接拒绝。
+- 处理：桥 `sessions.create` 先 `resolveHostPreset`——名字存在就透传，不存在落宿主默认预设
+  （`agentPresets/list` 的 `isDefault`）；返回的 `session.presetId` 用解析后的 id。
+  万一宿主仍拒绝，桥抛人话「电脑宿主没有锦囊「x」，可用：…」而不是原始 RPC 串。
+  App 侧 `pushSessionToComputer` 也先按电脑 `caps.presets` 挑同名/第一个。
+- 验证：`test/real-preset-fallback.test.ts`（假 dsh 对未知预设回 `agent-preset/not-found`）；
+  真机手机轻会话推送两次都成功，电脑 tab 新增会话、预设落 `standard`，电脑 DSH 侧各跑 1 轮
+  （测试后 `session/cancel`）。
+- 顺带：电脑 DSH 的 `session/create` 没有 title 参数，会拿第一条消息自动起名；seed 首行是
+  `[dsh-handoff:…]`，所以推送后要立刻 `sessions.rename` 回手机标题（实测立即改名不会被
+  title-llm 覆盖，3/6/12s 复查仍是新名字）。
+
+### I25. adb 模拟长按：`input swipe` 可以，`input motionevent` 会卡住整个面板（2026-11-09）
+
+- 现象：用 `adb shell "input motionevent DOWN x y; sleep 1; input motionevent UP x y"` 长按抽屉行，
+  菜单能弹；但之后抽屉里所有点击（菜单项、tab、行）全部无响应，只有返回键有效。
+- 原因：`motionevent` 分进程注入，DOWN/UP 的 downTime 对不上，RN 侧 responder 收不到完整
+  touch 流，整块面板停在“按下”状态。
+- 处理：长按用 `adb shell input swipe x y x y-4 1200`（同点 + 2–4px、1000–1500ms）；
+  两次 `motionevent` 只用来做单次探测，用完最好 force-stop 重开 App。
+- 备注：`uiautomator dump` 在动画/连续帧（桌宠）时会 `could not get idle state`，
+  失败后返回的是上一次的 `/sdcard/ui.xml`，别把旧 dump 当现状——以截图为准。
+
+### I26. 锁屏 40s 后 adb 解不开，自动化会卡在安全锁屏（2026-11-09）
+
+- 现象：`input keyevent 26` 关屏 40s，再 `input keyevent 224` + 上滑：截图全黑，
+  `dumpsys window` 一直 `NotificationShade`、`dumpsys display` 先 `DOZE` 后 `ON`；
+  实际停在 EMUI 锁屏（截图里只有时钟/AOD 和指纹圈），后续 UI 操作全部无效。
+- 原因：短时间关屏（5s）唤醒后还能滑开；超过安全超时（约 30s+）进入需要指纹/密码的
+  secure lock。`wm dismiss-keyguard`、`cmd statusbar collapse`、`locksettings set-disabled true`
+  都不生效（`lockscreen.disabled` 仍是 0）。
+- 处理：自动化不要长时间关屏；锁屏恢复验证要人解锁，或者设备本来就没设密码/已 root。
+  锁屏期间可以继续验证「后台会话/桥重连」——电脑侧推消息仍然成功，只是手机不渲染。
+- 验证：2026-11-09 soak 第 8 轮锁屏 40s，PSS 209→177MB；第 9–12 轮电脑侧仍 1.5–1.6s 完成。
+
+### I27. soak 驱动里用 `Start-Process` 起桥会把 Node 卡死（2026-11-09）
+
+- 现象：Node 脚本里 `execFileSync('powershell', ['-Command', "Start-Process node ... -PassThru"])`
+  起桥后不再返回，整段 soak 卡在 `restart-up` 之前；桥其实已经起来（8787 健康）。
+- 原因：`Start-Process` 起的 node 继承了 PowerShell 的 stdout 句柄，父进程等不到管道 EOF。
+- 处理：用原生 `spawn(node, ['--import','tsx','engine/src/main.ts'], { detached:true,
+  stdio:['ignore', fdOut, fdErr] })` + `unref()`；停桥仍可用 `Stop-Process`。
+- 备注：设备锁屏/doze 时 `adb exec-out screencap -p` 也可能长时间不返回，soak 脚本要给它加超时
+  （本轮最后一张 `soak-end.png` 就是卡在这，数据已经齐了）。
+
+### I28. 远程 soak 的可用做法（2026-11-09）
+
+- 手机停在电脑会话上，**由电脑侧通过桥 `sessions.send` 推消息**、手机只负责跟随渲染：
+  不用碰中文 IME，也不需要 UI 输入（`input text` 会被输入法拆成候选词）。
+- 完成判定轮询 DSH 的 `session/list`（`running` + `sessionStats.steps` 增加），比截图 OCR 稳。
+- 本轮 12 轮：延迟 1.556–1.595s（median 1.576s），桥重启 2 次恢复 3.1s / 2.6s，
+  PSS 223→168MB（峰值 273MB，锁屏后回落到 17xMB）。
+- 产物：`scratch/soak-remote-2026-11-09.jsonl`、`scratch/soak-shots/`、
+  驱动 `scratch/soak-remote.ts`、汇总 `scratch/soak-summary.ts`。
+
+### I29. Wi-Fi 断开后服务端留半开连接，要发心跳清理（2026-11-09）
+
+- 现象：手机切掉 Wi-Fi，App 约 6s 变橙（client 收到 socket 关闭、开始退避重连），但电脑侧
+  `Get-NetTCPConnection -LocalPort 8787` 里那条 `192.168.1.2:xxxx` 一直 `ESTABLISHED`——
+  手机发不出 FIN，桥不知道对端没了；反复切网会堆半开 socket。
+- 处理：桥每 20s `ws.ping()`，上一轮没回 pong 就 `terminate()`（`aliveClients` Map）。
+  RN/OkHttp 会自动回 pong：实测连续 3 个心跳周期同一条连接（remote port 不变）没被误杀。
+- 验证：Wi-Fi 断开后 **t+35s** 半开连接消失（加心跳前一直挂着）；Wi-Fi 回来后 App
+  **4.9s / 9.8s** 用新 remote port 重连，首页角标橙→绿。
+- 产物：`scratch/wifi-outage-2026-11-09.jsonl`、`scratch/wifi-shots/`、`scratch/wifi-outage.ts`，
+  截图 `scratch/shots/wifi-off-orange-2026-11-09.png` / `wifi-recovered-2026-11-09.png`。
+
+
+### I30. 抽屉手势偶发只滑出一半（2026-11-09）
+
+- 现象：从左侧滑出会话抽屉时，偶发停在半开，需要再滑一次或点按钮。
+- 原因：`HomeScreen` 松手后启动一个 spring，`SessionDrawer` 的 `visible` effect 又对同一个
+  `Animated.Value` 启动第二个 spring；两套配置不同，native driver 下互相抢值。
+- 处理：抽屉动画只留 Home 一个 owner（`drawer` 状态 effect）；`SessionDrawer` 收到 `progress`
+  时只消费、不再 spring；打开/关闭阈值与面板宽度抽到 `ui/drawerGeometry.ts`，两边共用。
+- 验证：`test/drawer-geometry.test.ts` 覆盖 clamp/阈值；`npm run verify` 337 pass。
+
+### H9. 中文输入法把 `/` 打成全角 `／`，命令面板不弹（2026-11-12）
+
+- 现象：真机上输入 `/` 后面板不出现，输入框里是全角 `／`。
+- 原因：Google 拼音等 IME 在中文模式输出全角斜杠，`commandQueryForDraft`/`parseSlashCommand`
+  只认半角。
+- 处理：`normalizeCommandSlash` 统一把 `／` 转 `/`；`looksLikeCommand` 供会话页/首页共用。
+- 验证：`test/commands.test.ts` 的全角回归；真机 `／` 能开面板并执行 `/plan`。
+
+### I31. 局域网扫描出手机本机 IP（`192.168.1.2:8788`）与回环校验（2026-11-15）
+
+- 现象：连接页点击「扫描局域网」经常先扫出 `192.168.1.2:8788`（手机自己的 Wi-Fi IP），连上去其实连回手机 proot；手工填 SSH 转发 `ws://127.0.0.1:18788/ws` 又会被客户端拦截为本机地址。
+- 原因：手机运行完整引擎时，单文件桥也会监听 `8788` 并随 UDP/mDNS 广播，而 `LanDiscovery.kt` 的 `probeRealBridge` 与 `getLocalIp` 没有过滤手机所有网卡 IP 和宿主类型 `kind`；`store.connect` 无条件拒绝 `127.0.0.1` 误伤了 Termux SSH 端口转发。
+- 处理：
+  1. `engine/src/real/server.ts` `/health` 与 `capabilities.host` 返回 `kind: 'desktop' | 'phone'`，当 `hostKind === 'phone'` 时 `advertise` 默认 `false`；
+  2. `LanDiscovery.kt`（`getAllLocalIpv4Addresses()`、`probeRealBridge`）与 `host.native.ts` 双层过滤本机全部网卡 IP 及 `kind === 'phone'`；
+  3. `store.connect(url, { allowLoopbackRemote })` 为 SSH 隧道放行 loopback，并在 `attach(..., 'remote')` 再次拒绝 `caps.host.kind === 'phone'`。
+- 验证：`test/vault-sync-bridge.test.ts` 验证 `/health` 身份、`127.0.0.1` 默认拦截与 `kind === 'phone'` 回环拒绝；0.2.9 APK 需重编 Kotlin 生效。
+
+### I32. 完整引擎切换提示「需要配对码」（4001）（2026-11-16）
+
+- 现象：手机上切换到本机完整引擎（proot `ws://127.0.0.1:8788/ws`）时断开，提示「需要配对码」（WS close code `4001`）。
+- 原因：
+  1. `engine/src/real/main.ts` 收拢到 `engine/src/real/launcher.ts` 后，桥输出格式从 `配对码  123456` 改为 `配对码  : 123456`（中间多了冒号），导致 `HostRuntime.kt` 的 `PAIR_RE = Regex("配对码\\s+(\\d{6})")` 与 `store.ts` 的 `/配对码\s+(\d{6})/` 均匹配不到，无法自动带入 `?pair=`；
+  2. `store.ts` 的 `ensurePairCode()` 在 `deviceKey` 或旧 `pairCode` 非空时会直接提前返回，连接 `LOCAL_WS_URL` 时如果本地保存过远程电脑的 `deviceKey`/`pairCode`，也会导致本机连接漏传或错传配对码。
+- 处理：
+  1. `HostRuntime.kt` 将 `PAIR_RE` 更新为 `Regex("配对码\\s*[:：]?\\s*(\\d{6})")`；
+  2. `app/src/state/store.ts` 新增 `extractPairCodeFromLogs()`（兼容有无冒号并取最后一次匹配），`ensurePairCode()` 不再被已有 `deviceKey`/旧 `pairCode` 短路，且 `authEndpoint(LOCAL_WS_URL)` 优先采用本机宿主/日志提取的配对码。
+- 验证：`test/approval-card.test.ts` 覆盖日志冒号格式解析与带旧 `deviceKey` 时的本机配对；`npm --prefix app run typecheck`、`npm run verify`、`:app:compileDebugKotlin` 通过。
+
+### I33. 完整模式对话卡在「正在等待模型」或报请求超时（2026-11-16）
+
+- 现象：切到本机完整引擎（proot）发消息时，回合长期停在「正在等待模型…」，或弹出 `请求超时：sessions.send` / `sessions.create` / `sessions.get`。
+- 原因：
+  1. `EngineClient` 默认 RPC 超时仅 15s，而 proot 冷启动恢复会话与 `sessions.send` 每次串行调用 `ensureRoutableModel`（`session/modelCatalog` + `session/list`）容易超过 15s；
+  2. `sessions.send` 每次无条件拆掉重建 `session/follow` WebSocket（即使已在跟随同一会话），且 `DshRealClient.follow()` 没有断线重连、`handleFollowValue` 忽略 `snapshot` 帧里的终态 `turn/end`，一旦 mux 流闪断就永远收不到后续增量和收口；
+  3. 完整引擎运行期 `store.ts` 缺少停滞兜底对账，首页 `startWith` 还可能把轻引擎尚未被覆盖的 `defaultModel` 错带给 proot `setModel`；
+  4. proot 内 Node `v24` 在移动网双栈 DNS（IPv4 + IPv6）下若 `/etc/resolv.conf` 没有 `options timeout:2 attempts:2 single-request` 与 IPv4 优先顺序，且切网后未刷新 DNS，模型请求容易卡住。
+- 处理：
+  1. `engine/src/real/dshClient.ts`：`follow()` 改走带指数退避重连的 `openStream`，`snapshot()` 默认超时放宽到 12s；
+  2. `engine/src/real/server.ts`：`startFollow()` 复用同会话活跃流；`handleFollowValue()` 从重连 `snapshot.records` 兜底收口已完成回合；`ensureRoutableModel()` 按会话缓存校验结果并设 3s 上限；
+  3. `app/src/state/store.ts`：完整/远程连接将 `requestTimeoutMs` 设为 45s；`startWith()` 过滤非当前目录的轻引擎 `draftModel`；`send()` 超时时反查 `sessions.get` 确认是否已受理；新增停滞 8s 后的 `reconcileStalledRunIfNeeded()` 对账兜底；
+  4. `RuntimeInstaller.kt` / `HostService.kt`：写入 IPv4 优先 + `223.5.5.5` 兜底 + `options timeout:2 attempts:2 single-request`，传 `NODE_OPTIONS=--dns-result-order=ipv4first`，并监听默认网络切换实时刷新 `resolv.conf`。
+- 验证：`test/seq-reconnect.test.ts` 覆盖同会话流复用、mux 断线重连收口、发送超时反查与停滞兜底对账；需重编 `dist/dsh-palm-bridge.cjs`（APK 补丁）并重打 APK 生效原生层与桥，JS 对账与超时部分可先走 OTA。
+
+### I34. 轻引擎禁用客户端联网导致无法搜索、历史区发送不贴底与输入卡顿（2026-11-16）
+
+- 现象：
+  1. 轻引擎开启 DeepSeek 内置工具后反而无法联网搜索；
+  2. 用户上滑浏览历史消息（出现 `↓•`）时在轻引擎发送/插话，输入框会先卡一下再清空，且列表不会滚回底部；
+  3. 联动会话在完整侧重连时 `events.since` 未传物理 `sessionId` 且盲目提前 `return`。
+- 原因：
+  1. `deepseekCaps.supportsDeepSeekWebTools` 对所有 `deepseek.com` 模型返回 `true`，且 `agent.ts` 随后移除了客户端 `web_search` / `web_fetch`。但实测仅有 `deepseek-flash` 支持 Chat Completions 内置 `deepseek_web_search`（`deepseek-v4-pro` 等会忽略并返回“没有联网工具”），且 `TOOL_CONTEXT_HELP` 仍指示调用已被删掉的 `web_search`，导致 `deepseek-flash` 也可能转调 `bash`；
+  2. `ChatScreen.tsx` 的 `send()` 等到 `await store.send(text)` 落盘结束后才 `setDraft('')`（与 `Keyboard.dismiss()` 动画重叠造成输入卡顿），且未复位 `following.current = true` / `setShowJump(false)` / `scrollToLatest(false, true)`；
+  3. `store.ts` 的 `syncActiveSessionAfterRecovery()` 向 `events.since` 传了逻辑 `currentId`（而非 `physicalIdFor(currentId)`），并在回放完事件后即使仍处于 `running` 也直接 `return`，跳过 `sessions.get` 快照对账。
+- 处理：
+  1. `deepseekCaps.ts` 新增 `supportsDeepSeekBuiltinWebTools`（仅 `deepseek-flash` 启用内置 `deepseek_web_search`）；`agent.ts` 始终保留客户端 `web_search`/`web_fetch`（本身带 DeepSeek `/v1/tools/search` Tier-0 与百度/360/夸克/DDG/WebView 回退），若内置工具流返回 `400`/`422` 则本轮自动退回纯客户端工具重跑；`provider.ts` 允许仅含 `server_tool_calls` 的分片；
+  2. `ChatScreen.tsx` 发送时同步乐观清空 `draft`（失败再回填）、解除 `showJump`（关闭 `maintainVisibleContentPosition`）并立即 + 延迟补帧贴底滚动；
+  3. `store.ts` 的 `syncActiveSessionAfterRecovery()` 改传 `physicalId`，回放后若会话仍在 `running`/`waiting_approval` 则继续落回 `sessions.get`。
+- 验证：`test/deepseek-chatbot.test.ts` 与 `test/seq-reconnect.test.ts` 新增回归用例。
+
+### I35. 已有丰富内容的会话中打字与继续对话卡顿（2026-11-16）
+
+- 现象：在新会话里很流畅，但打开已有较多历史 Markdown/工具/文件记录的会话后，在输入框打字、切后台/点发送或接收流式回复时明显掉帧卡顿。
+- 原因：
+  1. `ChatScreen` 的 `renderTurn` 依赖 `[..., running, session.turns, session.updatedAt]` 且为每个可见回合现场构造 `onApprovePlan`/`onToggleSpeak`/`onRegenerate` 内联闭包，同时随处回溯扫描 `session.turns`，彻底击穿 `TurnView` 的 `React.memo`，导致每次 64ms 流式 delta 和发送切态都全量重渲染所有可见历史 `MarkdownView`；每个已完成回合还常驻挂载 `<ShareTurnSheet>` Modal；
+  2. `draft` 输入态放在 `ChatScreen` 顶层，每次按键触发整个会话页（`Header`、`FlatList`、`PlanReviewSheet` 等）全量重协调；
+  3. `App.tsx` 与 `ChatScreen.tsx` 直接订阅全量 `useStore()`，受 `sessions` 预览与无关全局更新波及；
+  4. `MarkdownView` 在流式换行新增段落时对整段 `split.stable` 重建 section，行内 `parseInlineTokens` 缺缓存；
+  5. 键盘弹出时触发 `keyboardWillShow` + `keyboardDidShow` + `180ms` 三重带动画 `scrollToEnd`，以及 `store.persistUiCache()` 在 `send`/`session.updated`/`run.finished` 同步 `JSON.stringify` 大对象阻塞主线程。
+- 处理：
+  1. `ChatScreen.tsx` 抽出 `ChatComposerArea` 隔离输入态 `draft`，并用细粒度 `useStoreSelector` 替代全量 `useStore()`（`App.tsx` 同步收敛）；
+  2. 新增 `app/src/lib/chatTurnMeta.ts` 的 O(N) `buildChatTimelineMeta()` 预计算邻接用户回合与 `/plan` 生命周期，去掉 `renderTurn` 全部内联闭包；`TurnView.tsx` 补精确 `areTurnViewPropsEqual`、按需/局部订阅 `running` 与懒挂载 `<ShareTurnSheet>`/`<TableModal>`，恢复历史回合 100% memo 命中；
+  3. `MarkdownView.tsx` 为 `parseInlineTokens` 增加 256 项有界 LRU 缓存，并为 `ContinuousProseText` / `MarkdownBlock` 增加结构对比 comparator 固定已完成段落；
+  4. `ChatScreen.tsx` 简化键盘单次非动画贴底并调优 `FlatList` 批渲染（`windowSize={5}`、`maxToRenderPerBatch={4}`、`updateCellsBatchingPeriod={32}`）；`store.ts` 新增 `schedulePersistUiCache()` 350ms 防抖合批与 `onAppBackground()` 立即 `flushPersistUiCache()`。
+- 验证：新增 `test/chat-perf.test.ts`，`npm --prefix app run typecheck`、`node scripts/build-bridge.mjs` 与 `npm run verify`（478 pass / 0 fail / 1 skip）通过；统一对齐至 `0.2.12`（`versionCode 32`）通过 EAS 打包。
+
+

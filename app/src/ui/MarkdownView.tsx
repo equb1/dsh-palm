@@ -1,7 +1,8 @@
 import React from 'react';
 import {
-  Animated,
+  Alert,
   Clipboard,
+  findNodeHandle,
   Image,
   Linking,
   Platform,
@@ -25,6 +26,15 @@ import {
   type Theme,
 } from './theme';
 import { highlight, type SyntaxKind } from './syntax';
+import { TableModal } from './chat/TableModal';
+import { BrandIcon } from './components';
+import { openWorkspaceFile } from '../lib/fileActions';
+import { looksLikeWorkspaceFileRef, normalizeWorkspaceRelPath } from '../lib/generatedFiles';
+import { captureAndShareView, captureAndSaveView } from '../lib/host';
+import { store } from './useStore';
+import { splitStableMarkdown } from './markdown/split';
+import { computeShareTableWeights } from './markdown/tableLayout';
+import { useSmoothedText } from './streaming/useSmoothedText';
 
 type SyntaxStyles = Record<SyntaxKind, TextStyle>;
 
@@ -48,9 +58,10 @@ type MarkdownStyles = ReturnType<typeof createStyles>;
 const MarkdownStylesContext = React.createContext<{
   styles: MarkdownStyles;
   syntax: SyntaxStyles;
+  forShareCard: boolean;
 } | null>(null);
 
-function useMarkdownStyles(): { styles: MarkdownStyles; syntax: SyntaxStyles } {
+function useMarkdownStyles(): { styles: MarkdownStyles; syntax: SyntaxStyles; forShareCard: boolean } {
   const value = React.useContext(MarkdownStylesContext);
   if (!value) throw new Error('MarkdownView must be rendered inside its styles provider');
   return value;
@@ -74,38 +85,10 @@ async function copyToClipboard(text: string): Promise<boolean> {
 }
 
 /* ------------------------------------------------------------------ *
- * 流式光标
+ * 流式输出采用“无字符光标”渐进排版：不再向行内插入物理光标字符，
+ * 避免中文换行时标点/光标抢行导致“光标跑在前面”的卡顿感；
+ * 生成状态由 TurnView 底部呼吸指示条统一提示。
  * ------------------------------------------------------------------ */
-
-function StreamingCursor(): React.ReactElement {
-  const { styles } = useMarkdownStyles();
-  const opacity = React.useRef(new Animated.Value(1)).current;
-
-  React.useEffect(() => {
-    const anim = Animated.loop(
-      Animated.sequence([
-        Animated.timing(opacity, {
-          toValue: 0.15,
-          duration: 450,
-          useNativeDriver: true,
-        }),
-        Animated.timing(opacity, {
-          toValue: 1,
-          duration: 450,
-          useNativeDriver: true,
-        }),
-      ])
-    );
-    anim.start();
-    return () => anim.stop();
-  }, [opacity]);
-
-  return (
-    <Animated.Text style={[styles.cursorText, { opacity }]}>
-      {' ▎'}
-    </Animated.Text>
-  );
-}
 
 /* ------------------------------------------------------------------ *
  * 行内词法解析
@@ -118,7 +101,18 @@ interface InlineToken {
   alt?: string;
 }
 
+const INLINE_TOKEN_CACHE_MAX = 256;
+const inlineTokenCache = new Map<string, InlineToken[]>();
+
 function parseInlineTokens(text: string): InlineToken[] {
+  if (text.length <= 2000) {
+    const cached = inlineTokenCache.get(text);
+    if (cached) {
+      inlineTokenCache.delete(text);
+      inlineTokenCache.set(text, cached);
+      return cached;
+    }
+  }
   const tokens: InlineToken[] = [];
   // 匹配：图片、链接、加粗、删除线、行内代码、斜体
   const regex =
@@ -180,27 +174,62 @@ function parseInlineTokens(text: string): InlineToken[] {
     });
   }
 
+  if (text.length <= 2000) {
+    if (inlineTokenCache.size >= INLINE_TOKEN_CACHE_MAX) {
+      const oldest = inlineTokenCache.keys().next().value;
+      if (oldest !== undefined) inlineTokenCache.delete(oldest);
+    }
+    inlineTokenCache.set(text, tokens);
+  }
+
   return tokens;
+}
+
+function openGeneratedPath(relPath: string): void {
+  void openWorkspaceFile(relPath).then((res) => {
+    if (!res.ok) {
+      Alert.alert(
+        '无法打开文件',
+        res.message ?? '文件可能已被删除、移动，或手机上没有可用的查看器。',
+      );
+    }
+  });
 }
 
 function handleOpenUrl(url?: string): void {
   if (!url) return;
   const target = url.trim();
+  if (!target) return;
+  // 网页链接全部在 App 内部 WebView 运行，不跳出 App
+  if (/^https?:\/\//i.test(target)) {
+    store.openInAppBrowser(target);
+    return;
+  }
+  if (/^(mailto|tel|sms|dshpalm):/i.test(target)) {
+    Linking.openURL(target).catch(() => {});
+    return;
+  }
+  const relPath = normalizeWorkspaceRelPath(target);
+  if (relPath) {
+    openGeneratedPath(relPath);
+    return;
+  }
   Linking.canOpenURL(target)
     .then((supported) => {
       if (supported) {
-        Linking.openURL(target).catch(() => {});
-      } else {
-        // 部分 deep link 或协议可能 canOpenURL 返回 false，仍尝试唤起
-        Linking.openURL(target).catch(() => {});
+        return Linking.openURL(target);
       }
+      Alert.alert('无法打开链接', `不支持的链接地址：${target}`);
+      return undefined;
     })
     .catch(() => {
-      Linking.openURL(target).catch(() => {});
+      Linking.openURL(target).catch(() => {
+        Alert.alert('无法打开链接', `无法打开：${target}`);
+      });
     });
 }
 
-function InlineText({
+const InlineTokenSpans = React.memo(function InlineTokenSpans({
   text,
   baseStyle,
   trailingCursor,
@@ -209,7 +238,7 @@ function InlineText({
   baseStyle?: object;
   trailingCursor?: boolean;
 }): React.ReactElement {
-  const { styles } = useMarkdownStyles();
+  const { styles, forShareCard } = useMarkdownStyles();
   const tokens = parseInlineTokens(text);
 
   return (
@@ -234,12 +263,25 @@ function InlineText({
                 {token.content}
               </Text>
             );
-          case 'code':
+          case 'code': {
+            const fileRelPath = !forShareCard ? looksLikeWorkspaceFileRef(token.content) : null;
+            if (fileRelPath) {
+              return (
+                <Text
+                  key={idx}
+                  style={[styles.inlineCode, styles.inlineCodeLink]}
+                  onPress={() => openGeneratedPath(fileRelPath)}
+                >
+                  {` ${token.content} `}
+                </Text>
+              );
+            }
             return (
               <Text key={idx} style={styles.inlineCode}>
                 {` ${token.content} `}
               </Text>
             );
+          }
           case 'link':
             return (
               <Text
@@ -264,31 +306,30 @@ function InlineText({
             return <Text key={idx}>{token.content}</Text>;
         }
       })}
-      {trailingCursor ? <StreamingCursor /> : null}
+      {trailingCursor ? <Text style={styles.cursorText}>{' ▍'}</Text> : null}
     </Text>
   );
-}
+});
+
+const InlineText = React.memo(function InlineText({
+  text,
+  baseStyle,
+  trailingCursor,
+}: {
+  text: string;
+  baseStyle?: object;
+  trailingCursor?: boolean;
+}): React.ReactElement {
+  return (
+    <Text style={baseStyle}>
+      <InlineTokenSpans text={text} trailingCursor={trailingCursor} />
+    </Text>
+  );
+});
 
 /* ------------------------------------------------------------------ *
  * 块级解析（流式容错）
  * ------------------------------------------------------------------ */
-
-/** 把已稳定的 Markdown 前缀和正在增长的尾部切开：只重新解析尾部 */
-function splitStableMarkdown(text: string): { stable: string; tail: string } {
-  const lines = text.split('\n');
-  let fence = false;
-  let cut = -1;
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]!.trim();
-    if (line.startsWith('```')) fence = !fence;
-    else if (!fence && line === '') cut = i;
-  }
-  if (cut < 0) return { stable: '', tail: text };
-  return {
-    stable: lines.slice(0, cut).join('\n'),
-    tail: lines.slice(cut + 1).join('\n'),
-  };
-}
 
 type BlockItem =
   | { type: 'h1' | 'h2' | 'h3'; text: string }
@@ -536,7 +577,7 @@ function parseMarkdownBlocks(rawText: string): BlockItem[] {
  * ------------------------------------------------------------------ */
 
 function CodeBlockView({ lang, code }: { lang: string; code: string }): React.ReactElement {
-  const { styles, syntax } = useMarkdownStyles();
+  const { styles, syntax, forShareCard } = useMarkdownStyles();
   const [copied, setCopied] = React.useState(false);
   const timerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -559,44 +600,53 @@ function CodeBlockView({ lang, code }: { lang: string; code: string }): React.Re
 
   const displayLang = lang ? lang.toUpperCase() : 'TEXT';
   const tokens = React.useMemo(() => highlight(code, lang), [code, lang]);
+  const codeText = (
+    <Text style={[styles.codeBlockText, forShareCard && styles.codeBlockTextShare]} selectable={!forShareCard}>
+      {tokens.map((token, i) =>
+        token.kind === 'plain' ? (
+          token.text
+        ) : (
+          <Text key={i} style={syntax[token.kind]}>
+            {token.text}
+          </Text>
+        ),
+      )}
+    </Text>
+  );
 
   return (
     <View style={styles.codeBlockWrap}>
       <View style={styles.codeBlockHeader}>
         <Text style={styles.codeBlockLang}>{displayLang}</Text>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="复制代码"
-          onPress={handleCopy}
-          hitSlop={6}
-          style={({ pressed }) => [
-            styles.codeCopyBtn,
-            copied && styles.codeCopyBtnCopied,
-            pressed && styles.codeCopyBtnPressed,
-          ]}
-        >
-          <Text style={[styles.codeCopyText, copied && styles.codeCopyTextCopied]}>
-            {copied ? '✓ 已复制' : '❐ 复制'}
-          </Text>
-        </Pressable>
+        {!forShareCard ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="复制代码"
+            onPress={handleCopy}
+            hitSlop={6}
+            style={({ pressed }) => [
+              styles.codeCopyBtn,
+              copied && styles.codeCopyBtnCopied,
+              pressed && styles.codeCopyBtnPressed,
+            ]}
+          >
+            <Text style={[styles.codeCopyText, copied && styles.codeCopyTextCopied]}>
+              {copied ? '✓ 已复制' : '❐ 复制'}
+            </Text>
+          </Pressable>
+        ) : null}
       </View>
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={styles.codeScroll}
-      >
-        <Text style={styles.codeBlockText}>
-          {tokens.map((token, i) =>
-            token.kind === 'plain' ? (
-              token.text
-            ) : (
-              <Text key={i} style={syntax[token.kind]}>
-                {token.text}
-              </Text>
-            ),
-          )}
-        </Text>
-      </ScrollView>
+      {forShareCard ? (
+        <View style={styles.codeScroll}>{codeText}</View>
+      ) : (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.codeScroll}
+        >
+          {codeText}
+        </ScrollView>
+      )}
     </View>
   );
 }
@@ -653,22 +703,76 @@ function TableView({
   align: Array<'left' | 'center' | 'right'>;
   rows: string[][];
 }): React.ReactElement {
-  const { styles } = useMarkdownStyles();
+  const { styles, forShareCard } = useMarkdownStyles();
+  const [modalOpen, setModalOpen] = React.useState(false);
+  const [copied, setCopied] = React.useState(false);
+  const [saved, setSaved] = React.useState(false);
+  const tableRef = React.useRef<React.ComponentRef<typeof View>>(null);
   const wide = header.length >= 4;
+  const shareWeights = React.useMemo(
+    () => (forShareCard ? computeShareTableWeights(header, rows) : []),
+    [forShareCard, header, rows],
+  );
   const cellAlign = (col: number): TextStyleAlign => {
     return align[col] ?? 'left';
   };
 
-  const body = (
-    <View style={[styles.tableWrap, wide ? styles.tableWrapWide : null]}>
-      <View style={[styles.tableRow, styles.tableHeaderRow]}>
+  const toMarkdown = (): string => {
+    const delim = align.map((a) => (a === 'center' ? ':---:' : a === 'right' ? '---:' : ':---'));
+    const lines = [
+      `| ${header.join(' | ')} |`,
+      `| ${delim.join(' | ')} |`,
+      ...rows.map((row) => `| ${row.join(' | ')} |`),
+    ];
+    return lines.join('\n');
+  };
+
+  const handleCopy = () => {
+    Clipboard.setString(toMarkdown());
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  const handleSaveImage = () => {
+    if (!tableRef.current) return;
+    const node = findNodeHandle(tableRef.current);
+    if (!node) return;
+    void captureAndSaveView(node, '表格').then((ok) => {
+      if (ok) {
+        setSaved(true);
+        setTimeout(() => setSaved(false), 2000);
+      }
+    });
+  };
+
+  const handleShareImage = () => {
+    if (!tableRef.current) return;
+    const node = findNodeHandle(tableRef.current);
+    if (!node) return;
+    void captureAndShareView(node, '表格分享');
+  };
+
+  const tableGrid = (
+    <View
+      ref={tableRef}
+      collapsable={false}
+      style={[styles.tableGrid, forShareCard && styles.tableGridShare]}
+    >
+      <View style={[styles.tableRow, styles.tableHeaderRow, forShareCard && styles.tableRowShare]}>
         {header.map((cell, col) => (
           <View
             key={col}
             style={[
               styles.tableCell,
               col === 0 ? styles.tableCellFirst : null,
-              wide ? styles.tableCellWide : { flex: 1 },
+              forShareCard
+                ? [
+                    wide ? styles.tableCellShareNarrow : null,
+                    { flex: shareWeights[col] ?? 1, minWidth: 0 },
+                  ]
+                : wide
+                  ? styles.tableCellWide
+                  : { flex: 1 },
             ]}
           >
             <InlineText
@@ -679,32 +783,108 @@ function TableView({
         ))}
       </View>
       {rows.map((row, r) => (
-        <View key={r} style={[styles.tableRow, r % 2 === 1 ? styles.tableRowStripe : null]}>
-          {row.map((cell, col) => (
-            <View
-              key={col}
-              style={[
-                styles.tableCell,
-                col === 0 ? styles.tableCellFirst : null,
-                wide ? styles.tableCellWide : { flex: 1 },
-              ]}
-            >
-              <InlineText
-                text={cell}
-                baseStyle={{ ...styles.tableCellText, textAlign: cellAlign(col) }}
-              />
-            </View>
-          ))}
+        <View
+          key={r}
+          style={[
+            styles.tableRow,
+            r % 2 === 1 ? styles.tableRowStripe : null,
+            forShareCard && styles.tableRowShare,
+          ]}
+        >
+          {header.map((_, col) => {
+            const cell = row[col] ?? '';
+            return (
+              <View
+                key={col}
+                style={[
+                  styles.tableCell,
+                  col === 0 ? styles.tableCellFirst : null,
+                  forShareCard
+                    ? [
+                        wide ? styles.tableCellShareNarrow : null,
+                        { flex: shareWeights[col] ?? 1, minWidth: 0 },
+                      ]
+                    : wide
+                      ? styles.tableCellWide
+                      : { flex: 1 },
+                ]}
+              >
+                <InlineText
+                  text={cell}
+                  baseStyle={{ ...styles.tableCellText, textAlign: cellAlign(col) }}
+                />
+              </View>
+            );
+          })}
         </View>
       ))}
     </View>
   );
 
-  if (!wide) return body;
+  if (forShareCard) {
+    return <View style={styles.tableCardContainer}>{tableGrid}</View>;
+  }
+
   return (
-    <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-      {body}
-    </ScrollView>
+    <View style={styles.tableCardContainer}>
+      {/* 顶部固定操作栏（严格对齐 WorkBuddy：左侧「表格」，右侧 4 个固定操作图标：复制、存图、全屏、分享） */}
+      <View style={styles.tableTopBar}>
+        <Text style={styles.tableTopTitle}>表格</Text>
+        <View style={styles.tableTopActions}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="复制表格内容"
+            onPress={handleCopy}
+            style={({ pressed }) => [styles.tableIconBtn, pressed && styles.tableIconBtnPressed]}
+            hitSlop={6}
+          >
+            <BrandIcon name={copied ? 'check' : 'copy'} size={15} color={copied ? '#10B981' : '#64748B'} />
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="保存表格图片到相册"
+            onPress={handleSaveImage}
+            style={({ pressed }) => [styles.tableIconBtn, pressed && styles.tableIconBtnPressed]}
+            hitSlop={6}
+          >
+            <BrandIcon name={saved ? 'check' : 'image'} size={15} color={saved ? '#10B981' : '#64748B'} />
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="全屏放大表格"
+            onPress={() => setModalOpen(true)}
+            style={({ pressed }) => [styles.tableIconBtn, pressed && styles.tableIconBtnPressed]}
+            hitSlop={6}
+          >
+            <BrandIcon name="external" size={15} color="#64748B" />
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="分享表格长图"
+            onPress={handleShareImage}
+            style={({ pressed }) => [styles.tableIconBtn, pressed && styles.tableIconBtnPressed]}
+            hitSlop={6}
+          >
+            <BrandIcon name="share" size={15} color="#64748B" />
+          </Pressable>
+        </View>
+      </View>
+
+      {/* 横向滚动表格正文：截图 Ref 仅挂载在包含所有列完整宽度的 tableGrid 上，不包含上方操作栏 */}
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tableScrollContent}>
+        {tableGrid}
+      </ScrollView>
+
+      {modalOpen ? (
+        <TableModal
+          visible={modalOpen}
+          onClose={() => setModalOpen(false)}
+          header={header}
+          align={align}
+          rows={rows}
+        />
+      ) : null}
+    </View>
   );
 }
 
@@ -723,6 +903,220 @@ export interface MarkdownViewProps {
   isStreaming?: boolean;
   /** U7 对话字号倍率（1 = 标准） */
   fontScale?: number;
+  /** 选中重置标识：改变时强制卸载原生选择器，快速取消选中 */
+  selectionResetKey?: number;
+  /** 允许覆盖原生可选中态（默认仅在流式结束后开启行内自由选择） */
+  selectable?: boolean;
+  /** 分享长图卡片模式：隐藏交互工具栏并禁用横向滚动条，确保表格/代码块全宽折行 */
+  forShareCard?: boolean;
+}
+
+type ProseBlockItem = Extract<BlockItem, { type: 'quote' | 'ul' | 'ol' | 'p' }>;
+
+type RenderSection =
+  | { kind: 'prose'; items: Array<{ block: ProseBlockItem; trailingCursor?: boolean }> }
+  | { kind: 'block'; block: BlockItem; trailingCursor?: boolean };
+
+function groupBlocksForContinuousSelection(
+  blocks: BlockItem[],
+  streaming: boolean,
+): RenderSection[] {
+  const sections: RenderSection[] = [];
+  let currentProse: Array<{ block: ProseBlockItem; trailingCursor?: boolean }> = [];
+
+  const flushProse = (): void => {
+    if (currentProse.length > 0) {
+      sections.push({ kind: 'prose', items: [...currentProse] });
+      currentProse = [];
+    }
+  };
+
+  for (let i = 0; i < blocks.length; i++) {
+    const block = blocks[i]!;
+    const isLast = i === blocks.length - 1;
+    const isTrailing = streaming && isLast;
+
+    if (
+      block.type === 'p' ||
+      block.type === 'quote' ||
+      block.type === 'ul' ||
+      block.type === 'ol'
+    ) {
+      currentProse.push({ block, trailingCursor: isTrailing });
+    } else {
+      flushProse();
+      sections.push({ kind: 'block', block, trailingCursor: isTrailing });
+    }
+  }
+  flushProse();
+  return sections;
+}
+
+function sameBlockItem(a: BlockItem, b: BlockItem): boolean {
+  if (a === b) return true;
+  if (a.type !== b.type) return false;
+  switch (a.type) {
+    case 'h1':
+    case 'h2':
+    case 'h3':
+    case 'quote':
+    case 'p':
+      return a.text === (b as typeof a).text;
+    case 'codeblock':
+      return a.lang === (b as typeof a).lang && a.code === (b as typeof a).code;
+    case 'image':
+      return a.alt === (b as typeof a).alt && a.url === (b as typeof a).url;
+    case 'hr':
+      return true;
+    case 'ul':
+    case 'ol': {
+      const bi = (b as typeof a).items;
+      if (a.items.length !== bi.length) return false;
+      for (let i = 0; i < a.items.length; i += 1) {
+        if (a.items[i] !== bi[i]) return false;
+      }
+      return true;
+    }
+    case 'table': {
+      const bt = b as typeof a;
+      if (a.header.length !== bt.header.length || a.rows.length !== bt.rows.length) return false;
+      for (let i = 0; i < a.header.length; i += 1) {
+        if (a.header[i] !== bt.header[i]) return false;
+      }
+      for (let r = 0; r < a.rows.length; r += 1) {
+        const ra = a.rows[r]!;
+        const rb = bt.rows[r]!;
+        if (ra.length !== rb.length) return false;
+        for (let c = 0; c < ra.length; c += 1) {
+          if (ra[c] !== rb[c]) return false;
+        }
+      }
+      return true;
+    }
+  }
+}
+
+function areContinuousProsePropsEqual(
+  prev: {
+    items: Array<{ block: ProseBlockItem; trailingCursor?: boolean }>;
+    selectionResetKey?: number;
+    selectable?: boolean;
+  },
+  next: {
+    items: Array<{ block: ProseBlockItem; trailingCursor?: boolean }>;
+    selectionResetKey?: number;
+    selectable?: boolean;
+  },
+): boolean {
+  if (
+    prev.selectable !== next.selectable ||
+    prev.selectionResetKey !== next.selectionResetKey ||
+    prev.items.length !== next.items.length
+  ) {
+    return false;
+  }
+  for (let i = 0; i < prev.items.length; i += 1) {
+    const a = prev.items[i]!;
+    const b = next.items[i]!;
+    if (Boolean(a.trailingCursor) !== Boolean(b.trailingCursor)) return false;
+    if (!sameBlockItem(a.block, b.block)) return false;
+  }
+  return true;
+}
+
+const ContinuousProseText = React.memo(function ContinuousProseText({
+  items,
+  selectable = false,
+}: {
+  items: Array<{ block: ProseBlockItem; trailingCursor?: boolean }>;
+  selectionResetKey?: number;
+  selectable?: boolean;
+}): React.ReactElement {
+  const { styles } = useMarkdownStyles();
+
+  return (
+    <View style={styles.proseContainer}>
+      <Text selectable={selectable} style={styles.proseRootText}>
+        {items.map((item, idx) => {
+          const { block, trailingCursor } = item;
+          const isNotFirst = idx > 0;
+          const leadingNewlines = isNotFirst ? '\n\n' : '';
+
+          switch (block.type) {
+            case 'quote':
+              return (
+                <Text key={idx}>
+                  {leadingNewlines}
+                  <Text style={styles.quoteBar}>▌ </Text>
+                  <InlineTokenSpans
+                    text={block.text}
+                    baseStyle={styles.quoteText}
+                    trailingCursor={trailingCursor}
+                  />
+                </Text>
+              );
+            case 'ul':
+              return (
+                <Text key={idx}>
+                  {leadingNewlines}
+                  {block.items.map((li, lIdx) => (
+                    <Text key={lIdx}>
+                      {lIdx > 0 ? '\n' : ''}
+                      <Text style={styles.bullet}>• </Text>
+                      <InlineTokenSpans
+                        text={li}
+                        baseStyle={styles.paragraph}
+                        trailingCursor={trailingCursor && lIdx === block.items.length - 1}
+                      />
+                    </Text>
+                  ))}
+                </Text>
+              );
+            case 'ol':
+              return (
+                <Text key={idx}>
+                  {leadingNewlines}
+                  {block.items.map((li, lIdx) => (
+                    <Text key={lIdx}>
+                      {lIdx > 0 ? '\n' : ''}
+                      <Text style={styles.orderNumber}>{`${lIdx + 1}. `}</Text>
+                      <InlineTokenSpans
+                        text={li}
+                        baseStyle={styles.paragraph}
+                        trailingCursor={trailingCursor && lIdx === block.items.length - 1}
+                      />
+                    </Text>
+                  ))}
+                </Text>
+              );
+            case 'p':
+            default:
+              return (
+                <Text key={idx}>
+                  {leadingNewlines}
+                  <InlineTokenSpans
+                    text={block.text}
+                    baseStyle={styles.paragraph}
+                    trailingCursor={trailingCursor}
+                  />
+                </Text>
+              );
+          }
+        })}
+      </Text>
+    </View>
+  );
+}, areContinuousProsePropsEqual);
+
+function areMarkdownBlockPropsEqual(
+  prev: { block: BlockItem; trailingCursor?: boolean; fontScale?: number },
+  next: { block: BlockItem; trailingCursor?: boolean; fontScale?: number },
+): boolean {
+  return (
+    prev.fontScale === next.fontScale &&
+    Boolean(prev.trailingCursor) === Boolean(next.trailingCursor) &&
+    sameBlockItem(prev.block, next.block)
+  );
 }
 
 const MarkdownBlock = React.memo(function MarkdownBlock({
@@ -739,19 +1133,19 @@ const MarkdownBlock = React.memo(function MarkdownBlock({
     case 'h1':
       return (
         <View style={styles.h1Wrap}>
-          <InlineText text={block.text} baseStyle={styles.h1Text} />
+          <InlineText text={block.text} baseStyle={styles.h1Text} trailingCursor={trailingCursor} />
         </View>
       );
     case 'h2':
       return (
         <View style={styles.h2Wrap}>
-          <InlineText text={block.text} baseStyle={styles.h2Text} />
+          <InlineText text={block.text} baseStyle={styles.h2Text} trailingCursor={trailingCursor} />
         </View>
       );
     case 'h3':
       return (
         <View style={styles.h3Wrap}>
-          <InlineText text={block.text} baseStyle={styles.h3Text} />
+          <InlineText text={block.text} baseStyle={styles.h3Text} trailingCursor={trailingCursor} />
         </View>
       );
     case 'codeblock':
@@ -806,29 +1200,45 @@ const MarkdownBlock = React.memo(function MarkdownBlock({
         </View>
       );
   }
-});
+}, areMarkdownBlockPropsEqual);
 
-const BlockList = React.memo(function BlockList({
-  blocks,
-  prefix,
-  streaming = false,
-  fontScale = 1,
+const MarkdownSectionList = React.memo(function MarkdownSectionList({
+  text,
+  selectable,
+  trailingCursor,
+  fontScale,
+  selectionResetKey,
 }: {
-  blocks: BlockItem[];
-  prefix: string;
-  streaming?: boolean;
-  fontScale?: number;
-}): React.ReactElement {
+  text: string;
+  selectable: boolean;
+  trailingCursor?: boolean;
+  fontScale: number;
+  selectionResetKey?: number;
+}): React.ReactElement | null {
+  const blocks = React.useMemo(() => parseMarkdownBlocks(text), [text]);
+  const sections = React.useMemo(
+    () => groupBlocksForContinuousSelection(blocks, Boolean(trailingCursor)),
+    [blocks, trailingCursor],
+  );
+  if (sections.length === 0) return null;
   return (
     <>
-      {blocks.map((block, index) => (
-        <MarkdownBlock
-          key={`${prefix}:${index}`}
-          block={block}
-          trailingCursor={streaming && index === blocks.length - 1 && block.type === 'p'}
-          fontScale={fontScale}
-        />
-      ))}
+      {sections.map((section, idx) =>
+        section.kind === 'prose' ? (
+          <ContinuousProseText
+            key={`prose-${idx}-${selectionResetKey ?? 0}`}
+            items={section.items}
+            selectable={selectable}
+          />
+        ) : (
+          <MarkdownBlock
+            key={`block-${idx}-${section.block.type}`}
+            block={section.block}
+            trailingCursor={section.trailingCursor}
+            fontScale={fontScale}
+          />
+        ),
+      )}
     </>
   );
 });
@@ -839,33 +1249,66 @@ function MarkdownViewImpl({
   streaming,
   isStreaming,
   fontScale = 1,
+  selectionResetKey,
+  selectable,
+  forShareCard = false,
 }: MarkdownViewProps): React.ReactElement {
   const theme = useTheme();
   const baseStyles = useThemedStyles(createStyles);
   const styles = React.useMemo(() => scaleStyles(baseStyles, fontScale), [baseStyles, fontScale]);
   const syntax = React.useMemo(() => syntaxStyles(theme.palette), [theme.palette]);
   const activeStreaming = Boolean(streaming || isStreaming);
-  const { stable, tail } = splitStableMarkdown(text);
-  const stableBlocks = React.useMemo(
-    () => (stable ? parseMarkdownBlocks(stable) : []),
-    [stable]
+  const visibleText = useSmoothedText(text, activeStreaming);
+  const showCursor = activeStreaming || visibleText.length < text.length;
+  const allowSelection = selectable ?? !showCursor;
+
+  // 流式阶段利用 splitStableMarkdown 把已闭合前缀段冻结在独立的 React.memo 子树中，
+  // 仅重解析末尾正在生长的 tail；完成后切换为单棵完整树以保障跨段自由选区。
+  const split = React.useMemo(
+    () =>
+      activeStreaming && visibleText.length > 200
+        ? splitStableMarkdown(visibleText)
+        : null,
+    [activeStreaming, visibleText],
   );
-  const tailBlocks = React.useMemo(() => (tail ? parseMarkdownBlocks(tail) : []), [tail]);
-  const tailEndsWithParagraph =
-    tailBlocks.length > 0 && tailBlocks[tailBlocks.length - 1]?.type === 'p';
-  const activeBlock = tailBlocks[tailBlocks.length - 1] ?? stableBlocks[stableBlocks.length - 1];
-  const lastIsParagraph = activeBlock?.type === 'p';
+  // 关键：Provider value 不能每帧新建，否则内部消费方全部重渲染。
+  const markdownContext = React.useMemo(
+    () => ({ styles, syntax, forShareCard }),
+    [styles, syntax, forShareCard],
+  );
 
   return (
-    <MarkdownStylesContext.Provider value={{ styles, syntax }}>
+    <MarkdownStylesContext.Provider value={markdownContext}>
       <View style={[styles.root, style]}>
-        <BlockList blocks={stableBlocks} prefix="stable" fontScale={fontScale} />
-        <BlockList blocks={tailBlocks} prefix="tail" streaming={activeStreaming} fontScale={fontScale} />
-        {activeStreaming && (!tailEndsWithParagraph || !lastIsParagraph) ? (
-          <View style={styles.trailingCursorWrap}>
-            <StreamingCursor />
-          </View>
-        ) : null}
+        {split && split.stable.length > 0 ? (
+          <>
+            <MarkdownSectionList
+              text={split.stable}
+              selectable={false}
+              fontScale={fontScale}
+            />
+            {split.tail.length > 0 ? (
+              <MarkdownSectionList
+                text={split.tail}
+                selectable={false}
+                trailingCursor={showCursor}
+                fontScale={fontScale}
+              />
+            ) : showCursor ? (
+              <View style={styles.trailingCursorWrap}>
+                <Text style={styles.cursorText}>▍</Text>
+              </View>
+            ) : null}
+          </>
+        ) : (
+          <MarkdownSectionList
+            text={visibleText}
+            selectable={allowSelection}
+            trailingCursor={showCursor}
+            fontScale={fontScale}
+            selectionResetKey={selectionResetKey}
+          />
+        )}
       </View>
     </MarkdownStylesContext.Provider>
   );
@@ -875,7 +1318,19 @@ export const MarkdownView = React.memo(MarkdownViewImpl);
 
 const createStyles = ({ palette: c, semantic: s }: Theme) =>
   StyleSheet.create({
-  root: { gap: space.sm },
+  root: { gap: space.sm, paddingBottom: 6 },
+  proseContainer: {
+    marginVertical: 1,
+    paddingTop: 2,
+    paddingBottom: 10,
+  },
+  proseRootText: {
+    color: c.text,
+  },
+  quoteBar: {
+    color: c.borderStrong,
+    fontWeight: '700',
+  },
   bold: { fontWeight: '700', color: c.text },
   italic: { fontStyle: 'italic', color: c.text },
   strike: { textDecorationLine: 'line-through', color: c.textFaint },
@@ -889,6 +1344,10 @@ const createStyles = ({ palette: c, semantic: s }: Theme) =>
     borderRadius: 4,
     paddingHorizontal: 5,
   },
+  inlineCodeLink: {
+    color: s.link,
+    textDecorationLine: 'underline',
+  },
   link: {
     color: s.link,
     textDecorationLine: 'underline',
@@ -897,6 +1356,7 @@ const createStyles = ({ palette: c, semantic: s }: Theme) =>
     fontFamily: font.mono,
     color: c.blue,
     fontSize: 14,
+    lineHeight: 22,
     fontWeight: '700',
   },
   trailingCursorWrap: {
@@ -908,7 +1368,7 @@ const createStyles = ({ palette: c, semantic: s }: Theme) =>
   h2Text: { fontSize: 19, lineHeight: 28, fontWeight: '700', color: c.text },
   h3Wrap: { marginTop: 4, marginBottom: 1 },
   h3Text: { fontSize: 17, lineHeight: 24, fontWeight: '600', color: c.text },
-  pWrap: { marginVertical: 1 },
+  pWrap: { marginVertical: 1, paddingBottom: 4 },
   paragraph: {
     fontSize: 14,
     lineHeight: 22,
@@ -932,8 +1392,8 @@ const createStyles = ({ palette: c, semantic: s }: Theme) =>
   listWrap: { marginVertical: 2, gap: 4 },
   listItem: { flexDirection: 'row', alignItems: 'flex-start', gap: 6 },
   listContent: { flex: 1 },
-  bullet: { color: c.blue, fontSize: 16, lineHeight: 24 },
-  orderNumber: { color: c.textFaint, fontSize: 13, lineHeight: 24, minWidth: 18 },
+  bullet: { color: c.blue, fontSize: 15, lineHeight: 22 },
+  orderNumber: { color: c.textFaint, fontSize: 13, lineHeight: 22, minWidth: 18 },
   hr: {
     height: StyleSheet.hairlineWidth,
     backgroundColor: c.borderStrong,
@@ -995,6 +1455,9 @@ const createStyles = ({ palette: c, semantic: s }: Theme) =>
     lineHeight: 17,
     color: c.codeText,
   },
+  codeBlockTextShare: {
+    flexShrink: 1,
+  },
   /* 图片 */
   imageCard: {
     marginVertical: 6,
@@ -1044,6 +1507,85 @@ const createStyles = ({ palette: c, semantic: s }: Theme) =>
     fontStyle: 'italic',
   },
   /* 表格 */
+  tableCardContainer: {
+    marginVertical: 8,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    backgroundColor: '#FFFFFF',
+    overflow: 'hidden',
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.04,
+    shadowRadius: 6,
+    elevation: 2,
+  },
+  tableTopBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    backgroundColor: '#F8FAFC',
+    borderBottomWidth: 1,
+    borderBottomColor: '#E2E8F0',
+  },
+  tableTopTitle: {
+    color: '#0F172A',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  tableTopActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  tableIconBtn: {
+    padding: 4,
+    borderRadius: radius.xs,
+  },
+  tableIconBtnPressed: {
+    opacity: 0.5,
+  },
+  tableScrollContent: {
+    paddingBottom: 2,
+  },
+  tableGrid: {
+    alignSelf: 'flex-start',
+    backgroundColor: '#FFFFFF',
+    borderRadius: radius.sm,
+    overflow: 'hidden',
+  },
+  tableGridShare: {
+    alignSelf: 'stretch',
+    width: '100%',
+  },
+  tableHeaderBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    backgroundColor: c.glassStrong,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: c.border,
+  },
+  tableCountText: {
+    color: c.textFaint,
+    fontSize: 10.5,
+    fontWeight: '500',
+  },
+  tableExpandBtn: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: radius.xs,
+    backgroundColor: c.blueSoft,
+  },
+  tableExpandText: {
+    color: c.blue,
+    fontSize: 10.5,
+    fontWeight: '600',
+  },
   tableWrap: {
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: c.borderStrong,
@@ -1056,6 +1598,9 @@ const createStyles = ({ palette: c, semantic: s }: Theme) =>
     flexDirection: 'row',
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: c.border,
+  },
+  tableRowShare: {
+    width: '100%',
   },
   tableHeaderRow: {
     backgroundColor: c.glassStrong,
@@ -1072,6 +1617,10 @@ const createStyles = ({ palette: c, semantic: s }: Theme) =>
   },
   tableCellWide: {
     minWidth: 100,
+  },
+  tableCellShareNarrow: {
+    paddingHorizontal: 6,
+    paddingVertical: 6,
   },
   tableCellFirst: { borderLeftWidth: 0 },
   tableHeaderText: { color: c.text, fontSize: 12, fontWeight: '500', lineHeight: 18 },

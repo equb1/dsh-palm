@@ -3,12 +3,19 @@ package cool.cnb.dshpalm.host
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.Uri
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
+import cool.cnb.dshpalm.system.DshWidgetProvider
 
 /**
  * 前台服务：把引擎和桥挂在一个常驻通知下面。
@@ -23,10 +30,17 @@ class HostService : Service() {
         const val NOTIFICATION_ID = 4701
         const val ACTION_START = "cool.cnb.dshpalm.host.START"
         const val ACTION_STOP = "cool.cnb.dshpalm.host.STOP"
+        const val ACTION_RUN_KEEPALIVE = "cool.cnb.dshpalm.host.RUN_KEEPALIVE"
+        const val ACTION_RUN_PROGRESS = "cool.cnb.dshpalm.host.RUN_PROGRESS"
+        const val ACTION_STOP_RUN = "cool.cnb.dshpalm.host.STOP_RUN"
+        const val BROADCAST_STOP_RUN = "cool.cnb.dshpalm.host.ACTION_STOP_RUN_EVENT"
 
         const val EXTRA_ENGINE_CMD = "engineCmd"
         const val EXTRA_BRIDGE_CMD = "bridgeCmd"
         const val EXTRA_PORT = "port"
+        const val EXTRA_RUN_ACTIVE = "active"
+        const val EXTRA_RUN_TEXT = "runText"
+        const val EXTRA_RUN_PROGRESS = "runProgress"
 
         fun startIntent(context: Context, engineCmd: String?, bridgeCmd: String?, port: Int): Intent =
             Intent(context, HostService::class.java).apply {
@@ -36,6 +50,22 @@ class HostService : Service() {
                 if (port > 0) putExtra(EXTRA_PORT, port)
             }
 
+        fun runKeepaliveIntent(context: Context, active: Boolean): Intent =
+            Intent(context, HostService::class.java).apply {
+                action = ACTION_RUN_KEEPALIVE
+                putExtra(EXTRA_RUN_ACTIVE, active)
+            }
+
+        fun runProgressIntent(context: Context, text: String, progress: Int): Intent =
+            Intent(context, HostService::class.java).apply {
+                action = ACTION_RUN_PROGRESS
+                putExtra(EXTRA_RUN_TEXT, text)
+                putExtra(EXTRA_RUN_PROGRESS, progress)
+            }
+
+        fun stopRunIntent(context: Context): Intent =
+            Intent(context, HostService::class.java).apply { action = ACTION_STOP_RUN }
+
         fun stopIntent(context: Context): Intent =
             Intent(context, HostService::class.java).apply { action = ACTION_STOP }
     }
@@ -43,14 +73,32 @@ class HostService : Service() {
     private var engineCmd = ""
     private var bridgeCmd = ""
     private var port = 8788
-    /** 上一次写进通知的文字，避免每 2% 进度都重画一遍 */
+    /** 上一次写进通知的文字/进度，避免每 2% 进度都重画一遍 */
     private var lastNotification = ""
+    private var lastProgress = Int.MIN_VALUE
+    private var lastIncludeStop = false
+    private var runText = "正在后台继续生成…"
+    private var runProgress = -1
     /** startForeground 之后才允许 notify()：之前发通知会被系统当成后台通知 */
     private var foregroundStarted = false
+    /** 是否已经启动完整引擎（proot）；轻引擎仅保活时为 false，结束后需自行停止前台服务 */
+    @Volatile private var hostStarted = false
+    @Volatile private var runKeepalive = false
+    /** proot 里的桥要发 mDNS；Android 默认会过滤组播包 */
+    private var multicastLock: WifiManager.MulticastLock? = null
+    /** 后台生成/绘图期间保持 WiFi 连接不被系统休眠断开 */
+    private var wifiLock: WifiManager.WifiLock? = null
+    /** 网络切换（Wi-Fi ↔ 5G）时同步更新 rootfs /etc/resolv.conf */
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     /** 进度/状态变化就更新常驻通知：锁屏上也能看到"解压 42%"这种话 */
     private val statusListener: (HostRuntime.Status) -> Unit = { s ->
-        updateNotification(statusText(s))
+        if (hostStarted) {
+            val text = if (runKeepalive && runText.isNotBlank()) runText else statusText(s)
+            val progress = if (runKeepalive) runProgress else if (s.engine == "starting") s.progress else Int.MIN_VALUE
+            updateNotification(text, progress, runKeepalive)
+            runCatching { DshWidgetProvider.refresh(this, text) }
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -59,11 +107,44 @@ class HostService : Service() {
         super.onCreate()
         createChannel()
         HostRuntime.addListener(statusListener)
+        registerDnsWatcher()
     }
 
     override fun onDestroy() {
+        unregisterDnsWatcher()
+        releaseWifiLock()
+        releaseMulticastLock()
+        hostStarted = false
+        runKeepalive = false
+        foregroundStarted = false
         HostRuntime.removeListener(statusListener)
         super.onDestroy()
+    }
+
+    private fun registerDnsWatcher() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N || networkCallback != null) return
+        runCatching {
+            val cm = getSystemService(ConnectivityManager::class.java) ?: return
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    if (hostStarted) RuntimeInstaller.ensureDns(applicationContext)
+                }
+
+                override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                    if (hostStarted) RuntimeInstaller.ensureDns(applicationContext)
+                }
+            }
+            cm.registerDefaultNetworkCallback(cb)
+            networkCallback = cb
+        }
+    }
+
+    private fun unregisterDnsWatcher() {
+        val cb = networkCallback ?: return
+        networkCallback = null
+        runCatching {
+            getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb)
+        }
     }
 
     private fun statusText(s: HostRuntime.Status): String = when {
@@ -74,22 +155,131 @@ class HostService : Service() {
         else -> "引擎启动中…"
     }
 
-    private fun updateNotification(text: String) {
-        if (!foregroundStarted || text == lastNotification) return
-        lastNotification = text
+    private fun acquireMulticastLock() {
+        if (multicastLock?.isHeld == true) return
         runCatching {
-            getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification(text))
+            val wifi = applicationContext.getSystemService(WifiManager::class.java) ?: return
+            multicastLock = wifi.createMulticastLock("dsh-palm-mdns").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }
+    }
+
+    private fun acquireWifiLock() {
+        if (wifiLock?.isHeld == true) return
+        runCatching {
+            val wifi = applicationContext.getSystemService(WifiManager::class.java) ?: return
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                @Suppress("DEPRECATION")
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            wifiLock = wifi.createWifiLock(mode, "dsh-palm:active-run").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }
+    }
+
+    private fun releaseWifiLock() {
+        runCatching {
+            if (wifiLock?.isHeld == true) wifiLock?.release()
+        }
+        wifiLock = null
+    }
+
+    private fun releaseMulticastLock() {
+        runCatching {
+            if (multicastLock?.isHeld == true) multicastLock?.release()
+        }
+        multicastLock = null
+    }
+
+    private fun updateNotification(text: String, progress: Int = Int.MIN_VALUE, includeStopRun: Boolean = false) {
+        if (!foregroundStarted) return
+        if (text == lastNotification && progress == lastProgress && includeStopRun == lastIncludeStop) return
+        lastNotification = text
+        lastProgress = progress
+        lastIncludeStop = includeStopRun
+        runCatching {
+            getSystemService(NotificationManager::class.java).notify(
+                NOTIFICATION_ID,
+                buildNotification(text, progress, includeStopRun),
+            )
         }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         android.util.Log.i("dsh-palm", "[service] onStartCommand action=" + (intent?.action ?: "null") + " engine=" + (intent?.getStringExtra(EXTRA_ENGINE_CMD) ?: "null"))
         if (intent?.action == ACTION_STOP) {
+            hostStarted = false
+            runKeepalive = false
+            foregroundStarted = false
             HostRuntime.stop()
+            releaseWifiLock()
+            releaseMulticastLock()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
         }
+
+        if (intent?.action == ACTION_STOP_RUN) {
+            runKeepalive = false
+            runText = "正在后台继续生成…"
+            runProgress = -1
+            releaseWifiLock()
+            sendBroadcast(Intent(BROADCAST_STOP_RUN).setPackage(packageName))
+            if (!hostStarted) {
+                foregroundStarted = false
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            } else {
+                updateNotification(statusText(HostRuntime.status()), Int.MIN_VALUE, false)
+            }
+            return START_NOT_STICKY
+        }
+
+        if (intent?.action == ACTION_RUN_PROGRESS) {
+            if (!runKeepalive) return START_NOT_STICKY
+            val nextText = intent.getStringExtra(EXTRA_RUN_TEXT)?.trim()
+            if (!nextText.isNullOrEmpty()) runText = nextText
+            runProgress = intent.getIntExtra(EXTRA_RUN_PROGRESS, -1)
+            if (foregroundStarted) {
+                updateNotification(runText, runProgress, true)
+            }
+            return START_NOT_STICKY
+        }
+
+        if (intent?.action == ACTION_RUN_KEEPALIVE) {
+            val active = intent.getBooleanExtra(EXTRA_RUN_ACTIVE, false)
+            runKeepalive = active
+            if (active) {
+                runText = "正在后台继续生成…"
+                runProgress = -1
+                if (!foregroundStarted) {
+                    startInForeground(runText, runProgress, true)
+                } else {
+                    updateNotification(runText, runProgress, true)
+                }
+                acquireWifiLock()
+            } else {
+                runText = "正在后台继续生成…"
+                runProgress = -1
+                releaseWifiLock()
+                if (!hostStarted) {
+                    foregroundStarted = false
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                } else {
+                    updateNotification(statusText(HostRuntime.status()), Int.MIN_VALUE, false)
+                }
+            }
+            return START_NOT_STICKY
+        }
+
+        hostStarted = true
 
         // 命令来源优先级：Intent extra > 外部配置文件 > 默认值
         // 配置文件放 getExternalFilesDir(null)/host.json，adb 可以直接推，
@@ -107,6 +297,8 @@ class HostService : Service() {
             ?: 8788
 
         startInForeground()
+        acquireWifiLock()
+        acquireMulticastLock()
         applySafeModeIfRequested()
         val runtimePaths = RuntimeInstaller.paths(applicationContext)
         HostRuntime.start(
@@ -115,19 +307,50 @@ class HostService : Service() {
             bridgeCmd = bridgeCmd,
             bridgePort = port,
             prepare = {
-                RuntimeInstaller.install(
+                RuntimeInstaller.withLock {
+                // 整个 prepare 都在同一把锁里：MainApplication 的 cleanupStale() 不能
+                // 在解压/写补丁过程中把 rootfs 删掉（0.2.8 的「完整模式启动失败」之一）。
+                val installed = RuntimeInstaller.install(
                     applicationContext,
                     { line -> HostRuntime.note(line) },
                     { label, pct -> HostRuntime.progress(label, pct) },
                 )
+                if (!installed) {
+                    val missing = RuntimeInstaller.verifyRuntime(applicationContext)
+                    throw IllegalStateException(
+                        if (missing.isEmpty()) {
+                            "运行时解压失败：检查存储空间/日志（files/logs/engine.log）"
+                        } else {
+                            "运行时缺关键文件：" + missing.joinToString("，")
+                        },
+                    )
+                }
                 // 不要用 && 串起来：前一步返回 false 会把后面的 shim/补丁一起跳过，
                 // 导致修了 xdg-user-dir 也同步不进去（release 踩过）。
-                RuntimeInstaller.ensureExecutable(applicationContext)
-                RuntimeInstaller.ensureLayout(applicationContext) { line -> HostRuntime.note(line) }
-                RuntimeInstaller.ensurePatch(applicationContext) { line -> HostRuntime.note(line) }
-                RuntimeInstaller.ensureShims(applicationContext) { line -> HostRuntime.note(line) }
+                if (!RuntimeInstaller.ensureExecutable(applicationContext)) {
+                    throw IllegalStateException("运行时里的 node 不可执行：检查 APK 的 payload.bin 是否完整")
+                }
+                if (!RuntimeInstaller.ensureLayout(applicationContext) { line -> HostRuntime.note(line) }) {
+                    throw IllegalStateException("运行时目录准备失败：检查应用存储空间")
+                }
+                // Python 层里也带了一份 Windows 打的 xdg-user-dir（CRLF），必须在
+                // ensureShims **之前**解压，否则会把我们的 LF shim 覆盖回去，
+                // dsh 初始化工作区时报 `case ... in` 语法错误。
                 RuntimeInstaller.ensurePython(applicationContext) { line -> HostRuntime.note(line) }
+                if (!RuntimeInstaller.ensurePatch(applicationContext) { line -> HostRuntime.note(line) }) {
+                    throw IllegalStateException("运行时补丁写入失败：检查 APK assets/patch 是否完整")
+                }
+                RuntimeInstaller.ensureShims(applicationContext) { line -> HostRuntime.note(line) }
+                RuntimeInstaller.pruneRuntime(applicationContext) { line -> HostRuntime.note(line) }
+                patchAskUserTimeout(applicationContext)
+                // 补丁写完再自检一次：yaml/dist/doc 这类运行时文件缺失会在这里报出来，
+                // 而不是等 60 秒后只说「引擎没打印 token」。
+                val stillMissing = RuntimeInstaller.verifyRuntime(applicationContext)
+                if (stillMissing.isNotEmpty()) {
+                    throw IllegalStateException("运行时自检失败：缺 " + stillMissing.joinToString("，"))
+                }
                 true
+                }
             },
             env = mapOf(
                 "PROOT_LOADER" to runtimePaths.loader,
@@ -138,13 +361,47 @@ class HostService : Service() {
                 "HOME" to "/root",
                 "TERM" to "dumb",
                 "LANG" to "C.UTF-8",
+                // proot 下移动网常返回 IPv6 DNS/AAAA，Node 优先走 IPv4 可避免握手卡死
+                "NODE_OPTIONS" to "--dns-result-order=ipv4first",
                 // 桥的设备密钥放在 bind 进来的 /bridge 上：换镜像不会把配对状态冲掉
                 "DSH_PALM_DEVICES" to "/bridge/devices.json",
+                // 宿主身份和 mDNS 广播用；桌面桥不设这个变量，默认 desktop
+                "DSH_PALM_HOST_KIND" to "phone",
             ),
         )
         // START_NOT_STICKY：系统回收后不要自己把 proot 拉起来。
         // 轻引擎默认之后，完整引擎必须是用户显式触发的。
         return START_NOT_STICKY
+    }
+
+    /**
+     * 手机端不能在 15 秒内回答 ask_user_question：用户可能正在锁屏/切后台，
+     * 回来时问题已经超时，只剩一条 "tool call was interrupted" 的错误。
+     * dsh 的 timed 模式超时值写在 profile 里，启动前把它改长；同时把 persona
+     * 里"不要超过 20（推荐 15）"的约束改掉，否则模型仍会传一个很短的 timeout。
+     */
+    private fun patchAskUserTimeout(context: Context) {
+        val profiles = java.io.File(context.filesDir, "home/.dsh/profiles")
+        if (!profiles.exists()) return
+        var changed = 0
+        profiles.walkTopDown()
+            .filter { it.isFile && (it.extension == "yml" || it.extension == "yaml") }
+            .forEach { file ->
+                val text = runCatching { file.readText() }.getOrNull() ?: return@forEach
+                if (!text.contains("dsh-tool-ask-user")) return@forEach
+                var next = text.replace(
+                    Regex("(mode:\\s*timed\\s*\\r?\\n\\s*timeout:\\s*)\\d+"),
+                ) { match -> match.groupValues[1] + "86400" }
+                next = next.replace(
+                    Regex("不要超过\\s*20\\s*[（(]推荐\\s*15[）)]"),
+                    "推荐 86400（保持到用户回来）",
+                )
+                next = next.replace("推荐 15", "推荐 86400")
+                if (next != text) {
+                    runCatching { file.writeText(next) }.onSuccess { changed += 1 }
+                }
+            }
+        if (changed > 0) HostRuntime.note("[host] ask-user timeout → 86400（$changed 个 profile）")
     }
 
     /**
@@ -176,11 +433,16 @@ class HostService : Service() {
             null
         }
     }
-    private fun startInForeground() {
-        val text = "引擎启动中…"
-        lastNotification = text
+    private fun startInForeground(
+        initialText: String = "引擎启动中…",
+        progress: Int = Int.MIN_VALUE,
+        includeStopRun: Boolean = false,
+    ) {
+        lastNotification = initialText
+        lastProgress = progress
+        lastIncludeStop = includeStopRun
         foregroundStarted = true
-        val notification = buildNotification(text)
+        val notification = buildNotification(initialText, progress, includeStopRun)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         } else {
@@ -192,26 +454,62 @@ class HostService : Service() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = getSystemService(NotificationManager::class.java)
         if (manager.getNotificationChannel(CHANNEL_ID) != null) return
-        val channel = NotificationChannel(CHANNEL_ID, "锦囊引擎", NotificationManager.IMPORTANCE_LOW).apply {
+        val channel = NotificationChannel(CHANNEL_ID, "Crabstack 引擎", NotificationManager.IMPORTANCE_LOW).apply {
             description = "引擎和桥的运行状态"
             setShowBadge(false)
         }
         manager.createNotificationChannel(channel)
     }
 
-    private fun buildNotification(text: String): Notification {
+    private fun buildNotification(
+        text: String,
+        progress: Int = Int.MIN_VALUE,
+        includeStopRun: Boolean = false,
+    ): Notification {
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(this, CHANNEL_ID)
         } else {
             @Suppress("DEPRECATION")
             Notification.Builder(this)
         }
-        return builder
-            .setContentTitle("锦囊")
+        val open = Intent(this, cool.cnb.dshpalm.MainActivity::class.java).apply {
+            action = Intent.ACTION_VIEW
+            data = Uri.parse("dshpalm://session?source=engine")
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pending = PendingIntent.getActivity(
+            this,
+            4701,
+            open,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        builder
+            .setContentTitle("Crabstack")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.stat_sys_download_done)
             .setOngoing(true)
-            .build()
+            .setContentIntent(pending)
+        if (progress == -1) {
+            builder.setProgress(0, 0, true)
+        } else if (progress in 0..100) {
+            builder.setProgress(100, progress, false)
+        }
+        if (includeStopRun) {
+            val stopPending = PendingIntent.getService(
+                this,
+                4702,
+                stopRunIntent(this),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+            val action = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                Notification.Action.Builder(null, "停止", stopPending).build()
+            } else {
+                @Suppress("DEPRECATION")
+                Notification.Action.Builder(0, "停止", stopPending).build()
+            }
+            builder.addAction(action)
+        }
+        return builder.build()
     }
 
     /** 真机默认：proot 里跑 dsh web */

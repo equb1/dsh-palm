@@ -1,6 +1,8 @@
 package cool.cnb.dshpalm
 
 import android.app.Application
+import android.app.Activity
+import android.os.Bundle
 import android.content.res.Configuration
 
 import com.facebook.react.PackageList
@@ -36,6 +38,27 @@ class MainApplication : Application(), ReactApplication {
     }
     loadReactNative(this)
     ApplicationLifecycleDispatcher.onApplicationCreate(this)
+    // 升级后先回收旧版解压运行时，避免 APK 和数据各留一份；后台线程，不阻塞首屏。
+    // 先把落盘日志接上：清理/解压失败时用户把 engine.log 发过来就能定位。
+    cool.cnb.dshpalm.host.HostRuntime.attachLogFile(applicationContext)
+    cool.cnb.dshpalm.host.HostRuntime.note("[host] MainApplication onCreate")
+    runCatching { cool.cnb.dshpalm.system.DshWidgetProvider.refresh(applicationContext) }
+    Thread({
+      runCatching {
+        cool.cnb.dshpalm.host.RuntimeInstaller.cleanupStale(applicationContext) { line ->
+          cool.cnb.dshpalm.host.HostRuntime.note(line)
+        }
+      }
+    }, "runtime-cleanup").start()
+    registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+      override fun onActivityResumed(activity: Activity) = AppVisibility.onActivityResumed()
+      override fun onActivityPaused(activity: Activity) = AppVisibility.onActivityPaused()
+      override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+      override fun onActivityStarted(activity: Activity) = Unit
+      override fun onActivityStopped(activity: Activity) = Unit
+      override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+      override fun onActivityDestroyed(activity: Activity) = Unit
+    })
   }
 
   override fun onConfigurationChanged(newConfig: Configuration) {

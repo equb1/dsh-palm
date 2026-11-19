@@ -104,8 +104,8 @@ android {
         applicationId 'cool.cnb.dshpalm'
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode envVersionCode ? envVersionCode.toInteger() : 1
-        versionName envVersionName ?: "0.1.0"
+        versionCode envVersionCode ? envVersionCode.toInteger() : 34
+        versionName envVersionName ?: "0.2.14"
 
         buildConfigField "String", "REACT_NATIVE_RELEASE_LEVEL", "\"${findProperty('reactNativeReleaseLevel') ?: 'stable'}\""
     }
@@ -115,8 +115,12 @@ android {
             storePassword 'android'
             keyAlias 'androiddebugkey'
             keyPassword 'android'
+            enableV1Signing true
+            enableV2Signing true
         }
         release {
+            enableV1Signing true
+            enableV2Signing true
             if (keystorePropertiesFile.exists()) {
                 storeFile rootProject.file(keystoreProperties["storeFile"])
                 storePassword keystoreProperties["storePassword"]
@@ -130,8 +134,12 @@ android {
             signingConfig signingConfigs.debug
         }
         release {
-            // 有 keystore.properties 就用正式 release key；没有则退回 debug key（只适合本地试装，不能发布）
-            signingConfig keystorePropertiesFile.exists() ? signingConfigs.release : signingConfigs.debug
+            // 有 keystore.properties 或在 EAS 云端构建环境时使用正式 release key；否则退回 debug key
+            if (keystorePropertiesFile.exists() || System.getenv("EAS_BUILD") == "true") {
+                signingConfig signingConfigs.release
+            } else {
+                signingConfig signingConfigs.debug
+            }
             def enableShrinkResources = findProperty('android.enableShrinkResourcesInReleaseBuilds') ?: 'false'
             shrinkResources enableShrinkResources.toBoolean()
             minifyEnabled enableMinifyInReleaseBuilds
@@ -148,9 +156,34 @@ android {
             keepDebugSymbols += ['**/libproot.so', '**/libprootloader.so']
         }
     }
+    sourceSets {
+        main {
+            // 桌宠 pack/sheet 从 app/assets/pets 自动同步，避免手动复制漏文件
+            assets.srcDir("$buildDir/generated/petAssets")
+        }
+    }
     androidResources {
         ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:!CVS:!thumbs.db:!picasa.ini:!*~'
     }
+}
+
+def petAssetsSrc = file("$rootDir/../assets/pets")
+def petAssetsDst = file("$buildDir/generated/petAssets/pets")
+tasks.register("syncPetAssets", Copy) {
+    from(petAssetsSrc)
+    into(petAssetsDst)
+}
+tasks.named("preBuild").configure {
+    dependsOn("syncPetAssets")
+}
+
+// expo-updates 的 createReleaseUpdatesResources / createDebugUpdatesResources 任务的 inputs
+// 只有 projectRoot / entryFile / node 参数，JS 或图片变化时 Gradle 会判定 UP-TO-DATE，
+// 嵌入包里的 asset hash 清单（app.manifest）就会一直停留在旧版本：
+// 新加的图片在 release 包里 Image.resolveAssetSource 会解析成空 uri（渲染空白）。
+// 这里强制它每次构建都重新生成。
+tasks.matching { it.name.startsWith("create") && it.name.endsWith("UpdatesResources") }.configureEach {
+    outputs.upToDateWhen { false }
 }
 
 // Apply static values from `gradle.properties` to the `android.packagingOptions`

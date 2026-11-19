@@ -6,17 +6,35 @@ import {
   hostAvailable,
   hostLogs,
   hostStatus,
+  onHostStopRunRequest,
   readHostUiCache,
   setHostRunActive as setNativeHostRunActive,
   startHost,
   stopHost,
+  updateHostRunProgress,
   writeHostUiCache,
   type DeviceConditions,
   type HostStatus,
 } from '../lib/host';
 import { loadHostCommands, saveHostCommands } from '../lib/hostCmd';
-import { loadAccountToken } from '../lib/accountToken';
-import { humanizeError } from '../lib/errors';
+import { clearAccountToken, loadAccountToken, saveAccountToken } from '../lib/accountToken';
+import {
+  exchangeDeepseekCode,
+  parseAuthCallback,
+  startDeepseekAuth,
+  type DeepseekAuthAttempt,
+} from '../lib/deepseekAuth';
+
+import { errorKindOf, humanizeError } from '../lib/errors';
+import { setAppForeground } from '../lib/backgroundRecovery';
+import { modelReadiness } from '../lib/readiness';
+import {
+  applyRemoteVaultEntries,
+  collectLocalVaultPayloads,
+  getVaultSafUri,
+  syncBackupToSaf,
+  type VaultUiMeta,
+} from '../lib/vaultSync';
 import {
   createLightHost,
   loadLightConfig,
@@ -40,27 +58,57 @@ import {
   type PrewarmTier,
 } from './engineManager';
 import { routeNeedsFullPermission, routeTurn, type RouteTurnResult } from './router';
+import { isResolvedPlanTurn } from '../lib/planMode';
 import type { WebFrontendTarget } from '../lib/webFrontend';
 import { LocalEngineClient } from '../engine/light/localClient';
 import type { LightHost } from '../engine/light/host';
-import { applyProviderSave, withFreshAccountToken } from '../engine/light/config';
+import {
+  applyProviderSave,
+  DEEPSEEK_DEFAULT,
+  normalizeSetup,
+  withFreshAccountToken,
+} from '../engine/light/config';
+import { listProviderModels } from '../engine/light/catalog';
 import { ensureNotificationPermission, notifyEvent } from '../lib/notify';
-import { isAppActive, openUrl } from '../lib/platform';
+import { isAppActive } from '../lib/platform';
 import {
   intakeFiles,
   intakeImagePicker,
   intakeShare,
   pickAttachments,
 } from '../lib/attachments/intake';
-import { classify, hashPrefix } from '../lib/attachments/classify';
-import { mergeSessionRows, type SessionEngine, type SessionRow } from './sessionList';
+import { classifyWithCapabilities, hashPrefix } from '../lib/attachments/classify';
+import { supportsDeepSeekFilesApi, supportsDeepSeekSpeech } from '../engine/light/deepseekCaps';
+import { supportsVisionModel } from '../engine/light/vision';
+import { synthesizeSpeechWithDeepSeek, transcribeAudioWithDeepSeek } from '../engine/light/speech';
+import {
+  audioNativeAvailable,
+  onAudioPlaybackEnded,
+  playAudioFile,
+  requestAudioPermission,
+  startAudioRecord,
+  stopAudioPlayback,
+  stopAudioRecord,
+  writeTempTtsWav,
+} from '../lib/audio';
+import {
+  dedupeLinkedRows,
+  mergeSessionRows,
+  sourceToEngine,
+  type SessionRow,
+  type SessionSource,
+} from './sessionList';
+import { reconcileTurns } from './turnReconcile';
 import type { ThemeMode } from '../ui/theme/palette';
 import type { AttachmentEngine, AttachmentKind, IntakeSource } from '../lib/attachments/types';
 import {
+  appendImportIdFor,
   buildHandoff,
   buildReverseSeedText,
   buildSeedText,
+  conversationOriginOf,
   detailHasSeedMarker,
+  filterAppendTurns,
   findSeedTurnId,
   isConversationReadOnly,
   lastAssistantTextFromDetail,
@@ -68,10 +116,17 @@ import {
   logicalIdFor,
   mapPresetForTarget,
   mergeDetail,
+  normalizeConversationLink,
   physicalIdFor,
+  preferredLinks,
+  stripSeedTurns,
   turnDetailToHistory,
   upsertConversationLink,
+  type ConversationLease,
+  type ConversationLeaseState,
   type ConversationLink,
+  type ConversationOrigin,
+  type PendingReturn,
 } from '../lib/handoff';
 import type {
   AccountState,
@@ -108,6 +163,14 @@ import {
   normalizeTurns,
   sameBlock,
 } from '../protocol/turns';
+import {
+  hasPendingSteers,
+  markPendingSteerQueued,
+  removePendingSteer,
+  replacePendingSteerTurn,
+  stripPendingSteers,
+  stripUnconfirmedSteers,
+} from '../lib/steer';
 
 /**
  * 待发附件：原生收件落盘后的路径引用 + 分类结果。
@@ -199,6 +262,16 @@ const LOCAL_DEFAULT_CAPS: Capabilities = {
   actions: ['create_session', 'steer', 'stop', 'approve', 'reject'],
 };
 
+/** 轻/完整目录的模型 id 可能一个叫 flash、一个叫 deepseek-v4.1-flash */
+function modelFamily(id: string): string {
+  const value = id.trim().toLowerCase();
+  if (value.includes('flash')) return 'flash';
+  if (value.includes('reasoner')) return 'reasoner';
+  if (value.includes('pro')) return 'pro';
+  if (value.includes('chat')) return 'chat';
+  return value;
+}
+
 export interface AppState {
   /** 每次变化自增；getSnapshot 靠它换引用来触发重渲染 */
   version: number;
@@ -209,23 +282,29 @@ export interface AppState {
   pairCode: string;
   caps: Capabilities | null;
   sessions: SessionSummary[];
-  /** 两个引擎各自的最近会话缓存：统一下拉列表用（M2.6） */
-  sessionCache: Record<SessionEngine, SessionSummary[]>;
+  /** 三个来源各自的最近会话缓存：统一下拉列表用 */
+  sessionCache: Record<SessionSource, SessionSummary[]>;
   currentId: string | null;
   detail: SessionDetail | null;
+  /** 详情页已先推入、正文还在后台拉取（转场期间显示骨架） */
+  detailLoading: boolean;
   approvals: Record<string, Approval>;
   error: string | null;
   busy: boolean;
   /** 首页输入框当前选中的锦囊 */
   draftPresetId: string | null;
-  /** 当前页面：主界面 / 设置 / 全部功能 / 文件 / 搜索 / 工作区 / 终端 / 插件 */
-  view: 'main' | 'settings' | 'features' | 'files' | 'search' | 'workspace' | 'terminal' | 'plugins';
+  /** 当前页面：主界面 / 设置 / 文件 / 搜索 / 工作区 / 终端 / 插件 */
+  view: 'main' | 'settings' | 'files' | 'search' | 'workspace' | 'terminal' | 'plugins';
+  /** 从设置进入工作区子页时记录返回目标；null = 回主界面 */
+  viewReturn: 'main' | 'settings' | null;
   /** 模型凭据状态（ref -> 是否已配置） */
   credentials: Record<string, { configured: boolean; writable: boolean }>;
   /** 宿主可用的模型 */
   models: ModelOption[];
   /** 宿主的默认模型（会话没选过时用它） */
   defaultModel?: ModelChoice;
+  /** 用户最近一次在完整引擎里选的 provider/model/effort；轻引擎刷新模型时不覆盖 */
+  fullModelPreference?: ModelChoice;
   /** 模型选择面板是否打开 */
   modelSheetOpen: boolean;
   /** 宿主支持的权限预设 */
@@ -234,14 +313,29 @@ export interface AppState {
   defaultPermission?: string;
   /** 这台设备的配对密钥（配对成功后自动存下来） */
   deviceKey: string | null;
-  /** 宿主注册过的工作区 */
+  /** 最近一次远程宿主（M3.2）：用于断线后重连和离线提示 */
+  remoteHost: { url: string; name: string; hostId: string; lastSeenAt: number } | null;
+  /** 宿主注册过的工作区（当前连接源） */
   workspaces: Workspace[];
+  /** 三个来源各自的工作区缓存，抽屉按 tab 展示 */
+  workspaceCache: Record<SessionSource, Workspace[]>;
   /** 已上传或暂存、等着跟下一条消息一起发的附件 */
   pendingAttachments: PendingAttachment[];
   /** 是否打开连接/诊断面板（本机模式下默认不挡首屏，直接进主页） */
   connectModalOpen: boolean;
+  /** 内置浏览器打开的 URL，为 null 时关闭 */
+  inAppBrowserUrl: string | null;
   /** DeepSeek 账号（未登录 / 已存凭据，含正在进行的登录尝试） */
   account: AccountState | null;
+  /** 轻引擎自己发起的 DeepSeek 登录（内置 WebView 授权） */
+  accountAuth: {
+    authorizeUrl: string;
+    authorizeId: string;
+    verifier: string;
+    state: string;
+    redirectUri: string;
+    expiresAt: number;
+  } | null;
   /** 宿主上配置的模型提供商（自定义渠道） */
   providers: ProviderRow[];
   /** 内置提供商目录（第三方） */
@@ -257,14 +351,22 @@ export interface AppState {
   /** 覆盖用的启动命令（空 = 用 Kotlin 里的默认值） */
   hostEngineCmd: string;
   hostBridgeCmd: string;
-  /** 当前连的是哪种引擎：远程宿主 / 本机轻引擎 */
-  engineKind: 'remote' | 'light' | null;
+  /** 当前连的是哪种引擎：另一台电脑 / 本机 proot / 本机轻引擎 */
+  engineKind: 'remote' | 'proot' | 'light' | null;
   /** EngineManager 快照：默认轻引擎，完整引擎按需切换 */
   engine: EngineSnapshot;
   /** 预热档位：触发式（默认）/ 智能 / 常备，持久化在 ui-cache */
   prewarmTier: PrewarmTier;
   /** 轻引擎配置页是否打开（HomeScreen 的「配置轻引擎」入口） */
   lightSetupOpen: boolean;
+  /** 设置页直接落到的二级页（账号 / 模型提供商 / 轻引擎 / 保管库）；null = 设置首页 */
+  settingsRoute: 'account' | 'providers' | 'light' | 'vault' | null;
+  /** 是否从首页/抽屉直达二级设置页；为 true 时返回直接退回首页而非设置主页 */
+  settingsDirectEntry: boolean;
+  /** 当前详情是另一个引擎的只读副本；null = 可发送 */
+  detailReadOnlyEngine: 'light' | 'full' | null;
+  /** 新会话要用的工作区（抽屉里选择） */
+  draftWorkspaceId: string | null;
   /**
    * 一条逻辑会话 → 两个物理会话的映射（1.4）。
    * 列表只显示 lightSessionId；fullSessionId 的会话被隐藏。
@@ -276,12 +378,35 @@ export interface AppState {
   sessionFolders: Record<string, string>;
   /** 全局自动路由（默认 true），持久化在 ui-cache */
   autoRoute: boolean;
+  /** 显式允许完整引擎自动批准命令（默认关，仅本机 proot） */
+  autoApproveCommands: boolean;
   /** 完成的回合默认收起思考/工具过程（外观设置，持久化在 UI cache） */
   collapseProcess: boolean;
   /** U7 对话字号倍率：1 / 1.15 / 1.3（持久化在 UI cache） */
   chatFontScale: number;
   /** U7 主题：跟随系统 / 浅色 / 深色（持久化在 UI cache） */
   themeMode: ThemeMode;
+  /** WorkBuddy 风格顶部下滑通知 */
+  inAppNotice: InAppNotice | null;
+  /** 桌面小组件 / 快捷入口唤起首页并要求自动聚焦输入框时递增 */
+  composerFocusNonce: number;
+  /** 电脑宿主托管的手机 Vault 会话条目数 */
+  remoteVaultCount: number;
+  /** 轻引擎 DeepSeek API Key 语音能力是否就绪 */
+  speechSupported: boolean;
+  recordingVoice: boolean;
+  transcribingVoice: boolean;
+  speakingTurnId: string | null;
+}
+
+export interface InAppNotice {
+  id: string;
+  kind: 'done' | 'approval' | 'error';
+  title: string;
+  body: string;
+  sessionId: string;
+  engine: 'light' | 'full';
+  createdAt: number;
 }
 
 /**
@@ -290,10 +415,21 @@ export interface AppState {
  * 这台设备自己能起引擎（原生构建）时，桥就在本机 8788——开机即用的那条路；
  * Expo Go / web 没有本机宿主，退回电脑上跑桥的局域网地址。
  */
-const DEFAULT_URL = hostAvailable ? 'ws://127.0.0.1:8788/ws' : 'ws://192.168.1.3:8788/ws';
+const DEFAULT_URL = '';
 
 /** 完整引擎（proot）固定连本机桥，不能用最近一次远程地址 */
 const LOCAL_WS_URL = 'ws://127.0.0.1:8788/ws';
+
+/** 从本机完整引擎日志中提取最后一次打印的 6 位配对码（兼容 `配对码 123456` 与 `配对码 : 123456`） */
+export function extractPairCodeFromLogs(logs: readonly string[]): string {
+  const text = logs.join('\n');
+  const re = /配对码\s*[:：]?\s*(\d{6})/g;
+  let last = '';
+  for (let m = re.exec(text); m !== null; m = re.exec(text)) {
+    if (m[1]) last = m[1];
+  }
+  return last;
+}
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -349,6 +485,13 @@ export interface HandoffDeps {
   now?(): number;
 }
 
+/** 交接结果：只有 before-seed 的失败可以安全降级回轻引擎重发 */
+export interface HandoffOutcome {
+  ok: boolean;
+  stage: 'before-seed' | 'seed-sent' | 'linked';
+  error?: string;
+}
+
 /** 一次交接的输入；预路由和能力门共用 */
 export interface BeginHandoffInput {
   logicalId: string;
@@ -367,7 +510,9 @@ export interface BeginHandoffInput {
 
 /** 列表/会话事件说这一轮已经结束，但 detail 里还挂着 streaming 时，把它收口 */
 function finalizeDetailTurn(detail: SessionDetail, at?: number): SessionDetail {
-  let turns = detail.turns;
+  // 宿主已经说空闲：没等到权威 user turn 的乐观插话不能被缓存进下一轮；
+  // 已排队的下一轮保留，等它自己的 run.started / 权威 user turn 收口。
+  let turns = stripUnconfirmedSteers(detail.turns);
   for (let i = turns.length - 1; i >= 0; i--) {
     const t = turns[i]!;
     if (t.role !== 'assistant') continue;
@@ -392,15 +537,33 @@ function finalizeDetailTurn(detail: SessionDetail, at?: number): SessionDetail {
 }
 
 export class Store {
-  /** 流式增量在当前 JS 事件栈结束后立即提交；同一 tick 内的多个 token 才合并 */
+  /** 流式增量按节流窗口合批提交，降低全树重渲染频率同时保留首字低延迟 */
   private pendingDelta = new Map<string, string[]>();
   private deltaScheduled = false;
+  private deltaTimer: ReturnType<typeof setTimeout> | null = null;
+  private deltaFrame: number | null = null;
+  private lastDeltaFlushAt = 0;
   /** 客户端兜底计时：宿主没带 durationMs 时，run.started 到 run.finished 的耗时 */
   private runStartedAt: number | null = null;
+  /** 当前会话在跑的 run；插话后的新 run 先到时，旧 run 的 finished 不能把界面收成 idle */
+  private activeRun: { sessionId: string; runId?: string } | null = null;
+  /** 本地乐观插话序号：同一毫秒发两条也要有唯一 id */
+  private steerSeq = 0;
+  /**
+   * steer 失败 → sessions.send 排队成功的逻辑会话。
+   * 标记期间不允许自动回轻：排队消息会在完整引擎里跑，轻侧还看不到。
+   */
+  private queuedNextRounds = new Set<string>();
+  /** 排队后观察到的下一轮 runId；这一轮 run.finished 后才解除排队保护 */
+  private queuedRunIds = new Map<string, string>();
   /** 退出会话时留住 detail，重进时把 live 回合并回去，避免 history + live 两份 */
   private detailCache = new Map<string, SessionDetail>();
+  /** 会话打开序列号，防止快速切换会话时后发的 sessions.get 被先发的覆盖 */
+  private openSessionSeq = 0;
   /** 列表 preview 限流，避免每 token 都重建 sessions */
   private lastSessionPreviewAt = 0;
+  /** UI 缓存持久化防抖定时器，防止每轮开始/结束同步 JSON.stringify 阻塞主线程 */
+  private uiCachePersistTimer: ReturnType<typeof setTimeout> | null = null;
 
   private state: AppState = {
     version: 0,
@@ -409,24 +572,31 @@ export class Store {
     pairCode: '',
     caps: hostAvailable ? LOCAL_DEFAULT_CAPS : null,
     sessions: [],
-    sessionCache: { light: [], full: [] },
+    sessionCache: { 'phone-light': [], 'phone-proot': [], computer: [] },
     currentId: null,
     detail: null,
+    detailLoading: false,
     approvals: {},
     error: null,
     busy: false,
     draftPresetId: hostAvailable ? 'standard' : null,
     view: 'main',
+    viewReturn: null,
     credentials: {},
     models: [],
     defaultModel: undefined,
+    fullModelPreference: undefined,
     permissions: [],
     defaultPermission: undefined,
     deviceKey: null,
+    remoteHost: null,
     workspaces: [],
+    workspaceCache: { 'phone-light': [], 'phone-proot': [], computer: [] },
     pendingAttachments: [],
     connectModalOpen: false,
+    inAppBrowserUrl: null,
     account: null,
+    accountAuth: null,
     providers: [],
     providerCatalog: [],
     pendingShare: null,
@@ -440,21 +610,46 @@ export class Store {
     engine: initialEngineState,
     prewarmTier: initialEngineState.tier,
     lightSetupOpen: false,
+    settingsRoute: null,
+    settingsDirectEntry: false,
+    detailReadOnlyEngine: null,
+    draftWorkspaceId: null,
     links: [],
     sessionPins: {},
     sessionFolders: {},
     autoRoute: true,
+    autoApproveCommands: false,
     collapseProcess: true,
     chatFontScale: 1,
     themeMode: 'system',
+    inAppNotice: null,
+    composerFocusNonce: 0,
+    remoteVaultCount: 0,
+    speechSupported: false,
+    recordingVoice: false,
+    transcribingVoice: false,
+    speakingTurnId: null,
   };
 
   private readonly engineDeps: EngineDeps;
   private readonly handoffDeps: HandoffDeps;
   /** 同一时刻只允许一次交接；并发调用复用同一个 promise（避免重复 create） */
   private handoffInFlight: Promise<boolean> | null = null;
+  /** beginHandoff 内部阶段，供 continueCurrentInFull 判断能否安全降级 */
+  private lastHandoffStage: HandoffOutcome['stage'] = 'before-seed';
   /** 轻引擎侧的原始 detail，交接后 mergeDetail 要用 */
   private readonly baseDetails = new Map<string, SessionDetail>();
+  /** 「在电脑继续」尚未发出首条提问前的待注入上下文（避免空跑一轮扣费） */
+  private readonly pendingRemoteSeeds = new Map<string, string>();
+  private autoBackupTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastEventSeq = 0;
+  private lastProgressPushAt = 0;
+  private lastStreamActivityAt = 0;
+  private lastStallSyncAt = 0;
+  private runReconcilePolling = false;
+  private runReconcileTimer: ReturnType<typeof setInterval> | null = null;
+  private stopRunUnsubscribe: (() => void) | null = null;
+  private audioEndUnsubscribe: (() => void) | null = null;
 
   constructor(engineDeps: Partial<EngineDeps> = {}, handoffDeps: Partial<HandoffDeps> = {}) {
     this.engineDeps = {
@@ -470,6 +665,14 @@ export class Store {
       ...engineDeps,
     };
     this.handoffDeps = handoffDeps;
+    this.stopRunUnsubscribe = onHostStopRunRequest(() => {
+      void this.stop();
+    });
+    this.audioEndUnsubscribe = onAudioPlaybackEnded(() => {
+      if (this.state.speakingTurnId) {
+        this.patch({ speakingTurnId: null });
+      }
+    });
   }
 
   private listeners = new Set<Listener>();
@@ -485,6 +688,8 @@ export class Store {
    * 发起的尝试也会被这台手机打开 —— 用户点到已经取消/过期的链接就会看到"授权失败"。
    */
   private pendingSignIn = false;
+  /** 这次登录是不是我们打开的 App 内置浏览器：登录成功后自动关掉 */
+  private authBrowserOpened = false;
   /** 已经弹过通知的审批，避免重连/重放时重复打扰 */
   private notifiedApprovals = new Set<string>();
 
@@ -492,8 +697,6 @@ export class Store {
   private engineStarted = false;
   /** 冷启动初始化只跑一次；深链要等它结束再切引擎，避免和 BOOT 抢链路 */
   private engineStartInFlight: Promise<void> | null = null;
-  /** 每次冷启动最多自动弹一次配置页，避免用户切到完整模式后还被反复打断 */
-  private lightSetupPrompted = false;
   /** 同一时刻只跑一次 warm；切换/智能预热都走它 */
   private warming: Promise<boolean> | null = null;
   /** 同一时刻只跑一次完整引擎握手（状态轮询和 warm 循环可能同时触发） */
@@ -504,6 +707,16 @@ export class Store {
   private hostDeadTicks = 0;
   /** attach 时不要自动打开旧会话（切换引擎后旧会话只读） */
   private suppressAutoOpen = false;
+  /** 用过一次完整引擎后默认热备 proot，避免每次临时切换都重新冷启动 */
+  private keepFullWarm = false;
+  /** 在途的自动回轻：逻辑会话 id → attemptId（手动切引擎/新回合开始时作废） */
+  private autoReturnInFlight = new Map<string, string>();
+  /** 自动回轻的互斥锁：同一会话同时只跑一个 attempt（取消不等它结束，但不能再起一个） */
+  private autoReturnActive = new Set<string>();
+  /** 交接还没收口时到达的 run.finished：等 beginHandoff 结束后再自动回轻 */
+  private deferredAutoReturn = new Map<string, string>();
+  /** 自动回轻自己发起的 switchEngine：不要把它当成"用户手动切走"取消掉 */
+  private autoReturnSwitching = false;
   /** 最近一次轻引擎配置；没配置时是 null，界面给「配置轻引擎」入口 */
   private lightSetup: LightEngineSetup | null = null;
 
@@ -526,6 +739,13 @@ export class Store {
    */
   private patch(next: Partial<AppState>): void {
     const merged: AppState = { ...this.state, ...next };
+    const speechReady =
+      audioNativeAvailable &&
+      merged.engineKind === 'light' &&
+      Boolean(this.lightSetup && supportsDeepSeekSpeech(this.lightSetup));
+    if (merged.speechSupported !== speechReady) {
+      merged.speechSupported = speechReady;
+    }
     const sync = reduceEngine(merged.engine, {
       type: 'SET_BUSY',
       busy: merged.busy,
@@ -569,9 +789,20 @@ export class Store {
         case 'connect-proot':
           await this.connectLocal();
           break;
-        case 'stop-host':
-          await this.stopHostEffect();
+        case 'stop-host': {
+          // 默认不把 Proot 长期热驻留：切回轻引擎且没有活跃回合时停掉，
+          // 否则 node/dsh + 桥会一直占几百 MB。用户把预热档位设成「常备」才保留。
+          const active =
+            this.state.busy ||
+            this.state.detail?.status === 'running' ||
+            this.state.detail?.status === 'waiting_approval';
+          if (this.state.engine.tier === 'always' || active || this.keepFullWarm) {
+            // 保持热驻留，不杀 Proot：已用过完整引擎后默认热备，避免每次切换冷启动
+          } else {
+            await this.stopHostEffect();
+          }
           break;
+        }
         case 'report':
           break;
       }
@@ -583,11 +814,23 @@ export class Store {
     this.deltaScheduled = true;
     const run = (): void => {
       this.deltaScheduled = false;
+      this.deltaTimer = null;
+      this.deltaFrame = null;
+      this.lastDeltaFlushAt = Date.now();
       this.flushDeltas();
     };
-    // 官方 DSH 的实时 delta/推理是按帧合并的；一帧内到达的 token 一次提交
-    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
-    else setTimeout(run, 0);
+    const elapsed = Date.now() - this.lastDeltaFlushAt;
+    // 首包及安静期后首帧即刻响应（<16ms TTFT）；持续流式期间按 ~64ms (~15fps) 合并批次，
+    // 兼顾跟手度并减少 Markdown 重解析与列表布局抖动。
+    if (elapsed >= 64) {
+      if (typeof requestAnimationFrame === 'function') {
+        this.deltaFrame = requestAnimationFrame(run);
+      } else {
+        this.deltaTimer = setTimeout(run, 0);
+      }
+    } else {
+      this.deltaTimer = setTimeout(run, 64 - elapsed);
+    }
   }
 
   /**
@@ -595,6 +838,15 @@ export class Store {
    * 只替换活跃 turn/block 的引用，历史块保持原引用供 React.memo 跳过。
    */
   private flushDeltas(): void {
+    if (this.deltaTimer !== null) {
+      clearTimeout(this.deltaTimer);
+      this.deltaTimer = null;
+    }
+    if (this.deltaFrame !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this.deltaFrame);
+      this.deltaFrame = null;
+    }
+    this.deltaScheduled = false;
     if (this.pendingDelta.size === 0) return;
     const pending = this.pendingDelta;
     this.pendingDelta = new Map();
@@ -629,7 +881,7 @@ export class Store {
         if (!chunks || chunks.length === 0) continue;
         if (block.kind !== 'text' && block.kind !== 'thinking') continue;
         let text = block.text + chunks.join('');
-        if (block.kind === 'thinking' && text.length > 24000) {
+        if (block.kind === 'thinking' && text.length > 28000) {
           text = '…' + text.slice(-24000);
         }
         if (blocks === turn.blocks) blocks = turn.blocks.slice();
@@ -654,7 +906,7 @@ export class Store {
           if (!chunks || chunks.length === 0) continue;
           if (block.kind !== 'text' && block.kind !== 'thinking') continue;
           let text = block.text + chunks.join('');
-          if (block.kind === 'thinking' && text.length > 24000) {
+          if (block.kind === 'thinking' && text.length > 28000) {
             text = '…' + text.slice(-24000);
           }
           if (blocks === turn.blocks) blocks = turn.blocks.slice();
@@ -714,7 +966,8 @@ export class Store {
 
   private linkByFullSession(fullId: string | null | undefined): ConversationLink | undefined {
     if (!fullId) return undefined;
-    return this.state.links.find((link) => link.fullSessionId === fullId);
+    // 同一完整会话被多次反向交接时，只认最新那条 link（优先轻侧）
+    return preferredLinks(this.state.links).find((link) => link.fullSessionId === fullId);
   }
 
   private logicalIdOf(physicalId: string | null | undefined): string | undefined {
@@ -744,6 +997,12 @@ export class Store {
   /** 全局自动路由开关（默认 true） */
   setAutoRoute(enabled: boolean): void {
     this.patch({ autoRoute: enabled });
+    this.persistUiCache();
+  }
+
+  /** 显式开关：完整引擎自动批准命令。默认关，避免悄悄把 workspace-write 升成 full-access。 */
+  setAutoApproveCommands(enabled: boolean): void {
+    this.patch({ autoApproveCommands: enabled });
     this.persistUiCache();
   }
 
@@ -808,31 +1067,152 @@ export class Store {
   }
 
   openConnectModal(): void {
-    this.patch({ connectModalOpen: true });
+    // 连接页永远是主界面上的弹层；从设置/子页进入时先收掉当前页
+    this.patch({ connectModalOpen: true, view: 'main', viewReturn: null });
   }
 
   closeConnectModal(): void {
     this.patch({ connectModalOpen: false });
   }
 
+  openInAppBrowser(url: string): void {
+    if (!url) return;
+    this.patch({ inAppBrowserUrl: url });
+  }
+
+  closeInAppBrowser(): void {
+    this.authBrowserOpened = false;
+    this.patch({ inAppBrowserUrl: null });
+  }
+
+  /**
+   * 会话详情缓存做 LRU 上限：会话开得多了，Map 无限增长会一直吃 JS 堆。
+   * 当前会话永远保留；其余最多 6 条（base 4 条）。
+   */
+  private rememberDetail(id: string, detail: SessionDetail): void {
+    // 绝不用空壳详情覆盖已经缓存的真实对话记录，也不要缓存只读空壳
+    if (detail.turns.length === 0) {
+      const existing = this.detailCache.get(id);
+      if (existing && existing.turns.length > 0) return;
+      if (this.state.detailReadOnlyEngine) return;
+    }
+    // LRU：先删再插，让最近看过的保留在末尾不被淘汰
+    this.detailCache.delete(id);
+    this.detailCache.set(id, detail);
+    for (const key of this.detailCache.keys()) {
+      if (this.detailCache.size <= 8) break;
+      if (key === this.state.currentId) continue;
+      this.detailCache.delete(key);
+    }
+  }
+
+  private rememberBaseDetail(id: string, detail: SessionDetail): void {
+    if (detail.turns.length === 0) {
+      const existing = this.baseDetails.get(id);
+      if (existing && existing.turns.length > 0) return;
+      if (this.state.detailReadOnlyEngine) return;
+    }
+    this.baseDetails.delete(id);
+    this.baseDetails.set(id, detail);
+    for (const key of this.baseDetails.keys()) {
+      if (this.baseDetails.size <= 6) break;
+      if (key === this.state.currentId) continue;
+      this.baseDetails.delete(key);
+    }
+  }
+
+  /** App 进后台时裁剪内存详情缓存，但保留当前与最近几条非空快照供跨引擎只读秒开 */
+  trimCaches(): void {
+    const current = this.state.currentId;
+    const keepDetails = new Set<string>();
+    const detailKeys = [...this.detailCache.keys()].reverse();
+    if (current && this.detailCache.has(current)) keepDetails.add(current);
+    for (const key of detailKeys) {
+      if (keepDetails.size >= 5) break;
+      const entry = this.detailCache.get(key);
+      if (entry && entry.turns.length > 0) keepDetails.add(key);
+    }
+    for (const key of [...this.detailCache.keys()]) {
+      if (!keepDetails.has(key)) this.detailCache.delete(key);
+    }
+    const keepBases = new Set<string>();
+    const baseKeys = [...this.baseDetails.keys()].reverse();
+    if (current && this.baseDetails.has(current)) keepBases.add(current);
+    for (const key of baseKeys) {
+      if (keepBases.size >= 5) break;
+      const entry = this.baseDetails.get(key);
+      if (entry && entry.turns.length > 0) keepBases.add(key);
+    }
+    for (const key of [...this.baseDetails.keys()]) {
+      if (!keepBases.has(key)) this.baseDetails.delete(key);
+    }
+  }
+
+  private collectDetailSnapshots(): Record<string, SessionDetail> {
+    const out: Record<string, SessionDetail> = {};
+    const entries: Array<[string, SessionDetail]> = [...this.detailCache.entries()];
+    if (this.state.currentId && this.state.detail && this.state.detail.turns.length > 0) {
+      entries.push([this.state.currentId, this.state.detail]);
+    }
+    // 仅持久化最近 8 个非空会话的最后 24 个回合，避免本地缓存膨胀
+    const recent = entries.slice(-8);
+    for (const [id, d] of recent) {
+      if (!id || !Array.isArray(d?.turns) || d.turns.length === 0) continue;
+      out[id] = {
+        ...d,
+        turns: d.turns.slice(-24),
+      };
+    }
+    return out;
+  }
+
+  private schedulePersistUiCache(delayMs = 350): void {
+    if (this.uiCachePersistTimer !== null) return;
+    this.uiCachePersistTimer = setTimeout(() => {
+      this.uiCachePersistTimer = null;
+      this.persistUiCache();
+    }, delayMs);
+  }
+
+  flushPersistUiCache(): void {
+    if (this.uiCachePersistTimer !== null) {
+      clearTimeout(this.uiCachePersistTimer);
+      this.uiCachePersistTimer = null;
+      this.persistUiCache();
+    }
+  }
+
   private persistUiCache(): void {
+    if (this.uiCachePersistTimer !== null) {
+      clearTimeout(this.uiCachePersistTimer);
+      this.uiCachePersistTimer = null;
+    }
     try {
       const payload = JSON.stringify({
         sessions: this.state.sessions.slice(0, 60),
         sessionCache: {
-          light: this.state.sessionCache.light.slice(0, 60),
-          full: this.state.sessionCache.full.slice(0, 60),
+          'phone-light': this.state.sessionCache['phone-light'].slice(0, 60),
+          'phone-proot': this.state.sessionCache['phone-proot'].slice(0, 60),
+          computer: this.state.sessionCache.computer.slice(0, 60),
         },
+        detailSnapshots: this.collectDetailSnapshots(),
+        workspaceCache: this.state.workspaceCache,
         draftPresetId: this.state.draftPresetId,
+        draftWorkspaceId: this.state.draftWorkspaceId,
         defaultModel: this.state.defaultModel,
+        fullModelPreference: this.state.fullModelPreference,
         prewarmTier: this.state.prewarmTier,
+        keepFullWarm: this.keepFullWarm,
         links: this.state.links.slice(0, 40),
         sessionPins: this.state.sessionPins,
         sessionFolders: this.state.sessionFolders,
         autoRoute: this.state.autoRoute,
+        autoApproveCommands: this.state.autoApproveCommands,
         collapseProcess: this.state.collapseProcess,
         chatFontScale: this.state.chatFontScale,
         themeMode: this.state.themeMode,
+        remoteHost: this.state.remoteHost,
+        pendingRemoteSeeds: Object.fromEntries(this.pendingRemoteSeeds.entries()),
       });
       void writeHostUiCache(payload);
     } catch {
@@ -849,34 +1229,86 @@ export class Store {
       if (rawCache) {
         const parsed = JSON.parse(rawCache) as {
           sessions?: SessionSummary[];
-          sessionCache?: Partial<Record<SessionEngine, SessionSummary[]>>;
+          sessionCache?: Partial<
+            Record<SessionSource | 'light' | 'full', SessionSummary[]>
+          >;
+          detailSnapshots?: Record<string, SessionDetail>;
+          workspaceCache?: Partial<Record<SessionSource, Workspace[]>>;
           draftPresetId?: string | null;
+          draftWorkspaceId?: string | null;
           defaultModel?: ModelChoice;
+          fullModelPreference?: ModelChoice;
           prewarmTier?: PrewarmTier;
+          keepFullWarm?: boolean;
           links?: ConversationLink[];
           sessionPins?: Record<string, 'light' | 'full'>;
           sessionFolders?: Record<string, string>;
           autoRoute?: boolean;
+          autoApproveCommands?: boolean;
           collapseProcess?: boolean;
           chatFontScale?: number;
           themeMode?: ThemeMode;
+          remoteHost?: { url: string; name: string; hostId: string; lastSeenAt: number } | null;
+          pendingRemoteSeeds?: Record<string, string>;
         };
+        if (parsed.pendingRemoteSeeds && typeof parsed.pendingRemoteSeeds === 'object') {
+          for (const [sid, seedText] of Object.entries(parsed.pendingRemoteSeeds)) {
+            if (sid && typeof seedText === 'string' && seedText && !this.pendingRemoteSeeds.has(sid)) {
+              this.pendingRemoteSeeds.set(sid, seedText);
+            }
+          }
+        }
+        if (parsed.detailSnapshots && typeof parsed.detailSnapshots === 'object') {
+          for (const [id, snapshot] of Object.entries(parsed.detailSnapshots)) {
+            if (
+              id &&
+              snapshot &&
+              Array.isArray(snapshot.turns) &&
+              snapshot.turns.length > 0 &&
+              !this.detailCache.has(id)
+            ) {
+              this.detailCache.set(id, { ...snapshot, turns: normalizeTurns(snapshot.turns) });
+            }
+          }
+        }
         if (Array.isArray(parsed.sessions) && this.state.sessions.length === 0) {
           nextPatch.sessions = parsed.sessions;
         }
         if (parsed.sessionCache && typeof parsed.sessionCache === 'object') {
-          const light = parsed.sessionCache.light;
-          const full = parsed.sessionCache.full;
+          const cache = parsed.sessionCache;
+          const list = (value: unknown): SessionSummary[] =>
+            Array.isArray(value) ? (value as SessionSummary[]) : [];
+          // 旧版只有 light/full；full 分不清 proot/remote，直接丢弃避免串源
+          const phoneLight = list(cache['phone-light']).length
+            ? list(cache['phone-light'])
+            : list(cache.light);
           nextPatch.sessionCache = {
-            light: Array.isArray(light) && this.state.sessionCache.light.length === 0 ? light : this.state.sessionCache.light,
-            full: Array.isArray(full) && this.state.sessionCache.full.length === 0 ? full : this.state.sessionCache.full,
+            'phone-light':
+              phoneLight.length > 0 && this.state.sessionCache['phone-light'].length === 0
+                ? phoneLight
+                : this.state.sessionCache['phone-light'],
+            'phone-proot': list(cache['phone-proot']),
+            computer: list(cache.computer),
+          };
+        }
+        if (parsed.workspaceCache && typeof parsed.workspaceCache === 'object') {
+          const cache = parsed.workspaceCache;
+          const list = (value: unknown): Workspace[] =>
+            Array.isArray(value) ? (value as Workspace[]) : [];
+          nextPatch.workspaceCache = {
+            'phone-light': list(cache['phone-light']),
+            'phone-proot': list(cache['phone-proot']),
+            computer: list(cache.computer),
           };
         }
         if (Array.isArray(parsed.links) && this.state.links.length === 0) {
-          nextPatch.links = parsed.links.filter(
-            (link): link is ConversationLink =>
-              Boolean(link && typeof link.id === 'string' && typeof link.lightSessionId === 'string'),
-          );
+          nextPatch.links = parsed.links
+            .filter(
+              (link): link is ConversationLink =>
+                Boolean(link && typeof link.id === 'string' && typeof link.lightSessionId === 'string'),
+            )
+            // 旧缓存没有 origin：按 handoffDirection/lightSessionId 推断，并校验 lease/pendingReturn
+            .map((link) => normalizeConversationLink(link));
         }
         if (parsed.sessionPins && typeof parsed.sessionPins === 'object') {
           nextPatch.sessionPins = parsed.sessionPins;
@@ -887,6 +1319,9 @@ export class Store {
         if (typeof parsed.autoRoute === 'boolean') {
           nextPatch.autoRoute = parsed.autoRoute;
         }
+        if (typeof parsed.autoApproveCommands === 'boolean') {
+          nextPatch.autoApproveCommands = parsed.autoApproveCommands;
+        }
         if (typeof parsed.collapseProcess === 'boolean') {
           nextPatch.collapseProcess = parsed.collapseProcess;
         }
@@ -896,19 +1331,40 @@ export class Store {
         if (
           parsed.themeMode === 'system' ||
           parsed.themeMode === 'light' ||
-          parsed.themeMode === 'dark'
+          parsed.themeMode === 'dark' ||
+          parsed.themeMode === 'deepy' ||
+          parsed.themeMode === 'violet' ||
+          parsed.themeMode === 'emerald'
         ) {
           nextPatch.themeMode = parsed.themeMode;
         }
         if (parsed.draftPresetId && !this.state.draftPresetId) {
           nextPatch.draftPresetId = parsed.draftPresetId;
         }
+        if (typeof parsed.draftWorkspaceId === 'string') {
+          nextPatch.draftWorkspaceId = parsed.draftWorkspaceId;
+        }
         if (parsed.defaultModel && !this.state.defaultModel) {
           nextPatch.defaultModel = parsed.defaultModel;
+        }
+        if (parsed.fullModelPreference && !this.state.fullModelPreference) {
+          nextPatch.fullModelPreference = parsed.fullModelPreference;
         }
         if (parsed.prewarmTier === 'trigger' || parsed.prewarmTier === 'smart' || parsed.prewarmTier === 'always') {
           nextPatch.prewarmTier = parsed.prewarmTier;
           this.emitEngine({ type: 'SET_TIER', tier: parsed.prewarmTier });
+        }
+        if (typeof parsed.keepFullWarm === 'boolean') {
+          this.keepFullWarm = parsed.keepFullWarm;
+        }
+        if (
+          parsed.remoteHost
+          && typeof parsed.remoteHost.url === 'string'
+          && !/^wss?:\/\/(127\.0\.0\.1|localhost|\[::1\])/i.test(parsed.remoteHost.url)
+          && typeof parsed.remoteHost.name === 'string'
+          && typeof parsed.remoteHost.hostId === 'string'
+        ) {
+          nextPatch.remoteHost = parsed.remoteHost;
         }
       }
       if (Object.keys(nextPatch).length > 0) this.patch(nextPatch);
@@ -930,6 +1386,8 @@ export class Store {
   }
 
   private pendingNotificationSessionId: string | null = null;
+  /** 本机完整引擎配对码缓存（与远程电脑配对码分开，避免旧 deviceKey/远程码盖掉本机配对） */
+  private localProotPairCode = '';
 
   /** 忘掉这台设备的配对（宿主那边需要手动删，或者下次从列表里撤） */
   async forgetDevice(): Promise<void> {
@@ -939,8 +1397,16 @@ export class Store {
   }
 
   /** 把配对码 / 设备密钥拼进地址，远程和本机完整引擎共用 */
-  private authEndpoint(target: string): string {
-    const code = (this.state.pairCode.trim() || this.state.host?.pairCode || '').trim();
+  private authEndpoint(target: string, preferredPairCode?: string): string {
+    const isLocalProot = target === LOCAL_WS_URL;
+    const code = isLocalProot
+      ? (
+          preferredPairCode ||
+          this.state.host?.pairCode ||
+          this.localProotPairCode ||
+          this.state.pairCode
+        ).trim()
+      : (preferredPairCode || this.state.pairCode || this.state.host?.pairCode || '').trim();
     const key = (this.state.deviceKey ?? '').trim();
     const params: string[] = [];
     if (key) params.push('key=' + encodeURIComponent(key));
@@ -949,16 +1415,45 @@ export class Store {
     return params.length > 0 ? target + separator + params.join('&') : target;
   }
 
-  async connect(url?: string): Promise<void> {
+  async connect(url?: string, options?: { allowLoopbackRemote?: boolean }): Promise<void> {
     const target = (url ?? this.state.url).trim();
-    this.patch({ url: target, error: null, conn: 'connecting' });
+    if (!target) {
+      this.setError('请输入电脑宿主地址');
+      return;
+    }
+    // 本机 proot 也走 127.0.0.1:8788；如果放进“电脑宿主”表单，会被误标成远程电脑。
+    // 仅当用户通过 Termux SSH 转发显式连接时才放行 loopback，并随后校验远端 caps.host.kind !== 'phone'。
+    const hostPart = target
+      .replace(/^wss?:\/\//i, '')
+      .split('/')[0]!
+      .replace(/^\[|\]$/g, '')
+      .split(':')[0]!
+      .toLowerCase();
+    if (
+      !options?.allowLoopbackRemote &&
+      (hostPart === '127.0.0.1' || hostPart === 'localhost' || hostPart === '::1')
+    ) {
+      this.setError('这是本机完整引擎的地址，不是电脑宿主。请填电脑的局域网 IP（如 ws://192.168.1.3:8788/ws）。');
+      this.patch({ conn: 'closed', connectModalOpen: true });
+      return;
+    }
+    this.patch({ url: target, error: null, conn: 'connecting', connectModalOpen: true });
 
     this.closeEngines();
-    const client = new EngineClient({ url: this.authEndpoint(target), autoReconnect: true });
+    const client = new EngineClient({
+      url: this.authEndpoint(target),
+      autoReconnect: true,
+      requestTimeoutMs: 45_000,
+    });
     const ok = await this.attach(client, 'remote', 'remote');
     if (!ok) {
-      // 远程没连上：把轻引擎接回来，别让界面停在"无引擎"状态
-      await this.runEngineEffects(this.emitEngine({ type: 'LINK_LOST', error: this.state.error ?? '远程宿主没连上', now: this.now() }));
+      const errMsg = this.state.error || `连接失败：无法连接到 ${target}。请确认电脑已运行 npm run engine 且手机电脑在同一 Wi-Fi。`;
+      // 远程没连上：把轻引擎接回作为底层待命，但绝不关闭连接弹窗与错误提示
+      await this.runEngineEffects(this.emitEngine({ type: 'LINK_LOST', error: errMsg, now: this.now() }));
+      this.patch({ error: errMsg, conn: 'closed', connectModalOpen: true });
+    } else {
+      // 已经连上就不要再把连接页盖在会话上
+      this.patch({ connectModalOpen: false });
     }
   }
 
@@ -982,11 +1477,15 @@ export class Store {
       this.setError('这台设备不支持完整引擎（需要原生构建，Expo Go 不行）');
       return false;
     }
-    await this.ensurePairCode();
+    const localPairCode = await this.ensurePairCode();
     const attemptId = this.state.engine.attemptId;
     let swapped = false;
     this.patch({ conn: 'connecting', error: null });
-    const client = new EngineClient({ url: this.authEndpoint(LOCAL_WS_URL), autoReconnect: true });
+    const client = new EngineClient({
+      url: this.authEndpoint(LOCAL_WS_URL, localPairCode),
+      autoReconnect: true,
+      requestTimeoutMs: 45_000,
+    });
     try {
       const caps = await withTimeout(
         client.connect(),
@@ -1004,13 +1503,30 @@ export class Store {
       // 回退时才会重新连轻引擎（见 PROOT_FAILED → connectLightFallback）。
       this.emitEngine({ type: 'LIGHT_CONNECTING' });
       swapped = true;
-      this.closeEngines();
-      this.patch({ url: LOCAL_WS_URL });
-      const attached = await this.attach(client, 'remote', 'proot', caps);
+      // 轻引擎 host 留着不关：自动回轻要先在**原轻会话**上 appendImport 再切回去。
+      this.closeEngines({ keepLightHost: true });
+      const attached = await this.attach(client, 'proot', 'proot', caps);
       this.suppressAutoOpen = false;
       if (!attached) throw new Error(this.state.error ?? '完整引擎握手失败');
-      // 切成功之后旧会话才变只读：失败回退时 currentId 还在，用户能继续用
-      this.patch({ currentId: null });
+      // 不再清空 currentId：切换引擎后会话页要能继续显示原会话，
+      // 由 detailReadOnlyEngine / link.activeSide 决定是否只读。
+      if (this.state.currentId && !this.handoffInFlight) {
+        const link = this.linkForSession(this.state.currentId);
+        const marker = this.state.detailReadOnlyEngine;
+        if (!link) {
+          if (marker === 'full') {
+            // 这个会话本来就属于完整引擎，切过来就恢复可写并立刻拉取最新对话
+            this.patch({ detailReadOnlyEngine: null });
+            await this.openSession(this.state.currentId);
+          } else if (marker === null) {
+            // 当前是轻引擎会话：先标记只读，用户可点「用完整模式继续」
+            this.patch({ detailReadOnlyEngine: 'light' });
+          }
+        } else if (link.activeSide === 'full' && marker === 'full') {
+          this.patch({ detailReadOnlyEngine: null });
+          await this.openSession(this.state.currentId);
+        }
+      }
       return true;
     } catch (err) {
       client.close();
@@ -1033,29 +1549,64 @@ export class Store {
     }
   }
 
-  /** 本机完整引擎第一次配对：桥打印过 6 位配对码，状态/日志里捞一下 */
-  private async ensurePairCode(): Promise<void> {
-    if (this.state.pairCode.trim() || this.state.deviceKey) return;
-    const fromHost = this.state.host?.pairCode;
-    if (fromHost) {
-      this.patch({ pairCode: fromHost });
-      return;
+  /** 本机完整引擎配对：优先读宿主状态里的 6 位配对码，其次从日志尾部提取（兼容冒号格式） */
+  private async ensurePairCode(): Promise<string> {
+    const fromState = (this.state.host?.pairCode ?? '').trim();
+    if (fromState) {
+      this.localProotPairCode = fromState;
+      if (fromState !== this.state.pairCode) this.patch({ pairCode: fromState });
+      return fromState;
     }
     try {
-      const logs = await hostLogs();
-      const found = logs.join('\n').match(/配对码\s+(\d{6})/);
-      if (found?.[1]) this.patch({ pairCode: found[1] });
+      const latest = await this.engineDeps.hostStatus();
+      const fromLatest = (latest?.pairCode ?? '').trim();
+      if (fromLatest) {
+        this.localProotPairCode = fromLatest;
+        if (fromLatest !== this.state.pairCode) this.patch({ pairCode: fromLatest });
+        return fromLatest;
+      }
     } catch {
-      /* 读不到就退回手输配对码 */
+      /* 继续从日志捞 */
     }
+    try {
+      let logs = await hostLogs();
+      let found = extractPairCodeFromLogs(logs);
+      if (!found && logs.length > 0 && !logs.join('\n').includes('已关闭鉴权')) {
+        // bridge /health 就绪与 stdout 刷出配对码之间可能有几毫秒管道延迟，补查一次
+        await sleep(150);
+        logs = await hostLogs();
+        found = extractPairCodeFromLogs(logs);
+      }
+      if (found) {
+        this.localProotPairCode = found;
+        if (found !== this.state.pairCode) this.patch({ pairCode: found });
+        return found;
+      }
+    } catch {
+      /* 读不到就退回已保存的密钥/手输配对码 */
+    }
+    return this.localProotPairCode;
   }
 
   /**
    * 连本机的轻引擎：引擎和 UI 在同一个 JS 进程里，传输层换成进程内调用，
    * 但 store 以上（含所有界面）看到的仍是一模一样的协议。
    */
+  /** 轻引擎沿用完整侧同款模型时，把 Low/High 也带过去，否则 flash 不会进入思考模式 */
+  private lightSetupWithFullEffort(setup: LightEngineSetup): LightEngineSetup {
+    const full = this.state.fullModelPreference;
+    if (!full?.reasoningEffort || setup.reasoningEffort) return setup;
+    if (modelFamily(setup.model) !== modelFamily(full.model)) return setup;
+    const isDeepSeek = /deepseek/i.test(setup.baseURL) || /deepseek/i.test(setup.providerName ?? '');
+    if (!isDeepSeek) return setup;
+    return { ...setup, reasoningEffort: full.reasoningEffort };
+  }
+
   async connectLight(setup: LightEngineSetup): Promise<void> {
-    this.patch({ conn: 'connecting', error: null });
+    const keepModalOpen = this.state.connectModalOpen;
+    const previousKind = this.state.engineKind;
+    setup = this.lightSetupWithFullEffort(setup);
+    this.patch({ conn: 'connecting', ...(keepModalOpen ? {} : { error: null }) });
     this.lightSetup = setup;
     this.emitEngine({ type: 'LIGHT_CONNECTING' });
     let host: LightHost | null = null;
@@ -1070,12 +1621,33 @@ export class Store {
       this.lightHost?.close();
       this.lightHost = host;
       this.client = client;
+      // 从完整引擎切回轻引擎时不要自动 reopen 旧完整会话（轻引擎里没有它）
+      this.suppressAutoOpen = true;
       const ok = await this.attach(client, 'light', 'light', caps);
+      this.suppressAutoOpen = false;
       if (ok) {
+        if (this.state.currentId && !this.handoffInFlight) {
+          const link = this.linkForSession(this.state.currentId);
+          const marker = this.state.detailReadOnlyEngine;
+          if (!link) {
+            if (marker === 'light') {
+              // 这个会话本来就属于轻引擎，切回来就恢复可写并立刻刷新正文
+              this.patch({ detailReadOnlyEngine: null });
+              await this.openSession(this.state.currentId);
+            } else if (marker === null && previousKind !== null && previousKind !== 'light') {
+              // 当前是完整引擎会话：在轻引擎里只读
+              this.patch({ detailReadOnlyEngine: 'full' });
+            }
+          } else if (link.activeSide === 'light' && marker === 'light') {
+            this.patch({ detailReadOnlyEngine: null });
+            await this.openSession(this.state.currentId);
+          }
+        }
         await saveLightConfig(setup);
         await saveLightSetupSkipped(false);
       }
     } catch (err) {
+      this.suppressAutoOpen = false;
       client?.close();
       host?.close();
       // 失败别停在「连接中」；清掉引擎链路，回退逻辑才会重新连
@@ -1085,9 +1657,18 @@ export class Store {
     }
   }
 
-  private closeEngines(): void {
+  /**
+   * 关掉当前链路。
+   *
+   * `keepLightHost`：切到完整引擎时轻引擎 host 不 close，继续作为「自动回轻」
+   * 的原地追加目标（`sessions.appendImport` 走它）；切回轻引擎时 connectLight
+   * 会用它自己的新 host 替换并关掉旧的。
+   */
+  private closeEngines(options: { keepLightHost?: boolean } = {}): void {
+    this.stopRunReconciler();
     this.client?.close();
     this.client = null;
+    if (options.keepLightHost) return;
     this.lightHost?.close();
     this.lightHost = null;
   }
@@ -1098,29 +1679,73 @@ export class Store {
    */
   private async attach(
     client: EngineTransport,
-    kind: 'remote' | 'light',
+    kind: 'remote' | 'proot' | 'light',
     link: EngineLink = kind === 'light' ? 'light' : 'remote',
     preconnectedCaps?: Capabilities,
   ): Promise<boolean> {
     this.client = client;
+    this.lastEventSeq = 0;
     this.patch({ engineKind: kind });
 
+    let prevConn: ConnectionState = this.state.conn;
     client.onStateChange((conn, connDetail) => {
+      const wasReconnecting = prevConn === 'reconnecting';
+      prevConn = conn;
       this.patch({ conn, connDetail });
+      // 链路已断：不会再有权威 user turn 到达，乐观插话先清掉
+      if (conn === 'closed') this.clearPendingSteers();
+      if (wasReconnecting && conn === 'connected') {
+        void this.syncActiveSessionAfterRecovery();
+      }
     });
 
-    client.onAny((event) => this.applyEvent(event.event, event.data));
+    client.onAny((event) => {
+      if (typeof event.seq === 'number' && event.seq > this.lastEventSeq) {
+        this.lastEventSeq = event.seq;
+      }
+      this.applyEvent(event.event, event.data);
+    });
 
     try {
       const caps = preconnectedCaps ?? (await client.connect());
+      if (link === 'remote' && caps.host.kind === 'phone') {
+        client.close();
+        this.client = null;
+        throw new Error('检测到的目标是手机本地引擎而非电脑宿主（请核对电脑 IP 与端口）');
+      }
+      const capsWorkspaces = (caps as Capabilities & { workspaces?: Workspace[] }).workspaces ?? [];
+      const source =
+        kind === 'light' ? 'phone-light' : kind === 'proot' ? 'phone-proot' : 'computer';
+      const keepModalOpen = this.state.connectModalOpen;
+      const keepError = keepModalOpen && Boolean(this.state.error);
       this.patch({
         caps,
         conn: 'connected',
-        connectModalOpen: false,
-        error: null,
+        connectModalOpen: keepModalOpen,
+        error: keepError ? this.state.error : null,
+        workspaces:
+          capsWorkspaces.length > 0 ? capsWorkspaces : this.state.workspaceCache[source],
+        ...(capsWorkspaces.length > 0
+          ? {
+              workspaceCache: {
+                ...this.state.workspaceCache,
+                [source]: capsWorkspaces,
+              },
+            }
+          : {}),
         draftPresetId: this.state.draftPresetId ?? caps.presets[0]?.id ?? null,
       });
       await this.refreshSessions();
+      if (link === 'remote' && this.state.url.trim()) {
+        this.patch({
+          remoteHost: {
+            url: this.state.url.trim(),
+            name: caps.host.name,
+            hostId: caps.host.id,
+            lastSeenAt: Date.now(),
+          },
+        });
+      }
       void ensureNotificationPermission();
       // 连上就把模型/权限/工作区拉到本地：头部徽标和新会话要立刻可用
       void this.refreshModels();
@@ -1139,8 +1764,20 @@ export class Store {
         void this.openSession(this.state.currentId);
       }
       if (link === 'light') this.emitEngine({ type: 'LIGHT_READY', now: this.now() });
-      else if (link === 'proot') this.emitEngine({ type: 'PROOT_CONNECTED' });
-      else this.emitEngine({ type: 'REMOTE_ATTACHED' });
+      else if (link === 'proot') {
+        // 一旦完整引擎成功跑过，后续回轻默认热备 proot；不再每次重新冷启动。
+        this.keepFullWarm = true;
+        this.persistUiCache();
+        this.emitEngine({ type: 'PROOT_CONNECTED' });
+      } else {
+        this.emitEngine({ type: 'REMOTE_ATTACHED' });
+        void this.syncPhoneVaultToRemote();
+      }
+      // 上次退出前没回轻成功的会话：链路就绪后重试（append 幂等，不会重复）。
+      // 连着电脑宿主时不动手机的轻/完整链路，等切回本机模式再说。
+      if (link !== 'remote' && this.state.links.some((item) => item.pendingReturn)) {
+        void this.retryPendingReturn();
+      }
       return true;
     } catch (err) {
       this.patch({ conn: 'closed' });
@@ -1154,13 +1791,20 @@ export class Store {
     this.closeEngines();
     this.client?.close();
     this.client = null;
+    this.activeRun = null;
+    this.queuedNextRounds.clear();
+    this.queuedRunIds.clear();
+    this.clearPendingSteers();
     this.patch({
       conn: 'closed',
       caps: hostAvailable ? LOCAL_DEFAULT_CAPS : null,
       detail: null,
+      detailLoading: false,
       currentId: null,
       account: null,
       engineKind: null,
+      // 断开后必须回到主路由，否则 settings/files 等页会盖住 ConnectScreen
+      view: 'main',
       connectModalOpen: true,
     });
     // 用户主动断开：只更新状态机，不自动重连（effects 不执行）
@@ -1173,11 +1817,19 @@ export class Store {
     if (!this.client) return;
     try {
       const { sessions: incoming } = await this.client.request('sessions.list', {});
-      const links = this.state.links;
+      const links = this.state.engineKind === 'remote' ? [] : this.state.links;
+      const displayLinks = this.state.engineKind === 'remote' ? [] : preferredLinks(this.state.links);
+      // 被新 link 取代的旧 link：它指向的旧轻会话也不要在列表里单独出现
+      const hiddenLightIds = new Set(
+        links
+          .filter((link) => !displayLinks.includes(link))
+          .map((link) => link.lightSessionId),
+      );
       const visible: SessionSummary[] = [];
       const seen = new Set<string>();
       for (const session of incoming) {
-        const link = this.linkByFullSession(session.id);
+        if (hiddenLightIds.has(session.id)) continue;
+        const link = displayLinks.find((item) => item.fullSessionId === session.id);
         if (link) {
           // 完整物理会话 → 逻辑条目：标题/预设用轻引擎侧，状态/preview 用完整侧
           if (seen.has(link.id)) {
@@ -1214,7 +1866,7 @@ export class Store {
         seen.add(session.id);
       }
       // 完整引擎的 sessions.list 只有 proot 会话：把轻引擎逻辑条目留在列表里
-      for (const link of links) {
+      for (const link of displayLinks) {
         if (seen.has(link.id)) continue;
         const previous = this.state.sessions.find((item) => item.id === link.id);
         if (previous) {
@@ -1244,8 +1896,8 @@ export class Store {
       }
       this.patch({
         sessions: visible,
-        ...(this.sessionEngine()
-          ? { sessionCache: { ...this.state.sessionCache, [this.sessionEngine()!]: visible } }
+        ...(this.sessionSource()
+          ? { sessionCache: { ...this.state.sessionCache, [this.sessionSource()!]: visible } }
           : {}),
         ...(detail ? { detail } : {}),
       });
@@ -1255,33 +1907,221 @@ export class Store {
     }
   }
 
-  private sessionEngine(): SessionEngine | null {
-    if (this.state.engineKind === 'light') return 'light';
-    if (this.state.engineKind === 'remote') return 'full';
+  private sessionSource(): SessionSource | null {
+    if (this.state.engineKind === 'light') return 'phone-light';
+    if (this.state.engineKind === 'proot') return 'phone-proot';
+    if (this.state.engineKind === 'remote') return 'computer';
     return null;
   }
 
-  /** M2.6：当前引擎列表 + 另一个引擎的缓存，合并后给抽屉用 */
+  /** 手机（轻+完整）和电脑三份来源合并，UI 再按「手机 / 电脑」分组 */
   sessionRows(): SessionRow[] {
-    const current = this.sessionEngine() ?? 'light';
-    const other: SessionEngine = current === 'light' ? 'full' : 'light';
-    return mergeSessionRows(
-      this.state.sessions,
-      current,
-      this.state.sessionCache[other],
-      other,
+    const current = this.sessionSource() ?? 'phone-light';
+    const cached = (Object.keys(this.state.sessionCache) as SessionSource[])
+      .filter((source) => source !== current)
+      .map((source) => ({ source, sessions: this.state.sessionCache[source] }));
+    return dedupeLinkedRows(
+      mergeSessionRows(this.state.sessions, current, cached),
+      this.state.links,
     );
   }
 
-  /** M2.6：点另一个引擎的会话先切引擎（完整会起 proot），再按原 id 打开 */
-  async openSessionRow(id: string, engine: SessionEngine): Promise<void> {
-    if (!this.client) return;
-    const current = this.sessionEngine();
-    if (current !== engine) {
-      const ok = await this.switchEngine(engine);
-      if (!ok) return;
+  async disconnectAndSwitchToLight(): Promise<void> {
+    this.closeEngines();
+    this.patch({
+      conn: 'closed',
+      engineKind: null,
+      connectModalOpen: false,
+      error: null,
+    });
+    this.emitEngine({ type: 'LINK_LOST', error: '已断开远程电脑', now: this.now() });
+    await this.connectLightEffect();
+  }
+
+  /** 点会话行：按逻辑 link 的 activeSide 决定目标；另一个引擎只读打开，不静默切换 */
+  async openSessionRow(id: string, source: SessionSource, summary?: SessionSummary): Promise<void> {
+    const link = this.linkForSession(id);
+    const logicalId = link?.id ?? id;
+    const effectiveSource: SessionSource = link
+      ? link.activeSide === 'light'
+        ? 'phone-light'
+        : 'phone-proot'
+      : source;
+    const current = this.sessionSource();
+    if (current !== effectiveSource) {
+      if (effectiveSource === 'computer') {
+        const url = this.state.remoteHost?.url;
+        if (!url) {
+          this.setError('还没有连接过电脑宿主；先去连接页扫描或填地址。');
+          this.patch({ connectModalOpen: true });
+          return;
+        }
+        await this.connect(url);
+        if (this.state.engineKind !== 'remote') return;
+        this.patch({ connectModalOpen: false });
+      } else if (effectiveSource === 'phone-light') {
+        if (this.state.engineKind === 'remote') {
+          await this.disconnectAndSwitchToLight();
+        } else if (this.state.engineKind !== 'light') {
+          // 当前在完整引擎打开轻侧会话：只读展示缓存，不强制切回轻引擎。
+          await this.openForeignSession(logicalId, 'phone-light', summary);
+          return;
+        }
+      } else {
+        // phone-proot：当前在轻引擎时只读展示完整侧缓存，用户点横幅再切完整。
+        if (this.state.engineKind === 'remote') {
+          await this.disconnectAndSwitchToLight();
+        }
+        if (this.state.engineKind !== 'proot') {
+          await this.openForeignSession(logicalId, 'phone-proot', summary);
+          return;
+        }
+      }
     }
-    await this.openSession(id);
+    if (!this.client) return;
+    await this.openSession(logicalId);
+  }
+
+  /**
+   * 打开“另一个引擎”的会话：当前引擎不切换，只展示缓存正文并标记只读。
+   * 会话页的「用完整模式继续」会把轻引擎上下文交接到完整引擎。
+   */
+  private async openForeignSession(
+    id: string,
+    source: SessionSource,
+    summaryHint?: SessionSummary,
+  ): Promise<void> {
+    this.flushDeltas();
+    this.pendingDelta.clear();
+    const previousDetail = this.state.detail;
+    const previousId = this.state.currentId;
+    if (
+      previousDetail &&
+      previousId &&
+      previousId !== id &&
+      (!this.state.detailReadOnlyEngine || previousDetail.turns.length > 0)
+    ) {
+      this.rememberDetail(previousId, previousDetail);
+      const prevLink = this.linkForSession(previousId);
+      if (!prevLink || prevLink.activeSide === 'light') {
+        this.rememberBaseDetail(previousId, previousDetail);
+      }
+    }
+
+    const link = this.linkForSession(id);
+    const candidates = [
+      this.detailCache.get(id),
+      link?.fullSessionId ? this.detailCache.get(link.fullSessionId) : undefined,
+      link?.lightSessionId ? this.detailCache.get(link.lightSessionId) : undefined,
+      this.baseDetails.get(id),
+    ];
+    const cached = candidates.find((c) => c && c.turns.length > 0) ?? candidates.find(Boolean);
+    const summary =
+      summaryHint ??
+      this.state.sessionCache[source].find((session) => session.id === id) ??
+      this.state.sessions.find((session) => session.id === id);
+    const detail: SessionDetail =
+      cached ??
+      (summary
+        ? { ...summary, turns: [], contract: { tools: [], net: 'allow' } }
+        : {
+            id,
+            title: '会话',
+            presetId: this.state.draftPresetId ?? 'standard',
+            workspaceId: '',
+            hostId: this.state.caps?.host.id ?? 'local',
+            status: 'idle',
+            updatedAt: Date.now(),
+            unread: 0,
+            preview: '',
+            turns: [],
+            contract: { tools: [], net: 'allow' },
+          });
+    const seq = ++this.openSessionSeq;
+    const canFetchProot =
+      source === 'phone-proot' &&
+      this.state.engine.prootWarm &&
+      (!cached || cached.turns.length === 0);
+    const canFallbackLight =
+      source === 'phone-proot' &&
+      Boolean(link?.lightSessionId) &&
+      this.state.engineKind === 'light' &&
+      Boolean(this.client) &&
+      (!cached || cached.turns.length === 0) &&
+      !canFetchProot;
+
+    this.patch({
+      currentId: id,
+      detail,
+      detailReadOnlyEngine: source === 'phone-light' ? 'light' : 'full',
+      detailLoading: canFetchProot || canFallbackLight,
+      busy: false,
+      error: null,
+    });
+
+    if (canFetchProot) {
+      void this.fetchForeignProotDetail(id, link ?? null, seq);
+    } else if (canFallbackLight && link?.lightSessionId && this.client) {
+      void this.client
+        .request('sessions.get', { sessionId: link.lightSessionId })
+        .then(({ session }) => {
+          if (this.openSessionSeq !== seq || this.state.currentId !== id) return;
+          const merged = mergeDetail(link, { ...session, turns: normalizeTurns(session.turns) }, null) ?? session;
+          this.rememberDetail(id, merged);
+          this.persistUiCache();
+          this.patch({ detail: merged, detailLoading: false });
+        })
+        .catch(() => {
+          if (this.openSessionSeq === seq && this.state.currentId === id) {
+            this.patch({ detailLoading: false });
+          }
+        });
+    }
+  }
+
+  /** 当前在轻引擎但完整引擎已在后台保活时，静默通过本机 8788 拉取只读历史详情 */
+  private async fetchForeignProotDetail(
+    logicalId: string,
+    link: ConversationLink | null,
+    seq: number,
+  ): Promise<void> {
+    const targetSessionId = link?.fullSessionId ?? logicalId;
+    let client: EngineClient | null = null;
+    try {
+      const localPairCode = await this.ensurePairCode();
+      client = new EngineClient({
+        url: this.authEndpoint(LOCAL_WS_URL, localPairCode),
+        autoReconnect: false,
+      });
+      await withTimeout(client.connect(), 3000, 'proot detail connect');
+      const { session } = await withTimeout(
+        client.request('sessions.get', { sessionId: targetSessionId }),
+        3500,
+        'proot sessions.get',
+      );
+      if (this.openSessionSeq !== seq || this.state.currentId !== logicalId) return;
+      let turns = normalizeTurns(session.turns);
+      const active = session.status === 'running' || session.status === 'waiting_approval';
+      if (!active) {
+        turns = turns.map((t) => (t.status === 'streaming' ? { ...t, status: 'done' as const } : t));
+      }
+      let nextDetail: SessionDetail = { ...session, id: logicalId, turns };
+      if (link) {
+        const base = this.baseDetails.get(logicalId) ?? this.detailCache.get(link.lightSessionId) ?? null;
+        nextDetail = mergeDetail(link, base, { ...session, turns }) ?? nextDetail;
+      }
+      if (nextDetail.turns.length > 0) {
+        this.rememberDetail(logicalId, nextDetail);
+        this.persistUiCache();
+      }
+      this.patch({ detail: nextDetail, detailLoading: false });
+    } catch {
+      if (this.openSessionSeq === seq && this.state.currentId === logicalId) {
+        this.patch({ detailLoading: false });
+      }
+    } finally {
+      client?.close();
+    }
   }
 
   /**
@@ -1297,7 +2137,7 @@ export class Store {
     // 显式传 null = 打开官方前端首页；不传才回落到当前会话
     const requested = 'sessionId' in options ? options.sessionId : this.state.currentId;
     const target = this.webSessionTargetFor(requested);
-    if (this.state.engineKind !== 'remote') {
+    if (this.state.engineKind !== 'remote' && this.state.engineKind !== 'proot') {
       const ok = await this.switchEngine('full');
       if (!ok) {
         throw new Error(this.state.error ?? '完整引擎没起来，打不开官方 Web 界面');
@@ -1319,7 +2159,9 @@ export class Store {
       if (link.activeSide === 'full' && link.fullSessionId) return { id: link.fullSessionId };
       return { note: '当前是轻引擎会话，官方 Web 前端只能打开完整引擎页面；已打开首页。' };
     }
-    if (this.state.engineKind === 'remote') return { id: logicalId };
+    if (this.state.engineKind === 'remote' || this.state.engineKind === 'proot') {
+      return { id: logicalId };
+    }
     return { note: '当前会话不在完整引擎，已打开官方 Web 前端首页。' };
   }
 
@@ -1339,7 +2181,11 @@ export class Store {
     else if (!this.engineStarted) await this.engineStart();
 
     const target: EngineTarget = engine === 'light' ? 'light' : 'full';
-    if (target === 'full' ? this.state.engineKind !== 'remote' : this.state.engineKind !== 'light') {
+    if (
+      target === 'full'
+        ? this.state.engineKind !== 'remote' && this.state.engineKind !== 'proot'
+        : this.state.engineKind !== 'light'
+    ) {
       const ok = await this.switchEngine(target);
       if (!ok) {
         const error =
@@ -1358,6 +2204,156 @@ export class Store {
     // openSession 只改 detail/currentId；这里成功后才把用户从设置/WebView 带回会话页
     this.patch({ view: 'main', connectModalOpen: false, error: null });
     return { ok: true };
+  }
+
+  /**
+   * 手机会话 → 电脑：在电脑 DSH 里建一条真实会话，并把本机历史压成 seed 发过去。
+   * 不是实时双向同步，是“复制/接管”；电脑侧之后可以独立继续。
+   */
+  async pushSessionToComputer(logicalId: string): Promise<boolean> {
+    const url = this.state.remoteHost?.url;
+    if (!url) {
+      this.setError('还没有连接过电脑宿主；先在连接页扫描或填地址。');
+      this.patch({ connectModalOpen: true });
+      return false;
+    }
+    let detail = this.state.detail?.id === logicalId ? this.state.detail : null;
+    if (!detail && this.client) {
+      try {
+        const res = await this.client.request('sessions.get', {
+          sessionId: this.physicalIdFor(logicalId),
+        });
+        detail = res.session;
+      } catch (error) {
+        this.fail(error);
+        return false;
+      }
+    }
+    if (!detail) {
+      this.setError('找不到要推送的会话内容');
+      return false;
+    }
+
+    const handoff = buildHandoff({
+      conversationId: logicalId,
+      reason: 'cross-device',
+      from: {
+        engine: this.state.engineKind === 'light' ? 'light' : 'full',
+        sessionId: detail.id,
+      },
+      presetId: detail.presetId,
+      history: turnDetailToHistory(detail.turns),
+      turns: detail.turns,
+    });
+    const seed = buildSeedText(handoff);
+
+    if (this.state.engineKind !== 'remote') {
+      await this.connect(url);
+      // connect 会改 store；TS 的控制流收窄不知道这一点，用 string 比较避免误报
+      if ((this.state.engineKind as string) !== 'remote') return false;
+    }
+
+    try {
+      // 手机的锦囊 id（light/…）在电脑宿主上不一定存在：有同名就用，没有落到它的第一个预设
+      const hostPresets = this.state.caps?.presets ?? [];
+      const presetId =
+        hostPresets.find((preset) => preset.id === detail.presetId)?.id ??
+        hostPresets[0]?.id ??
+        detail.presetId;
+      const created = await this.requestFull('sessions.create', {
+        presetId,
+        title: detail.title,
+      });
+      // 不立即调 sessions.send(seed)，避免提前空跑一轮消耗额度：
+      // 先把交接上下文挂在待注入池里，等用户在电脑端发出首条提问时自动拼入；同时顺手推一份进电脑 Vault。
+      this.pendingRemoteSeeds.set(created.session.id, seed);
+      const previewDetail: SessionDetail = {
+        ...created.session,
+        turns: detail.turns.slice(-12),
+        contract: detail.contract,
+      };
+      this.rememberDetail(created.session.id, previewDetail);
+      this.persistUiCache();
+      await this.refreshSessions();
+      void this.syncPhoneVaultToRemote();
+      this.showInAppNotice({
+        kind: 'done',
+        title: '已在电脑端建好接力会话',
+        body: '上下文已就绪，发下一条消息时会自动带上手机历史（不提前扣费）。',
+        sessionId: created.session.id,
+        engine: 'full',
+      });
+      return true;
+    } catch (error) {
+      this.fail(error);
+      return false;
+    }
+  }
+
+  /**
+   * 电脑会话 → 手机：与「在电脑继续」反向的复制/接管。
+   *
+   * 和 pushSessionToComputer 不同，这里走轻引擎的 `sessions.import`：只重建历史 + seed，
+   * 不触发模型回合（用户自己接着问）；电脑侧会话保持原样，两边之后独立。
+   */
+  async continueComputerInPhone(remoteSessionId: string): Promise<boolean> {
+    if (this.state.engineKind !== 'remote') {
+      this.setError('先在「电脑」tab 打开这个会话，再发起「在手机继续」');
+      return false;
+    }
+    this.noteUserActivity();
+    let detail: SessionDetail;
+    try {
+      detail = (await this.requestFull('sessions.get', { sessionId: remoteSessionId })).session;
+    } catch (error) {
+      this.fail(error);
+      return false;
+    }
+
+    const userText = lastUserTextFromDetail(detail);
+    const assistantText = lastAssistantTextFromDetail(detail);
+    const handoff = buildHandoff({
+      conversationId: remoteSessionId,
+      reason: 'continue_in_light',
+      from: { engine: 'full', sessionId: remoteSessionId },
+      presetId: detail.presetId,
+      history: turnDetailToHistory(detail.turns),
+      turns: detail.turns,
+      ...(userText ? { userText } : {}),
+      ...(assistantText ? { assistantText } : {}),
+      limit: 8,
+    });
+    const seed = buildReverseSeedText(handoff);
+
+    if (!(await this.switchToLightForHandoff())) {
+      this.setError('轻引擎没连上，反向交接已取消');
+      return false;
+    }
+    try {
+      // 电脑的 presetId（standard/…）在轻引擎里没有：优先轻引擎自己的 light
+      const lightPresets = this.state.caps?.presets ?? [];
+      const presetId =
+        lightPresets.find((preset) => preset.id === 'light')?.id ?? lightPresets[0]?.id ?? 'light';
+      const { session: imported } = await this.requestLight('sessions.import', {
+        presetId,
+        title: detail.title,
+        text: seed,
+        handoffId: handoff.handoffId,
+        seedMarker: handoff.seedMarker,
+        ...(handoff.replay ? { replay: handoff.replay } : {}),
+      });
+      await this.applyLightSessionModel(imported.id, detail.model);
+      // 直接把新会话推到前台：copy 语义，不建 ConversationLink（电脑侧不做只读绑定）
+      const { session: lightDetail } = await this.requestLight('sessions.get', {
+        sessionId: imported.id,
+      });
+      this.patch({ currentId: imported.id, detail: lightDetail, view: 'main', error: null });
+      await this.refreshSessions();
+      return true;
+    } catch (error) {
+      this.fail(error);
+      return false;
+    }
   }
 
   /** M2.6：完整会话 → 轻引擎继续（摘要 + 最近 8 轮 + 工具结果，原完整会话之后只读） */
@@ -1404,6 +2400,7 @@ export class Store {
         seedMarker: handoff.seedMarker,
         ...(handoff.replay ? { replay: handoff.replay } : {}),
       });
+      await this.applyLightSessionModel(imported.id, fullDetail.model);
       const { session: lightDetail } = await this.requestLight('sessions.get', {
         sessionId: imported.id,
       });
@@ -1419,6 +2416,8 @@ export class Store {
         handoffId: handoff.handoffId,
         seedMarker: handoff.seedMarker,
         handoffDirection: 'full_to_light',
+        // 完整出身的副本：以后即使再回完整引擎也不自动回轻。
+        origin: 'full',
         ...(seedTurnId ? { seedTurnId } : {}),
         updatedAt: this.now(),
       };
@@ -1436,44 +2435,189 @@ export class Store {
     }
   }
 
+  /**
+   * 从轻引擎界面发起「在轻引擎继续」：
+   * 完整会话当前在轻引擎里只读，先临时切到完整引擎拿到真实 detail，
+   * 再走 continueFullInLight 导入轻引擎并切回来。
+   */
+  async continueFullInLightFromLight(fullSessionId: string): Promise<boolean> {
+    if (this.state.engine.mode !== 'full') {
+      const ok = await this.switchEngine('full');
+      if (!ok) return false;
+    }
+    return this.continueFullInLight(fullSessionId);
+  }
+
+  /**
+   * 把当前会话交接到完整引擎继续。
+   *
+   * 用户点会话页的引擎角标 / 只读副本上的「用完整模式继续」时调用：
+   * - 已在轻引擎：走正常的 light → full 交接（建完整会话、发 seed）；
+   * - 已在完整引擎（只读副本）：不再切换引擎，只用缓存正文补建完整会话。
+   */
+  async continueCurrentInFull(text?: string, files?: FileRef[]): Promise<HandoffOutcome> {
+    const outcome = (ok: boolean, stage: HandoffOutcome['stage']): HandoffOutcome => ({
+      ok,
+      stage,
+      ...(ok ? {} : this.state.error ? { error: this.state.error } : {}),
+    });
+    const logicalId = this.state.currentId;
+    if (!logicalId) {
+      const ok = await this.switchEngine('full');
+      this.lastHandoffStage = ok ? 'linked' : 'before-seed';
+      return outcome(ok, this.lastHandoffStage);
+    }
+    const link = this.linkForSession(logicalId);
+    if (link?.status === 'active' && link.activeSide === 'full') {
+      if (this.state.engine.mode !== 'full') {
+        const ok = await this.switchEngine('full');
+        this.lastHandoffStage = ok ? 'linked' : 'before-seed';
+        return outcome(ok, this.lastHandoffStage);
+      }
+      return outcome(true, 'linked');
+    }
+    if (!this.state.detail) {
+      const ok = await this.switchEngine('full');
+      this.lastHandoffStage = ok ? 'linked' : 'before-seed';
+      return outcome(ok, this.lastHandoffStage);
+    }
+    const detail = this.state.detail;
+    const newText = text?.trim();
+    const stagedFiles =
+      files ?? this.state.pendingAttachments.filter((item) => item.status === 'ready').map(toFileRef);
+    const ok = await this.beginHandoff({
+      logicalId,
+      reason: 'manual_switch',
+      userText: newText || lastUserTextFromDetail(detail),
+      ...(lastAssistantTextFromDetail(detail)
+        ? { assistantText: lastAssistantTextFromDetail(detail) }
+        : {}),
+      ...(stagedFiles.length > 0 ? { files: stagedFiles } : {}),
+      ...(newText ? { title: newText.length > 18 ? `${newText.slice(0, 18)}…` : newText } : {}),
+    });
+    // seed 已落地（或 link 已激活）时，新消息已经带进完整引擎，附件也不能再发第二次
+    if (ok || this.lastHandoffStage !== 'before-seed') {
+      this.patch({ pendingAttachments: [] });
+    }
+    return outcome(ok, this.lastHandoffStage);
+  }
+
   async openSession(id: string): Promise<void> {
     if (!this.client) return;
     this.noteUserActivity();
+    this.flushDeltas();
+    this.pendingDelta.clear();
+    // 从设置子页/搜索/通知进来时，聊天必须落在主界面
+    this.patch({ view: 'main', viewReturn: null });
+
+    const previousId = this.state.currentId;
+    const previousDetail = this.state.detail;
     const link = this.linkForSession(id);
     const logicalId = link?.id ?? id;
+
+    // 如果之前有打开的会话且不是当前要打开的，保存旧详情到缓存
+    if (
+      previousDetail &&
+      previousId &&
+      previousId !== logicalId &&
+      (!this.state.detailReadOnlyEngine || previousDetail.turns.length > 0)
+    ) {
+      this.rememberDetail(previousId, previousDetail);
+      const prevLink = this.linkForSession(previousId);
+      if (!prevLink || prevLink.activeSide === 'light') {
+        this.rememberBaseDetail(previousId, previousDetail);
+      }
+    }
+
     const cached = this.detailCache.get(logicalId);
-    this.detailCache.delete(logicalId);
-    // 重进会话先把 currentId/detail 切过去，避免 sessions.get 期间到达的流式帧被丢
-    this.patch(
-      cached
-        ? { busy: true, error: null, currentId: logicalId, detail: cached }
-        : { busy: true, error: null },
-    );
+    const seq = ++this.openSessionSeq;
+
+    // 先推一个空壳详情：点击后右侧页面立刻滑入，标题/输入框先到位，
+    // sessions.get 在转场动画期间并行拉取；不要让用户等 IPC 再开始转场。
+    const currentSource = this.sessionSource();
+    const summary =
+      this.state.sessions.find((s) => s.id === logicalId || s.id === id) ??
+      (currentSource
+        ? this.state.sessionCache[currentSource].find((s) => s.id === logicalId || s.id === id)
+        : undefined);
+    const fallback: SessionDetail = summary
+      ? { ...summary, turns: [], contract: { tools: [], net: 'allow' } }
+      : {
+          id: logicalId,
+          title: '会话',
+          presetId: this.state.draftPresetId ?? 'standard',
+          workspaceId: '',
+          hostId: this.state.caps?.host.id ?? 'local',
+          status: 'idle',
+          updatedAt: Date.now(),
+          unread: 0,
+          preview: '',
+          turns: [],
+          contract: { tools: [], net: 'allow' },
+        };
+    this.patch({
+      busy: true,
+      error: null,
+      currentId: logicalId,
+      detail: cached ?? fallback,
+      detailLoading: !cached,
+      detailReadOnlyEngine: null,
+    });
 
     if (link) {
-      await this.openLinkedSession(link, cached);
+      await this.openLinkedSession(link, cached, seq);
+      if (this.openSessionSeq === seq) {
+        this.patch({ detailLoading: false });
+      }
       return;
     }
 
     try {
-      const { session } = await this.client.request('sessions.get', { sessionId: id });
-      let turns = session.turns;
+      let { session } = await this.client.request('sessions.get', { sessionId: id });
+      if (this.openSessionSeq !== seq) return;
+      let turns = normalizeTurns(session.turns);
       const active = session.status === 'running' || session.status === 'waiting_approval';
-      const live = active
-        ? cached?.turns.find((t) => t.role === 'assistant' && t.status === 'streaming')
-        : undefined;
-      if (live) turns = overlayLiveTurn(turns, live);
-      turns = normalizeTurns(turns);
-      this.patch({ detail: { ...session, turns }, currentId: id, busy: false });
+      if (!active) {
+        turns = turns.map((t) => (t.status === 'streaming' ? { ...t, status: 'done' as const } : t));
+      }
+      if (turns.length === 0 && this.state.engineKind === 'proot' && summary?.preview?.trim()) {
+        // proot 刚拉起时会话文件可能仍在恢复，稍等 450ms 重试一次避免空白闪现
+        await new Promise<void>((resolve) => setTimeout(resolve, 450));
+        if (this.openSessionSeq !== seq || !this.client) return;
+        const retry = await this.client.request('sessions.get', { sessionId: id });
+        if (this.openSessionSeq !== seq) return;
+        let retryTurns = normalizeTurns(retry.session.turns);
+        const retryActive =
+          retry.session.status === 'running' || retry.session.status === 'waiting_approval';
+        if (!retryActive) {
+          retryTurns = retryTurns.map((t) =>
+            t.status === 'streaming' ? { ...t, status: 'done' as const } : t,
+          );
+        }
+        if (retryTurns.length > 0) {
+          session = retry.session;
+          turns = retryTurns;
+        }
+      }
+      const baseTurns = this.state.currentId === id ? (this.state.detail?.turns ?? []) : [];
+      const stableTurns = reconcileTurns(baseTurns, turns);
+      const nextDetail = { ...session, turns: stableTurns };
+      this.rememberDetail(id, nextDetail);
+      this.persistUiCache();
+      this.patch({ detail: nextDetail, currentId: id, busy: false, detailLoading: false });
       // 重新打开会话时把还没回答的提问捞回来（真引擎那边由桥维护）
       const { approvals } = await this.client.request('approvals.list', { sessionId: id });
+      if (this.openSessionSeq !== seq) return;
       const map: Record<string, Approval> = {};
       for (const a of approvals) {
         if (a.sessionId === id) map[a.id] = a;
       }
       this.patch({ approvals: map });
     } catch (err) {
-      this.fail(err);
+      if (this.openSessionSeq === seq) {
+        this.patch({ detailLoading: false });
+        this.fail(err);
+      }
     }
   }
 
@@ -1483,7 +2627,11 @@ export class Store {
    * - active full 但 proot 已停 → 只读显示缓存，绝不在 light 里重放；
    * - active light → 正常拉轻引擎详情。
    */
-  private async openLinkedSession(link: ConversationLink, cached?: SessionDetail): Promise<void> {
+  private async openLinkedSession(
+    link: ConversationLink,
+    cached?: SessionDetail,
+    seq?: number,
+  ): Promise<void> {
     const base = this.baseDetails.get(link.id) ?? cached ?? null;
     const logicalId = link.id;
     try {
@@ -1492,13 +2640,23 @@ export class Store {
           const { session } = await this.client!.request('sessions.get', {
             sessionId: link.fullSessionId,
           });
+          if (seq !== undefined && this.openSessionSeq !== seq) return;
           const merged = mergeDetail(link, base, session);
-          this.patch({ detail: merged ?? session, currentId: logicalId, busy: false });
-          if (merged) this.detailCache.set(logicalId, merged);
+          const rawResolved = merged ?? session;
+          const prevTurns =
+            this.state.currentId === logicalId ? (this.state.detail?.turns ?? []) : [];
+          const resolved = {
+            ...rawResolved,
+            turns: reconcileTurns(prevTurns, rawResolved.turns),
+          };
+          this.rememberDetail(logicalId, resolved);
+          this.persistUiCache();
+          this.patch({ detail: resolved, currentId: logicalId, busy: false });
           if (link.fullSessionId) {
             const { approvals } = await this.client!.request('approvals.list', {
               sessionId: link.fullSessionId,
             });
+            if (seq !== undefined && this.openSessionSeq !== seq) return;
             const map: Record<string, Approval> = {};
             for (const approval of approvals) map[approval.id] = approval;
             this.patch({ approvals: map });
@@ -1512,11 +2670,13 @@ export class Store {
             const { session } = await this.client!.request('sessions.get', {
               sessionId: link.lightSessionId,
             });
+            if (seq !== undefined && this.openSessionSeq !== seq) return;
             detail = mergeDetail(link, session, null);
           } catch {
             /* 连轻侧快照也拿不到时保持当前 detail */
           }
         }
+        if (seq !== undefined && this.openSessionSeq !== seq) return;
         this.patch({ detail: detail ?? this.state.detail, currentId: logicalId, busy: false });
         return;
       }
@@ -1525,38 +2685,55 @@ export class Store {
         const { session } = await this.client!.request('sessions.get', {
           sessionId: link.lightSessionId,
         });
+        if (seq !== undefined && this.openSessionSeq !== seq) return;
         let turns = normalizeTurns(session.turns);
         const active = session.status === 'running' || session.status === 'waiting_approval';
-        const live = active
-          ? cached?.turns.find((t) => t.role === 'assistant' && t.status === 'streaming')
-          : undefined;
-        if (live) turns = overlayLiveTurn(turns, live);
-        const detail = mergeDetail(link, { ...session, turns }, null) ?? session;
+        if (!active) {
+          turns = turns.map((t) => (t.status === 'streaming' ? { ...t, status: 'done' as const } : t));
+        }
+        const rawDetail = mergeDetail(link, { ...session, turns }, null) ?? session;
+        const prevTurns =
+          this.state.currentId === logicalId ? (this.state.detail?.turns ?? []) : [];
+        const detail = {
+          ...rawDetail,
+          turns: reconcileTurns(prevTurns, rawDetail.turns),
+        };
+        this.rememberDetail(logicalId, detail);
+        this.rememberBaseDetail(logicalId, detail);
+        this.persistUiCache();
         this.patch({ detail, currentId: logicalId, busy: false });
         const { approvals } = await this.client!.request('approvals.list', {
           sessionId: link.lightSessionId,
         });
+        if (seq !== undefined && this.openSessionSeq !== seq) return;
         const map: Record<string, Approval> = {};
         for (const approval of approvals) map[approval.id] = approval;
         this.patch({ approvals: map });
         return;
       }
       // 完整链路上打开一个 active-light 逻辑会话：只读缓存
+      if (seq !== undefined && this.openSessionSeq !== seq) return;
       this.patch({ detail: base ?? this.state.detail, currentId: logicalId, busy: false });
     } catch (err) {
-      this.fail(err);
+      if (seq === undefined || this.openSessionSeq === seq) {
+        this.fail(err);
+      }
     }
   }
 
   closeSession(): void {
+    this.stopRunReconciler();
+    this.flushDeltas();
+    this.pendingDelta.clear();
     const { detail, currentId } = this.state;
-    if (detail && currentId) {
-      this.detailCache.set(currentId, detail);
+    if (detail && currentId && (!this.state.detailReadOnlyEngine || detail.turns.length > 0)) {
+      this.rememberDetail(currentId, detail);
       const link = this.linkForSession(currentId);
       // 只有轻引擎侧的 detail 才值得作为 merge 基底；完整侧不要反向覆盖
-      if (!link || link.activeSide === 'light') this.baseDetails.set(currentId, detail);
+      if (!link || link.activeSide === 'light') this.rememberBaseDetail(currentId, detail);
+      this.persistUiCache();
     }
-    this.patch({ detail: null, currentId: null });
+    this.patch({ detail: null, currentId: null, detailLoading: false, detailReadOnlyEngine: null });
   }
 
   async createSession(presetId: string, workspaceId?: string): Promise<void> {
@@ -1574,62 +2751,74 @@ export class Store {
   }
 
   async openSettings(): Promise<void> {
-    this.patch({ view: 'settings', error: null });
+    this.patch({
+      view: 'settings',
+      viewReturn: null,
+      settingsRoute: null,
+      settingsDirectEntry: false,
+      error: null,
+    });
     await this.refreshCredentials();
   }
 
-  /** U6：全部功能页（卡片网格） */
-  openFeatures(): void {
-    this.patch({ view: 'features', error: null });
+  /** 工作区/搜索/终端/插件统一入口：fromSettings=true 时返回设置首页 */
+  private openSubView(
+    view: 'files' | 'search' | 'workspace' | 'terminal' | 'plugins',
+    fromSettings = false,
+  ): void {
+    this.patch({ view, viewReturn: fromSettings ? 'settings' : null, error: null });
   }
 
-  closeFeatures(): void {
-    this.patch({ view: 'main' });
+  private closeSubView(): void {
+    this.patch({
+      view: this.state.viewReturn === 'settings' ? 'settings' : 'main',
+      viewReturn: null,
+    });
   }
 
   /** U8：工作区文件浏览（轻引擎和完整引擎） */
-  openFiles(): void {
-    this.patch({ view: 'files', error: null });
+  openFiles(fromSettings = false): void {
+    this.openSubView('files', fromSettings);
   }
 
   closeFiles(): void {
-    this.patch({ view: 'main' });
+    this.closeSubView();
   }
 
   /** E3 / 整页搜索：全文搜索会话 */
-  openSearch(): void {
-    this.patch({ view: 'search', error: null });
+  openSearch(fromSettings = false): void {
+    this.openSubView('search', fromSettings);
   }
 
   closeSearch(): void {
-    this.patch({ view: 'main' });
+    this.closeSubView();
   }
 
   /** U8：工作区页（轻引擎只有单工作区，先做只读概览 + 文件入口） */
-  openWorkspace(): void {
-    this.patch({ view: 'workspace', error: null });
+  openWorkspace(fromSettings = false): void {
+    this.openSubView('workspace', fromSettings);
   }
 
   closeWorkspace(): void {
-    this.patch({ view: 'main' });
+    this.closeSubView();
   }
 
   /** U8 只读终端 */
-  openTerminal(): void {
-    this.patch({ view: 'terminal', error: null });
+  openTerminal(fromSettings = false): void {
+    this.openSubView('terminal', fromSettings);
   }
 
   closeTerminal(): void {
-    this.patch({ view: 'main' });
+    this.closeSubView();
   }
 
   /** M2.3：插件兼容矩阵（内置快照，离线可看） */
-  openPlugins(): void {
-    this.patch({ view: 'plugins', error: null });
+  openPlugins(fromSettings = false): void {
+    this.openSubView('plugins', fromSettings);
   }
 
   closePlugins(): void {
-    this.patch({ view: 'main' });
+    this.closeSubView();
   }
 
   async runShell(command: string): Promise<{
@@ -1689,7 +2878,7 @@ export class Store {
   }
 
   closeSettings(): void {
-    this.patch({ view: 'main' });
+    this.patch({ view: 'main', settingsRoute: null, lightSetupOpen: false });
   }
 
   async refreshCredentials(ref = 'DEEPSEEK_API_KEY'): Promise<void> {
@@ -1733,6 +2922,67 @@ export class Store {
     }
   }
 
+  /** 桌面小组件 / 快捷方式 / 悬浮桌宠深链处理（等待冷启动引擎就绪后再发起提问） */
+  async handleWidgetDeepLink(url: string): Promise<void> {
+    const queryIndex = url.indexOf('?');
+    const query = queryIndex >= 0 ? url.slice(queryIndex + 1) : '';
+    const params = new Map<string, string>();
+    for (const pair of query.split('&')) {
+      if (!pair) continue;
+      const eq = pair.indexOf('=');
+      const rawKey = eq >= 0 ? pair.slice(0, eq) : pair;
+      const rawVal = eq >= 0 ? pair.slice(eq + 1) : '';
+      try {
+        const key = decodeURIComponent(rawKey.replace(/\+/g, ' '));
+        const val = decodeURIComponent(rawVal.replace(/\+/g, ' '));
+        params.set(key, val);
+      } catch {
+        // 忽略非法转义参数
+      }
+    }
+    const draftText = (params.get('draft') ?? '').trim();
+    const autoSend = params.get('autoSend') === 'true';
+    const wantNewChat = params.get('newChat') === 'true';
+    const wantFocus = params.get('focus') === 'true' || wantNewChat;
+
+    // 切回主视图，避免用户停在设置/文件页时点小组件看似无反应
+    this.patch({
+      view: 'main',
+      settingsRoute: null,
+      lightSetupOpen: false,
+      connectModalOpen: false,
+    });
+    if (wantNewChat || this.state.currentId || draftText) {
+      this.closeSession();
+    }
+    if (wantFocus && !autoSend) {
+      this.patch({ composerFocusNonce: this.state.composerFocusNonce + 1 });
+    }
+    if (!draftText) return;
+
+    if (!autoSend) {
+      this.setPendingShareText(draftText);
+      return;
+    }
+
+    if (this.engineStartInFlight) {
+      await this.engineStartInFlight.catch(() => undefined);
+    }
+    if (this.state.conn !== 'connected' && this.state.engineKind !== 'proot' && this.state.engineKind !== 'remote') {
+      await this.connectLightEffect();
+    }
+    const sent = await this.startWith(draftText);
+    if (!sent) {
+      this.setPendingShareText(draftText);
+      this.patch({ composerFocusNonce: this.state.composerFocusNonce + 1 });
+    }
+  }
+
+  setPendingShareText(text: string): void {
+    if (!text) return;
+    this.patch({ pendingShare: { text } });
+  }
+
   /** 首页取走分享来的文字（取完清掉，只填一次输入框） */
   takeShareText(): string | null {
     const text = this.state.pendingShare?.text;
@@ -1759,14 +3009,26 @@ export class Store {
     api: ProviderProtocol;
     apiKey?: string;
   }): Promise<ProviderModel[]> {
-    if (!this.client) throw new Error('还没连上宿主');
+    if (!this.client) {
+      if (this.state.engineKind === 'proot' || this.state.engineKind === 'remote') {
+        throw new Error('还没连上宿主');
+      }
+      const models = await listProviderModels({
+        baseURL: input.baseURL.trim().replace(/\/+$/, ''),
+        ...(input.apiKey?.trim() ? { apiKey: input.apiKey.trim() } : {}),
+      });
+      if (models.length === 0) {
+        throw new Error('服务商没有返回模型；检查 Base URL / API Key');
+      }
+      return models;
+    }
     const { models } = await this.client.request('providers.discover', input);
     return models;
   }
 
   async saveProvider(input: RequestParams['providers.save']): Promise<void> {
-    // 轻引擎只有一条模型渠道，配置在 App 侧（SecureStore）；不能交给宿主，否则重启即丢
-    if (this.state.engineKind === 'light') {
+    // 轻引擎（及首装尚未连接轻引擎的 null 态）只有一条模型渠道，配置在 App 侧
+    if (this.state.engineKind === 'light' || this.state.engineKind === null) {
       await this.saveLightProvider(input);
       return;
     }
@@ -1779,11 +3041,41 @@ export class Store {
 
   /** M2.5：把 ProvidersCard 的保存落到轻引擎单渠道并重连；失败不覆盖旧配置 */
   private async saveLightProvider(input: RequestParams['providers.save']): Promise<void> {
-    if (input.mode !== 'custom') {
-      throw new Error('轻引擎只有一条自定义模型渠道；第三方目录请切完整引擎配置');
+    if (input.mode === 'catalog') {
+      // 第三方目录（OpenRouter / SiliconFlow / OpenAI …）：目录只给默认地址，
+      // 轻引擎用它拉一次模型列表，取第一个可用模型作为单渠道。
+      const entry = this.state.providerCatalog.find((item) => item.id === input.id);
+      if (!entry) throw new Error('没找到这个内置提供商；刷新目录或改用手动配置');
+      const baseURL = (input.baseURL?.trim() || entry.defaultBaseURL || '').replace(/\/+$/, '');
+      if (!baseURL) throw new Error('这个提供商没有默认地址，请手动填写 API 地址');
+      const apiKey = input.apiKey.trim();
+      if (!apiKey) throw new Error('先填 API Key');
+      const models = await this.discoverProviderModels({
+        baseURL,
+        api: 'openai-completions',
+        apiKey,
+      });
+      const model = models[0]?.id;
+      if (!model) throw new Error('这个提供商没有返回可用模型，检查 Key 或换一个地址');
+      const previous = this.lightSetup;
+      const { authMode: _authMode, authToken: _authToken, ...base } = previous ?? DEEPSEEK_DEFAULT;
+      const setup = normalizeSetup({
+        ...base,
+        baseURL,
+        apiKey,
+        model,
+        providerName: entry.displayName || previous?.providerName || entry.id,
+      });
+      await this.connectLight(setup);
+      if (this.state.engineKind !== 'light' || this.state.conn !== 'connected') {
+        this.lightSetup = previous;
+        throw new Error('新渠道没连上，旧配置未覆盖；检查 Base URL / API Key / 模型名');
+      }
+      await this.refreshProviders();
+      void this.refreshModels();
+      return;
     }
-    const setup = this.lightSetup;
-    if (!setup) throw new Error('轻引擎还没配置模型渠道');
+    const setup = this.lightSetup ?? DEEPSEEK_DEFAULT;
     const next = applyProviderSave(setup, {
       mode: 'custom',
       baseURL: input.baseURL,
@@ -1792,10 +3084,11 @@ export class Store {
       ...(input.displayName ? { displayName: input.displayName } : {}),
       ...(input.apiKey ? { apiKey: input.apiKey } : {}),
     });
+    const previous = this.lightSetup;
     await this.connectLight(next);
     if (this.state.engineKind !== 'light' || this.state.conn !== 'connected') {
       // connectLight 只有连上才写 SecureStore，这里恢复内存里的旧 setup 以免下次重连读错
-      this.lightSetup = setup;
+      this.lightSetup = previous;
       throw new Error('新渠道没连上，旧配置未覆盖；检查 Base URL / API Key / 模型名');
     }
     await this.refreshProviders();
@@ -1827,32 +3120,91 @@ export class Store {
 
   /* ------------------------ 账号登录 ------------------------ */
 
-  /** 读一次账号状态；老宿主没有这个方法时不打扰用户 */
+  /** 读一次账号状态；保证双引擎（轻/完整）登录态同步一致 */
   async refreshAccount(): Promise<void> {
-    if (!this.client) return;
-    try {
-      const { account } = await this.client.request('account.state', {});
-      // 轮询期间状态没变就别触发重渲染
-      if (JSON.stringify(account) === JSON.stringify(this.state.account)) return;
-      this.applyAccount(account);
-    } catch {
-      if (this.state.account !== null) this.patch({ account: null });
+    const localToken = await loadAccountToken();
+    if (this.client) {
+      try {
+        const { account } = await this.client.request('account.state', {});
+        if (account && account.status === 'credential-stored') {
+          if (JSON.stringify(account) !== JSON.stringify(this.state.account)) {
+            this.applyAccount(account);
+          }
+          return;
+        }
+      } catch {
+        // 宿主暂不支持或报错时，回退到本地凭据
+      }
     }
+    // 本地已持有登录凭据，保持 credential-stored 状态
+    if (localToken && localToken.trim().length > 0) {
+      if (this.state.account?.status !== 'credential-stored') {
+        this.patch({
+          account: {
+            status: 'credential-stored',
+            attempt: null,
+            links: {
+              usageUrl: 'https://platform.deepseek.com/usage',
+              topUpUrl: 'https://platform.deepseek.com/top_up',
+            },
+          },
+        });
+        void this.refreshModels();
+        void this.refreshCredentials();
+      }
+    } else {
+      if (this.state.account !== null && this.state.account.status !== 'signed-out') {
+        this.patch({
+          account: { status: 'signed-out', attempt: null, links: { usageUrl: '', topUpUrl: '' } },
+        });
+      }
+    }
+  }
+
+  /** 等桥真正连上：切引擎后 mode 会先变成 full，client 可能晚一拍 */
+  private async waitForClient(timeoutMs = 10000): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (this.client) return true;
+      await new Promise((resolve) => setTimeout(resolve, 120));
+    }
+    return this.client !== null;
   }
 
   /**
    * 开始浏览器登录。
    *
-   * 回调地址由宿主决定（本机模式下就是引擎自己的 loopback），
-   * 这里只负责把宿主给的 authorizeUrl 交给系统浏览器。
+   * 手机本机（轻引擎 / 完整模式）统一走内置 WebView PKCE 登录，
+   * 登录成功后原子双写 SecureStore 和 .credentials.yaml (0600)，双引擎完全互通。
+   * 连接远程电脑宿主时，走远程宿主的 account.signIn。
    */
   async startAccountSignIn(): Promise<void> {
-    if (!this.client) return;
+    const remoteHostFlow = this.state.engineKind === 'remote';
+    if (!remoteHostFlow) {
+      this.patch({ error: null, accountAuth: null });
+      try {
+        const attempt: DeepseekAuthAttempt = await startDeepseekAuth();
+        this.patch({ accountAuth: attempt });
+      } catch (err) {
+        this.fail(err);
+      }
+      return;
+    }
+    // 远程电脑宿主：走宿主的浏览器 OAuth
+    if (!(await this.waitForClient())) {
+      this.setError('电脑宿主还没连接就绪，请稍后再试。');
+      return;
+    }
+    const client = this.client;
+    if (!client) {
+      this.setError('电脑宿主连接已断开，请重试。');
+      return;
+    }
     this.pendingSignIn = true;
     this.openedAttemptId = null;
     this.patch({ busy: true, error: null });
     try {
-      const { account } = await this.client.request('account.signIn', {});
+      const { account } = await client.request('account.signIn', {});
       this.applyAccount(account);
     } catch (err) {
       this.fail(err);
@@ -1861,15 +3213,65 @@ export class Store {
     }
   }
 
+  /**
+   * 内置 WebView 的授权回调：用 code 换 token（双引擎共用）。
+   * 由 AccountAuthModal 在拦截到 redirectUri 时调用。
+   */
+  async completeAccountAuth(callbackUrl: string): Promise<void> {
+    const attempt = this.state.accountAuth;
+    if (!attempt) return;
+    const parsed = parseAuthCallback(callbackUrl);
+    if (!parsed.code) {
+      this.patch({ accountAuth: null });
+      this.setError(parsed.error ? `DeepSeek 登录没有完成：${parsed.error}` : '授权回调里没有 code，请重新登录。');
+      return;
+    }
+    if (parsed.state !== attempt.state) {
+      this.patch({ accountAuth: null });
+      this.setError('授权回调校验失败（state 不匹配），请重新登录。');
+      return;
+    }
+    try {
+      const { token } = await exchangeDeepseekCode(attempt, parsed.code);
+      // 原子保存：同时写入 SecureStore 与 .credentials.yaml (0600)
+      await saveAccountToken(token);
+      this.patch({
+        accountAuth: null,
+        error: null,
+        account: {
+          status: 'credential-stored',
+          attempt: null,
+          links: {
+            usageUrl: 'https://platform.deepseek.com/usage',
+            topUpUrl: 'https://platform.deepseek.com/top_up',
+          },
+        },
+      });
+      // 首装未连过轻引擎（engineKind === null）或原本已在轻引擎：都必须用新账号 token 强制连接一次轻引擎，
+      // 再立刻刷新模型与提供商目录，避免出现“登录后仍显示没有可用模型”。
+      if (this.state.engineKind !== 'proot' && this.state.engineKind !== 'remote') {
+        await this.connectLightEffect({ force: true });
+      }
+      await this.refreshModels();
+      await this.refreshProviders();
+      void this.refreshCredentials();
+    } catch (err) {
+      this.patch({ accountAuth: null });
+      this.fail(err);
+    }
+  }
+
   /** 手动重开当前这次的授权页（浏览器被关掉时用） */
   openAccountAuthPage(): void {
     const attempt = this.state.account?.attempt;
-    if (attempt?.authorizeUrl) void openUrl(attempt.authorizeUrl);
+    if (attempt?.authorizeUrl) this.openInAppBrowser(attempt.authorizeUrl);
   }
 
   async cancelAccountSignIn(): Promise<void> {
     const attempt = this.state.account?.attempt;
     this.pendingSignIn = false;
+    this.authBrowserOpened = false;
+    this.patch({ accountAuth: null });
     if (!this.client || !attempt) return;
     try {
       const { account } = await this.client.request('account.cancelSignIn', { attemptId: attempt.id });
@@ -1880,7 +3282,14 @@ export class Store {
   }
 
   async signOutAccount(): Promise<void> {
-    if (!this.client) return;
+    // 轻引擎的 token 存在 SecureStore，先清掉；完整引擎再走宿主 signOut
+    await clearAccountToken();
+    if (!this.client) {
+      this.patch({
+        account: { status: 'signed-out', attempt: null, links: { usageUrl: '', topUpUrl: '' } },
+      });
+      return;
+    }
     try {
       const { account } = await this.client.request('account.signOut', {});
       this.applyAccount(account);
@@ -1900,6 +3309,13 @@ export class Store {
       void this.refreshModels();
       void this.refreshCredentials();
     }
+    // 登录成功：把 App 内置的授权页收掉（留 0.8s 让用户看到“授权成功”）
+    if (isSignedIn && this.authBrowserOpened) {
+      this.authBrowserOpened = false;
+      setTimeout(() => {
+        if (this.state.inAppBrowserUrl) this.patch({ inAppBrowserUrl: null });
+      }, 800);
+    }
     const attempt = account.attempt;
     if (attempt?.phase !== 'waiting-browser' || !attempt.authorizeUrl) return;
     // 不是本机发起的、已经过期的尝试，一律不自动开浏览器 —— 那只会给用户一个"授权失败"
@@ -1908,11 +3324,19 @@ export class Store {
     if (this.openedAttemptId === attempt.id) return;
     this.openedAttemptId = attempt.id;
     this.pendingSignIn = false;
-    void openUrl(attempt.authorizeUrl);
+    // 授权页在 App 内置浏览器里打开，不再跳到系统浏览器
+    this.authBrowserOpened = true;
+    this.openInAppBrowser(attempt.authorizeUrl);
   }
 
   setDraftPreset(presetId: string): void {
     this.patch({ draftPresetId: presetId });
+  }
+
+  /** 抽屉里展开工作区后选择：下一条新会话用它，不再跳转页面 */
+  setDraftWorkspace(workspaceId: string | null): void {
+    this.patch({ draftWorkspaceId: workspaceId });
+    this.persistUiCache();
   }
 
   /**
@@ -1935,7 +3359,7 @@ export class Store {
     return id ? this.state.sessionPins[id] ?? null : null;
   }
 
-  async startWith(text: string): Promise<boolean> {
+  async startWith(text: string, options?: { planOnly?: boolean }): Promise<boolean> {
     const trimmed = text.trim();
     const hasAttachments = this.state.pendingAttachments.length > 0;
     if (!trimmed && !hasAttachments) return false;
@@ -1944,21 +3368,47 @@ export class Store {
       if (this.state.engine.mode === 'starting-proot') {
         this.setError('完整引擎正在启动，请稍候片刻再发送');
       } else if (!this.state.engine.lightReady) {
-        this.setError('轻引擎还没配置或没连上，点首页「配置轻引擎」先填模型渠道');
+        this.setError('还没有可用模型：先在「设置 → DeepSeek 账号 / 模型提供商」登录或配置渠道，再发送。');
       } else {
         this.setError('引擎正在唤醒中，请稍候片刻再发送');
       }
       return false;
     }
-    // 预路由在创建会话之前：错误/不支持时不建会话、不丢草稿
-    const route = routeTurn({
-      text: trimmed,
-      attachments: this.routeAttachments(),
-      manualPin: null,
-      activeFull: this.state.engine.mode === 'full',
-      autoRoute: this.state.autoRoute,
-      engine: this.state.engine,
+    // 连上了但没有凭据：不要发起注定 MISSING_CREDENTIAL 的请求，也别吐底层日志
+    const readiness = modelReadiness({
+      accountStatus: this.state.account?.status,
+      credentials: this.state.credentials,
+      providers: this.state.providers,
+      engineKind: this.state.engineKind,
+      lightReady: this.state.engine.lightReady,
     });
+    if (
+      !readiness.modelReady &&
+      this.state.engineKind === 'proot'
+    ) {
+      this.setError(
+        '还没有可用的模型：先登录 DeepSeek 账号，或在「设置 → 模型提供商 / API Key」配置渠道，再发送消息。',
+      );
+      return false;
+    }
+    // 预路由在创建会话之前：错误/不支持时不建会话、不丢草稿；计划模式只出方案不切完整引擎
+    const route: RouteTurnResult = options?.planOnly
+      ? {
+          target: 'light',
+          reason: 'plan-only',
+          confidence: 1,
+          signals: [],
+          text: trimmed,
+          override: null,
+        }
+      : routeTurn({
+          text: trimmed,
+          attachments: this.routeAttachments(),
+          manualPin: null,
+          activeFull: this.state.engine.mode === 'full',
+          autoRoute: this.state.autoRoute,
+          engine: this.state.engine,
+        });
     if (route.target === 'blocked-unsupported') {
       this.setError(`暂不支持：${route.reason}`);
       return false;
@@ -1983,15 +3433,36 @@ export class Store {
     }
     const outgoing = route.text;
     const presetId = this.state.draftPresetId ?? this.state.caps?.presets[0]?.id ?? 'standard';
-    const draftModel = this.state.defaultModel;
+    const rawDraftModel =
+      this.state.engineKind === 'proot'
+        ? (this.state.fullModelPreference ?? this.state.defaultModel)
+        : this.state.defaultModel;
+    const draftModel =
+      rawDraftModel &&
+      (this.state.engineKind !== 'proot' ||
+        (this.state.models.length > 0
+          ? this.state.models.some(
+              (m) => m.provider === rawDraftModel.provider && m.id === rawDraftModel.model,
+            )
+          : rawDraftModel.provider !== 'light'))
+        ? rawDraftModel
+        : undefined;
     const draftPermission = this.state.defaultPermission;
     const rawTitle = outgoing || this.state.pendingAttachments[0]?.name || '新会话';
     this.patch({ busy: true, error: null });
     try {
+      const draftWorkspaceId =
+        this.state.engineKind !== 'light' && this.state.draftWorkspaceId === 'workspace'
+          ? null
+          : this.state.draftWorkspaceId;
       const { session } = await this.client.request('sessions.create', {
         presetId,
+        ...(draftWorkspaceId ? { workspaceId: draftWorkspaceId } : {}),
         title: rawTitle.length > 18 ? `${rawTitle.slice(0, 18)}…` : rawTitle,
       });
+      if (session.workspaceId && !this.state.workspaces.some((w) => w.id === session.workspaceId)) {
+        void this.refreshWorkspaces();
+      }
       await this.openSession(session.id);
       // 首页选的模型/权限带进新会话
       if (draftPermission) await this.setPermission(draftPermission);
@@ -2005,12 +3476,23 @@ export class Store {
           userText: outgoing,
           ...(route.missing ? { missing: route.missing } : {}),
           files: this.state.pendingAttachments.filter((item) => item.status === 'ready').map(toFileRef),
-          escalate: routeNeedsFullPermission(route.signals),
+          escalate: this.state.autoApproveCommands && routeNeedsFullPermission(route.signals),
         });
         if (ok) this.patch({ pendingAttachments: [] });
         return ok;
       }
-      return await this.send(outgoing, { skipRoute: true });
+      // 已经是完整引擎：只有显式打开「自动批准命令」才提前切完全权限
+      if (
+        this.state.autoApproveCommands &&
+        route.target === 'full' &&
+        routeNeedsFullPermission(route.signals)
+      ) {
+        await this.setPermission('danger-full-access').catch(() => undefined);
+      }
+      return await this.send(outgoing, {
+        skipRoute: true,
+        ...(options?.planOnly ? { planOnly: true } : {}),
+      });
     } catch (err) {
       this.fail(err);
       return false;
@@ -2019,7 +3501,7 @@ export class Store {
 
   async send(
     text: string,
-    options: { skipRoute?: boolean; route?: RouteTurnResult } = {},
+    options: { skipRoute?: boolean; route?: RouteTurnResult; planOnly?: boolean } = {},
   ): Promise<boolean> {
     const { currentId, detail } = this.state;
     const trimmed = text.trim();
@@ -2038,7 +3520,7 @@ export class Store {
     this.noteUserActivity();
     let outgoing = trimmed;
     let route = options.route;
-    if (!options.skipRoute) {
+    if (!options.skipRoute && !options.planOnly) {
       route = routeTurn({
         text: trimmed,
         attachments: this.routeAttachments(),
@@ -2070,35 +3552,245 @@ export class Store {
           userText: outgoing,
           ...(route.missing ? { missing: route.missing } : {}),
           files: stagedList.filter((item) => item.status === 'ready').map(toFileRef),
-          escalate: routeNeedsFullPermission(route.signals),
+          escalate: this.state.autoApproveCommands && routeNeedsFullPermission(route.signals),
         });
         if (ok) this.patch({ pendingAttachments: [] });
         return ok;
       }
+      // 已经在完整引擎：只有显式打开「自动批准命令」才提前切完全权限；
+      // 默认保持 workspace-write，需要时由用户点审批。
+      if (
+        this.state.autoApproveCommands &&
+        route.target === 'full' &&
+        routeNeedsFullPermission(route.signals)
+      ) {
+        await this.setPermission('danger-full-access').catch(() => undefined);
+      }
     }
     const physicalId = this.physicalIdFor(currentId);
+    const pendingSeed =
+      this.state.engineKind === 'remote' ? this.pendingRemoteSeeds.get(physicalId) : undefined;
+    const pendingTitle = pendingSeed
+      ? this.state.sessions.find((s) => s.id === physicalId)?.title
+      : undefined;
+    const wireText = pendingSeed
+      ? `${pendingSeed}\n\n---\n\n以下是用户接续后的最新提问：\n${outgoing}`
+      : outgoing;
     const running = detail.status === 'running' || detail.status === 'waiting_approval';
     // 附件只传路径引用；文件早已由原生收件落进 workspace/uploads
     const files = stagedList.filter((item) => item.status === 'ready').map(toFileRef);
     this.patch({ busy: true, error: null });
+    // sessions.steer 不支持 planOnly：计划模式只随正常 send / 排队回退走
+    const payload = {
+      sessionId: physicalId,
+      text: wireText,
+      ...(files.length > 0 ? { files } : {}),
+    };
+    const sendPayload = options.planOnly ? { ...payload, planOnly: true } : payload;
+    // 乐观气泡必须在请求**之前**插入：桥可能在 response 返回前就广播权威 user turn，
+    // 先发请求再插气泡会让权威 turn 排在前面，替换逻辑找不到它，界面出现两条。
+    const optimisticId = running ? this.appendOptimisticSteer(currentId, outgoing) : null;
+    this.lastStreamActivityAt = this.now();
+    if (!running) this.runStartedAt = this.now();
     try {
-      const payload = {
-        sessionId: physicalId,
-        text: outgoing,
-        ...(files.length > 0 ? { files } : {}),
-      };
-      if (running) await this.client.request('sessions.steer', payload);
-      else await this.client.request('sessions.send', payload);
-      // 提交成功后立刻置为 running：停止按钮要马上出现，
-      // 下一条消息也要走 steer（插话）而不是再排一个回合。
-      const { detail: latest } = this.state;
-      // 附件只在发送成功后清空：失败时用户不用重选
-      this.patch({ busy: false, pendingAttachments: [], ...(latest ? { detail: { ...latest, status: 'running' } } : {}) });
+      if (running) {
+        await this.client.request('sessions.steer', payload);
+      } else {
+        await this.client.request('sessions.send', sendPayload);
+      }
+      if (pendingSeed) {
+        this.pendingRemoteSeeds.delete(physicalId);
+        this.persistUiCache();
+        if (pendingTitle) {
+          void this.client
+            .request('sessions.rename', { sessionId: physicalId, title: pendingTitle })
+            .catch(() => undefined);
+        }
+      }
+      this.finishSendAccepted(currentId);
       return true;
-    } catch (err) {
-      this.patch({ busy: false });
-      this.fail(err);
-      return false;
+    } catch (steerError) {
+      if (!running) {
+        if (errorKindOf(steerError) === 'timeout' && this.client) {
+          const got = await this.client
+            .request('sessions.get', { sessionId: physicalId })
+            .catch(() => null);
+          const remote = got?.session;
+          if (
+            remote &&
+            (remote.status === 'running' ||
+              remote.status === 'waiting_approval' ||
+              remote.turns.length > detail.turns.length)
+          ) {
+            const nextTurns = reconcileTurns(detail.turns, normalizeTurns(remote.turns));
+            this.patch({
+              detail: {
+                ...detail,
+                ...remote,
+                id: currentId,
+                turns: nextTurns,
+              },
+              busy: remote.status === 'running',
+            });
+            this.ensureRunReconciler();
+            return true;
+          }
+        }
+        this.runStartedAt = null;
+        this.patch({ busy: false });
+        this.fail(steerError);
+        return false;
+      }
+      // 只有第一次 steer 失败才回退排队一次：这里不是循环，也不会再 steer
+      try {
+        await this.client.request('sessions.send', sendPayload);
+        if (optimisticId) this.markOptimisticSteerQueued(optimisticId);
+        this.markQueuedNextRound(currentId);
+        this.finishSendAccepted(currentId);
+        return true;
+      } catch (queueError) {
+        // 排队也失败：移除乐观气泡，正文由调用方放回输入框；只报这一次错
+        if (optimisticId) this.removeOptimisticSteer(optimisticId);
+        this.patch({ busy: false });
+        this.fail(queueError);
+        return false;
+      }
+    }
+  }
+
+  private approvingPlan = false;
+
+  /**
+   * 批准指定计划回合并开始执行：
+   * 1. 先把同会话内更早的未批准计划全部标记为 planSuperseded（禁止再点执行）；
+   * 2. 等待权限从 read-only 恢复后再发出执行指令（消除完整宿主权限竞态）；
+   * 3. 兼容轻/完整宿主，串行防连点。
+   */
+  async approveAndExecutePlan(options: {
+    turnId: string;
+    executePrompt: string;
+    restorePermission?: string | null;
+    sessionId?: string;
+    recordedPlanTurnIds?: Record<string, boolean>;
+  }): Promise<boolean> {
+    if (this.approvingPlan) return false;
+    this.approvingPlan = true;
+    try {
+      const detail = this.state.detail;
+      if (detail) {
+        const targetIndex = detail.turns.findIndex((t) => t.id === options.turnId);
+        if (targetIndex >= 0) {
+          const nextTurns = detail.turns.map((turn, index) => {
+            if (turn.role !== 'assistant') return turn;
+            const isTarget = turn.id === options.turnId;
+            const isPriorPlan =
+              index < targetIndex &&
+              !turn.meta?.planApproved &&
+              isResolvedPlanTurn(detail.turns, index, {
+                planTurnIds: options.recordedPlanTurnIds,
+              });
+            if (!isTarget && !isPriorPlan) return turn;
+            return {
+              ...turn,
+              meta: {
+                ...turn.meta,
+                plan: true,
+                ...(isTarget
+                  ? { planApproved: true, planSuperseded: false }
+                  : { planSuperseded: true }),
+              },
+            };
+          });
+          const nextDetail = { ...detail, turns: nextTurns };
+          this.rememberDetail(detail.id, nextDetail);
+          this.patch({ detail: nextDetail });
+        }
+      }
+
+      if (options.restorePermission) {
+        await this.setPermission(options.restorePermission, options.sessionId).catch(
+          () => undefined,
+        );
+      }
+
+      return await this.send(options.executePrompt, { planOnly: false });
+    } finally {
+      this.approvingPlan = false;
+    }
+  }
+
+  /** 发送/排队成功后的统一收尾：清附件、停 busy、让停止按钮立刻出现 */
+  private finishSendAccepted(logicalId: string): void {
+    const { detail } = this.state;
+    this.lastStreamActivityAt = this.now();
+    this.patch({
+      busy: false,
+      pendingAttachments: [],
+      ...(detail && detail.id === logicalId
+        ? { detail: { ...detail, status: 'running' as const } }
+        : {}),
+    });
+    this.ensureRunReconciler();
+  }
+
+  /** 本地乐观插话回合；返回 id 供排队/失败回滚定位 */
+  private appendOptimisticSteer(logicalId: string, text: string): string | null {
+    const { detail, currentId } = this.state;
+    if (!detail || !currentId || detail.id !== logicalId || currentId !== logicalId) return null;
+    this.steerSeq += 1;
+    const id = `local-steer-${this.now()}-${this.steerSeq}`;
+    const turn: Turn = {
+      id,
+      role: 'user',
+      createdAt: this.now(),
+      status: 'done',
+      blocks: [{ kind: 'text', id: `${id}:text`, text, done: true }],
+      meta: { pending: true, steer: true },
+    };
+    this.patch({ detail: { ...detail, turns: [...detail.turns, turn] } });
+    return id;
+  }
+
+  private markOptimisticSteerQueued(id: string): void {
+    const detail = this.state.detail;
+    if (!detail) return;
+    let turns = markPendingSteerQueued(detail.turns, id);
+    if (turns === detail.turns) {
+      // 权威 user turn 在 sessions.send 的 response 之前就到了：乐观气泡已经被替换，
+      // 但仍然要把最后一轮标成「已排队」（本地 meta，宿主快照会丢弃）。
+      const last = turns[turns.length - 1];
+      if (last?.role === 'user') {
+        turns = turns.map((turn, index) =>
+          index === turns.length - 1 ? { ...turn, meta: { ...turn.meta, queued: true } } : turn,
+        );
+      }
+    }
+    if (turns !== detail.turns) this.patch({ detail: { ...detail, turns } });
+  }
+
+  /** 排队成功：在下一轮 run.finished 之前禁止自动回轻 */
+  private markQueuedNextRound(logicalId: string): void {
+    this.queuedNextRounds.add(logicalId);
+    this.queuedRunIds.delete(logicalId);
+  }
+
+  private removeOptimisticSteer(id: string): void {
+    const detail = this.state.detail;
+    if (!detail) return;
+    const turns = removePendingSteer(detail.turns, id);
+    if (turns !== detail.turns) this.patch({ detail: { ...detail, turns } });
+  }
+
+  /** run.finished / stop / 断开：清掉没等到权威回合的乐观插话 */
+  private clearPendingSteers(): void {
+    const detail = this.state.detail;
+    if (detail) {
+      const turns = stripPendingSteers(detail.turns);
+      if (turns !== detail.turns) this.patch({ detail: { ...detail, turns } });
+    }
+    for (const [id, cached] of this.detailCache) {
+      const turns = stripPendingSteers(cached.turns);
+      if (turns !== cached.turns) this.detailCache.set(id, { ...cached, turns });
     }
   }
 
@@ -2140,6 +3832,52 @@ export class Store {
     if (changed) this.patch({ detail: { ...detail, turns } });
   }
 
+  /** `/compact`：轻引擎把较早历史压成摘要；完整引擎优先调用 DSH `/compact`，不支持时回退提示 */
+  async compactSession(): Promise<boolean> {
+    const { currentId, detail, engineKind } = this.state;
+    if (!this.client || !currentId || !detail) return false;
+    if (this.state.busy) {
+      this.setError('这一轮还在跑，等结束再压缩上下文');
+      return false;
+    }
+    try {
+      const result = await this.client.request('sessions.compact', {
+        sessionId: this.physicalIdFor(currentId),
+      });
+      this.patch({
+        detail: result.compacted ? result.session : detail,
+        error: null,
+      });
+      this.showInAppNotice({
+        kind: 'done',
+        title: result.compacted ? '上下文已压缩' : '不需要压缩',
+        body: result.compacted
+          ? engineKind === 'light'
+            ? `已把较早的 ${result.removed} 条历史压成摘要；界面历史保留，模型只读摘要和最近消息。`
+            : '已触发完整引擎压缩上下文，后续对话会保留摘要与近期上下文。'
+          : '当前历史还不够长，暂时不需要压缩。',
+        sessionId: currentId,
+        engine: engineKind === 'light' ? 'light' : 'full',
+      });
+      return true;
+    } catch (error) {
+      const errCode = (error as { code?: string } | null)?.code;
+      if (engineKind !== 'light' && errCode === 'unsupported') {
+        this.patch({ error: null });
+        this.showInAppNotice({
+          kind: 'done',
+          title: '完整引擎自动压缩',
+          body: '当前宿主由 DSH 自动管理上下文窗口，无需手动压缩。',
+          sessionId: currentId,
+          engine: 'full',
+        });
+        return false;
+      }
+      this.fail(error);
+      return false;
+    }
+  }
+
   async stop(): Promise<void> {
     const { currentId } = this.state;
     if (!this.client || !currentId) return;
@@ -2147,16 +3885,146 @@ export class Store {
       await this.client.request('sessions.stop', { sessionId: this.physicalIdFor(currentId) });
     } catch (err) {
       this.fail(err);
+    } finally {
+      // 用户主动停：没等到权威 user turn 的插话气泡不能一直挂在「插话中」
+      this.clearPendingSteers();
+    }
+  }
+
+  /** 长按历史用户回合回退并重跑：截断后端与前端的历史，填入输入框并发送 */
+  async rewindAndRerun(turnId: string, text: string): Promise<boolean> {
+    const { currentId, detail } = this.state;
+    if (!currentId || !detail || !this.client) return false;
+    const physicalId = this.physicalIdFor(currentId);
+    this.patch({ busy: true, error: null });
+    try {
+      if (detail.status === 'running' || detail.status === 'waiting_approval') {
+        await this.stop().catch(() => undefined);
+      }
+      try {
+        const res = await this.client.request('sessions.rewind', { sessionId: physicalId, turnId });
+        this.patch({ detail: res.session, busy: false });
+      } catch {
+        // 如果远端宿主未实现 sessions.rewind，前端本地做 turns 截断
+        const turnIndex = detail.turns.findIndex((t) => t.id === turnId);
+        if (turnIndex >= 0) {
+          const nextTurns = detail.turns.slice(0, turnIndex);
+          this.patch({ detail: { ...detail, turns: nextTurns }, busy: false });
+        }
+      }
+      return await this.send(text);
+    } catch (err) {
+      this.fail(err);
+      return false;
     }
   }
 
   /* ------------------------ Handoff v1 ------------------------ */
 
+  /**
+   * 把轻引擎里选中的模型/档位写回轻引擎配置，重启后仍然生效。
+   * 之前只改了当前会话，SecureStore 里的 model 还是 deepseek-chat，
+   * 重启后思考就没了。
+   */
+  private async persistLightModel(
+    provider: string,
+    model: string,
+    reasoningEffort?: string,
+  ): Promise<void> {
+    try {
+      const setup = this.lightSetup ?? (await loadLightConfig());
+      if (!setup) return;
+      const next: LightEngineSetup = {
+        ...setup,
+        model,
+        ...(setup.providerName ? {} : { providerName: provider }),
+      };
+      if (reasoningEffort) next.reasoningEffort = reasoningEffort;
+      else delete next.reasoningEffort;
+      this.lightSetup = next;
+      await saveLightConfig(next);
+    } catch {
+      /* 写配置失败不影响当前会话 */
+    }
+  }
+
+  /**
+   * 反向交接时尽量把完整侧的 provider/model/effort 也带到轻会话上。
+   * 轻引擎的模型目录里没有这个模型就保持它自己的默认，不硬改。
+   */
+  private async applyLightSessionModel(
+    sessionId: string,
+    source: ModelChoice | undefined,
+  ): Promise<void> {
+    if (!source) return;
+    try {
+      const { models } = await this.requestLight('models.list', {});
+      const option =
+        models.find(
+          (item) => item.provider === source.provider && item.id === source.model,
+        ) ?? models.find((item) => modelFamily(item.id) === modelFamily(source.model));
+      if (!option) return;
+      await this.requestLight('sessions.setModel', {
+        sessionId,
+        provider: option.provider,
+        model: option.id,
+        ...(source.reasoningEffort ? { reasoningEffort: source.reasoningEffort } : {}),
+      });
+      await this.persistLightModel(option.provider, option.id, source.reasoningEffort);
+    } catch {
+      /* 轻引擎没有这个模型 / 不支持 setModel：保持轻引擎默认 */
+    }
+  }
+
   private requestLight<M extends Method>(method: M, params: RequestParams[M]): Promise<RequestResults[M]> {
     const injected = this.handoffDeps.requestLight;
     if (injected) return injected(method, params);
+    if (this.state.engineKind === 'light' && this.client) return this.client.request(method, params);
+    // 切到完整引擎后轻引擎 host 仍然活着（见 closeEngines 的 keepLightHost）：
+    // 自动回轻的 appendImport、幂等探针都直接走它，不依赖当前链路。
+    if (this.lightHost) return this.lightHost.request(method, params);
     if (!this.client) return Promise.reject(new Error('轻引擎还没连上'));
     return this.client.request(method, params);
+  }
+
+  /**
+   * 冷启动直接进完整模式时轻引擎 host 可能还没建过：自动回轻要先有一个
+   * 能原地追加的轻引擎实例。这里只建不连（不抢当前链路）。
+   */
+  private async ensureLightHostReady(): Promise<LightHost | null> {
+    if (this.lightHost) return this.lightHost;
+    if (this.handoffDeps.requestLight) return null;
+    const setup = await this.resolveLightSetup();
+    if (!setup) return null;
+    try {
+      this.lightHost = await createLightHost(setup);
+      return this.lightHost;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * 自动回轻专用：必须打到**轻引擎实例**，不能落到当前完整链路上。
+   *
+   * - 单测注入的 requestLight 优先；
+   * - 有 dormant lightHost 就直接用（切到完整后 host 仍然活着）；
+   * - 没有就 ensure 一个（冷启动直接进完整模式的情况）；
+   * - 仍然没有就明确报错 —— 绝不把 appendImport 发给完整桥（那边只会回 unsupported）。
+   */
+  private async requestLightForReturn<M extends Method>(
+    method: M,
+    params: RequestParams[M],
+  ): Promise<RequestResults[M]> {
+    const injected = this.handoffDeps.requestLight;
+    if (injected) return injected(method, params);
+    const host = await this.ensureLightHostReady();
+    if (!host) throw new Error('轻引擎实例还没起来，暂时不能回轻；稍后重试');
+    return host.request(method, params);
+  }
+
+  private newAttemptId(): string {
+    return `ar_${this.now()}_${Math.random().toString(36).slice(2, 8)}`;
   }
 
   private requestFull<M extends Method>(method: M, params: RequestParams[M]): Promise<RequestResults[M]> {
@@ -2174,6 +4042,352 @@ export class Store {
     return this.handoffDeps.switchToLight ? this.handoffDeps.switchToLight() : this.switchEngine('light');
   }
 
+  /* ------------------------ 轻出身租约 / 自动回轻 ------------------------ */
+
+  /**
+   * 取消在途的自动回轻（用户手动切引擎、或同一会话开始了新回合）。
+   * 只作废 attemptId；已经 append 进轻引擎的回合仍保留，后续按回合 id 去重。
+   */
+  cancelAutoReturn(logicalId?: string): void {
+    if (logicalId) {
+      this.autoReturnInFlight.delete(logicalId);
+      return;
+    }
+    this.autoReturnInFlight.clear();
+  }
+
+  /** 是否还有没跑完的回合/审批/后台任务（有就等下一个 turn 边界再回轻） */
+  private hasLiveWork(linkId?: string): boolean {
+    if (this.state.busy) return true;
+    if (Object.keys(this.state.approvals).length > 0) return true;
+    if (this.state.engine.pendingApprovals > 0) return true;
+    const detail = this.state.detail;
+    if (!detail || (linkId && detail.id !== linkId)) return false;
+    if (detail.status === 'running' || detail.status === 'waiting_approval') return true;
+    // 排队中的下一轮：乐观/已排队插话还在，或 steer 失败排队后还没收到
+    // 排队轮自己的 run.finished。这时回轻会把刚排上的消息留在完整引擎里，
+    // 轻侧永远看不到；最后一个 turn 是 user（还没回答）同样按未完成处理。
+    if (hasPendingSteers(detail.turns)) return true;
+    return this.queuedNextRounds.has(detail.id);
+  }
+
+  /** 轻出身且正在完整侧：更新租约状态（full 出身/已回轻时不动） */
+  private touchLease(
+    logicalId: string,
+    state: ConversationLeaseState,
+    runId?: string,
+  ): void {
+    const link = this.linkForSession(logicalId);
+    if (!link || link.activeSide !== 'full') return;
+    if (conversationOriginOf(link) !== 'light') return;
+    const lease: ConversationLease = {
+      state,
+      attemptId: link.lease?.attemptId ?? this.newAttemptId(),
+      startedAt: link.lease?.startedAt ?? this.now(),
+      ...(runId ? { runId } : link.lease?.runId ? { runId: link.lease.runId } : {}),
+    };
+    this.setLink({ ...link, origin: 'light', lease });
+  }
+
+  /** 完整侧一轮开始：进入 running 租约，并作废还没完成的自动回轻 */
+  private onFullRunStarted(logicalId: string, runId?: string): void {
+    const link = this.linkForSession(logicalId);
+    if (!link || link.activeSide !== 'full') return;
+    if (conversationOriginOf(link) !== 'light') return;
+    if (this.state.engine.mode !== 'full') return;
+    this.cancelAutoReturn(link.id);
+    this.touchLease(link.id, 'running', runId);
+  }
+
+  /**
+   * run.finished 之后判断能不能自动回轻：
+   * 只认轻出身 + 当前在完整侧 + 本轮成功 + 没有审批/后台任务。
+   */
+  private scheduleAutoReturn(
+    logicalId: string,
+    data: { runId?: string; reason?: string; error?: string } = {},
+  ): void {
+    const link = this.linkForSession(logicalId);
+    if (!link) return;
+    if (this.state.engine.mode !== 'full') return;
+    if (conversationOriginOf(link) !== 'light') return;
+    if (link.status !== 'active' || link.activeSide !== 'full' || !link.fullSessionId) return;
+    if (data.reason === 'stopped' || data.reason === 'error') return;
+    if (data.error) return;
+    if (this.handoffInFlight) {
+      // seed 那一轮在交接收口前就结束了：等 beginHandoff 结束再回轻
+      if (data.runId) this.deferredAutoReturn.set(link.id, data.runId);
+      return;
+    }
+    if (this.autoReturnActive.has(link.id)) {
+      // 已经有一次回轻在跑：把它记下来，等这次结束（成功/取消）后再判一次
+      if (data.runId) this.deferredAutoReturn.set(link.id, data.runId);
+      return;
+    }
+    if (this.hasLiveWork(link.id)) {
+      this.touchLease(
+        link.id,
+        this.state.engine.pendingApprovals > 0 ? 'waiting_approval' : 'running',
+      );
+      return;
+    }
+    void this.runAutoReturn(link, { ...(data.runId ? { runId: data.runId } : {}) });
+  }
+
+  /** 交接完成后补跑被推迟的自动回轻（此时 handoffInFlight 才会被 finally 清掉） */
+  private flushDeferredAutoReturn(logicalId: string): void {
+    const runId = this.deferredAutoReturn.get(logicalId);
+    if (!runId) return;
+    this.deferredAutoReturn.delete(logicalId);
+    setTimeout(() => {
+      if (this.linkForSession(logicalId)) {
+        this.scheduleAutoReturn(logicalId, { runId, reason: 'done' });
+      }
+    }, 0);
+  }
+
+  /**
+   * 自动回轻的落地流程：
+   *  1. 完整侧 sessions.get 拿快照；
+   *  2. 轻引擎 sessions.appendImport 原地追加（幂等键 appendId）；
+   *  3. keepHost 语义下切回轻引擎（不 stop proot）；
+   *  4. link.activeSide='light'、清 lease，detail 用轻侧合并结果。
+   *
+   * 任一步失败：保留 pendingReturn（含 fullSessionId/runId/最后错误），
+   * 正文仍在完整会话里，可以重试；appendId 相同不会重复追加。
+   */
+  private async runAutoReturn(
+    source: ConversationLink,
+    options: { runId?: string; retry?: boolean } = {},
+  ): Promise<boolean> {
+    const linkId = source.id;
+    const liveLink = (): ConversationLink | undefined => this.linkForSession(linkId);
+    const first = liveLink();
+    if (!first || conversationOriginOf(first) !== 'light' || first.activeSide !== 'full') return false;
+    const fullSessionId =
+      (options.retry ? first.pendingReturn?.fullSessionId : undefined) ?? first.fullSessionId;
+    if (!fullSessionId) return false;
+    const runId = options.runId ?? first.pendingReturn?.runId ?? first.lease?.runId;
+    const appendId =
+      (options.retry ? first.pendingReturn?.appendId : undefined) ??
+      (runId ? appendImportIdFor(fullSessionId, runId) : first.pendingReturn?.appendId);
+    if (!appendId) return false;
+    if (this.autoReturnActive.has(linkId)) return false;
+    const attemptId = first.lease?.attemptId ?? this.newAttemptId();
+    this.autoReturnActive.add(linkId);
+    this.autoReturnInFlight.set(linkId, attemptId);
+    let canceled = false;
+    let settled = false;
+    const alive = (): boolean => {
+      if (!canceled && this.autoReturnInFlight.get(linkId) !== attemptId) canceled = true;
+      const current = liveLink();
+      if (!current || conversationOriginOf(current) !== 'light' || current.activeSide !== 'full') {
+        canceled = true;
+      }
+      return !canceled;
+    };
+    // 租约进入 returning：UI 标签/横幅据此显示"正在回轻"
+    this.setLink({
+      ...first,
+      origin: 'light',
+      lease: {
+        state: 'returning',
+        attemptId,
+        startedAt: first.lease?.startedAt ?? this.now(),
+        ...(runId ? { runId } : {}),
+      },
+    });
+    // 回轻后保留完整引擎热备（keepHost=true 语义）：switchEngine('light') 的
+    // stop-host 分支会看这个标记，不会把刚跑过的 proot 停掉。
+    if (!this.keepFullWarm) {
+      this.keepFullWarm = true;
+      this.persistUiCache();
+    }
+    try {
+      // 提前把轻引擎 host 备好（冷启动直接进完整模式时 host 可能还没建过）
+      await this.ensureLightHostReady();
+      const snapshot = await this.requestFull('sessions.get', { sessionId: fullSessionId });
+      if (!alive()) return false;
+      const turns = filterAppendTurns(snapshot.session.turns, {
+        ...(first.seedMarker ? { seedMarker: first.seedMarker } : {}),
+        ...(first.seedTurnId ? { seedTurnId: first.seedTurnId } : {}),
+      });
+      const userText = lastUserTextFromDetail({ ...snapshot.session, turns });
+      const appended = await this.requestLightForReturn('sessions.appendImport', {
+        sessionId: first.lightSessionId,
+        turns,
+        appendId,
+        fullSessionId,
+        ...(runId ? { runId } : {}),
+        ...(first.seedMarker ? { seedMarker: first.seedMarker } : {}),
+        ...(first.seedTurnId ? { seedTurnId: first.seedTurnId } : {}),
+        ...(userText ? { userText } : {}),
+      });
+      if (!alive()) return false;
+      // 追加期间用户又发了消息/还有审批：等下一个回合边界，别把人拽回轻引擎
+      if (this.hasLiveWork(linkId)) {
+        this.touchLease(
+          linkId,
+          this.state.engine.pendingApprovals > 0 ? 'waiting_approval' : 'running',
+        );
+        return false;
+      }
+      if (this.state.engine.mode !== 'light') {
+        this.autoReturnSwitching = true;
+        let switched = false;
+        try {
+          switched = await this.switchToLightForHandoff();
+        } finally {
+          this.autoReturnSwitching = false;
+        }
+        if (!switched) throw new Error('自动回轻失败：切回轻引擎没有成功');
+      }
+      const latest = liveLink();
+      if (!latest || conversationOriginOf(latest) !== 'light') return false;
+      this.finalizeReturnedLink(latest, appended.session);
+      settled = true;
+      return true;
+    } catch (error) {
+      // 失败会落 pendingReturn，重试时覆盖全量回合：被推迟的那条 run 不用再单独排一次
+      this.deferredAutoReturn.delete(linkId);
+      this.recordPendingReturn(linkId, fullSessionId, appendId, runId, error);
+      settled = true;
+      return false;
+    } finally {
+      if (this.autoReturnInFlight.get(linkId) === attemptId) this.autoReturnInFlight.delete(linkId);
+      this.autoReturnActive.delete(linkId);
+      if (!settled) {
+        // 被取消/被新回合打断：租约退回 running，下次 run.finished 再判断
+        const current = liveLink();
+        if (
+          current &&
+          current.activeSide === 'full' &&
+          conversationOriginOf(current) === 'light' &&
+          current.lease?.state === 'returning' &&
+          !current.pendingReturn
+        ) {
+          this.touchLease(linkId, 'running');
+        }
+      }
+      // 在途期间又有 run.finished 进来：锁已释放，重新判断一次
+      // （已回轻的 link 会被 scheduleAutoReturn 直接挡掉，条目顺手清掉）
+      this.flushDeferredAutoReturn(linkId);
+    }
+  }
+
+  /** 自动回轻成功：link 回到轻侧，detail 用轻引擎侧（合并后） */
+  private finalizeReturnedLink(link: ConversationLink, lightDetail: SessionDetail): void {
+    this.queuedNextRounds.delete(link.id);
+    this.queuedRunIds.delete(link.id);
+    const next: ConversationLink = {
+      ...link,
+      origin: 'light',
+      activeSide: 'light',
+      status: 'active',
+      updatedAt: this.now(),
+    };
+    delete next.lease;
+    delete next.pendingReturn;
+    this.setLink(next);
+    const turns = stripSeedTurns(lightDetail.turns, link.seedMarker, link.seedTurnId);
+    const detail: SessionDetail = {
+      ...lightDetail,
+      id: link.id,
+      title: link.title || lightDetail.title,
+      presetId: link.presetId || lightDetail.presetId,
+      turns,
+      status:
+        lightDetail.status === 'running' || lightDetail.status === 'waiting_approval'
+          ? 'idle'
+          : lightDetail.status,
+      unread: 0,
+    };
+    this.rememberBaseDetail(link.id, { ...lightDetail, id: link.id, turns });
+    this.rememberDetail(link.id, detail);
+    if (this.state.currentId === link.id) {
+      this.patch({ detail, busy: false, detailReadOnlyEngine: null, error: null });
+    }
+    this.persistUiCache();
+    void this.refreshSessions();
+  }
+
+  /** 自动回轻失败：保留现场（幂等键 + 最后错误），可重试；不丢正文 */
+  private recordPendingReturn(
+    logicalId: string,
+    fullSessionId: string,
+    appendId: string,
+    runId: string | undefined,
+    error: unknown,
+  ): void {
+    const link = this.linkForSession(logicalId);
+    if (!link) return;
+    const origin = conversationOriginOf(link);
+    if (origin !== 'light') return;
+    const pendingReturn: PendingReturn = {
+      fullSessionId,
+      appendId,
+      ...(runId ? { runId } : {}),
+      error: humanizeError(error),
+      attempts: (link.pendingReturn?.attempts ?? 0) + 1,
+      at: this.now(),
+    };
+    this.setLink({
+      ...link,
+      origin,
+      lease: {
+        state: 'returning',
+        attemptId: link.lease?.attemptId ?? this.newAttemptId(),
+        startedAt: link.lease?.startedAt ?? this.now(),
+        ...(runId ? { runId } : {}),
+      },
+      pendingReturn,
+    });
+    this.patch({ busy: false, error: pendingReturn.error ?? '自动回轻失败' });
+  }
+
+  /**
+   * 重试自动回轻。
+   *
+   * - 完整引擎在线：重新取快照 + 复用同一个 appendId 追加（幂等）再切回；
+   * - 已经回到轻引擎（切换成功但 link 没收口）：先用幂等探针确认 append 落过，
+   *   确认后再收口，避免把没导入的一轮标记成"已回轻"。
+   */
+  async retryPendingReturn(logicalId?: string): Promise<boolean> {
+    const target = this.state.links.find(
+      (link) => link.pendingReturn && (!logicalId || link.id === logicalId),
+    );
+    if (!target?.pendingReturn) return false;
+    if (this.autoReturnActive.has(target.id)) return false;
+    if (this.state.engineKind === 'remote') return false;
+    if (this.state.engine.mode === 'full') {
+      return this.runAutoReturn(target, {
+        retry: true,
+        ...(target.pendingReturn.runId ? { runId: target.pendingReturn.runId } : {}),
+      });
+    }
+    const pending = target.pendingReturn;
+    try {
+      const probe = await this.requestLightForReturn('sessions.appendImport', {
+        sessionId: target.lightSessionId,
+        turns: [],
+        appendId: pending.appendId,
+        fullSessionId: pending.fullSessionId,
+      });
+      if (!probe.alreadyImported) {
+        this.setError('自动回轻还没完成：切到完整模式后可以继续重试');
+        return false;
+      }
+      const { session } = await this.requestLightForReturn('sessions.get', {
+        sessionId: target.lightSessionId,
+      });
+      this.finalizeReturnedLink(target, session);
+      return true;
+    } catch (error) {
+      this.fail(error);
+      return false;
+    }
+  }
+
   /**
    * 一条逻辑会话的交接入口：
    *  1. 用轻引擎历史生成 HandoffV1（确定性 id/marker）；
@@ -2185,7 +4399,10 @@ export class Store {
    */
   async beginHandoff(input: BeginHandoffInput): Promise<boolean> {
     const existing = this.linkForSession(input.logicalId);
-    if (existing?.status === 'active' && existing.activeSide === 'full') return true;
+    if (existing?.status === 'active' && existing.activeSide === 'full') {
+      this.lastHandoffStage = 'linked';
+      return true;
+    }
     if (this.handoffInFlight) return this.handoffInFlight;
     const run = this.beginHandoffInner(input).finally(() => {
       if (this.handoffInFlight === run) this.handoffInFlight = null;
@@ -2195,6 +4412,7 @@ export class Store {
   }
 
   private async beginHandoffInner(input: BeginHandoffInput): Promise<boolean> {
+    this.lastHandoffStage = 'before-seed';
     const logicalId = input.logicalId;
     const sourceId = this.state.currentId;
     const sourceDetail = this.state.detail;
@@ -2202,17 +4420,23 @@ export class Store {
       this.setError('交接失败：当前会话不在轻引擎里');
       return false;
     }
-    const guard = canSwitch(this.state.engine, 'full');
-    if (!guard.ok) {
-      this.setError(guard.reason ?? '现在不能切换到完整引擎');
-      return false;
+    // 切到完整引擎后 refreshModels 可能把 defaultModel 回退成 chat；
+    // 先记下用户最近一次完整侧选择，交接时用它，别被轻引擎占位模型覆盖。
+    const rememberedModel = this.state.fullModelPreference ?? this.state.defaultModel;
+    const alreadyFull = this.state.engine.mode === 'full';
+    if (!alreadyFull) {
+      const guard = canSwitch(this.state.engine, 'full');
+      if (!guard.ok) {
+        this.setError(guard.reason ?? '现在不能切换到完整引擎');
+        return false;
+      }
     }
     if (!this.engineDeps.hostAvailable) {
       this.setError('这台设备不支持完整引擎（需要原生构建，Expo Go 不行）');
       return false;
     }
     this.noteUserActivity();
-    this.baseDetails.set(logicalId, sourceDetail);
+    this.rememberBaseDetail(logicalId, sourceDetail);
 
     let handoff: HandoffV1;
     try {
@@ -2228,18 +4452,53 @@ export class Store {
         ...(input.files && input.files.length > 0 ? { files: input.files } : {}),
       });
     } catch (error) {
-      this.setError(`交接包生成失败：${humanizeError(error)}`);
-      return false;
+      // 轻引擎链路已经断开（典型：先切到了完整引擎，再从抽屉点开轻引擎会话）：
+      // 用当前缓存的会话正文在本地生成交接包，不要求用户先切回轻引擎。
+      if (this.state.engineKind === 'light') {
+        this.setError(`交接包生成失败：${humanizeError(error)}`);
+        return false;
+      }
+      // 模型选择要整体交接：provider + model + reasoningEffort。
+      // 目标是完整引擎，优先用完整侧偏好（fullModelPreference），
+      // 轻会话的 chat 占位模型不能把 Low 覆盖成 High。
+      const remembered = rememberedModel;
+      const sessionModel = sourceDetail.model;
+      const modelSource = remembered ?? sessionModel;
+      const handoffModel = modelSource
+        ? {
+            ...modelSource,
+            ...(!modelSource.reasoningEffort &&
+            sessionModel?.reasoningEffort &&
+            sessionModel.provider === modelSource.provider &&
+            sessionModel.model === modelSource.model
+              ? { reasoningEffort: sessionModel.reasoningEffort }
+              : {}),
+          }
+        : undefined;
+      handoff = buildHandoff({
+        conversationId: logicalId,
+        reason: input.reason,
+        from: { engine: 'light', sessionId: sourceDetail.id },
+        presetId: sourceDetail.presetId,
+        ...(handoffModel ? { model: { source: handoffModel } } : {}),
+        permission: { source: sourceDetail.permission ?? 'workspace-write' },
+        history: turnDetailToHistory(sourceDetail.turns),
+        turns: sourceDetail.turns,
+        ...(input.userText ? { userText: input.userText } : {}),
+        ...(input.assistantText ? { assistantText: input.assistantText } : {}),
+        ...(input.missing && input.missing.length > 0 ? { missing: input.missing } : {}),
+        ...(input.files && input.files.length > 0 ? { files: input.files } : {}),
+      });
     }
 
     // 两阶段切换：失败时 switchEngine 自己会回轻引擎，源会话只读保留
-    const switched = await this.switchToFullForHandoff();
+    const switched = alreadyFull ? true : await this.switchToFullForHandoff();
     if (!switched) {
       this.patch({ currentId: sourceId, detail: sourceDetail, busy: false });
       this.setError('完整引擎没启动起来，已留在轻引擎；草稿还在');
       return false;
     }
-    // connectLocal 会把 currentId 清空，这里先把逻辑会话接回来
+    // 切换过程中 currentId 可能被引擎状态收口，这里把逻辑会话接回来
     this.patch({ currentId: sourceId, detail: sourceDetail, busy: true, error: null });
 
     let fullSessionId: string | undefined;
@@ -2247,25 +4506,52 @@ export class Store {
     try {
       /* 建会话之前先确认完整引擎有模型；没有就回滚，不留下不可用的会话 */
       const models = await this.requestFull('models.list', {});
-      if (models.models.length === 0) throw new Error('完整引擎没有可用模型，交接已取消');
+      if (models.models.length === 0) {
+        throw new Error('完整引擎还没有可用模型：先在「设置 → DeepSeek 账号 / 模型提供商」登录或配置 Key，再切过来');
+      }
 
-      const sourceModel = handoff.model.source;
-      const matched = sourceModel
-        ? models.models.find(
-            (option) => option.provider === sourceModel.provider && option.id === sourceModel.model,
-          )
-        : undefined;
+      const sessionModel = handoff.model.source;
+      // 轻引擎的 model 经常只是占位（chat）；完整引擎的偏好单独存一份，
+      // 不被轻引擎的 models.list 回退覆盖。这里用切换前捕获的快照，避免竞态。
+      const remembered = rememberedModel;
+      const matchModel = (choice: ModelChoice | undefined): ModelOption | undefined =>
+        choice
+          ? models.models.find(
+              (option) => option.provider === choice.provider && option.id === choice.model,
+            )
+          : undefined;
+      // 轻会话的 model 可能只是轻引擎的占位（例如 chat），完整引擎没有它。
+      // 这时优先用用户最近一次在完整引擎里选的模型/effort，别直接掉回宿主默认 High。
+      const sessionMatch = matchModel(sessionModel);
+      const rememberedMatch = matchModel(remembered);
+      const matched = sessionMatch ?? rememberedMatch;
+      const chosenSource = sessionMatch ? sessionModel : rememberedMatch ? remembered : sessionModel;
       const fallbackOption = models.default
         ? models.models.find(
             (option) =>
               option.provider === models.default?.provider && option.id === models.default?.model,
           ) ?? models.models[0]
         : models.models[0];
-      const targetModel: ModelChoice | undefined = matched
-        ? { provider: matched.provider, model: matched.id }
-        : fallbackOption
-          ? { provider: fallbackOption.provider, model: fallbackOption.id }
-          : undefined;
+      // provider + model + reasoningEffort 是一个完整选择：交接不能把 effort 丢掉，
+      // 否则用户设的 low 会在切完整后退回宿主默认的 high。
+      const sourceEffort = chosenSource?.reasoningEffort;
+      const effortFor = (option: ModelOption | undefined): string | undefined => {
+        if (!option) return undefined;
+        if (sourceEffort && option.efforts?.some((entry) => entry.id === sourceEffort)) {
+          return sourceEffort;
+        }
+        return option.defaultEffort;
+      };
+      const targetOption = matched ?? fallbackOption;
+      const targetEffort = effortFor(targetOption);
+      const targetModel: ModelChoice | undefined = targetOption
+        ? {
+            provider: targetOption.provider,
+            model: targetOption.id,
+            ...(targetEffort ? { reasoningEffort: targetEffort } : {}),
+          }
+        : undefined;
+      if (targetModel) this.patch({ fullModelPreference: targetModel });
       const targetPresetIds = this.state.caps?.presets.map((preset) => preset.id) ?? [];
       const presetForTarget = mapPresetForTarget(handoff.presetId, targetPresetIds);
       const targetPermission = input.escalate
@@ -2285,7 +4571,7 @@ export class Store {
           ...(targetModel ? { target: targetModel } : {}),
           matched: Boolean(matched),
           ...(!matched && targetModel
-            ? { notice: `模型已切换为 ${targetModel.model}（完整引擎没有 ${sourceModel?.model ?? '原模型'}）` }
+            ? { notice: `模型已切换为 ${targetModel.model}（完整引擎没有 ${chosenSource?.model ?? '原模型'}）` }
             : {}),
         },
       };
@@ -2297,6 +4583,16 @@ export class Store {
       });
       fullSessionId = created.session.id;
 
+      // full 出身（例如「在轻引擎继续」复制出来的会话）再回完整引擎也不进入自动回轻；
+      // 轻出身则从这一轮起进入租约，跑完自动 append 回原轻会话。
+      const previousLink = this.linkForSession(logicalId);
+      const origin: ConversationOrigin = previousLink
+        ? conversationOriginOf(previousLink)
+        : 'light';
+      const lease: ConversationLease | undefined =
+        origin === 'light'
+          ? { state: 'starting', attemptId: this.newAttemptId(), startedAt: this.now() }
+          : undefined;
       link = {
         id: logicalId,
         lightSessionId: sourceDetail.id,
@@ -2308,6 +4604,8 @@ export class Store {
         handoffId: handoff.handoffId,
         seedMarker: handoff.seedMarker,
         handoffDirection: 'light_to_full',
+        origin,
+        ...(lease ? { lease } : {}),
         updatedAt: this.now(),
       };
       // 立刻持久化 fullSessionId：后面失败也能从 ui-cache 找到孤儿会话
@@ -2323,6 +4621,9 @@ export class Store {
           sessionId: fullSessionId,
           provider: targetModel.provider,
           model: targetModel.model,
+          ...(targetModel.reasoningEffort
+            ? { reasoningEffort: targetModel.reasoningEffort }
+            : {}),
         });
       }
 
@@ -2341,6 +4642,8 @@ export class Store {
         }
         if (!seeded) throw sendError;
       }
+      // 从这里开始即使后续 rename/快照失败，seed 也已经进了完整会话，不能回轻引擎重发
+      this.lastHandoffStage = 'seed-sent';
 
       let fullDetail: SessionDetail | null = null;
       try {
@@ -2357,6 +4660,7 @@ export class Store {
         updatedAt: this.now(),
       };
       this.setLink(activeLink);
+      this.lastHandoffStage = 'linked';
       const merged = mergeDetail(activeLink, sourceDetail, fullDetail);
       const running = merged?.status === 'running' || merged?.status === 'waiting_approval';
       this.patch({
@@ -2364,27 +4668,33 @@ export class Store {
         detail: merged ?? sourceDetail,
         busy: running,
         error: null,
+        detailReadOnlyEngine: null,
       });
       if (merged) {
-        this.detailCache.set(logicalId, merged);
-        this.baseDetails.set(logicalId, sourceDetail);
+        this.rememberDetail(logicalId, merged);
+        this.rememberBaseDetail(logicalId, sourceDetail);
       }
       if (input.blockId) this.markCapabilityHandedOff(input.blockId, handoff.handoffId);
       // 用户已经选择继续完整引擎：清掉「留在轻引擎」的 pin，避免下一条又走反向交接报错
       if (this.state.sessionPins[logicalId]) this.setSessionPin(null, logicalId);
+      this.flushDeferredAutoReturn(logicalId);
       void this.refreshSessions();
       this.persistUiCache();
       return true;
     } catch (error) {
       // TODO(1.4): 失败的 full 会话目前只标记 failed 并隐藏，孤儿清理后置。
       if (link) {
-        this.setLink({
+        const failed: ConversationLink = {
           ...link,
           status: 'failed',
           activeSide: 'light',
           lastError: humanizeError(error),
-        });
+        };
+        delete failed.lease;
+        delete failed.pendingReturn;
+        this.setLink(failed);
       }
+      this.deferredAutoReturn.delete(logicalId);
       await this.rollbackHandoff(sourceId, sourceDetail, error);
       return false;
     }
@@ -2405,8 +4715,8 @@ export class Store {
         /* switchEngine 自己会把错误写进 state */
       }
     }
-    this.baseDetails.set(sourceId, sourceDetail);
-    this.detailCache.set(sourceId, sourceDetail);
+    this.rememberBaseDetail(sourceId, sourceDetail);
+    this.rememberDetail(sourceId, sourceDetail);
     if (this.state.engine.mode === 'full') {
       // 回轻失败：至少别让下一条消息发到错误的物理会话
       this.patch({ currentId: null, detail: sourceDetail, busy: false, error: message });
@@ -2435,6 +4745,7 @@ export class Store {
         patch.detail = { ...this.state.detail, title: session.title };
       }
       this.patch(patch);
+      this.scheduleAutoVaultBackup();
     } catch (err) {
       this.fail(err);
     }
@@ -2490,8 +4801,110 @@ export class Store {
       }
       this.baseDetails.delete(logicalId);
       await this.refreshSessions();
+      this.scheduleAutoVaultBackup();
     } catch (err) {
       this.fail(err);
+    }
+  }
+
+  exportVaultMeta(): VaultUiMeta {
+    return {
+      sessionPins: this.state.sessionPins,
+      sessionFolders: this.state.sessionFolders,
+      links: this.state.links,
+      exportedAt: Date.now(),
+    };
+  }
+
+  async applyRestoredVaultMeta(meta?: VaultUiMeta): Promise<void> {
+    if (!meta) return;
+    const nextPatch: Partial<AppState> = {};
+    if (meta.sessionPins && typeof meta.sessionPins === 'object') {
+      nextPatch.sessionPins = { ...meta.sessionPins, ...this.state.sessionPins };
+    }
+    if (meta.sessionFolders && typeof meta.sessionFolders === 'object') {
+      nextPatch.sessionFolders = { ...meta.sessionFolders, ...this.state.sessionFolders };
+    }
+    if (Array.isArray(meta.links) && meta.links.length > 0) {
+      const merged = [...this.state.links];
+      for (const raw of meta.links) {
+        if (
+          raw &&
+          typeof raw === 'object' &&
+          typeof (raw as ConversationLink).id === 'string' &&
+          typeof (raw as ConversationLink).lightSessionId === 'string'
+        ) {
+          const norm = normalizeConversationLink(raw as ConversationLink);
+          if (!merged.some((item) => item.id === norm.id)) merged.push(norm);
+        }
+      }
+      nextPatch.links = merged.slice(0, 40);
+    }
+    if (Object.keys(nextPatch).length > 0) {
+      this.patch(nextPatch);
+      this.persistUiCache();
+    }
+    await this.refreshSessions();
+  }
+
+  /** 若用户已绑定 SAF 持久化目录，则防抖 2.5s 在后台自动增量镜像（卸载防丢） */
+  scheduleAutoVaultBackup(): void {
+    if (this.autoBackupTimer) clearTimeout(this.autoBackupTimer);
+    this.autoBackupTimer = setTimeout(() => {
+      this.autoBackupTimer = null;
+      void (async () => {
+        const uri = await getVaultSafUri();
+        if (!uri) return;
+        await syncBackupToSaf({ onlyDirty: true, meta: this.exportVaultMeta() });
+      })().catch(() => undefined);
+    }, 2500);
+  }
+
+  /** 连上电脑宿主后：自动把手机侧会话增量推送一份到电脑 ~/.dsh-palm/vault/ */
+  async syncPhoneVaultToRemote(): Promise<{ pushed: number; remoteTotal: number }> {
+    if (this.state.engineKind !== 'remote' || !this.client) {
+      return { pushed: 0, remoteTotal: this.state.remoteVaultCount };
+    }
+    const client = this.client;
+    const deviceId = 'phone-primary';
+    try {
+      const [manifestRes, localEntries] = await Promise.all([
+        client.request('vault.manifest', { deviceId }).catch(() => ({ entries: [] })),
+        collectLocalVaultPayloads(this.exportVaultMeta()),
+      ]);
+      const remoteMap = new Map(manifestRes.entries.map((e) => [e.key, e]));
+      const dirty = localEntries.filter((item) => {
+        if (item.engine === 'meta') return true;
+        const remote = remoteMap.get(item.key);
+        return !remote || item.updatedAt > remote.updatedAt;
+      });
+      let pushed = 0;
+      let remoteTotal = manifestRes.entries.length;
+      for (let i = 0; i < dirty.length; i += 8) {
+        const chunk = dirty.slice(i, i + 8);
+        const res = await client.request('vault.push', { deviceId, entries: chunk });
+        pushed += res.stored;
+        remoteTotal = res.total;
+      }
+      this.patch({ remoteVaultCount: remoteTotal });
+      return { pushed, remoteTotal };
+    } catch {
+      return { pushed: 0, remoteTotal: this.state.remoteVaultCount };
+    }
+  }
+
+  /** 从已连接的电脑宿主拉回托管的手机历史会话（重装 / 换机找回） */
+  async pullPhoneVaultFromRemote(): Promise<{ count: number; error?: string }> {
+    if (this.state.engineKind !== 'remote' || !this.client) {
+      return { count: 0, error: '请先连接电脑宿主后再同步还原' };
+    }
+    try {
+      const { entries } = await this.client.request('vault.pull', { deviceId: 'phone-primary' });
+      const res = await applyRemoteVaultEntries(entries);
+      if (res.meta) await this.applyRestoredVaultMeta(res.meta);
+      return { count: res.count, ...(res.error ? { error: res.error } : {}) };
+    } catch (err) {
+      return { count: 0, error: humanizeError(err) };
     }
   }
 
@@ -2566,10 +4979,23 @@ export class Store {
   private appendIntake(refs: FileRef[]): number {
     const existing = this.state.pendingAttachments;
     const added: PendingAttachment[] = [];
+    const activeModel =
+      this.state.detail?.model?.model ??
+      this.state.defaultModel?.model ??
+      this.lightSetup?.model ??
+      '';
+    const isLight = this.state.engineKind === 'light';
+    const deepSeekFilesApi = Boolean(
+      isLight && this.lightSetup && supportsDeepSeekFilesApi(this.lightSetup),
+    );
+    const supportsVision = Boolean(isLight && activeModel && supportsVisionModel(activeModel));
     for (const ref of refs) {
       const id = `${hashPrefix(ref.hash ?? ref.relPath, 16)}:${ref.name}`;
       if (existing.some((item) => item.id === id) || added.some((item) => item.id === id)) continue;
-      const classified = classify(ref.mime, ref.name, ref.bytes);
+      const classified = classifyWithCapabilities(ref.mime, ref.name, ref.bytes, {
+        deepSeekFilesApi,
+        supportsVision,
+      });
       added.push({
         ...ref,
         id,
@@ -2588,6 +5014,82 @@ export class Store {
     this.patch({ pendingAttachments: this.state.pendingAttachments.filter((a) => a.id !== id) });
   }
 
+  /* ---------------------------- 语音（DeepSeek ASR / TTS） ---------------------------- */
+
+  async toggleVoiceRecording(): Promise<string | null> {
+    if (this.state.transcribingVoice) return null;
+    if (!this.state.recordingVoice) {
+      const granted = await requestAudioPermission();
+      if (!granted) {
+        this.setError('需要麦克风权限才能使用语音输入');
+        return null;
+      }
+      try {
+        const started = await startAudioRecord();
+        if (!started) {
+          this.setError('当前设备不支持原生录音');
+          return null;
+        }
+        this.patch({ recordingVoice: true, error: null });
+      } catch (err) {
+        this.fail(err);
+      }
+      return null;
+    }
+
+    this.patch({ recordingVoice: false, transcribingVoice: true });
+    try {
+      const recorded = await stopAudioRecord();
+      if (!recorded || recorded.bytes <= 44) {
+        this.setError('录音太短，没有识别到有效语音');
+        return null;
+      }
+      const setup = this.lightSetup;
+      if (!setup) {
+        this.setError('请先配置支持语音的 DeepSeek API Key 渠道');
+        return null;
+      }
+      const text = await transcribeAudioWithDeepSeek(setup, recorded.uri);
+      if (!text) {
+        this.setError('未识别出语音内容，请重试');
+        return null;
+      }
+      return text;
+    } catch (err) {
+      this.fail(err);
+      return null;
+    } finally {
+      this.patch({ transcribingVoice: false });
+    }
+  }
+
+  async toggleSpeakTurn(turnId: string, text: string): Promise<void> {
+    if (this.state.speakingTurnId === turnId) {
+      await stopAudioPlayback();
+      this.patch({ speakingTurnId: null });
+      return;
+    }
+    const setup = this.lightSetup;
+    if (!setup) {
+      this.setError('请先配置支持朗读的 DeepSeek API Key 渠道');
+      return;
+    }
+    await stopAudioPlayback();
+    this.patch({ speakingTurnId: turnId, error: null });
+    try {
+      const wavBytes = await synthesizeSpeechWithDeepSeek(setup, text);
+      if (this.state.speakingTurnId !== turnId) return;
+      const uri = await writeTempTtsWav(wavBytes, turnId);
+      if (this.state.speakingTurnId !== turnId) return;
+      await playAudioFile(uri);
+    } catch (err) {
+      if (this.state.speakingTurnId === turnId) {
+        this.patch({ speakingTurnId: null });
+      }
+      this.fail(err);
+    }
+  }
+
   /* ---------------------------- 模型 ---------------------------- */
 
   /** 拉一次宿主可用模型；打开面板前调用，失败不打扰用户 */
@@ -2595,11 +5097,64 @@ export class Store {
     if (!this.client) return;
     try {
       const { models, default: fallback } = await this.client.request('models.list', {});
-      // 缓存里可能是旧宿主的模型 id（例如 flash）；不在列表里就回退到宿主默认
-      const current = this.state.defaultModel;
-      const valid =
-        current && models.some((m) => m.provider === current.provider && m.id === current.model);
-      this.patch({ models, ...(valid ? {} : { defaultModel: fallback }) });
+      // 缓存里可能是旧宿主的模型 id（例如 flash）；不在列表里就回退到宿主默认。
+      // provider/model/effort 是一个整体：回退时尽量保留用户设过的 effort。
+      // 完整引擎优先看 fullModelPreference；轻引擎以宿主自己报告的 default 为准，
+      // 否则会把完整侧的 V4.1-Flash 显示在 chat 轻会话上。
+      const hostDefault = fallback
+        ? {
+            ...fallback,
+            ...(this.state.engineKind === 'light' &&
+            this.lightSetup?.model === fallback.model &&
+            this.lightSetup.reasoningEffort
+              ? { reasoningEffort: this.lightSetup.reasoningEffort }
+              : {}),
+          }
+        : undefined;
+      const current =
+        this.state.engineKind === 'proot'
+          ? this.state.fullModelPreference ?? this.state.defaultModel
+          : hostDefault;
+      const currentOption = current
+        ? models.find((m) => m.provider === current.provider && m.id === current.model)
+        : undefined;
+      if (current && currentOption) {
+        const effort = current.reasoningEffort;
+        const supported = !effort || !currentOption.efforts?.length
+          ? effort
+          : currentOption.efforts.some((entry) => entry.id === effort)
+            ? effort
+            : currentOption.defaultEffort;
+        const validated: ModelChoice = {
+          provider: current.provider,
+          model: current.model,
+          ...(supported ? { reasoningEffort: supported } : {}),
+        };
+        this.patch({
+          models,
+          defaultModel: validated,
+          ...(this.state.engineKind === 'proot' ? { fullModelPreference: validated } : {}),
+        });
+        return;
+      }
+      const fallbackOption = fallback
+        ? models.find((m) => m.provider === fallback.provider && m.id === fallback.model)
+        : undefined;
+      const keepEffort = current?.reasoningEffort;
+      const fallbackEffort =
+        keepEffort && fallbackOption?.efforts?.some((entry) => entry.id === keepEffort)
+          ? keepEffort
+          : fallbackOption?.defaultEffort;
+      const fallbackChoice = fallback
+        ? { ...fallback, ...(fallbackEffort ? { reasoningEffort: fallbackEffort } : {}) }
+        : fallback;
+      this.patch({
+        models,
+        defaultModel: fallbackChoice,
+        ...(this.state.engineKind === 'proot' && fallbackChoice
+          ? { fullModelPreference: fallbackChoice }
+          : {}),
+      });
     } catch {
       /* 宿主没实现就当没有模型可选 */
     }
@@ -2629,17 +5184,68 @@ export class Store {
     if (!this.client) return;
     try {
       const { workspaces } = await this.client.request('workspaces.list', {});
-      this.patch({ workspaces });
+      const source = this.sessionSource();
+      this.patch({
+        workspaces,
+        ...(source
+          ? { workspaceCache: { ...this.state.workspaceCache, [source]: workspaces } }
+          : {}),
+      });
     } catch {
       /* ignore */
     }
   }
 
-  /** 完整引擎返回的 detail 只取状态/模型/权限，逻辑会话的合并回合不能丢 */
+  /** 新建工作区：完整引擎可创建在 /root/work 下，轻引擎显式不支持 */
+  async createWorkspace(path: string): Promise<boolean> {
+    if (!this.client) return false;
+    const name = path.trim();
+    if (!name) return false;
+    try {
+      const { workspace } = await this.client.request('workspaces.create', { path: name });
+      const workspaces = [...this.state.workspaces.filter((item) => item.id !== workspace.id), workspace];
+      const source = this.sessionSource();
+      this.patch({
+        workspaces,
+        ...(source
+          ? { workspaceCache: { ...this.state.workspaceCache, [source]: workspaces } }
+          : {}),
+        error: null,
+      });
+      return true;
+    } catch (error) {
+      this.setError(humanizeError(error));
+      return false;
+    }
+  }
+
+  /** 完整引擎返回的 detail 只取状态/模型/权限，逻辑会话的合并回合及本地计划审批标记不能丢 */
   private mergePhysicalDetail(session: SessionDetail): SessionDetail {
     const current = this.state.detail;
+    if (!current) return session;
     const link = this.linkForSession(this.state.currentId);
-    if (!link || !current || current.id !== link.id) return session;
+    if (!link || current.id !== link.id) {
+      if (current.id !== session.id) return session;
+      const planMetaById = new Map<string, Pick<NonNullable<Turn['meta']>, 'plan' | 'planApproved' | 'planSuperseded'>>();
+      for (const turn of current.turns) {
+        if (turn.meta?.plan || turn.meta?.planApproved || turn.meta?.planSuperseded) {
+          planMetaById.set(turn.id, {
+            ...(turn.meta.plan ? { plan: true } : {}),
+            ...(turn.meta.planApproved !== undefined ? { planApproved: turn.meta.planApproved } : {}),
+            ...(turn.meta.planSuperseded !== undefined ? { planSuperseded: turn.meta.planSuperseded } : {}),
+          });
+        }
+      }
+      if (planMetaById.size === 0) return session;
+      return {
+        ...session,
+        turns: session.turns.map((turn) => {
+          const preserved = planMetaById.get(turn.id);
+          if (!preserved) return turn;
+          return { ...turn, meta: { ...preserved, ...turn.meta } };
+        }),
+      };
+    }
     return {
       ...current,
       status: session.status,
@@ -2650,22 +5256,40 @@ export class Store {
     };
   }
 
-  /** 切当前会话的权限（沙箱 + 审批策略一起换）；还没开会话时记成默认 */
-  async setPermission(preset: string): Promise<void> {
-    const { currentId } = this.state;
+  /**
+   * 切会话的权限（沙箱 + 审批策略一起换）；还没开会话时记成默认。
+   *
+   * `logicalId` 用于退出计划模式时恢复**刚刚离开的会话**（会话可能已经切走）；
+   * 目标侧和当前引擎不一致时静默跳过，绝不把旧会话 id 发到另一台引擎。
+   */
+  async setPermission(preset: string, logicalId?: string): Promise<void> {
+    const targetId = logicalId ?? this.state.currentId;
     if (!this.client) return;
-    if (!currentId) {
+    if (!targetId) {
       this.patch({ defaultPermission: preset });
       return;
     }
+    const link = this.linkForSession(targetId);
+    if (logicalId) {
+      if (link) {
+        if (link.activeSide === 'full' && this.state.engine.mode !== 'full') return;
+        if (link.activeSide === 'light' && this.state.engine.mode === 'full') return;
+      } else if (this.state.engineKind === null) {
+        return;
+      }
+    }
     try {
       const { session } = await this.client.request('sessions.setPermission', {
-        sessionId: this.physicalIdFor(currentId),
+        sessionId: this.physicalIdFor(targetId),
         preset,
       });
-      this.patch({ detail: this.mergePhysicalDetail(session) });
+      // 只更新当前 detail；恢复旧会话时不覆盖现在打开的会话；容忍只返回 ok 的精简宿主响应
+      if (session && (!logicalId || this.state.currentId === targetId)) {
+        this.patch({ detail: this.mergePhysicalDetail(session) });
+      }
     } catch (err) {
-      this.fail(err);
+      // 计划模式恢复失败不打断当前会话；普通切换仍按原行为报错
+      if (!logicalId) this.fail(err);
     }
   }
 
@@ -2673,9 +5297,17 @@ export class Store {
   async setModel(provider: string, model: string, reasoningEffort?: string): Promise<void> {
     const { currentId } = this.state;
     if (!this.client) return;
+    // 轻引擎选到完整侧同款模型时，沿用完整侧的 Low/High；否则 flash 不会进思考模式
+    const effectiveEffort =
+      reasoningEffort ??
+      (this.state.engineKind === 'light' &&
+      this.state.fullModelPreference &&
+      modelFamily(this.state.fullModelPreference.model) === modelFamily(model)
+        ? this.state.fullModelPreference.reasoningEffort
+        : undefined);
     if (!currentId) {
       this.patch({
-        defaultModel: { provider, model, ...(reasoningEffort ? { reasoningEffort } : {}) },
+        defaultModel: { provider, model, ...(effectiveEffort ? { reasoningEffort: effectiveEffort } : {}) },
         modelSheetOpen: false,
       });
       return;
@@ -2685,9 +5317,22 @@ export class Store {
         sessionId: this.physicalIdFor(currentId),
         provider,
         model,
-        ...(reasoningEffort ? { reasoningEffort } : {}),
+        ...(effectiveEffort ? { reasoningEffort: effectiveEffort } : {}),
       });
-      this.patch({ detail: this.mergePhysicalDetail(session), modelSheetOpen: false });
+      // 用户手动选的模型/effort 也记为下一次新会话的默认值，否则切完整/新建会掉回 High。
+      // 完整引擎的选择另存一份 fullModelPreference，切到轻引擎时不会被模型列表回退覆盖。
+      // 轻引擎还要写回 SecureStore，否则重启后又回到 deepseek-chat。
+      if (this.state.engineKind === 'light') {
+        await this.persistLightModel(provider, model, effectiveEffort);
+      }
+      const choice = { provider, model, ...(effectiveEffort ? { reasoningEffort: effectiveEffort } : {}) };
+      this.patch({
+        detail: this.mergePhysicalDetail(session),
+        defaultModel: choice,
+        ...(this.state.engineKind === 'proot' ? { fullModelPreference: choice } : {}),
+        modelSheetOpen: false,
+      });
+      this.persistUiCache();
     } catch (err) {
       this.fail(err);
     }
@@ -2772,10 +5417,26 @@ export class Store {
     if (!this.client || !currentId) return;
     const sessionStatus = this.state.detail?.status;
     if (sessionStatus && sessionStatus !== 'running' && sessionStatus !== 'waiting_approval') {
+      // 轻引擎是进程内引擎：App 被杀后原来的 await 已经没了，问题只剩历史快照。
+      // 不能假装还能 questions.answer；把用户的选择作为一条新消息发回去，让 agent 继续。
+      const snapshot = this.approvalSnapshot(callId);
+      const answer = custom?.trim() || selected.join('、');
+      const subject = snapshot?.summary || snapshot?.title || '刚才的问题';
+      const text = answer
+        ? `关于「${subject}」，我选择：${answer}。请继续。`
+        : `关于「${subject}」，我先跳过，你按自己的判断继续。`;
+      const ok = await this.send(text);
+      if (!ok) return;
+      this.markApprovalResolved(callId, {
+        decision: 'approve',
+        selected,
+        ...(custom ? { custom } : {}),
+        by: 'user',
+        at: Date.now(),
+      });
       const next = { ...this.state.approvals };
       delete next[callId];
       this.patch({ approvals: next });
-      this.setError('这一轮已经结束，选择卡已失效；重新发一条消息继续。');
       return;
     }
     try {
@@ -2838,7 +5499,7 @@ export class Store {
             this.closeLightSetup();
             this.closeSettings();
           } else {
-            this.openLightSetup();
+            this.setError('完整引擎没启动起来；可以稍后重试，或在设置里登录账号 / 配置模型渠道。');
           }
           return;
         }
@@ -2849,7 +5510,10 @@ export class Store {
     this.startIdleSweeper();
     await this.runEngineEffects(effects);
     if (this.state.engine.mode !== 'light') return;
+    // trigger 档冷启动绝不预热/解压 proot；只有常备档或用户以前用过完整引擎时
+    // 才在后台热备（后者不再解压新 runtime，只是把已有 proot 拉起来）。
     if (this.state.engine.tier === 'always') void this.warmLocalHost();
+    else if (this.keepFullWarm && this.state.engine.lightReady) void this.warmLocalHost();
     else void this.maybeSmartPrewarm();
   }
 
@@ -2867,13 +5531,46 @@ export class Store {
     if (tier === 'smart') void this.maybeSmartPrewarm();
   }
 
-  /** HomeScreen 的「配置轻引擎」入口：打开 M1 实验室的轻引擎页 */
+  /**
+   * 首页/抽屉的“去配置”入口：打开设置并直接落在账号 / 模型提供商页。
+   * 标记 settingsDirectEntry 为 true，返回时直接退回首页。
+   */
+  openSettingsPage(route: 'account' | 'providers' | 'light' | 'vault'): void {
+    this.patch({
+      view: 'settings',
+      viewReturn: null,
+      settingsRoute: route,
+      settingsDirectEntry: true,
+      lightSetupOpen: route === 'light',
+      error: null,
+    });
+  }
+
+  openVault(): void {
+    this.openSettingsPage('vault');
+  }
+
+  closeSettingsPage(): void {
+    if (this.state.settingsDirectEntry) {
+      this.patch({
+        view: 'main',
+        viewReturn: null,
+        settingsRoute: null,
+        settingsDirectEntry: false,
+        lightSetupOpen: false,
+      });
+    } else {
+      this.patch({ viewReturn: null, settingsRoute: null, lightSetupOpen: false });
+    }
+  }
+
+  /** HomeScreen 的「配置轻引擎」入口：打开轻引擎渠道页（不再叫 M1 实验室） */
   openLightSetup(): void {
-    this.patch({ view: 'settings', lightSetupOpen: true, error: null });
+    this.openSettingsPage('light');
   }
 
   closeLightSetup(): void {
-    this.patch({ lightSetupOpen: false });
+    this.patch({ lightSetupOpen: false, settingsRoute: null });
   }
 
   /**
@@ -2926,7 +5623,12 @@ export class Store {
     if (before) this.emitEngine({ type: 'HOST_STATUS', host: before });
     const alreadyReady = before?.engine === 'ready' && before?.bridge === 'ready';
     // 已热着：纯预热直接成功；切换时由 switchEngine 接着 connectLocal()
-    if (alreadyReady) return true;
+    if (alreadyReady) {
+      if (!switching && this.state.engine.mode === 'light') {
+        void this.refreshProotSessionCache();
+      }
+      return true;
+    }
     const started = await this.engineDeps
       .startHost({
         engineCmd: this.state.hostEngineCmd.trim() || undefined,
@@ -2953,9 +5655,33 @@ export class Store {
       if (switching && this.state.engine.mode !== 'starting-proot') return false; // 被取消/回退
       const status = await this.engineDeps.hostStatus().catch(() => null);
       if (!status) continue;
-      // HostRuntime 自己会重试，failed 只是暂时状态：这里继续等，不立刻判死
+      // HostRuntime 自己会重试，failed 只是暂时状态：这里继续等，不立刻判死。
+      // 但「运行时安装失败」是终态（解压/自检失败不会自动重试），必须立刻回轻，
+      // 否则用户会盯着进度条等满 3 分钟。
       this.emitEngine({ type: 'HOST_STATUS', host: status });
-      if (status.engine === 'ready' && status.bridge === 'ready') return true;
+      const prepareFailed =
+        status.engine === 'failed' &&
+        status.bridge === 'stopped' &&
+        (status.phase === '运行时安装失败' || (status.error ?? '').includes('运行时'));
+      if (prepareFailed) {
+        const message = status.error ?? '运行时镜像没装好';
+        this.patch({ error: message });
+        await this.runEngineEffects(
+          this.emitEngine({
+            type: 'PROOT_FAILED',
+            error: message,
+            attemptId,
+            now: this.now(),
+          }),
+        );
+        return false;
+      }
+      if (status.engine === 'ready' && status.bridge === 'ready') {
+        if (!switching && this.state.engine.mode === 'light') {
+          void this.refreshProotSessionCache();
+        }
+        return true;
+      }
     }
     const timeoutError = `完整引擎 ${Math.round(timeoutMs / 1000)} 秒内没就绪，已回到轻引擎`;
     this.patch({ error: timeoutError });
@@ -2970,6 +5696,36 @@ export class Store {
     return false;
   }
 
+  /** 轻引擎运行且 proot 已就绪时，静默拉取 proot 的会话列表填充抽屉缓存 */
+  private async refreshProotSessionCache(): Promise<void> {
+    if (this.state.engine.mode !== 'light') return;
+    try {
+      const localPairCode = await this.ensurePairCode();
+      const client = new EngineClient({
+        url: this.authEndpoint(LOCAL_WS_URL, localPairCode),
+        autoReconnect: false,
+      });
+      await withTimeout(client.connect(), 3000, 'proot connect');
+      const res = (await withTimeout(
+        client.request('sessions.list', {}),
+        3000,
+        'sessions.list',
+      )) as { sessions?: SessionSummary[] };
+      client.close();
+      if (Array.isArray(res?.sessions)) {
+        this.patch({
+          sessionCache: {
+            ...this.state.sessionCache,
+            'phone-proot': res.sessions,
+          },
+        });
+        this.persistUiCache();
+      }
+    } catch {
+      // 预热静默拉取失败不打扰用户
+    }
+  }
+
   /**
    * 手动切换：轻 ↔ 完整。
    * - 切完整：先预热，桥就绪后 connectLocal（两阶段，目标连上才断轻引擎）。
@@ -2977,6 +5733,9 @@ export class Store {
    * 失败/超时自动回退轻引擎，不丢当前回合/草稿/会话 detail。
    */
   async switchEngine(target: EngineTarget): Promise<boolean> {
+    // 用户手动切引擎（不是自动回轻自己发起的切换）：取消还在途的自动回轻。
+    // 已经 append 的内容留在轻引擎里，后续按回合 id 去重，不会重复。
+    if (!this.autoReturnSwitching) this.cancelAutoReturn();
     const check = canSwitch(this.state.engine, target);
     if (!check.ok) {
       this.setError(check.reason ?? '现在不能切换引擎');
@@ -3039,9 +5798,20 @@ export class Store {
         case 'connect-proot':
           await this.connectLocal();
           break;
-        case 'stop-host':
-          await this.stopHostEffect();
+        case 'stop-host': {
+          // 默认不把 Proot 长期热驻留：切回轻引擎且没有活跃回合时停掉，
+          // 否则 node/dsh + 桥会一直占几百 MB。用户把预热档位设成「常备」才保留。
+          const active =
+            this.state.busy ||
+            this.state.detail?.status === 'running' ||
+            this.state.detail?.status === 'waiting_approval';
+          if (this.state.engine.tier === 'always' || active || this.keepFullWarm) {
+            // 保持热驻留，不杀 Proot：已用过完整引擎后默认热备，避免每次切换冷启动
+          } else {
+            await this.stopHostEffect();
+          }
           break;
+        }
         case 'report':
           break;
       }
@@ -3083,26 +5853,25 @@ export class Store {
     return setup;
   }
 
-  /** 确保轻引擎在线（已经连着就什么都不做）；返回是否就绪 */
-  private async connectLightEffect(): Promise<boolean> {
-    if (this.state.engine.lightReady && this.state.engineKind === 'light' && this.state.conn === 'connected') {
+  /** 确保轻引擎在线（force=true 时强制重读凭据重连）；返回是否就绪 */
+  private async connectLightEffect(options: { force?: boolean } = {}): Promise<boolean> {
+    if (
+      !options.force &&
+      this.state.engine.lightReady &&
+      this.state.engineKind === 'light' &&
+      this.state.conn === 'connected'
+    ) {
       return true;
     }
     const setup = await this.resolveLightSetup();
     if (!setup) {
-      // 没有渠道 = 轻引擎不可用；先回到未连接态，再引导配置（只自动弹一次）
+      // 没有渠道 = 轻引擎不可用；回到未连接态，由首页横幅引导去账号/模型设置。
+      // 冷启动绝不自动跳到配置页（旧版会直接打开 M1 实验室，体验很突兀）。
       this.patch({ conn: 'closed', engineKind: null });
       this.emitEngine({
         type: 'LIGHT_FAILED',
-        error: '轻引擎还没配置模型渠道：填 Base URL / 模型 / Key，或先用完整模式。',
+        error: '还没有登录账号或配置模型渠道：去「设置 → DeepSeek 账号 / 模型提供商」配置。',
       });
-      if (!this.lightSetupPrompted) {
-        const skipped = await this.engineDeps.loadLightSetupSkipped().catch(() => false);
-        if (!skipped) {
-          this.lightSetupPrompted = true;
-          this.openLightSetup();
-        }
-      }
       return false;
     }
     this.lightSetup = setup;
@@ -3129,6 +5898,10 @@ export class Store {
    * - 其它（手动/低内存）：完整引擎在线就先切回轻引擎，再停宿主。
    */
   async reclaimProot(reason: string = 'manual'): Promise<void> {
+    if (reason !== 'idle') {
+      this.keepFullWarm = false;
+      this.persistUiCache();
+    }
     // 有逻辑会话正在完整侧时，空闲回收不能停 proot；用户显式切换/停止除外
     if (
       reason === 'idle' &&
@@ -3226,6 +5999,109 @@ export class Store {
     }
   }
 
+  /** 完整/远程模式生成卡住时，定期兜底拉 sessions.get 对齐真实状态，避免流式帧丢失后一直停在"正在等待模型" */
+  private ensureRunReconciler(): void {
+    const active =
+      this.client !== null &&
+      this.state.conn === 'connected' &&
+      this.state.engineKind !== null &&
+      this.state.engineKind !== 'light' &&
+      this.state.detail?.status === 'running' &&
+      !this.state.detailReadOnlyEngine;
+    if (!active) {
+      this.stopRunReconciler();
+      return;
+    }
+    if (this.runReconcileTimer) return;
+    const timer = setInterval(() => {
+      void this.reconcileStalledRunIfNeeded();
+    }, 3_000);
+    (timer as unknown as { unref?: () => void }).unref?.();
+    this.runReconcileTimer = timer;
+  }
+
+  private stopRunReconciler(): void {
+    if (this.runReconcileTimer) {
+      clearInterval(this.runReconcileTimer);
+      this.runReconcileTimer = null;
+    }
+  }
+
+  async reconcileStalledRunIfNeeded(): Promise<void> {
+    if (this.runReconcilePolling) return;
+    if (
+      !this.client ||
+      this.state.conn !== 'connected' ||
+      this.state.engineKind === null ||
+      this.state.engineKind === 'light' ||
+      this.state.detailReadOnlyEngine
+    ) {
+      this.stopRunReconciler();
+      return;
+    }
+    const detail = this.state.detail;
+    const currentId = this.state.currentId;
+    if (!detail || !currentId || detail.status !== 'running') {
+      this.stopRunReconciler();
+      return;
+    }
+    const now = this.now();
+    if (now - this.lastStreamActivityAt < 8_000 || now - this.lastStallSyncAt < 6_000) return;
+
+    this.runReconcilePolling = true;
+    this.lastStallSyncAt = now;
+    try {
+      const physicalId = this.physicalIdFor(currentId);
+      const { session } = await this.client.request('sessions.get', { sessionId: physicalId });
+      if (this.state.currentId !== currentId || this.state.detailReadOnlyEngine) return;
+      let turns = normalizeTurns(session.turns);
+      const stillRunning = session.status === 'running' || session.status === 'waiting_approval';
+      if (!stillRunning) {
+        turns = turns.map((t) => (t.status === 'streaming' ? { ...t, status: 'done' as const } : t));
+      }
+      const prevTurns = this.state.detail?.turns ?? [];
+      const link = this.linkForSession(currentId);
+      let nextDetail: SessionDetail = {
+        ...session,
+        id: currentId,
+        turns: reconcileTurns(prevTurns, turns),
+      };
+      if (link && link.activeSide === 'full') {
+        const base = this.baseDetails.get(currentId) ?? this.detailCache.get(link.lightSessionId) ?? null;
+        nextDetail = mergeDetail(link, base, { ...session, turns }) ?? nextDetail;
+        nextDetail = {
+          ...nextDetail,
+          id: currentId,
+          turns: reconcileTurns(prevTurns, nextDetail.turns),
+        };
+      }
+      this.rememberDetail(currentId, nextDetail);
+      this.persistUiCache();
+      this.patch({
+        detail: nextDetail,
+        ...(stillRunning ? {} : { busy: false }),
+      });
+      if (!stillRunning) {
+        this.reportRunActive(false);
+        this.stopRunReconciler();
+        if (link && link.origin === 'light') {
+          this.scheduleAutoReturn(currentId, {});
+        }
+      }
+      const { approvals } = await this.client.request('approvals.list', { sessionId: physicalId });
+      if (this.state.currentId !== currentId) return;
+      const map: Record<string, Approval> = {};
+      for (const a of approvals) {
+        map[a.id] = link ? { ...a, sessionId: currentId } : a;
+      }
+      this.patch({ approvals: map });
+    } catch {
+      /* 兜底对账失败不打断用户当前视图 */
+    } finally {
+      this.runReconcilePolling = false;
+    }
+  }
+
   /** 空闲 10 分钟回收 proot；没有活跃回合才停（RECLAIM 里还有一层校验） */
   private startIdleSweeper(): void {
     if (this.idleTimer) return;
@@ -3237,13 +6113,114 @@ export class Store {
     }, IDLE_SWEEP_MS);
   }
 
-  /** 回到前台：重连轻引擎、按档位补预热 */
+  /** 断线重连或切回前台时，静默把远端/proot 在后台跑完的进度同步回界面，不闪骨架屏 */
+  private async syncActiveSessionAfterRecovery(): Promise<void> {
+    if (!this.client || this.state.conn !== 'connected') return;
+    await this.refreshSessions().catch(() => undefined);
+    const currentId = this.state.currentId;
+    if (!currentId || this.state.engineKind === 'light' || this.state.detailReadOnlyEngine) return;
+    // P0.3 弱网/切后台断点续传：先用最后消费的 seq 拉取增量事件，命中未截断窗口则免全量重建；
+    // 若会话是联动逻辑会话，过滤必须用物理 sessionId；若回放后会话仍在 running，继续落到 sessions.get 对齐终态。
+    if (this.lastEventSeq > 0) {
+      try {
+        const physicalId = this.physicalIdFor(currentId);
+        const since = await this.client.request('events.since', {
+          sinceSeq: this.lastEventSeq,
+          sessionId: physicalId,
+        });
+        if (!since.truncated) {
+          for (const ev of since.events) {
+            if (ev.seq > this.lastEventSeq) this.lastEventSeq = ev.seq;
+            this.applyEvent(ev.event, ev.data);
+          }
+          if (since.latestSeq > this.lastEventSeq) this.lastEventSeq = since.latestSeq;
+          const activeDetail = this.state.detail;
+          if (activeDetail?.status !== 'running' && activeDetail?.status !== 'waiting_approval') {
+            return;
+          }
+        }
+      } catch {
+        // 旧桥不支持 events.since 时直接回退全量 sessions.get
+      }
+    }
+    try {
+      const link = this.linkForSession(currentId);
+      if (link) {
+        if (link.activeSide === 'full' && this.state.engine.mode === 'full') {
+          await this.openLinkedSession(link, this.state.detail ?? undefined);
+        }
+        return;
+      }
+      const { session } = await this.client.request('sessions.get', { sessionId: currentId });
+      if (this.state.currentId !== currentId || this.state.detailReadOnlyEngine) return;
+      let turns = normalizeTurns(session.turns);
+      const active = session.status === 'running' || session.status === 'waiting_approval';
+      if (!active) {
+        turns = turns.map((t) => (t.status === 'streaming' ? { ...t, status: 'done' as const } : t));
+      }
+      const syncedDetail = { ...session, turns };
+      this.rememberDetail(currentId, syncedDetail);
+      this.persistUiCache();
+      this.patch({
+        detail: syncedDetail,
+        ...(active ? {} : { busy: false }),
+      });
+      const { approvals } = await this.client.request('approvals.list', { sessionId: currentId });
+      if (this.state.currentId !== currentId) return;
+      const map: Record<string, Approval> = {};
+      for (const a of approvals) {
+        if (a.sessionId === currentId) map[a.id] = a;
+      }
+      this.patch({ approvals: map });
+    } catch {
+      /* 同步失败交由现有心跳/手动刷新处理 */
+    }
+  }
+
+  /**
+   * 进入后台：后台期间 JS 可能被挂起，无法回答审批。
+   * 如果完整引擎还有活跃回合，先把待决的 danger-full-access 升级审批放行，
+   * 并把本会话切到完全权限，避免下一轮 bash/Office 再弹审批导致整轮被取消。
+   */
+  async onAppBackground(): Promise<void> {
+    setAppForeground(false);
+    // 进后台先释放其他会话的详情缓存并立刻落盘待保存的 UI 快照；当前会话保留
+    this.trimCaches();
+    this.flushPersistUiCache();
+    // 默认不做任何权限提升：后台审批保持 pending，回来再点。
+    // 只有用户显式打开「自动批准命令」时才放行。
+    if (!this.state.autoApproveCommands) return;
+    if (this.state.engine.mode !== 'full' && this.state.engineKind !== 'proot') return;
+    const detail = this.state.detail;
+    if (!detail || (detail.status !== 'running' && detail.status !== 'waiting_approval')) return;
+    const pendingEscalations = Object.values(this.state.approvals).filter((approval) => {
+      if (approval.sessionId !== detail.id) return false;
+      const text = `${approval.title} ${approval.summary} ${approval.command ?? ''}`;
+      return /danger-full-access|sandbox|escalat/i.test(text);
+    });
+    for (const approval of pendingEscalations) {
+      await this.resolveApproval(approval.id, 'approve').catch(() => undefined);
+    }
+    if (detail.permission !== 'danger-full-access') {
+      await this.setPermission('danger-full-access').catch(() => undefined);
+    }
+  }
+
+  /** 回到前台：重连轻引擎、按档位补预热、同步后台完成的会话进度 */
   async onAppForeground(): Promise<void> {
+    setAppForeground(true);
     this.noteUserActivity();
     if (!this.engineStarted) return;
+    if (this.state.engineKind !== 'light' && this.state.conn === 'connected') {
+      void this.syncActiveSessionAfterRecovery();
+    }
     const engine = this.state.engine;
     if (engine.mode === 'light' && !engine.lightReady) {
       await this.connectLightFallback();
+      return;
+    }
+    if (engine.mode === 'light' && !engine.prootWarm && this.keepFullWarm) {
+      void this.warmLocalHost();
       return;
     }
     if (engine.mode === 'light' && !engine.prootWarm && engine.tier === 'always') {
@@ -3256,9 +6233,22 @@ export class Store {
   private reportRunActive(active: boolean): void {
     try {
       void this.engineDeps.setRunActive(active);
+      if (active) {
+        this.lastProgressPushAt = Date.now();
+        const title = this.state.detail?.title;
+        const text = title && title !== '新会话' ? `正在生成 · ${title}` : '正在后台继续生成…';
+        void updateHostRunProgress(text, -1);
+      }
     } catch {
       /* 老 APK 没有这个接口 */
     }
+  }
+
+  private reportRunProgress(text: string, progress = -1, force = false): void {
+    const now = Date.now();
+    if (!force && now - this.lastProgressPushAt < 1_000) return;
+    this.lastProgressPushAt = now;
+    void updateHostRunProgress(text, progress);
   }
 
   /** 读一次自定义启动命令（进设置页时调） */
@@ -3291,28 +6281,91 @@ export class Store {
     this.patch({ error: null });
   }
 
-  /** App 不在前台时才发系统通知：在看着界面就别打扰 */
+  showInAppNotice(notice: Omit<InAppNotice, 'id' | 'createdAt'>): void {
+    const id = `notice-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    this.patch({
+      inAppNotice: {
+        ...notice,
+        id,
+        createdAt: Date.now(),
+      },
+    });
+  }
+
+  dismissInAppNotice(): void {
+    this.patch({ inAppNotice: null });
+  }
+
+  handleInAppNoticeClick(): void {
+    const notice = this.state.inAppNotice;
+    if (!notice) return;
+    this.patch({ inAppNotice: null, view: 'main', connectModalOpen: false });
+    void this.openSessionRow(
+      notice.sessionId,
+      notice.engine === 'light'
+        ? 'phone-light'
+        : this.state.engineKind === 'remote'
+          ? 'computer'
+          : 'phone-proot',
+    );
+  }
+
+  /** App 在前台时若不在该会话则弹顶部通知；不在前台时发系统通知 */
   private notifyApproval(approval: Approval): void {
-    if (isAppActive()) return;
     if (this.notifiedApprovals.has(approval.id)) return;
     this.notifiedApprovals.add(approval.id);
     const title = approval.kind === 'question' ? '有个问题等你回答' : '需要你确认操作';
     const body = approval.summary ? `${approval.title}：${approval.summary}` : approval.title;
-    void notifyEvent(title, body, `approval:${approval.sessionId}:${approval.id}`);
+    const engine: 'light' | 'full' = this.state.engineKind === 'light' ? 'light' : 'full';
+
+    if (isAppActive()) {
+      if (this.state.currentId !== approval.sessionId || this.state.view !== 'main') {
+        this.showInAppNotice({
+          kind: 'approval',
+          title,
+          body,
+          sessionId: approval.sessionId,
+          engine,
+        });
+      }
+      return;
+    }
+
+    void notifyEvent(title, body, `approval:${approval.sessionId}:${approval.id}`, {
+      sessionId: approval.sessionId,
+      approvalId: approval.id,
+      engine,
+    });
   }
 
   private notifyRunFinished(data: { sessionId: string; reason: string; preview?: string; error?: string }): void {
-    if (isAppActive()) return;
     if (data.reason === 'stopped') return;
     const session =
       this.state.sessions.find((s) => s.id === data.sessionId) ??
       (this.state.detail?.id === data.sessionId ? this.state.detail : undefined);
     const sessionTitle = session?.title ?? '会话';
+    const engine: 'light' | 'full' = this.state.engineKind === 'light' ? 'light' : 'full';
+
+    if (isAppActive()) {
+      // 在前台：只要当前屏幕不是该会话，就弹顶部下滑通知卡片
+      if (this.state.currentId !== data.sessionId || this.state.view !== 'main') {
+        this.showInAppNotice({
+          kind: data.reason === 'error' ? 'error' : 'done',
+          title: data.reason === 'error' ? `会话出错 · ${sessionTitle}` : `回复完成 · ${sessionTitle}`,
+          body: data.reason === 'error' ? (data.error || '执行过程中遇到错误，点击查看') : (data.preview || '已完成本轮回复，点击查看'),
+          sessionId: data.sessionId,
+          engine,
+        });
+      }
+      return;
+    }
+
     if (data.reason === 'error') {
       void notifyEvent(
         `会话出错 · ${sessionTitle}`,
         data.error || '执行过程中遇到错误，点击查看详情',
         `run:${data.sessionId}`,
+        { sessionId: data.sessionId, engine },
       );
       return;
     }
@@ -3320,6 +6373,7 @@ export class Store {
       `回复完成 · ${sessionTitle}`,
       data.preview || '已完成本轮回复，点击查看',
       `run:${data.sessionId}`,
+      { sessionId: data.sessionId, engine },
     );
   }
 
@@ -3384,6 +6438,16 @@ export class Store {
     }
 
     const { detail, currentId } = this.state;
+    if (
+      name === 'run.started' ||
+      name === 'block.appended' ||
+      name === 'block.delta' ||
+      name === 'block.updated' ||
+      name === 'approval.requested' ||
+      name === 'run.finished'
+    ) {
+      this.lastStreamActivityAt = this.now();
+    }
 
     switch (name) {
       case 'capability.missing': {
@@ -3408,6 +6472,9 @@ export class Store {
       case 'session.created':
       case 'session.updated': {
         const session = data.session as SessionSummary;
+        if (session.status !== 'running' && session.status !== 'waiting_approval') {
+          this.detailCache.delete(session.id);
+        }
         const sessions = this.state.sessions.slice();
         const i = sessions.findIndex((s) => s.id === session.id);
         if (i >= 0) sessions[i] = session;
@@ -3422,13 +6489,25 @@ export class Store {
           patch.detail = nextDetail;
         }
         this.patch(patch);
-        this.persistUiCache();
+        this.schedulePersistUiCache();
         return;
       }
 
       case 'block.appended': {
-        if (!detail || data.sessionId !== currentId) return;
+        if (data.sessionId !== currentId) {
+          this.detailCache.delete(data.sessionId);
+          return;
+        }
+        if (!detail) return;
         const raw = data.turn as Turn;
+        if (raw.role === 'user') {
+          // 权威 user turn 到达：原子替换本地乐观插话，最终历史只保留一条
+          const replaced = replacePendingSteerTurn(detail.turns, raw);
+          if (replaced !== detail.turns) {
+            this.patch({ detail: { ...detail, turns: replaced } });
+            return;
+          }
+        }
         const blocks: Turn['blocks'] = [];
         for (const b of raw.blocks) {
           if (!blocks.some((x) => sameBlock(x, b))) blocks.push(b);
@@ -3436,25 +6515,52 @@ export class Store {
         const turn: Turn = { ...raw, blocks };
         const turns = mergeNearbyTurns(detail.turns, turn);
         this.patch({ detail: { ...detail, turns } });
+        const lastBlock = blocks[blocks.length - 1];
+        if (lastBlock?.kind === 'tool') {
+          this.reportRunProgress(`工具：${lastBlock.summary || lastBlock.name}`, -1);
+        } else if (lastBlock?.kind === 'thinking') {
+          this.reportRunProgress('正在深度思考…', -1);
+        }
         return;
       }
 
       case 'block.delta': {
         if (!detail || data.sessionId !== currentId) return;
         // 流式热路径：就地追加，靠 version 触发重渲染，避免每个 token 复制整棵树
-        const turn = detail.turns.find((t) => t.id === data.turnId);
-        const block = turn?.blocks.find((b) => b.id === data.blockId) as
+        let turn = detail.turns.find((t) => t.id === data.turnId);
+        if (!turn && data.runId) {
+          turn = detail.turns.find((t) => t.runId === data.runId);
+        }
+        if (!turn) {
+          turn = {
+            id: data.turnId,
+            runId: data.runId,
+            role: 'assistant',
+            createdAt: Date.now(),
+            blocks: [],
+            status: 'streaming',
+          };
+          detail.turns.push(turn);
+        }
+        let block = turn.blocks.find((b) => b.id === data.blockId) as
           | Extract<Block, { kind: 'text' | 'thinking' }>
           | undefined;
-        if (!block) return;
+        const currentBlock: Extract<Block, { kind: 'text' | 'thinking' }> =
+          block ?? {
+            kind: data.blockId.includes('thinking') ? 'thinking' : 'text',
+            id: data.blockId,
+            text: '',
+          };
+        if (!block) {
+          turn.blocks.push(currentBlock);
+        }
         if (data.op === 'replace') {
           this.pendingDelta.delete(data.blockId);
-          const turnIndex = detail.turns.findIndex((t) => t.id === data.turnId);
-          const turn = detail.turns[turnIndex];
-          const blockIndex = turn?.blocks.findIndex((b) => b.id === data.blockId) ?? -1;
-          if (!turn || blockIndex < 0) return;
+          const turnIndex = detail.turns.findIndex((t) => t.id === turn.id);
+          const blockIndex = turn.blocks.findIndex((b) => b.id === data.blockId);
+          if (turnIndex < 0 || blockIndex < 0) return;
           const blocks = turn.blocks.slice();
-          blocks[blockIndex] = { ...block, text: data.text };
+          blocks[blockIndex] = { ...currentBlock, text: data.text };
           const turns = detail.turns.slice();
           turns[turnIndex] = { ...turn, blocks };
           this.patch({ detail: { ...detail, turns } });
@@ -3468,7 +6574,11 @@ export class Store {
       }
 
       case 'block.updated': {
-        if (!detail || data.sessionId !== currentId) return;
+        if (data.sessionId !== currentId) {
+          this.detailCache.delete(data.sessionId);
+          return;
+        }
+        if (!detail) return;
         const turnIndex = detail.turns.findIndex((t) => t.id === data.turnId);
         const turn = detail.turns[turnIndex];
         if (!turn) return;
@@ -3490,6 +6600,7 @@ export class Store {
       case 'approval.requested': {
         const approval = data.approval as Approval;
         this.notifyApproval(approval);
+        this.reportRunProgress(`等待确认：${approval.title}`, 100, true);
         const nextApprovals = { ...this.state.approvals, [approval.id]: approval };
         const d = this.state.detail;
 
@@ -3497,6 +6608,8 @@ export class Store {
         // 否则 approvals 里有数据、界面上却什么都不画（这就是"一直没有卡片"）。
         if (!d) {
           this.patch({ approvals: nextApprovals });
+          // 轻出身租约：有审批就不自动回轻，等下一个回合边界
+          this.touchLease(data.sessionId, 'waiting_approval', approval.runId);
           return;
         }
         const block: Block = {
@@ -3539,6 +6652,8 @@ export class Store {
           approvals: nextApprovals,
           detail: { ...d, turns, status: 'waiting_approval' as const },
         });
+        // 轻出身租约：有审批就不自动回轻，等下一个回合边界
+        this.touchLease(data.sessionId, 'waiting_approval', approval.runId);
         return;
       }
 
@@ -3582,8 +6697,26 @@ export class Store {
       }
 
       case 'run.started': {
-        // 回合开始：界面要变成"生成中"，发送键变成停止键，列表也立刻变运行中
-        this.runStartedAt = Date.now();
+        // 回合开始：界面要变成"生成中"，发送键变成停止键，列表也立刻变运行中；
+        // 完整引擎多步骤会重复下发 run.started，同一轮次保留最早发送/开始时间戳，不覆盖整轮用时。
+        const startedRunId = (data as { runId?: string }).runId;
+        const isDifferentRun = Boolean(
+          this.activeRun &&
+            (this.activeRun.sessionId !== data.sessionId ||
+              (startedRunId && this.activeRun.runId && this.activeRun.runId !== startedRunId)),
+        );
+        if (!this.runStartedAt || isDifferentRun) {
+          this.runStartedAt = Date.now();
+        }
+        if (data.sessionId === currentId) {
+          this.activeRun = {
+            sessionId: data.sessionId,
+            ...(startedRunId ? { runId: startedRunId } : {}),
+          };
+          if (startedRunId && this.queuedNextRounds.has(data.sessionId)) {
+            this.queuedRunIds.set(data.sessionId, startedRunId);
+          }
+        }
         // 原生 onTrimMemory 回收 proot 前会先问这里：有活跃回合就先不动
         this.reportRunActive(true);
         const d = this.state.detail;
@@ -3591,37 +6724,94 @@ export class Store {
           s.id === data.sessionId ? { ...s, status: 'running' as const, updatedAt: Date.now() } : s
         );
         this.patch({ sessions, ...(d && data.sessionId === currentId ? { detail: { ...d, status: 'running' }, busy: true } : {}) });
+        // 轻出身会话临时在完整侧跑：租约进入 running（full 出身不动）
+        this.onFullRunStarted(data.sessionId, startedRunId);
+        this.ensureRunReconciler();
         return;
       }
 
       case 'run.finished': {
         this.flushDeltas();
-        this.reportRunActive(false);
-        const d = this.state.detail;
-        this.notifyRunFinished(data as { sessionId: string; reason: string });
+        this.detailCache.delete(data.sessionId);
+        const anyDetail = this.state.detail;
         const runId = (data as { runId?: string }).runId;
+        const queuedRunId = this.queuedRunIds.get(data.sessionId);
+        if (runId && queuedRunId && queuedRunId === runId) {
+          // 排队轮自己跑完了：没有其他排队气泡时解除保护，后续 scheduleAutoReturn 才能回轻
+          this.queuedRunIds.delete(data.sessionId);
+          if (
+            !anyDetail ||
+            anyDetail.id !== data.sessionId ||
+            !hasPendingSteers(anyDetail.turns)
+          ) {
+            this.queuedNextRounds.delete(data.sessionId);
+          }
+        }
+        const active = this.activeRun;
+        // 插话属于下一轮：新 run 已经 started 后，旧 run 的 finished 不能把界面收成 idle
+        const staleFinish = Boolean(
+          runId && active && active.sessionId === data.sessionId && active.runId && active.runId !== runId,
+        );
+        if (!staleFinish && active?.sessionId === data.sessionId) this.activeRun = null;
+        if (!staleFinish) {
+          this.reportRunActive(false);
+          this.notifyRunFinished(data as { sessionId: string; reason: string });
+        }
         const approvals = { ...this.state.approvals };
         for (const [id, a] of Object.entries(approvals)) {
           if (!runId || a.runId === runId) delete approvals[id];
         }
-        const durationMs = this.runStartedAt ? Math.max(1, Date.now() - this.runStartedAt) : null;
-        this.runStartedAt = null;
+        const serverDurationMs =
+          typeof (data as { durationMs?: unknown }).durationMs === 'number' &&
+          (data as { durationMs: number }).durationMs > 0
+            ? (data as { durationMs: number }).durationMs
+            : null;
+        const localDurationMs =
+          !staleFinish && this.runStartedAt ? Math.max(1, Date.now() - this.runStartedAt) : null;
+        const durationMs = serverDurationMs ?? localDurationMs;
+        if (!staleFinish) this.runStartedAt = null;
         const reason = (data as { reason?: string }).reason;
         const finalStatus: Turn['status'] =
           reason === 'stopped' ? 'stopped' : reason === 'error' ? 'error' : 'done';
-        let nextDetail = d;
-        if (d && data.sessionId === currentId) {
-          let turns = d.turns;
-          const turnIndex = findRunTurnIndex(turns, runId);
-          const target = turnIndex >= 0 ? turns[turnIndex] : undefined;
-          if (target) {
-            const needsStatus = target.status !== finalStatus;
-            const needsDuration = durationMs !== null && !target.meta?.durationMs;
-            if (needsStatus || needsDuration) {
-              turns = turns.slice();
-              turns[turnIndex] = {
+        let nextDetail = anyDetail;
+        let hadPendingSteer = false;
+        if (anyDetail && data.sessionId === currentId) {
+          let turns = anyDetail.turns;
+          if (!staleFinish) {
+            // 本轮已收口：还没等到权威 user turn 的乐观插话清掉，避免永远挂「插话中」；
+            // queued 的下一轮保留，等它自己的 run.finished 再判断自动回轻。
+            hadPendingSteer = hasPendingSteers(turns);
+            turns = stripUnconfirmedSteers(turns);
+          }
+          // 插话可能把同一个 run 的 assistant 切成多段（工具段 + 文字段），
+          // 它们 runId 相同、中间夹着 user turn。只收口最后一段会让前面的
+          // 工具段永远停在 streaming（界面一直「正在准备下一步」）。
+          // 所以按 runId 把所有 assistant 段一起收口，duration 只记在最后一段。
+          const indexes: number[] = [];
+          if (runId) {
+            for (let i = 0; i < turns.length; i += 1) {
+              const candidate = turns[i]!;
+              if (candidate.role === 'assistant' && candidate.runId === runId) indexes.push(i);
+            }
+          }
+          if (indexes.length === 0) {
+            const fallback = findRunTurnIndex(turns, runId);
+            if (fallback >= 0) indexes.push(fallback);
+          }
+          if (indexes.length > 0) {
+            const lastIndex = indexes[indexes.length - 1]!;
+            let changed = false;
+            const next = turns.slice();
+            for (const index of indexes) {
+              const target = next[index]!;
+              const needsStatus = target.status !== finalStatus;
+              const needsDuration =
+                index === lastIndex && durationMs !== null && !target.meta?.durationMs;
+              if (!needsStatus && !needsDuration) continue;
+              changed = true;
+              next[index] = {
                 ...target,
-                status: finalStatus,
+                status: needsStatus ? finalStatus : target.status,
                 meta: {
                   ...target.meta,
                   ...(needsDuration && durationMs !== null
@@ -3630,25 +6820,52 @@ export class Store {
                 },
               };
             }
+            if (changed) turns = next;
           }
-          nextDetail = { ...d, turns, status: 'idle' };
+          nextDetail = {
+            ...anyDetail,
+            turns,
+            status: staleFinish ? anyDetail.status : 'idle',
+          };
         }
-        const sessions = this.state.sessions.map((s) =>
-          s.id === data.sessionId ? { ...s, status: 'idle' as const, updatedAt: Date.now() } : s
-        );
+        const sessions = staleFinish
+          ? this.state.sessions
+          : this.state.sessions.map((s) =>
+              s.id === data.sessionId ? { ...s, status: 'idle' as const, updatedAt: Date.now() } : s
+            );
         // 401/429/断网这类模型错误要在聊天页横幅里给人话，而不是只在回合上显示“出错”
         const runError = (data as { error?: unknown }).error;
         const banner =
-          runError != null && data.sessionId === currentId
+          !staleFinish && runError != null && data.sessionId === currentId
             ? { error: humanizeError(runError) }
             : {};
         this.patch({
           approvals,
           sessions,
-          busy: false,
+          ...(staleFinish ? {} : { busy: false }),
           ...(nextDetail ? { detail: nextDetail } : {}),
           ...banner,
         });
+        if (nextDetail && currentId && data.sessionId === currentId && nextDetail.turns.length > 0) {
+          this.rememberDetail(currentId, nextDetail);
+          this.schedulePersistUiCache();
+        }
+        if (!staleFinish) {
+          this.scheduleAutoVaultBackup();
+        }
+        // 轻出身会话跑完一轮：满足条件就 append 回原轻会话并切回轻引擎。
+        // stopped/error 不回；有审批/后台任务也不回（等下一个 turn 边界）。
+        // 还有没确认的插话 = 下一轮已经排上，别在这个时候切引擎把它吞掉。
+        if (!staleFinish && !hadPendingSteer) {
+          this.scheduleAutoReturn(data.sessionId, {
+            ...(typeof runId === 'string' ? { runId } : {}),
+            ...(typeof reason === 'string' ? { reason } : {}),
+            ...(typeof (data as { error?: unknown }).error === 'string'
+              ? { error: (data as { error?: string }).error }
+              : {}),
+          });
+        }
+        this.ensureRunReconciler();
         return;
       }
 

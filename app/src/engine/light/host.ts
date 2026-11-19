@@ -10,15 +10,18 @@
  * （1.3 起附件由 App 原生收件落进 /workspace/uploads，只用 files 传路径。）
  */
 import { EngineProtocolError } from '../../lib/client';
+import { loadAccountToken } from '../../lib/accountToken';
 import { AttachmentPathError, promptWithFiles } from '../../lib/attachments/prompt';
 import { listProviderModels } from './catalog';
 import {
   PROTOCOL_VERSION,
+  eventSessionId,
   type Approval,
   type ApprovalDecision,
   type ApprovalResolution,
   type Capabilities,
   type CapabilityContract,
+  type CatalogProvider,
   type EngineEvent,
   type EventName,
   type EventPayloads,
@@ -26,6 +29,7 @@ import {
   type HandoffBlockedCall,
   type HandoffReplay,
   type Method,
+  type ModelChoice,
   type ModelOption,
   type PermissionOption,
   type Preset,
@@ -41,11 +45,17 @@ import { Agent, userTurnFromText, type RunOutcome, type RunSink } from './agent'
 import { withApprovalResolution } from '../../protocol/qa';
 import { SessionRepo, newRunId, newSessionId } from './sessionRepo';
 import {
+  appendImportNamespace,
   buildHandoff,
+  ensureAppendUserTurn,
+  filterAppendHistory,
+  filterAppendTurns,
   handoffIdFromSeed,
   parseHandoffReplay,
+  prefixAppendTurns,
   replayToHistory,
   replayToTurns,
+  turnsToHistoryMessages,
 } from '../../lib/handoff';
 import { toolsForPermission } from './tools';
 import {
@@ -54,6 +64,8 @@ import {
   visionFileRef,
   type VisionFileRef,
 } from './vision';
+import { supportsDeepSeekFilesApi } from './deepseekCaps';
+import { shouldUploadViaDeepSeekFiles, uploadDeepSeekFile } from './files';
 import type {
   AskAnswer,
   AskQuestion,
@@ -62,6 +74,7 @@ import type {
   LightPendingApproval,
   LightPendingQuestion,
   LightRun,
+  RemoteFileRef,
   StoredSession,
   PermissionPreset,
 } from './types';
@@ -94,6 +107,8 @@ const PRESETS: Preset[] = [
         'read_docx',
         'read_xlsx',
         'generate_image',
+        'web_search',
+        'web_fetch',
         'ask_user_question',
       ],
       fs: [{ path: WORKSPACE_MOUNT, mode: 'rw' }],
@@ -109,7 +124,7 @@ const PRESETS: Preset[] = [
     version: '0.1.0',
     builtin: true,
     contract: {
-      tools: ['read_file', 'list_dir', 'read_docx', 'read_xlsx', 'ask_user_question'],
+      tools: ['read_file', 'list_dir', 'read_docx', 'read_xlsx', 'web_search', 'web_fetch', 'ask_user_question'],
       fs: [{ path: WORKSPACE_MOUNT, mode: 'ro' }],
       net: 'allow',
     },
@@ -121,6 +136,24 @@ const PERMISSIONS: PermissionOption[] = [
   { value: 'read-only', name: '只读', description: '不能执行命令、不能写文件' },
   { value: 'workspace-write', name: '工作区（推荐）', description: '命令和写入每次都要你批准' },
   { value: 'danger-full-access', name: '完整', description: '不再逐次批准；仍只能访问 /workspace' },
+];
+
+/**
+ * 轻引擎内置的第三方目录（OpenAI 兼容）。
+ * 完整引擎从宿主 `llm/listConfigurableProviders` 拿目录；轻引擎没有宿主，
+ * 这里给一份常用列表，用户选一个填 Key 就能用。
+ */
+const PROVIDER_CATALOG: CatalogProvider[] = [
+  { id: 'deepseek', displayName: 'DeepSeek', defaultBaseURL: 'https://api.deepseek.com/v1' },
+  { id: 'openai', displayName: 'OpenAI', defaultBaseURL: 'https://api.openai.com/v1' },
+  { id: 'openrouter', displayName: 'OpenRouter', defaultBaseURL: 'https://openrouter.ai/api/v1' },
+  { id: 'siliconflow', displayName: 'SiliconFlow 硅基流动', defaultBaseURL: 'https://api.siliconflow.cn/v1' },
+  { id: 'moonshot', displayName: 'Moonshot Kimi', defaultBaseURL: 'https://api.moonshot.cn/v1' },
+  { id: 'zhipu', displayName: '智谱 GLM', defaultBaseURL: 'https://open.bigmodel.cn/api/paas/v4' },
+  { id: 'dashscope', displayName: '通义千问 DashScope', defaultBaseURL: 'https://dashscope.aliyuncs.com/compatible-mode/v1' },
+  { id: 'groq', displayName: 'Groq', defaultBaseURL: 'https://api.groq.com/openai/v1' },
+  { id: 'mistral', displayName: 'Mistral', defaultBaseURL: 'https://api.mistral.ai/v1' },
+  { id: 'together', displayName: 'Together AI', defaultBaseURL: 'https://api.together.xyz/v1' },
 ];
 
 const APPROVAL_TIMEOUT = 5 * 60_000;
@@ -164,7 +197,9 @@ export class LightHost {
   private terminalPromise: Promise<ShellRunner> | null = null;
   private readyPromise: Promise<void> | null = null;
   private catalogCache: { at: number; models: ModelOption[] } | null = null;
+  private readonly remoteFileCache = new Map<string, RemoteFileRef>();
   private seq = 0;
+  private readonly eventBuffer: EngineEvent[] = [];
   private closed = false;
 
   constructor(options: LightHostOptions) {
@@ -192,7 +227,7 @@ export class LightHost {
       host: {
         id: LIGHT_HOST_ID,
         kind: 'phone',
-        name: options.hostName ?? '锦囊轻引擎',
+        name: options.hostName ?? 'Crabstack 轻引擎',
         platform: 'hermes',
         engineVersion: '0.1.0-light',
       },
@@ -222,7 +257,28 @@ export class LightHost {
     if (!this.readyPromise) {
       this.readyPromise = (async () => {
         const stored = await this.repo.list();
-        for (const session of stored) this.sessions.set(session.id, session);
+        for (const session of stored) {
+          let dirty = false;
+          for (const turn of session.turns) {
+            if (turn.status !== 'streaming') continue;
+            turn.status = 'error';
+            dirty = true;
+            const hasNotice = turn.blocks.some(
+              (b) => b.kind === 'text' && b.text.includes('应用在生成过程中被系统回收'),
+            );
+            if (!hasNotice) {
+              turn.blocks.push({
+                kind: 'text',
+                id: `${turn.id}-recovered-err`,
+                text: '\n\n> [中断] 应用在生成过程中被系统回收，回到前台后可点击重试或继续对话。',
+              });
+            }
+          }
+          if (dirty) {
+            await this.repo.save(session).catch(() => undefined);
+          }
+          this.sessions.set(session.id, session);
+        }
       })();
     }
     return this.readyPromise;
@@ -257,6 +313,10 @@ export class LightHost {
     if (this.closed) return;
     this.seq += 1;
     const message = { type: 'event' as const, v: PROTOCOL_VERSION, event, seq: this.seq, data } as EngineEvent<K>;
+    this.eventBuffer.push(message as EngineEvent);
+    if (this.eventBuffer.length > 500) {
+      this.eventBuffer.splice(0, this.eventBuffer.length - 500);
+    }
     for (const listener of [...this.listeners]) {
       try {
         listener(message as EngineEvent);
@@ -292,6 +352,20 @@ export class LightHost {
   private get handlers(): Record<string, (params: never) => Promise<unknown>> {
     return {
       'capabilities.get': async () => this.caps,
+      'events.since': async ({ sinceSeq, sessionId }: { sinceSeq: number; sessionId?: string }) => {
+        const targetSeq = Number.isFinite(sinceSeq) ? Math.max(0, Math.trunc(sinceSeq)) : 0;
+        const oldest = this.eventBuffer[0]?.seq ?? this.seq;
+        const truncated = targetSeq > this.seq || (this.eventBuffer.length > 0 && targetSeq < oldest - 1);
+        const events = truncated
+          ? []
+          : this.eventBuffer.filter((ev) => {
+              if (ev.seq <= targetSeq) return false;
+              if (!sessionId) return true;
+              const sid = eventSessionId(ev.data);
+              return !sid || sid === sessionId;
+            });
+        return { events, latestSeq: this.seq, truncated };
+      },
       'sessions.list': async () => ({
         sessions: [...this.sessions.values()]
           .filter((session) => !session.archived)
@@ -390,16 +464,95 @@ export class LightHost {
         await this.repo.save(session);
         return { session: this.summary(session) };
       },
+      /**
+       * 自动回轻：把完整侧新增的回合原地追加回这条轻会话。
+       *
+       * 不新建会话、不改 model/title/preset/createdAt/pinned/archived/permission，
+       * 也不截断已有 turns/history。appendId 幂等 + 导入回合 id 前缀去重，
+       * 重试或重叠批次都不会重复追加。
+       */
+      'sessions.appendImport': async ({
+        sessionId,
+        turns,
+        history,
+        appendId,
+        runId,
+        seedMarker,
+        seedTurnId,
+        fullSessionId,
+        userText,
+      }: RequestParams['sessions.appendImport']) => {
+        const session = this.requireSession(sessionId);
+        const key = appendId?.trim() || runId?.trim() || '';
+        if (!key) {
+          throw new EngineProtocolError({
+            code: 'bad_request',
+            message: 'appendImport 缺少 appendId/runId，无法保证幂等',
+          });
+        }
+        if (this.runs.has(sessionId)) {
+          throw new EngineProtocolError({
+            code: 'bad_request',
+            message: '这个会话正在运行，等这一轮结束再追加',
+          });
+        }
+        const imported = session.importedAppendIds ?? [];
+        // 幂等命中不直接短路：重试可能带着"上次之后又跑出来的回合"，
+        // 旧回合按 id 去重、新回合照常追加，仍然不会重复。
+        const alreadyImported = imported.includes(key);
+        const marker = seedMarker?.trim() || session.handoffSeedMarker;
+        const sourceTurns = Array.isArray(turns) ? turns : [];
+        const filterOptions = {
+          ...(marker ? { seedMarker: marker } : {}),
+          ...(seedTurnId ? { seedTurnId } : {}),
+        };
+        const namespace = appendImportNamespace(fullSessionId, key);
+        const completed = ensureAppendUserTurn(
+          prefixAppendTurns(filterAppendTurns(sourceTurns, filterOptions), namespace),
+          { ...(userText ? { userText } : {}), now: this.now(), idPrefix: namespace },
+        );
+        const existing = new Set(session.turns.map((turn) => turn.id));
+        const fresh = completed.filter((turn) => !existing.has(turn.id));
+        const hasPayload = sourceTurns.length > 0 || (history?.length ?? 0) > 0;
+        // history-only 没有回合 id 可去重：同一 appendId 重试时不再追加第二遍。
+        const appendedHistory =
+          sourceTurns.length > 0
+            ? turnsToHistoryMessages(fresh)
+            : alreadyImported
+              ? []
+              : filterAppendHistory(history, filterOptions);
+        if (fresh.length > 0 || appendedHistory.length > 0) {
+          if (fresh.length > 0) session.turns = [...session.turns, ...fresh];
+          session.history = [...session.history, ...appendedHistory];
+          if (!alreadyImported) {
+            session.importedAppendIds = [...imported, key].slice(-40);
+          }
+          await this.save(session);
+        } else if (hasPayload && !alreadyImported) {
+          // 回合都已在（例如同一批内容换了幂等键）：只记幂等键，不重复写正文。
+          session.importedAppendIds = [...imported, key].slice(-40);
+          await this.repo.save(session);
+        }
+        return {
+          session: this.detail(session),
+          appendId: key,
+          appended: fresh.length > 0 || appendedHistory.length > 0,
+          appendedTurns: fresh.length,
+          alreadyImported,
+        };
+      },
       'sessions.send': async ({
         sessionId,
         text,
         attachments,
         files,
+        planOnly,
       }: {
         sessionId: string;
         text: string;
         attachments?: string[];
         files?: FileRef[];
+        planOnly?: boolean;
       }) => {
         const session = this.requireSession(sessionId);
         if (attachments && attachments.length > 0) {
@@ -409,11 +562,12 @@ export class LightHost {
             hint: '附件已由 App 收件到 /workspace/uploads，请用 files 传路径引用',
           });
         }
-        const input = this.buildUserInput(text, files, session);
+        const remote = await this.prepareRemoteFiles(files, session);
+        const input = this.buildUserInput(text, files, session, remote.parsedPaths);
         if (!input.body) throw new EngineProtocolError({ code: 'bad_request', message: '消息为空' });
         if (this.runs.has(sessionId)) {
           // E2：同一会话同时只跑一个 run，后来的消息排队，当前 run 结束自动开始
-          this.appendUserMessage(session, input.body, input.imageFiles);
+          this.appendUserMessage(session, input.body, input.imageFiles, remote.remoteFiles);
           session.queued = [...(session.queued ?? []), input.body];
           await this.save(session);
           return {
@@ -422,10 +576,51 @@ export class LightHost {
             queued: true,
           };
         }
-        this.appendUserMessage(session, input.body, input.imageFiles);
+        this.appendUserMessage(session, input.body, input.imageFiles, remote.remoteFiles);
         await this.save(session);
-        const runId = this.startRun(session);
+        const runId = this.startRun(session, { planOnly: planOnly === true });
         return { accepted: true as const, runId };
+      },
+      'sessions.compact': async ({ sessionId }: { sessionId: string }) => {
+        const session = this.requireSession(sessionId);
+        if (this.runs.has(sessionId)) {
+          throw new EngineProtocolError({
+            code: 'bad_request',
+            message: '这个会话正在运行，等这一轮结束再压缩',
+          });
+        }
+        const KEEP = 12;
+        const history = session.history;
+        if (history.length <= KEEP) {
+          return { session: this.detail(session), compacted: false, removed: 0 };
+        }
+        const older = history.slice(0, history.length - KEEP);
+        const recent = history.slice(-KEEP);
+        const summary = older
+          .map((message) => {
+            const content = (message.content ?? '').replace(/\s+/g, ' ').trim();
+            return content ? `${message.role}: ${content.slice(0, 300)}` : '';
+          })
+          .filter(Boolean)
+          .join('\n')
+          .slice(-4800);
+        session.history = [
+          {
+            role: 'system',
+            content: [
+              '【较早对话摘要】',
+              '以下是本会话较早历史的压缩摘要；后续回答以最近消息和用户新指令为准。',
+              summary || '（较早内容为空）',
+            ].join('\n'),
+          },
+          ...recent,
+        ];
+        await this.save(session);
+        return {
+          session: this.detail(session),
+          compacted: true,
+          removed: older.length,
+        };
       },
       'sessions.steer': async ({
         sessionId,
@@ -446,9 +641,10 @@ export class LightHost {
             hint: '附件已由 App 收件到 /workspace/uploads，请用 files 传路径引用',
           });
         }
-        const input = this.buildUserInput(text, files, session);
+        const remote = await this.prepareRemoteFiles(files, session);
+        const input = this.buildUserInput(text, files, session, remote.parsedPaths);
         if (!input.body) throw new EngineProtocolError({ code: 'bad_request', message: '消息为空' });
-        this.appendUserMessage(session, input.body, input.imageFiles);
+        this.appendUserMessage(session, input.body, input.imageFiles, remote.remoteFiles);
         await this.save(session);
         const run = this.runs.get(sessionId);
         if (run) {
@@ -556,13 +752,20 @@ export class LightHost {
         sessionId,
         provider,
         model,
+        reasoningEffort,
       }: {
         sessionId: string;
         provider: string;
         model: string;
+        reasoningEffort?: string;
       }) => {
         const session = this.requireSession(sessionId);
-        session.model = { provider, model };
+        // effort 留在会话里：交接回完整引擎时不会掉档；轻引擎请求也会透传。
+        session.model = { provider, model, ...(reasoningEffort ? { reasoningEffort } : {}) };
+        if (model) this.options.model.model = model;
+        if (provider) this.options.model.providerName = provider;
+        if (reasoningEffort) this.options.model.reasoningEffort = reasoningEffort;
+        else delete this.options.model.reasoningEffort;
         await this.save(session);
         return { session: this.detail(session) };
       },
@@ -598,6 +801,53 @@ export class LightHost {
         this.statuses.delete(session.id);
         await this.repo.remove(session.id);
         return { ok: true as const };
+      },
+      'sessions.rewind': async ({ sessionId, turnId }: { sessionId: string; turnId: string }) => {
+        const session = this.requireSession(sessionId);
+        const run = this.runs.get(sessionId);
+        if (run) {
+          run.abortKind = 'stop';
+          run.step.abort();
+          this.rejectPending(sessionId, 'stop');
+        }
+        // 定位 turn
+        const turnIndex = session.turns.findIndex((t) => t.id === turnId);
+        if (turnIndex < 0) {
+          throw new EngineProtocolError({ code: 'not_found', message: `未找到指定回合：${turnId}` });
+        }
+        const targetTurn = session.turns[turnIndex]!;
+        let removedText = '';
+        for (const block of targetTurn.blocks) {
+          if (block.kind === 'text') removedText += block.text;
+        }
+
+        // 计算 targetTurn 在所有 user turns 中的序号
+        let userTurnCount = 0;
+        for (let i = 0; i <= turnIndex; i++) {
+          if (session.turns[i]!.role === 'user') userTurnCount++;
+        }
+
+        // 截断 turns 到 turnIndex 之前
+        session.turns = session.turns.slice(0, turnIndex);
+
+        // 截断 history 中对应的用户消息及其后续
+        let userMsgSeen = 0;
+        let historyCut = -1;
+        for (let i = 0; i < session.history.length; i++) {
+          if (session.history[i]!.role === 'user') {
+            userMsgSeen++;
+            if (userMsgSeen === userTurnCount) {
+              historyCut = i;
+              break;
+            }
+          }
+        }
+        if (historyCut >= 0) {
+          session.history = session.history.slice(0, historyCut);
+        }
+
+        await this.save(session);
+        return { session: this.detail(session), removedText };
       },
       'shell.run': async ({ command }: { command: string }) => {
         if (!command.trim()) {
@@ -664,18 +914,45 @@ export class LightHost {
         return { results: results.slice(0, max) };
       },
       'models.list': async () => {
-        const currentModel: ModelOption = {
-          provider: this.providerId(),
-          providerName: this.options.model.providerName ?? '轻引擎',
-          id: this.options.model.model,
-          name: this.options.model.model,
-          description: '轻引擎当前使用的模型',
-        };
         const catalog = await this.modelCatalog();
-        const models = catalog.length > 0 ? catalog.slice() : [currentModel];
-        // 旧配置的 deepseek-chat 不在账号目录里，仍然让用户能选回当前值
-        if (!models.some((item) => item.id === currentModel.id)) models.unshift(currentModel);
-        return { models, default: this.modelChoice() };
+        let currentId = this.options.model.model;
+        let models: ModelOption[];
+        if (catalog.length > 0) {
+          models = catalog.slice();
+          // 如果当前是占位符 deepseek-chat 且不在目录里，自动对齐到目录第一项
+          if (currentId === 'deepseek-chat' && !models.some((item) => item.id === currentId)) {
+            currentId = models[0]!.id;
+            this.options.model.model = currentId;
+          } else if (!models.some((item) => item.id === currentId)) {
+            models.push({
+              provider: this.providerId(),
+              providerName: this.options.model.providerName ?? '轻引擎',
+              id: currentId,
+              name: currentId,
+              description: '当前自定义模型',
+            });
+          }
+        } else {
+          models = [
+            {
+              provider: this.providerId(),
+              providerName: this.options.model.providerName ?? '轻引擎',
+              id: currentId,
+              name: currentId,
+              description: '轻引擎当前使用的模型',
+            },
+          ];
+        }
+        return {
+          models,
+          default: {
+            provider: this.providerId(),
+            model: currentId,
+            ...(this.options.model.reasoningEffort
+              ? { reasoningEffort: this.options.model.reasoningEffort }
+              : {}),
+          },
+        };
       },
       'permissions.list': async () => ({ options: PERMISSIONS, default: 'workspace-write' }),
       'presets.list': async () => ({ presets: PRESETS }),
@@ -761,6 +1038,15 @@ export class LightHost {
           });
         }
       },
+      'vault.manifest': async () => {
+        throw new EngineProtocolError({ code: 'unsupported', message: '轻引擎不支持远端 Vault 托管' });
+      },
+      'vault.push': async () => {
+        throw new EngineProtocolError({ code: 'unsupported', message: '轻引擎不支持远端 Vault 托管' });
+      },
+      'vault.pull': async () => {
+        throw new EngineProtocolError({ code: 'unsupported', message: '轻引擎不支持远端 Vault 托管' });
+      },
       'approvals.list': async ({ sessionId }: { sessionId?: string }) => ({
         approvals: [...this.approvals.values()]
           .map((pending) => pending.approval)
@@ -842,13 +1128,30 @@ export class LightHost {
         });
       },
       'credentials.unset': async () => ({ ok: true as const }),
-      'account.state': async () => ({
-        account: {
-          status: 'signed-out' as const,
-          attempt: null,
-          links: { usageUrl: 'https://platform.deepseek.com/usage', topUpUrl: 'https://platform.deepseek.com/top_up' },
-        },
-      }),
+      'account.state': async () => {
+        // 轻引擎不代表“没登录”：本机 <filesDir>/home/.dsh/.credentials.yaml 里
+        // 有 DeepSeek 账号 token 时，抽屉/设置页必须和完整引擎显示一致。
+        const token = await loadAccountToken();
+        if (token) {
+          return {
+            account: {
+              status: 'credential-stored' as const,
+              attempt: null,
+              links: {
+                usageUrl: 'https://platform.deepseek.com/usage',
+                topUpUrl: 'https://platform.deepseek.com/top_up',
+              },
+            },
+          };
+        }
+        return {
+          account: {
+            status: 'signed-out' as const,
+            attempt: null,
+            links: { usageUrl: 'https://platform.deepseek.com/usage', topUpUrl: 'https://platform.deepseek.com/top_up' },
+          },
+        };
+      },
       'account.signIn': async () => {
         throw new EngineProtocolError({
           code: 'unsupported',
@@ -872,7 +1175,7 @@ export class LightHost {
           },
         ],
       }),
-      'providers.catalog': async () => ({ providers: [] }),
+      'providers.catalog': async () => ({ providers: PROVIDER_CATALOG }),
       'providers.discover': async ({
         baseURL,
         api,
@@ -933,13 +1236,14 @@ export class LightHost {
 
   /* --------------------------- 运行 --------------------------- */
 
-  private startRun(session: StoredSession): string {
+  private startRun(session: StoredSession, options: { planOnly?: boolean } = {}): string {
     const runId = newRunId();
     const run: LightRun = {
       sessionId: session.id,
       runId,
       step: new AbortController(),
       abortKind: null,
+      ...(options.planOnly ? { planOnly: true } : {}),
       finished: false,
     };
     this.runs.set(session.id, run);
@@ -962,6 +1266,12 @@ export class LightHost {
       },
       persist: async () => {
         await this.save(session);
+      },
+      onTitle: (nextTitle: string) => {
+        const clean = nextTitle.trim().slice(0, 60);
+        if (!clean) return;
+        session.title = clean;
+        this.emit('session.updated', { session: this.summary(session) });
       },
     };
 
@@ -1068,6 +1378,11 @@ export class LightHost {
       actions: ['approve', 'reject'],
     };
     this.attachApprovalSnapshot(session, approval);
+    void this.save(session).catch((error: unknown) => {
+      this.options.onWarn?.(
+        `保存审批快照失败：${error instanceof Error ? error.message : String(error)}`,
+      );
+    });
 
     return new Promise<ApprovalDecision>((resolve) => {
       const timeout = this.options.approvalTimeoutMs ?? APPROVAL_TIMEOUT;
@@ -1127,6 +1442,12 @@ export class LightHost {
       questionId,
     };
     this.attachApprovalSnapshot(session, approval);
+    // 先把提问快照落盘：App 被杀后重进会话还能画出卡片并走恢复回答
+    void this.save(session).catch((error: unknown) => {
+      this.options.onWarn?.(
+        `保存提问快照失败：${error instanceof Error ? error.message : String(error)}`,
+      );
+    });
 
     return new Promise<AskAnswer>((resolve) => {
       const timeout = this.options.questionTimeoutMs ?? QUESTION_TIMEOUT;
@@ -1260,14 +1581,73 @@ export class LightHost {
     return models;
   }
 
-  private modelChoice(): { provider: string; model: string } {
-    return { provider: this.providerId(), model: this.options.model.model };
+  private modelChoice(): ModelChoice {
+    return {
+      provider: this.providerId(),
+      model: this.options.model.model,
+      ...(this.options.model.reasoningEffort
+        ? { reasoningEffort: this.options.model.reasoningEffort }
+        : {}),
+    };
   }
 
   /** 当前会话实际用的模型是否声明视觉；未知模型按不支持处理 */
   private visionEnabledFor(session: StoredSession): boolean {
     const model = session.model?.model ?? this.options.model.model;
     return this.options.model.supportsVision ?? supportsVisionModel(model);
+  }
+
+  private modelConfigForSession(session: StoredSession): LightModelConfig {
+    return session.model?.model
+      ? {
+          ...this.options.model,
+          model: session.model.model,
+          ...(session.model.reasoningEffort ? { reasoningEffort: session.model.reasoningEffort } : {}),
+        }
+      : this.options.model;
+  }
+
+  /** 支持 DeepSeek Files API 时，自动把 PDF/PPTX 等上传换回 file_id 并缓存 */
+  private async prepareRemoteFiles(
+    files: FileRef[] | undefined,
+    session: StoredSession,
+  ): Promise<{ remoteFiles: RemoteFileRef[]; parsedPaths: Set<string> }> {
+    const remoteFiles: RemoteFileRef[] = [];
+    const parsedPaths = new Set<string>();
+    if (!files || files.length === 0) return { remoteFiles, parsedPaths };
+    const model = this.modelConfigForSession(session);
+    if (!supportsDeepSeekFilesApi(model)) return { remoteFiles, parsedPaths };
+
+    for (const file of files) {
+      if (!shouldUploadViaDeepSeekFiles(file)) continue;
+      const rel = file.relPath.replace(/^\/+/, '');
+      const cacheKey = `${file.hash || rel}|${model.baseURL}|${model.authToken ? 'acct' : 'key'}`;
+      const cached = this.remoteFileCache.get(cacheKey);
+      if (cached) {
+        remoteFiles.push(cached);
+        parsedPaths.add(file.relPath);
+        continue;
+      }
+      try {
+        const uploaded = await uploadDeepSeekFile(model, file, {
+          readBytes: () => this.options.workspace.readFileBuffer(`/${rel}`),
+        });
+        const ref: RemoteFileRef = {
+          fileId: uploaded.fileId,
+          name: uploaded.filename,
+          ...(file.mime ? { mime: file.mime } : {}),
+          purpose: uploaded.purpose,
+        };
+        this.remoteFileCache.set(cacheKey, ref);
+        remoteFiles.push(ref);
+        parsedPaths.add(file.relPath);
+      } catch (error) {
+        this.options.onWarn?.(
+          `DeepSeek Files API 上传失败（将回退为路径引用）：${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
+    return { remoteFiles, parsedPaths };
   }
 
   /**
@@ -1278,12 +1658,14 @@ export class LightHost {
     text: string,
     files: FileRef[] | undefined,
     session: StoredSession,
+    parsedPaths?: ReadonlySet<string>,
   ): { body: string; imageFiles?: VisionFileRef[] } {
     try {
       const selection = selectVisionFiles(files, this.visionEnabledFor(session));
       const visionPaths = new Set(selection.accepted.map((file) => file.relPath));
       const body = promptWithFiles(text, files, WORKSPACE_MOUNT, {
         ...(visionPaths.size > 0 ? { visionPaths } : {}),
+        ...(parsedPaths && parsedPaths.size > 0 ? { parsedPaths } : {}),
         ...(selection.note ? { visionNote: selection.note } : {}),
       }).trim();
       const imageFiles = selection.accepted.map(visionFileRef);
@@ -1304,16 +1686,19 @@ export class LightHost {
     session: StoredSession,
     text: string,
     imageFiles?: VisionFileRef[],
+    remoteFiles?: RemoteFileRef[],
   ): void {
     session.history.push({
       role: 'user',
       content: text,
       ...(imageFiles && imageFiles.length > 0 ? { imageFiles } : {}),
+      ...(remoteFiles && remoteFiles.length > 0 ? { remoteFiles } : {}),
     });
     const turn = userTurnFromText(text, this.now);
     session.turns.push(turn);
     if (session.title === '新会话' || session.title.length === 0) {
       session.title = text.length > 18 ? `${text.slice(0, 18)}…` : text;
+      session.autoTitlePending = true;
     }
     session.updatedAt = this.now();
     this.emit('block.appended', { sessionId: session.id, runId: '', turn });

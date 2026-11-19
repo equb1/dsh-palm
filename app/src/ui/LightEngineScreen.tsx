@@ -23,7 +23,7 @@ import type { ImageResponseFormat } from '../engine/light/types';
 import { Btn, Card, IconButton, Mono, Pill } from './parts';
 import { font, radius, space, topInset, useTheme, useThemedStyles, type Theme } from './theme';
 import { useStore, store } from './useStore';
-import { SmoothKeyboardAvoid } from './SmoothKeyboardAvoid';
+import { SmoothKeyboardAvoid, useKeyboardScrollAssist } from './SmoothKeyboardAvoid';
 
 const RESPONSE_FORMATS: Array<{ value: ImageResponseFormat; label: string }> = [
   { value: 'auto', label: '自动' },
@@ -35,6 +35,7 @@ export function LightEngineScreen({ onClose }: { onClose: () => void }): React.R
   const state = useStore();
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
+  const kbScroll = useKeyboardScrollAssist();
   const [baseURL, setBaseURL] = React.useState(DEEPSEEK_DEFAULT.baseURL);
   const [model, setModel] = React.useState(DEEPSEEK_DEFAULT.model);
   const [apiKey, setApiKey] = React.useState('');
@@ -159,7 +160,7 @@ export function LightEngineScreen({ onClose }: { onClose: () => void }): React.R
     <View style={styles.root}>
       <View style={styles.header}>
         <IconButton glyph="‹" label="返回" onPress={onClose} />
-        <Text style={styles.title}>M1 实验室 · 轻引擎</Text>
+        <Text style={styles.title}>轻引擎渠道</Text>
         <Pill style={{ marginLeft: 'auto' }}>
           <Text style={[styles.status, connected && { color: palette.ok }]}>
             {connected ? '已连接' : state.conn === 'connecting' ? '连接中' : '未连接'}
@@ -167,8 +168,18 @@ export function LightEngineScreen({ onClose }: { onClose: () => void }): React.R
         </Pill>
       </View>
 
-      <SmoothKeyboardAvoid style={{ flex: 1 }}>
-        <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
+      <SmoothKeyboardAvoid
+        style={{ flex: 1 }}
+        scrollRef={kbScroll.scrollRef}
+        scrollOffsetY={kbScroll.scrollOffsetY}
+      >
+        <ScrollView
+          ref={kbScroll.scrollRef}
+          onScroll={kbScroll.onScroll}
+          scrollEventThrottle={16}
+          contentContainerStyle={styles.scroll}
+          keyboardShouldPersistTaps="handled"
+        >
           {!connected ? (
             <Card>
               <View style={styles.rowTop}>
@@ -192,7 +203,14 @@ export function LightEngineScreen({ onClose }: { onClose: () => void }): React.R
                     disabled={connecting}
                     style={{ flex: 1.2 }}
                   />
-                ) : null}
+                ) : (
+                  <Btn
+                    label="去登录 DeepSeek 账号"
+                    kind="ghost"
+                    onPress={() => store.openSettingsPage('account')}
+                    style={{ flex: 1.2 }}
+                  />
+                )}
                 <Btn
                   label="先用完整模式"
                   kind="ghost"

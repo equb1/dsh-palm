@@ -60,8 +60,10 @@ fi
 # ---------------------------------------------------------------- 3. 镜像
 
 say "3/3 运行时镜像（约 225MB）"
-BASE="https://cnb.cool/debaox3.0/test-new-technology/dsh-palm/-/releases/download/runtime-v1"
-# 与 docs/18 保持一致；换镜像时两边一起改
+GITHUB_BASE="https://github.com/equb1/dsh-palm/releases/download/runtime-v1"
+CNB_BASE="https://cnb.cool/debaox3.0/test-new-technology/dsh-palm/-/releases/download/runtime-v1"
+# 默认 GitHub Releases；可用 DSH_PALM_RUNTIME_BASE 覆盖，GitHub 失败时回退 cnb
+BASE="${DSH_PALM_RUNTIME_BASE:-$GITHUB_BASE}"
 fetch() {
   local name="$1" want="$2"
   local dest="$ASSETS/$name"
@@ -73,7 +75,11 @@ fetch() {
     rm -f "$dest"
   fi
   echo "  下载 $name …"
-  curl -fL --retry 3 -o "$dest.part" "$BASE/$name"
+  if ! curl -fL --retry 3 -o "$dest.part" "$BASE/$name"; then
+    if [ "$BASE" = "$CNB_BASE" ]; then exit 1; fi
+    echo "  GitHub 下载失败，回退 cnb …"
+    curl -fL --retry 3 -o "$dest.part" "$CNB_BASE/$name"
+  fi
   local got
   got="$(shasum -a 256 "$dest.part" 2>/dev/null | cut -d' ' -f1 || sha256sum "$dest.part" | cut -d' ' -f1)"
   if [ "$got" != "$want" ]; then
@@ -84,9 +90,20 @@ fetch() {
 }
 
 fetch rootfs.bin  a91d5a93010193712d346d761372b7c9db6dfcf093893161c64ca107f05914f2
+# 0.2.8 重新裁剪后的 payload（pruned2）：
+#   sha256 d8058301c0885a343ca6ee9652bfd77861f0c6988db383a574f683c7cad75802（113.7MB）
+# 远端 runtime-v1 release 还没上传这份资产，所以这里暂时保留旧 hash；上传后必须同步替换，
+# 否则新环境 setup 会下载到旧 payload，和 APK 里 RuntimeInstaller.VERSION 对不上。
+# 上传前先本地跑：npm run runtime:verify
 fetch payload.bin 39447c6fd0dfb287c61d852a13e2417409d3b8589159274e8e589256888e35b1
 # P0 1.1 Python/Office 层；rootfs 重建时不用重打 payload，但必须一起校验
 fetch python.bin  2cc882ce91212fc997c67befbef34dc7ad24d218e856e24f206b6788d13c40c5
+
+if [ -f "$ASSETS/payload.bin" ]; then
+  say "运行时资产自检"
+  node "$ROOT/scripts/verify-runtime.mjs" || {
+    echo "  运行时自检失败：先修 payload/rootfs/python 再构建"; exit 1; }
+fi
 
 say "就绪"
 echo "  ANDROID_HOME=$ANDROID_HOME"

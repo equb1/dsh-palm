@@ -19,6 +19,8 @@ export interface LightModelConfig {
   model: string;
   /** 展示名，例如 DeepSeek */
   providerName?: string;
+  /** 思考档位；有值时作为 reasoning_effort 透传给服务端 */
+  reasoningEffort?: string;
   /** 模型是否会输出 reasoning_content（deepseek-reasoner / 部分开源模型） */
   reasoning?: boolean;
   /** 是否支持图片视觉；不填按模型名自动判断（见 vision.ts） */
@@ -47,6 +49,13 @@ export interface ToolCall {
   function: { name: string; arguments: string };
 }
 
+export interface RemoteFileRef {
+  fileId: string;
+  name: string;
+  mime?: string;
+  purpose: 'text_recognition' | 'rich_layout_recognition';
+}
+
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant' | 'tool';
   content: string | null;
@@ -54,6 +63,8 @@ export interface ChatMessage {
   images?: string[];
   /** 用户消息引用的工作区图片（轻量引用，落盘用） */
   imageFiles?: Array<{ path: string; mime: string }>;
+  /** DeepSeek Files API 上传后的 file_id 引用（用于 PDF/PPTX/Word 云端解析） */
+  remoteFiles?: RemoteFileRef[];
   tool_calls?: ToolCall[];
   tool_call_id?: string;
   name?: string;
@@ -81,6 +92,8 @@ export interface ToolContext {
   fs: SandboxFs;
   bash: ShellRunner;
   permission: PermissionPreset;
+  /** 当前模型配置（供工具按端点能力走 Tier-0 DeepSeek Search/Fetch） */
+  model?: LightModelConfig;
   /** 生图渠道；没配时 generate_image 会返回可读错误 */
   image?: LightImageConfig;
   requestApproval(input: {
@@ -123,6 +136,8 @@ export interface LightRun {
   step: AbortController;
   /** 为什么 abort：stop = 用户点停止；steer = 插话后继续 */
   abortKind: 'stop' | 'steer' | null;
+  /** /plan：只出计划，不向模型暴露任何工具 */
+  planOnly?: boolean;
   finished: boolean;
 }
 
@@ -143,8 +158,12 @@ export interface StoredSession {
   handoffId?: string;
   /** 交接 seed 的 marker，便于诊断/兼容旧客户端 */
   handoffSeedMarker?: string;
+  /** 自动回轻已追加过的 appendId（幂等；只留最近若干个） */
+  importedAppendIds?: string[];
   /** E2：运行中收到的下一条消息，等当前 run 结束自动开始 */
   queued?: string[];
+  /** DeepSeek 首轮自动生成标题标记 */
+  autoTitlePending?: boolean;
 }
 
 export interface LightPendingApproval {

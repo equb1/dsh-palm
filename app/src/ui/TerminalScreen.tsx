@@ -11,6 +11,7 @@ import {
 
 import { store, useStore } from './useStore';
 import { IconButton } from './parts';
+import { SmoothKeyboardAvoid } from './SmoothKeyboardAvoid';
 import { font, radius, space, topInset, useTheme, useThemedStyles, type Theme } from './theme';
 
 interface Entry {
@@ -73,80 +74,82 @@ export function TerminalScreen(): React.ReactElement {
         />
       </View>
 
-      <ScrollView
-        style={styles.output}
-        contentContainerStyle={styles.outputContent}
-        keyboardShouldPersistTaps="handled"
-      >
-        {entries.length === 0 ? (
-          <Text style={styles.hint}>
-            只读终端：可以 `pwd`、`ls`、`cat`、`grep`；写文件/删除会被沙箱拒绝。
-            会话里的 bash 仍走审批，这里不经过审批，所以只给读。
-          </Text>
-        ) : null}
-        {entries.map((entry) => (
-          <View key={entry.id} style={styles.entry}>
-            <Text style={styles.commandLine}>
-              <Text style={styles.prompt}>$ </Text>
-              {entry.command}
-            </Text>
-            {entry.stdout ? <Text style={styles.stdout}>{entry.stdout}</Text> : null}
-            {entry.stderr ? <Text style={styles.stderr}>{entry.stderr}</Text> : null}
-            <Text style={styles.meta}>
-              exit {entry.exitCode} · {entry.ms}ms
-              {entry.timedOut ? ' · 超时' : ''}
-              {entry.truncated ? ' · 输出截断' : ''}
-            </Text>
-          </View>
-        ))}
-        {error ? <Text style={styles.error}>{error}</Text> : null}
-      </ScrollView>
-
-      <View style={styles.quickRow}>
-        {QUICK.map((item) => (
-          <Pressable
-            key={item}
-            accessibilityRole="button"
-            accessibilityLabel={`运行 ${item}`}
-            onPress={() => void run(item)}
-            style={styles.quickPill}
-          >
-            <Text style={styles.quickText}>{item}</Text>
-          </Pressable>
-        ))}
-      </View>
-
-      <View style={styles.inputRow}>
-        <Text style={styles.prompt}>$</Text>
-        <TextInput
-          style={styles.input}
-          value={command}
-          onChangeText={setCommand}
-          placeholder="只读命令，例如 ls /workspace"
-          placeholderTextColor={palette.textFaint}
-          autoCapitalize="none"
-          autoCorrect={false}
-          accessibilityLabel="终端命令"
-          onSubmitEditing={() => void run(command)}
-          editable={!running}
-        />
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="运行命令"
-          disabled={running || command.trim().length === 0}
-          onPress={() => void run(command)}
-          style={[styles.runBtn, (running || !command.trim()) && styles.runBtnDisabled]}
+      <SmoothKeyboardAvoid style={{ flex: 1 }}>
+        <ScrollView
+          style={styles.output}
+          contentContainerStyle={styles.outputContent}
+          keyboardShouldPersistTaps="handled"
         >
-          {running ? (
-            <ActivityIndicator color={palette.onAccent} size="small" />
-          ) : (
-            <Text style={styles.runText}>运行</Text>
-          )}
-        </Pressable>
-      </View>
-      <Text style={styles.footnote}>
-        工作区 {state.workspaces[0]?.root ?? '/workspace'} · 15s 超时 · 输出最多 20k
-      </Text>
+          {entries.length === 0 ? (
+            <Text style={styles.hint}>
+              只读终端：可以 `pwd`、`ls`、`cat`、`grep`；写文件/删除会被沙箱拒绝。
+              会话里的 bash 仍走审批，这里不经过审批，所以只给读。
+            </Text>
+          ) : null}
+          {entries.map((entry) => (
+            <View key={entry.id} style={styles.entry}>
+              <Text style={styles.commandLine}>
+                <Text style={styles.prompt}>$ </Text>
+                {entry.command}
+              </Text>
+              {entry.stdout ? <Text style={styles.stdout}>{entry.stdout}</Text> : null}
+              {entry.stderr ? <Text style={styles.stderr}>{entry.stderr}</Text> : null}
+              <Text style={styles.meta}>
+                exit {entry.exitCode} · {entry.ms}ms
+                {entry.timedOut ? ' · 超时' : ''}
+                {entry.truncated ? ' · 输出截断' : ''}
+              </Text>
+            </View>
+          ))}
+          {error ? <Text style={styles.error}>{error}</Text> : null}
+        </ScrollView>
+
+        <View style={styles.quickRow}>
+          {QUICK.map((item) => (
+            <Pressable
+              key={item}
+              accessibilityRole="button"
+              accessibilityLabel={`运行 ${item}`}
+              onPress={() => void run(item)}
+              style={styles.quickPill}
+            >
+              <Text style={styles.quickText}>{item}</Text>
+            </Pressable>
+          ))}
+        </View>
+
+        <View style={styles.inputRow}>
+          <Text style={styles.prompt}>$</Text>
+          <TextInput
+            style={styles.input}
+            value={command}
+            onChangeText={setCommand}
+            placeholder="只读命令，例如 ls /workspace"
+            placeholderTextColor={palette.textFaint}
+            autoCapitalize="none"
+            autoCorrect={false}
+            accessibilityLabel="终端命令"
+            onSubmitEditing={() => void run(command)}
+            editable={!running}
+          />
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="运行命令"
+            disabled={running || command.trim().length === 0}
+            onPress={() => void run(command)}
+            style={[styles.runBtn, (running || !command.trim()) && styles.runBtnDisabled]}
+          >
+            {running ? (
+              <ActivityIndicator color={palette.onAccent} size="small" />
+            ) : (
+              <Text style={styles.runText}>运行</Text>
+            )}
+          </Pressable>
+        </View>
+        <Text style={styles.footnote}>
+          工作区 {state.workspaces[0]?.root ?? '/workspace'} · 15s 超时 · 输出最多 20k
+        </Text>
+      </SmoothKeyboardAvoid>
     </View>
   );
 }

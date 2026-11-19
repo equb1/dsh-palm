@@ -13,12 +13,50 @@
 import type { AgentTool, ChatMessage, LightModelConfig, ToolCall } from './types';
 import { postSse } from './transport';
 import { LIGHT_ERROR_HINTS, LightRequestError, classifyStatus } from '../../lib/errors';
+import { isAppBackgrounded, waitForForeground } from '../../lib/backgroundRecovery';
+import {
+  supportsDeepSeekBuiltinWebTools,
+  supportsDeepSeekTitle,
+} from './deepseekCaps';
+
+export interface DeepSeekUrlCitation {
+  url: string;
+  title?: string;
+  startIndex?: number;
+  endIndex?: number;
+}
+
+export interface DeepSeekServerToolCall {
+  id: string;
+  type: string;
+  kind?: string;
+  status?: string;
+  action?: {
+    type?: string;
+    queries?: string[];
+    url?: string;
+  };
+  sources?: Array<{ url?: string; title?: string; site_name?: string; snippet?: string }>;
+  page?: { url?: string; title?: string };
+}
+
+export interface DeepSeekServerToolGroup {
+  index: number;
+  reasoningContent?: string;
+  calls: DeepSeekServerToolCall[];
+}
 
 export interface StreamHandlers {
   onText?(delta: string): void;
   onThinking?(delta: string): void;
   /** 收到第一个非空工具调用分片时回调（TTFT 用；不参与拼装） */
   onToolCallDelta?(): void;
+  /** DeepSeek 原生会话标题生成结果 */
+  onTitle?(title: string): void;
+  /** DeepSeek 原生服务端联网工具状态与来源 */
+  onServerToolCalls?(groups: DeepSeekServerToolGroup[]): void;
+  /** DeepSeek 原生 URL 引用注解 */
+  onAnnotations?(citations: DeepSeekUrlCitation[]): void;
 }
 
 export interface StreamOptions {
@@ -31,6 +69,10 @@ export interface StreamOptions {
   includeUsage?: boolean;
   /** 空闲超时毫秒；默认 45s */
   idleTimeoutMs?: number;
+  /** DeepSeek 首轮自动生成标题（仅 DeepSeek 端点生效） */
+  generateTitle?: boolean;
+  /** 启用 DeepSeek 内置联网搜索与链接阅读（deepseek_web_search / deepseek_read_url） */
+  useDeepSeekWebTools?: boolean;
 }
 
 export interface StreamResult {
@@ -39,6 +81,9 @@ export interface StreamResult {
   toolCalls: ToolCall[];
   finishReason?: string;
   usage?: { inputTokens?: number; outputTokens?: number };
+  title?: string;
+  annotations?: DeepSeekUrlCitation[];
+  serverToolGroups?: DeepSeekServerToolGroup[];
 }
 
 export function completionsUrl(baseURL: string): string {
@@ -107,17 +152,120 @@ interface PartialToolCall {
   args: string;
 }
 
-/** ChatMessage 是内部历史形状；带图片时转成 OpenAI 的 content parts */
+/** ChatMessage 是内部历史形状；带图片或 DeepSeek Files API file_id 时转成 content parts */
 function wireMessage(message: ChatMessage): Record<string, unknown> {
-  if (!message.images || message.images.length === 0) {
-    const { imageFiles: _imageFiles, ...rest } = message;
+  const { images, imageFiles: _imageFiles, remoteFiles, ...rest } = message;
+  const hasImages = Boolean(images && images.length > 0);
+  const hasRemoteFiles = Boolean(remoteFiles && remoteFiles.length > 0);
+  if (!hasImages && !hasRemoteFiles) {
     return rest;
   }
-  const { images, imageFiles: _imageFiles, ...rest } = message;
   const content: Array<Record<string, unknown>> = [];
+  if (hasRemoteFiles && remoteFiles) {
+    for (const file of remoteFiles) {
+      content.push({ type: 'file', file_id: file.fileId });
+    }
+  }
   if (message.content?.trim()) content.push({ type: 'text', text: message.content });
-  for (const url of images) content.push({ type: 'image_url', image_url: { url } });
+  if (hasImages && images) {
+    for (const url of images) content.push({ type: 'image_url', image_url: { url } });
+  }
   return { ...rest, content };
+}
+
+function parseAnnotations(raw: unknown): DeepSeekUrlCitation[] {
+  if (!Array.isArray(raw)) return [];
+  const out: DeepSeekUrlCitation[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as { type?: unknown; url_citation?: { url?: unknown; title?: unknown; start_index?: unknown; end_index?: unknown } };
+    if (obj.type !== 'url_citation' || !obj.url_citation) continue;
+    const url = typeof obj.url_citation.url === 'string' ? obj.url_citation.url.trim() : '';
+    if (!url) continue;
+    out.push({
+      url,
+      ...(typeof obj.url_citation.title === 'string' && obj.url_citation.title.trim()
+        ? { title: obj.url_citation.title.trim() }
+        : {}),
+      ...(typeof obj.url_citation.start_index === 'number' ? { startIndex: obj.url_citation.start_index } : {}),
+      ...(typeof obj.url_citation.end_index === 'number' ? { endIndex: obj.url_citation.end_index } : {}),
+    });
+  }
+  return out;
+}
+
+function parseServerToolGroups(raw: unknown): DeepSeekServerToolGroup[] {
+  if (!Array.isArray(raw)) return [];
+  const groups: DeepSeekServerToolGroup[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const row = item as {
+      index?: unknown;
+      reasoning_content?: unknown;
+      calls?: unknown[];
+    };
+    const calls: DeepSeekServerToolCall[] = [];
+    if (Array.isArray(row.calls)) {
+      for (const c of row.calls) {
+        if (!c || typeof c !== 'object') continue;
+        const call = c as {
+          id?: unknown;
+          type?: unknown;
+          kind?: unknown;
+          status?: unknown;
+          action?: { type?: unknown; queries?: unknown; url?: unknown };
+          sources?: unknown[];
+          page?: { url?: unknown; title?: unknown };
+        };
+        const id = typeof call.id === 'string' ? call.id : '';
+        const type = typeof call.type === 'string' ? call.type : '';
+        if (!id || !type) continue;
+        calls.push({
+          id,
+          type,
+          ...(typeof call.kind === 'string' ? { kind: call.kind } : {}),
+          ...(typeof call.status === 'string' ? { status: call.status } : {}),
+          ...(call.action && typeof call.action === 'object'
+            ? {
+                action: {
+                  ...(typeof call.action.type === 'string' ? { type: call.action.type } : {}),
+                  ...(Array.isArray(call.action.queries)
+                    ? { queries: call.action.queries.filter((q): q is string => typeof q === 'string') }
+                    : {}),
+                  ...(typeof call.action.url === 'string' ? { url: call.action.url } : {}),
+                },
+              }
+            : {}),
+          ...(Array.isArray(call.sources)
+            ? {
+                sources: call.sources
+                  .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === 'object'))
+                  .map((s) => ({
+                    ...(typeof s.url === 'string' ? { url: s.url } : {}),
+                    ...(typeof s.title === 'string' ? { title: s.title } : {}),
+                    ...(typeof s.site_name === 'string' ? { site_name: s.site_name } : {}),
+                    ...(typeof s.snippet === 'string' ? { snippet: s.snippet } : {}),
+                  })),
+              }
+            : {}),
+          ...(call.page && typeof call.page === 'object'
+            ? {
+                page: {
+                  ...(typeof call.page.url === 'string' ? { url: call.page.url } : {}),
+                  ...(typeof call.page.title === 'string' ? { title: call.page.title } : {}),
+                },
+              }
+            : {}),
+        });
+      }
+    }
+    groups.push({
+      index: typeof row.index === 'number' ? row.index : groups.length,
+      ...(typeof row.reasoning_content === 'string' ? { reasoningContent: row.reasoning_content } : {}),
+      calls,
+    });
+  }
+  return groups;
 }
 
 export async function streamChat(
@@ -133,18 +281,36 @@ export async function streamChat(
     messages: options.messages.map(wireMessage),
     stream: true,
   };
+  const wiredTools: Array<Record<string, unknown>> = [];
+  if (options.useDeepSeekWebTools && supportsDeepSeekBuiltinWebTools(config)) {
+    wiredTools.push(
+      { type: 'deepseek_web_search', name: 'deepseek_web_search' },
+      { type: 'deepseek_read_url', name: 'deepseek_read_url' },
+    );
+  }
   if (options.tools && options.tools.length > 0) {
-    body.tools = toolSchemas(options.tools);
+    wiredTools.push(...toolSchemas(options.tools));
+  }
+  if (wiredTools.length > 0) {
+    body.tools = wiredTools;
     body.tool_choice = 'auto';
+  }
+  if (options.generateTitle && supportsDeepSeekTitle(config)) {
+    body.title = { enabled: true };
   }
   if (typeof options.temperature === 'number') body.temperature = options.temperature;
   if (typeof options.maxTokens === 'number') body.max_tokens = options.maxTokens;
+  // 只有用户在轻引擎里明确选过档位才发，避免第三方渠道因未知字段 400
+  if (config.reasoningEffort) body.reasoning_effort = config.reasoningEffort;
   if (options.includeUsage !== false) body.stream_options = { include_usage: true };
 
   let text = '';
   let thinking = '';
   let finishReason: string | undefined;
   let usage: StreamResult['usage'];
+  let title: string | undefined;
+  let annotations: DeepSeekUrlCitation[] = [];
+  let serverToolGroups: DeepSeekServerToolGroup[] = [];
   const partials = new Map<number, PartialToolCall>();
   let toolCallSeen = false;
 
@@ -193,6 +359,31 @@ export async function streamChat(
       handlers.onThinking?.(reasoning);
     }
 
+    if (typeof delta.title === 'string' && delta.title.trim()) {
+      title = delta.title.trim();
+      handlers.onTitle?.(title);
+    }
+
+    if (delta.server_tool_calls) {
+      const groups = parseServerToolGroups(delta.server_tool_calls);
+      if (groups.length > 0) {
+        serverToolGroups = groups;
+        if (!toolCallSeen) {
+          toolCallSeen = true;
+          handlers.onToolCallDelta?.();
+        }
+        handlers.onServerToolCalls?.(groups);
+      }
+    }
+
+    if (delta.annotations) {
+      const parsedCitations = parseAnnotations(delta.annotations);
+      if (parsedCitations.length > 0) {
+        annotations = parsedCitations;
+        handlers.onAnnotations?.(parsedCitations);
+      }
+    }
+
     const toolCalls = delta.tool_calls;
     if (Array.isArray(toolCalls)) {
       for (const raw of toolCalls as Array<Record<string, unknown>>) {
@@ -229,21 +420,47 @@ export async function streamChat(
     }
   };
 
-  const http = await postSse({
-    url: completionsUrl(config.baseURL),
-    headers: {
-      'Content-Type': 'application/json',
-      ...(config.authToken
-        ? { 'x-dsh-auth-token': config.authToken }
-        : config.apiKey
-          ? { Authorization: `Bearer ${config.apiKey}` }
-          : {}),
-    },
-    body: JSON.stringify(body),
-    onData,
-    ...(options.signal ? { signal: options.signal } : {}),
-    ...(options.idleTimeoutMs ? { idleTimeoutMs: options.idleTimeoutMs } : {}),
-  });
+  const runSse = () =>
+    postSse({
+      url: completionsUrl(config.baseURL),
+      headers: {
+        'Content-Type': 'application/json',
+        ...(config.authToken
+          ? { 'x-dsh-auth-token': config.authToken }
+          : config.apiKey
+            ? { Authorization: `Bearer ${config.apiKey}` }
+            : {}),
+      },
+      body: JSON.stringify(body),
+      onData,
+      ...(options.signal ? { signal: options.signal } : {}),
+      ...(options.idleTimeoutMs ? { idleTimeoutMs: options.idleTimeoutMs } : {}),
+    });
+
+  let http;
+  try {
+    http = await runSse();
+  } catch (error) {
+    if (
+      error instanceof LightRequestError &&
+      (error.kind === 'offline' || error.kind === 'timeout') &&
+      !text &&
+      !thinking &&
+      partials.size === 0 &&
+      !options.signal?.aborted &&
+      isAppBackgrounded()
+    ) {
+      const resumed = await waitForForeground(options.signal);
+      if (resumed && !options.signal?.aborted) {
+        buffer = '';
+        http = await runSse();
+      } else {
+        throw error;
+      }
+    } else {
+      throw error;
+    }
+  }
 
   if (http.status < 200 || http.status >= 300) {
     if (http.status === 0 && options.signal?.aborted) {
@@ -259,7 +476,7 @@ export async function streamChat(
   // 收尾：最后一行可能没有换行
   if (buffer.trim().length > 0) handleLine(buffer);
   if (options.signal?.aborted) throw new LightRequestError('canceled', LIGHT_ERROR_HINTS.canceled);
-  if (!text && !thinking && partials.size === 0) {
+  if (!text && !thinking && partials.size === 0 && serverToolGroups.length === 0) {
     // 常见于 Base URL 指错（返回了 200 但内容是 HTML/空）、或服务端没实现 stream
     throw new LightRequestError('empty', LIGHT_ERROR_HINTS.empty);
   }
@@ -279,5 +496,8 @@ export async function streamChat(
     toolCalls,
     ...(finishReason ? { finishReason } : {}),
     ...(usage ? { usage } : {}),
+    ...(title ? { title } : {}),
+    ...(annotations.length > 0 ? { annotations } : {}),
+    ...(serverToolGroups.length > 0 ? { serverToolGroups } : {}),
   };
 }

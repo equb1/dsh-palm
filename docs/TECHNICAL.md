@@ -87,8 +87,10 @@ UI 侧统一经 `app/src/lib/errors.ts` 翻成人话。
   发送：`session/send`；插话：`session/steer`；取消：`session/cancel`；
   改名：`session/rename { request: { sessionId, title } }`。
 - 钉/归档在 workspace 控制器：`workspace/pinSession|unpinSession|archiveSession|unarchiveSession`。
-- **没有**会话删除、正文搜索的远程接口。
-- 文件接口 `fs.list/rename/delete` 不经过 dsh：桥在 proot 内直接用 Node fs 读写 `/root/work`（见 §5.1）。
+- **没有**会话删除、正文搜索的远程接口；桥在 proot 内按 dsh 磁盘布局直接处理
+  （`engine/src/real/sessionFs.ts`：删会话目录、扫 `session.vN.jsonl.zstd`）。
+- 文件接口 `fs.list/rename/delete` 不经过 dsh：桥在 proot 内直接用 Node fs 读写
+  默认工作区（优先会话真实 cwd，回退 `/root/work`；见 §5.1）。
 - 事件投影：`engine/src/real/project.ts` 把 `user/message`、`assistant/message`、工具调用等
   折成 `Turn/Block`；`run.finished` 映射状态。非流式 `assistant/message` 用最终全文覆盖
   同一步骤的流式块，按 seq/message id 去重，工具调用按 callId 去重，usage 累加到回合。
@@ -183,20 +185,30 @@ app/src/engine/shell/   just-bash + 限额（30s、2000 命令、24k 输出…�
 - 文件名：`lib/filenames.ts` 统一清洗（中文/空格/`#`/`%` 等），生成工具与审批卡共用。
 - 文件浏览（U8）：协议 `fs.list` / `fs.rename` / `fs.delete` 由轻宿主用工作区 `SandboxFs` 实现
   （`/` 根、name/kind/size/mtime，500 条上限；根目录不可重命名/删除）。
-  完整引擎由桥的 `engine/src/real/workspaceFs.ts` 直接读写 `/root/work`：同样支持 list/rename/delete，
-  拒绝 `..`/根目录改名删除，软链不跟随；不依赖 dsh 远程接口。
-- 只读终端（U8）：`shell.run` 由轻宿主用独立只读挂载（Workspace SandboxFs `readOnly` + MountableFs）
-  跑 ShellRunner，写操作返回 EACCES；15s 超时、20k 输出；完整引擎 unsupported。
+  完整引擎由桥的 `engine/src/real/workspaceFs.ts` 直接读写：根优先取最近会话的真实 cwd
+  （如 `/root/work/deepseek-harness/default-workspace`），回退 `/root/work`；同样支持
+  list/rename/delete，拒绝 `..`/根目录改名删除，软链不跟随；不依赖 dsh 远程接口。
+- 只读终端（U8）：`shell.run` 用独立只读挂载（Workspace SandboxFs `readOnly` + MountableFs）
+  跑 ShellRunner，写操作返回 EACCES；15s 超时、20k 输出。轻宿主和完整引擎共用同一套实现；
+  桥打包时 `just-bash` 固定走 browser 入口，避免可选原生 zstd/liblzma 依赖。
 - 会话运行（E2）：同一会话同时最多一个 run；运行中再 `sessions.send` 会写历史并进
   `session.queued`（返回 `queued:true`），当前 run 结束后自动开下一条；UI 仍以插话/停止为主。
 - 会话管理（E3）：轻宿主实现 `sessions.delete`（运行中拒绝）和 `sessions.search`（标题/历史/思考
-  正文，返回片段与命中数）；`sessions.pin` 的状态进 `SessionSummary.pinned`，抽屉据此分「置顶」组；
-  完整引擎对 delete/search 显式 unsupported。
-- 图片视觉（M2.4）：`engine/light/vision.ts` 按模型名启发式识别视觉能力；图片读成 data URL，
+  正文，返回片段与命中数）；`sessions.pin` 的状态进 `SessionSummary.pinned`，抽屉据此分「置顶」组。
+  完整引擎同样实现 delete/search：删除 dsh 会话目录（含 200ms 写句柄兜底），搜索按需读
+  `session.vN.jsonl.zstd` 并复用 `projectRecords`，语义与轻引擎对齐；大历史首次搜索受
+  15s 请求超时约束。
+- 图片视觉（M2.4）：`engine/light/vision.ts` 按模型名启发式识别视觉能力（含 `deepseek-flash` / `deepseek-v4`）；图片读成 data URL，
   单张 8MB、合计 16MB、最多 4 张；非视觉/超限降级为路径并在正文提示。历史只落 `imageFiles`（路径+MIME），
   请求前才读字节，provider 转成 OpenAI `content` array；不把 base64 写进会话 JSON。
+- DeepSeek Chatbot 原生能力（`engine/light/deepseekCaps.ts`）：仅在 DeepSeek 端点启用并按鉴权模式门控——
+  - 首轮自动标题（`title: { enabled: true }`）与系统日期/时区/语言元信息；
+  - 联网搜索与读链接（内置 `deepseek_web_search` / `deepseek_read_url` 映射 `tool` 块与 `url_citation` 引用，客户端 `web_search` / `web_fetch` 亦接入 `/v1/tools/search` & `/v1/tools/fetch` 作 Tier-0）；
+  - `Files API`（`engine/light/files.ts`，`POST /v1/files` + `{ type: 'file', file_id }`）：在账号与 API Key 模式下均可于轻引擎直接解析 PDF/PPTX/DOC；
+  - 语音输入与朗读（`engine/light/speech.ts` + 原生 `HostAudio.kt`，`POST /v1/tools/asr` & `POST /v1/tools/tts`）：经探针实测需标准 DeepSeek API Key，账号模式（`x-dsh-auth-token`）不开放入口。
+- 弱网 `seq` 断点续传：轻宿主与真实桥均保留最近 500 条事件缓冲，实现 `events.since({ sinceSeq, sessionId })`，重连后增量补齐未截断事件；`dshClient.openStream` 支持指数退避自动重连。
 - 限制：单次读 10MB；软链 EPERM；chmod/utimes 只内存；bash 无 python/js/网络。
-  未知视觉模型可能被降级；远程图片 URL / PDF / OCR 未做。
+  未知视觉模型可能被降级；非 DeepSeek 渠道仍不支持 PDF/PPTX 云端解析与语音工具。
 
 ### 5.2 模型调用
 
@@ -400,7 +412,8 @@ C17 统一会话列表第一步只做“缓存 + 徽标 + 先切引擎再打开�
 
 通用 token：圆角 4 / 8 / 12 / 16 / 20 / 28 / 999；间距 4 / 8 / 12 / 16 / 20 / 28；
 字体系统/monospace，正文 14/22、次级 13/20、说明 12/18；动效 100 / 200 / 300ms，
-`cubic-bezier(.4,0,.2,1)`。主题模式 `system` / `light` / `dark` 存 UI cache，
+`cubic-bezier(.4,0,.2,1)`；页面/抽屉/弹层用 `motion.spring.page|sheet`（约 300ms 收敛）。
+主题模式 `system` / `light` / `dark` 存 UI cache，
 `ThemeProvider` 用 `useColorScheme()` 解析 system；根 View/StatusBar、启动 Overlay 和
 web `colorScheme` 一起切换。深色对比度按正文 ≥ 4.5:1 选值。
 
@@ -409,15 +422,16 @@ web `colorScheme` 一起切换。深色对比度按正文 ≥ 4.5:1 选值。
 | 屏 | 内容 |
 |---|---|
 | 启动层 `LaunchOverlay` | 品牌 + 进度，覆盖首屏，就绪后淡出；跟随主题 |
-| 首页 `HomeScreen` | 品牌、时段问候、最近会话、Composer（权限/锦囊在输入框上方） |
-| 抽屉 `SessionDrawer` | 工作区、搜索、筛选胶囊、运行中/今天/更早、行内状态、长按菜单、底部账号/设置、⊞ 全部功能 |
+| 首页 `HomeScreen` | BrandMark + 模型胶囊 + 单一运行模式胶囊；打字机问候/循环提示；最近会话、Composer（权限/锦囊在输入框上方）；模式弹层走 BottomSheet |
+| 抽屉 `SessionDrawer` | 工作区入口、搜索、筛选胶囊、运行中/今天/更早、行内状态、长按菜单、底部账号/设置、⊞ 全部功能 |
 | 全部功能 `FeaturesScreen` | 卡片网格：对话/设置/引擎/实验室 + 文件/工作区/终端（可用）+ 插件/社区（未接入标灰） |
 | 文件 `FilesScreen` | `fs.list` 列 `/workspace`、面包屑、文件名过滤、目录/文件行、`fs.rename`/`fs.delete`、分享（轻引擎） |
 | 搜索 `SearchScreen` | `sessions.search` 全文搜索（标题/历史/思考），命中片段，点开进会话 |
 | 工作区 `WorkspaceScreen` | 宿主工作区概览（root/会话数/运行中/锦囊数）+ 文件入口（轻引擎单工作区） |
 | 终端 `TerminalScreen` | `shell.run` 只读终端：pwd/ls/cat/grep，写操作被沙箱拒绝，15s/20k |
 | 聊天 `ChatScreen` | 顶栏（返回/标题/预设/模型）、回合、思考、工具行、审批/提问卡、输入区；字号档 `chatFontScale`；深色由 palette 驱动 |
-| 动效 `ScreenFade` | 页面切换淡入（motion.duration.base/standard）；设置行按压 0.98（fast） |
+| 动效 `ScreenStack` | 页面 push 从右滑入、旧页左移 24% + 压暗；返回滑出；非当前页冻结 store 订阅并用 `display:none` 隔离；详见 [archive/52](archive/52-animation.md) |
+| 动效 `BottomSheet` | 遮罩淡入 + 面板底部弹簧；ModelSheet / GeneratedFilesSheet 共用 |
 | 设置 `SettingsScreen` | 6 组首页（搜索 / SettingsTile / 右侧当前值），只做导航 |
 | 设置二级页 | `AccountScreen` / `CredentialsScreen` / `ProvidersScreen` / `HostScreen` / `LabScreen` / `EngineScreen` / `ThemeScreen` |
 | 引擎 `EngineScreen` | 状态环、启停/重启、失败卡、保活、日志、高级启动命令 |
@@ -430,7 +444,7 @@ Markdown 渲染在 `MarkdownView.tsx`：代码块（语言标签/复制/横向�
 代码高亮在 `syntax.ts`（js/ts、py、sh、json、html；未知语言回退纯文本）。
 聊天渲染在 `app/src/ui/chat/*`（`TurnView` / `ApprovalCard` / `CapabilityCard` / `ChatCard`），`ChatScreen.tsx` 只负责顶栏、滚动和 Composer 组装。
 生成文件面板在 `GeneratedFilesSheet.tsx`（`lib/generatedFiles.ts` 解析工具结果 + `fileActions.native.ts`
-用 expo File 的 `canPreview/preview` 打开；分享暂未做）。
+用 expo File 的 `canPreview/preview` 打开/分享）。
 
 ### 8.3 聊天页：现状与目标
 
@@ -458,7 +472,7 @@ Markdown 渲染在 `MarkdownView.tsx`：代码块（语言标签/复制/横向�
 
 **目标（未做）**：朗读（需要原生 TTS）；90 分钟 soak 与
 VirtualizedList 慢更新/内存增长（PITFALLS I10）继续观察。
-完整调研见 [archive/19-ui-research.md](archive/19-ui-research.md)，本次修复记录见 [STREAMING-FIX](STREAMING-FIX.md)。
+完整调研见 [archive/19-ui-research.md](archive/19-ui-research.md)，本次修复记录见 [archive/53](archive/53-streaming-fix.md)。
 
 ### 8.4 输入与键盘
 
@@ -480,6 +494,10 @@ VirtualizedList 慢更新/内存增长（PITFALLS I10）继续观察。
 - 外观：主题进 `ThemeScreen`（跟随系统/浅色/深色，`themeMode` 存 UI cache）；对话字号
   标准/大/特大（`chatFontScale`）；「完成后收起过程」开关（`collapseProcess`）。
 - 通用：通知由系统管理；后台保活进引擎页。
+- 抽屉手势：`HomeScreen` 持有 `drawerAnim` 唯一动画；`SessionDrawer` 有 `progress` 时只消费，
+  不再起第二个 spring；左滑关闭只跟手 + 回弹。宽度/阈值在 `ui/drawerGeometry.ts`（302dp，
+  开 25%/vx>0.3，关 72%/vx<-0.35）。
+- 抽屉里工作区只保留一行「工作区 ›」入口（点开 WorkspaceScreen），不再列只读工作区列表。
 - 抽屉分组：置顶 / 运行中 / 今天 / 更早；筛选胶囊「全部 / 运行中 / 待确认 / 未读」；文件夹胶囊
   「全部文件夹 + 自定义文件夹」（长按「移到文件夹…」，UI cache 的 `sessionFolders`）；行尾最多一个状态标记；
   长按出「置顶/取消置顶/归档/改名/删除」；搜索框右侧「全文」进 SearchScreen；标题右侧 ⊞ 进「全部功能」；
@@ -493,12 +511,53 @@ VirtualizedList 慢更新/内存增长（PITFALLS I10）继续观察。
 
 ### 8.7 未做
 
-U8 的完整引擎文件系统/终端、多工作区（M2）、小组件/悬浮球、通知直达会话。
-浅色/深色主题、字号档、动效 token、全部功能页、文件/工作区/只读终端均已完成；
-任务状态见 [AI-TASKS](AI-TASKS.md)。
+多工作区的置顶/分组/排序、悬浮球、E2E 加密 WS、多宿主索引/密钥分仓、完整离线状态机。
+完整引擎文件系统/终端/delete/search、工作区新建、浅色/深色主题、字号档、动效 token、
+全部功能页、通知直达、QS 磁贴、桌面小组件均已完成；任务状态见 [AI-TASKS](AI-TASKS.md)。
+
+### 8.8 LAN 发现与系统入口（M3.2/M3.3 第一步）
+
+- 桥身份：`engine/src/real/identity.ts` 把 hostId/name/fingerprint 持久化到
+  `DSH_PALM_DEVICES` 同目录；`capabilities.host` 带 `fingerprint`。
+- mDNS：`engine/src/real/discovery.ts` 广播 `_dsh-palm._tcp`，TXT 只含 id/name/kind/path/fp/v；
+  不广播会话正文或凭据。找不到组播时静默降级。
+- Android：`HostModule.discoverLanHosts` 用 `NsdManager` 扫描并 resolve；HostService 持有
+  Wi-Fi multicast lock；Android 16 声明 `ACCESS_LOCAL_NETWORK` 并按需请求。
+- 连接页：扫描结果点一下填 `ws://host:port/ws`，配对码仍由用户输入；`remoteHost` 存在
+  UI cache，断线后可「重连」。仍未做多宿主密钥分仓和 E2E。
+- 系统入口：`DshTileService`（QS）、`DshWidgetProvider`（桌面小组件）、通知 ACTION_VIEW
+  直达会话/审批；HostService 常驻通知也可点回 App。悬浮球未接。
 
 > 注：1.5 的「生成文件」弹层（`GeneratedFilesSheet`，只列本会话工具生成的文件、可打开）已落地，
 > 不等于这里的 U8 全功能文件面板（全工作区浏览/上传管理/重命名/搜索/分享）。
+
+### 8.9 页面栈与动效（2026-11-07）
+
+- `ScreenStack` 维护页面栈：push 时旧页保留挂载并左移 24%，新页从右滑入；
+  pop 时当前页右滑出，目标页从 -24% 回 0。动画结束后非当前页 `display:none`，
+  不卸载以保留滚动位置/输入态。
+- `ScreenActiveContext` 冻结非当前页的 `useStore` 订阅；详情页流式输出时，
+  底下首页/设置页不跟着重渲染。
+- `openSession` 先同步推入空壳 `detail`（`detailLoading=true`），转场和
+  `sessions.get` 并行；`ChatScreen` 首屏 `initialNumToRender=8`，顶栏初始高度
+  `topInset+52`，避免首帧跳高。
+- 抽屉：`motion.spring.sheet` + `PanResponder` 左滑跟手 + 首页 42px 视差；
+  预挂载内容，关闭只移出屏幕。
+- 底部弹层：`BottomSheet` 遮罩淡入 + 面板弹簧滑出；ModelSheet /
+  GeneratedFilesSheet 已接入。
+- 详细方案与实测见 [archive/52](archive/52-animation.md)。
+
+### 8.10 品牌图标与交互细节（2026-11-07）
+
+- `components/BrandIcon.tsx`：`BrandIcon` 统一线性图标，`BrandMark` 原生 SVG 锦囊囊袋；
+  `IconButton` 支持 `icon`，旧 `glyph` 保留兼容。
+- 设置页/全部功能页按 id 映射图标；不再用汉字/Unicode 字符充当图标。
+- 首页顶栏：菜单 + BrandMark/锦囊 + 模型胶囊 + 运行模式胶囊；模式选择进 BottomSheet，
+  不再在顶栏堆连接状态和两个切换入口。
+- `TypewriterText` / `RotatingHint` 驱动首页问候；页面非顶层时暂停定时器。
+- `JumpButton` 自绘下箭头、弹簧显隐、流式中上下浮动；思考行图标旋转 + 三点跳动。
+- 用户气泡、Markdown 正文/代码块 `selectable`；AI 回复操作栏改成带文字的复制/分享胶囊。
+- 详细方案见 [archive/50](archive/50-brand-ui.md)。
 
 ## 9. 构建与验证
 
@@ -577,13 +636,194 @@ cd app/android && sh gradlew :app:assembleDebug
 app/                    RN + Expo；App.tsx 入口
   src/lib/              引擎客户端、host/notify/share/platform 封装
   src/protocol/         协议契约
+  src/pet/              桌宠规范（PetPack、状态机、Tiers 调度）
   src/state/store.ts    手写 store
   src/ui/               首页/聊天/抽屉/设置/输入区
   src/engine/           轻引擎：light/ fs/ shell/ docs/
-  android/              Expo prebuild + host/*.kt
+  android/              Expo prebuild + host/*.kt + system/FloatPetService.kt
 engine/                 mock 引擎 + 真 dsh 桥（real/）
 test/                   e2e / 审批卡 / 单元
 scripts/                探针、建桥、构建准备、真机脚本
 runtime/                rootfs 分层与 profile
 docs/                   本目录（archive/ 为旧文档）
 ```
+
+## 12. 电脑真实宿主桥与桌宠规范 (2026-11-08 增补)
+
+### 12.1 电脑真宿主接入与 HMAC Cookie 签名
+- 桌面版 DeepSeek Harness（Electron）在本地运行（如 62708 端口），其 API 需要携带有效签名 Cookie `dsh-auth-<hash>=v1.<payload>.<sig>`。
+- 桥接层从 `~/.dsh/.credentials.yaml` 读取 `client-connection/browser-session` 的 32 字节 base64url secret，使用 HMAC-SHA256 对 `{"version":1, "authority":"127.0.0.1:<port>", "issuedAt", "expiresAt"}` 进行签名，免除 launchToken 交互限制。
+- `detector.ts` 实现了毫秒级自动扫描监听端口并并发验证 `session/list`，自适应发现电脑 DSH。
+- 手机端发出的 `sessions.send` 直连真 DSH 的 `session/prompt`，并通过 WebSocket `session/follow` 多路流实时将思考流、工具调用块、输出文字回传给手机。
+
+### 12.2 局域网双模发现 (Dual-Mode Discovery)
+- **mDNS 硬件组播放行**：Android 原生端在 `LanDiscovery.kt` 中获取 `WifiManager.MulticastLock`，避免芯片省电策略过滤 UDP 5353 组播；
+- **C 段主动探活 (Subnet Probe)**：为应对家用路由器开启 AP 隔离或 IGMP 丢包，原生端并发向本机所在网段探测 8787 端口，实现 100% 局域网宿主识别。
+- **免密直连**：局域网连接默认放行，移除了冗余的 6 位配对码。
+
+### 12.3 数据驱动桌宠体系 (参考 dsh-go)
+- 详细规范见 [docs/PET-SPECIFICATION.md](PET-SPECIFICATION.md)；
+- 遵循 `app/assets/pets/<id>/pack.json` 资产规范：逐帧精灵表、`PetStateMachine` 任务负载阶梯（`tiers: working / juggling / sweeping`）、60 秒无任务自动入睡、边缘物理吸附（`EdgeSnap`）、触觉震动反馈与任务气泡。
+
+
+## 13. 0.2.8 运行时裁剪与完整引擎启动自检（2026-11-12）
+
+### 13.1 背景
+
+完整引擎启动链路是：
+
+```text
+HostService.onStartCommand
+  → RuntimeInstaller.install()      解压 rootfs.bin + payload.bin
+  → ensureExecutable / Layout / Patch / Shims / Python
+  → pruneRuntime()
+  → host.error 为空 → HostRuntime 起 proot + node → 抓 token= → 起桥 → /health
+```
+
+0.2.8 把 `payload.bin` 从 158.6MB 裁到 106.8MB 后，完整模式起不来。根因不在 Android 代码：
+裁剪脚本按目录名删 `doc/test/spec/...`，误删了 `opt/dsh/node_modules/yaml/dist/doc`
+（YAML 包的运行时模块）。`dsh-settings` 等插件启动即 `import { parse } from "yaml"`，
+而 `yaml/dist/index.js` 里是 `require('./doc/Document.js')`，于是 `MODULE_NOT_FOUND`，
+node 进程在打印 `token=` 之前就退出；`HostRuntime` 只能报「引擎没在 N 秒内打印 token」。
+
+### 13.2 现在的约束
+
+- `scripts/lib/prune-rules.mjs` 是裁剪规则的唯一实现：
+  - 目录名命中测试/文档名时，先保护「包根」（目录内有 `package.json`）和
+    「被存活 JS 相对引用」的目录，再决定是否删；
+  - 原生 `*.node` 只删非目标平台（win32/darwin/linux-x64/musl）；
+    `linux-arm64`、`linux_arm64`、`android-arm64`、`glibc` 段永远保留；
+  - `.d.ts/.d.mts/.d.cts` 用后缀匹配（`path.extname` 只会返回 `.ts`）。
+- `RuntimeInstaller.install()` 写 `.installed` marker 之前，必须通过
+  `verifyRuntime()`：`bin/sh`、`opt/node/bin/node`、`dsh/lib/bin.js`、
+  `dsh-app-boot/lib/index.js`、`yaml/dist/index.js`、`yaml/dist/doc/Document.js`。
+  缺任何一个直接返回 false，`HostService` 把具体缺文件路径抛给 `HostRuntime`，
+  UI 显示的是可操作错误而不是超时。
+- `MainApplication.cleanupStale()` 与 `HostService` 的 prepare 序列共用
+  `RuntimeInstaller.withLock`：升级启动时清理旧 rootfs 不能和重新解压并发。
+- `RuntimeInstaller.VERSION` 是缓存键；payload 或裁剪规则变化必须 bump，
+  否则手机上的旧 rootfs 不会重装。当前为 `…-pruned2`。
+- `pruneRuntime()` 每个版本只跑一次（`.pruned-<VERSION>` marker），
+  且不再删 `pip/_vendor`（pip 自己依赖它）。
+
+### 13.3 发布前检查
+
+```bash
+npm run runtime:prune:check   # 规则自检：必需文件不会被误删
+npm run runtime:prune -- --write
+npm run runtime:verify        # 校验 payload/rootfs/python 三个资产
+npm run typecheck && npm test
+```
+
+真机 smoke 的判定点：`logs/engine.log` 出现 `token=`、`[bridge] ... /health`、
+`Cmd` 无 `MODULE_NOT_FOUND`；`ps -A | grep node` 有引擎和桥两个进程。
+
+## 14. 轻出身租约与自动回轻（0.2.8）
+
+### 14.1 为什么需要租约
+
+一条轻引擎会话临时用完整引擎跑一轮（能力门/预路由/用户手动切）后，用户期望回到轻引擎，
+而不是永远停在完整标签上。完整引擎原生会话则相反：它没有轻侧正文，不能自动回轻。
+
+所以 `ConversationLink` 有 `origin: 'light' | 'full'`：
+
+| 场景 | origin | 自动回轻 |
+|---|---|---|
+| 轻会话 → 完整交接 | `light` | 跑完一轮且无审批/后台任务时回 |
+| 完整会话 → 轻引擎继续（复制上下文） | `full` | 永不自动回 |
+| 旧缓存（无 origin） | `handoffDirection` / `lightSessionId` 推断 | 同上 |
+
+### 14.2 状态
+
+```text
+beginHandoff        link.origin=light, lease.state=starting
+run.started         lease.state=running（并取消在途自动回轻）
+approval.requested  lease.state=waiting_approval
+run.finished(成功)  lease.state=returning
+  → sessions.get(full)
+  → light.sessions.appendImport(appendId=ap_hash(fullSessionId|runId))
+  → switchEngine('light')（keepFullWarm=true，不杀 proot）
+  → activeSide='light'、清 lease、currentId 不变
+失败                pendingReturn={fullSessionId, appendId, runId, error, attempts}
+                    lease.state=returning；retryPendingReturn 复用同一 appendId
+```
+
+`appendImport` 是唯一写入口：它在**原轻会话**上原地追加 turns/history，按
+seedMarker/seedTurnId 过滤交接 seed 和 approval policy 提示，按
+`imp_<hash(fullSessionId)>_` 前缀给导入回合做命名空间，按 `appendId` +
+回合 id 双重去重。轻引擎 host 在切到完整后不关闭（`closeEngines({keepLightHost:true})`），
+所以 append 不需要重新起轻引擎；冷启动直接进完整模式时由 `ensureLightHostReady()` 懒建。
+
+### 14.3 边界
+
+- 审批未完成、后台任务还在跑、detail 仍 running：不回，等下一个 turn 边界；
+- 手动切引擎/新回合：`cancelAutoReturn` 作废 attemptId；已 append 的内容按回合 id 去重；
+- append 成功但切回失败：轻侧已有正文，link 仍是 full；`pendingReturn` 探针会先确认
+  `alreadyImported` 再收口，不重复追加；
+- full 出身永远不自动回；「完整 → 轻」仍走 `continueFullInLight` 复制上下文。
+
+## 15. 插话与命令面板（0.2.8）
+
+### 15.1 插话的本地乐观回合
+
+`sessions.steer` 在宿主侧落地后才会广播权威 user turn，但 bridge 可能在 response
+之前就广播。所以客户端必须在**发请求之前**插入一条本地 user 回合：
+
+```text
+send(running=true)
+  → appendOptimisticSteer()  meta={pending:true, steer:true}
+  → sessions.steer
+      成功：等 block.appended 的权威 user turn，按文本+邻近位置原位替换
+      失败：sessions.send 排队一次 → meta.queued=true
+            失败：移除乐观回合，正文还给 Composer
+```
+
+替换规则在 `app/src/lib/steer.ts`（纯函数）：只匹配 pending+steer、文本空白折叠后
+完全相等、同文本 FIFO、不同文本互不吞掉；权威回合已在时间线时只删乐观回合。
+
+自动回轻的边界：`hasLiveWork()` 把 pending/queued 气泡、`queuedNextRounds`
+都视为还有下一轮；steer 失败排队成功后当前轮 `run.finished` 不自动回轻，
+排队轮自己的 `run.finished` 才收口并 append 回轻。
+
+完整引擎的 `mode=steer` 是 DSH 的 **next-step** 语义：它不会中断正在执行的工具，
+只在当前 step 结束后带着插话继续。同一个 DSH turn 会被切成多段 assistant/message，
+所以桥 `project.ts` 给后续段加 `:sN` turn id，`turn/end` 与客户端 `run.finished`
+都按 runId 收口所有段；否则会出现两段同 id、文字重复、心跳不收口。不要用
+`session/cancel` 模拟中断——真机会把整轮工具重做。
+
+### 15.2 命令面板
+
+- 首页没有会话上下文，`/` 一律拦截（`homeCommandMessage`），并提示先开会话；
+- 完整引擎 `/plan` 没有 DSH 原生 plan mode：进入时切 `read-only`（`planMode.ts`
+  识别 `read-only/readonly/只读` 等别名），退出恢复进入前权限；没有只读权限时
+  明确提示“仅 prompt 约束”；
+- `/compact` 轻引擎走 `sessions.compact`；完整引擎由 DSH 自动压缩，只给 notice；
+- `/export` 用 `transcriptExport.ts` 的纯函数生成 Markdown/metadata/session JSON，
+  原生端 `transcriptExport.native.ts` 用 fflate 打 ZIP 并分享；
+- 面板打开时回车执行第一个可执行项（跳过 disabled 的 `/skill`）。
+
+## 16. 0.2.8 真机验收与当前边界（2026-11-12）
+
+### 16.1 已通过
+
+- 新 release 签名 APK 216.1MB（sha256 `9e7530ab…`）装到 PLR110；
+- 完整引擎首解压：rootfs 0s、payload 7s、Python 0s；`token=`、`bridge ready`；
+  data 958.5MB、PSS 154.7MB；
+- 普通消息、Python/Office（docx 1.1.0 / openpyxl 3.1.2 / pptx 1.0.2）通过；
+- 轻出身 handoff → 完整执行 → `appendImport` → 自动回轻通过；
+- 命令面板（含全角 `／`）、完整 `/plan` 只读与恢复、`/compact` 自动压缩提示通过；
+- 完整引擎插话：消息不丢、最终历史一条；UI 分段/心跳已修。
+
+### 16.2 当前边界
+
+- 完整引擎 `mode=steer` 是 DSH next-step，不中断正在执行的工具；不要用
+  `session/cancel` 模拟，已验证会让整轮工具重做。轻引擎仍 abort 当前 step。
+- 同一 DSH turn 被 steer 切成多段 assistant 是正常投影；桥 `project.ts` 用
+  `:sN` 保证 turn id 唯一，`turn/end` 与客户端 `run.finished` 按 runId 收口所有段。
+- `python.bin` 里的 `usr/local/bin/xdg-user-dir` 是 CRLF；prepare 顺序已保证 LF shim 最后写，
+  但下次重建该层应改成 LF（`runtime:verify` 有警告）。
+- 新 release key 不可覆盖旧 `50:DE:06…` 包；发布说明必须写清。
+
+### 16.3 交接
+
+操作清单、构建/无线 adb 命令、阶段剩余项已合并至 [ROADMAP](ROADMAP.md) 与 [archive/48](archive/48-handoff-2026-11-12.md)。

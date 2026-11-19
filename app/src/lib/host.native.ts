@@ -1,4 +1,4 @@
-import { NativeModules, Platform } from 'react-native';
+import { DeviceEventEmitter, NativeModules, Platform } from 'react-native';
 
 /**
  * 原生宿主服务的 JS 封装。
@@ -21,6 +21,16 @@ export interface HostStatus {
   pairCode?: string | null;
 }
 
+export interface DiscoveredHost {
+  id: string;
+  name: string;
+  host: string;
+  port: number;
+  kind: 'phone' | 'desktop' | 'server' | string;
+  fingerprint?: string;
+  version?: string;
+}
+
 interface HostNativeModule {
   start(engineCmd: string | null, bridgeCmd: string | null, port: number): Promise<boolean>;
   stop(): Promise<boolean>;
@@ -34,10 +44,34 @@ interface HostNativeModule {
   getInitialNotificationSession?(): Promise<string | null>;
   /** 当前有没有回合在跑（onTrimMemory 回收 proot 时用） */
   setRunActive?(active: boolean): Promise<boolean>;
+  updateRunProgress?(text: string | null, progress: number): Promise<boolean>;
+  requestAudioPermission?(): Promise<boolean>;
+  startAudioRecord?(): Promise<boolean>;
+  stopAudioRecord?(): Promise<{ path: string; uri: string; bytes: number; durationMs: number } | null>;
+  playAudioFile?(pathOrUri: string): Promise<boolean>;
+  stopAudioPlayback?(): Promise<boolean>;
   /** 充电 / WiFi 状态（智能预热用） */
   deviceConditions?(): Promise<{ charging: boolean; wifi: boolean }>;
   /** 分享一个工作区文件（content:// URI，由 expo File.contentUri 生成） */
   shareFile?(contentUri: string, mime: string | null, title: string | null): Promise<boolean>;
+  /** M3.2 局域网发现 */
+  requestLanPermission?(): Promise<boolean>;
+  discoverLanHosts?(timeoutMs: number): Promise<DiscoveredHost[]>;
+  stopLanDiscovery?(): Promise<boolean>;
+  requestPinWidget?(): Promise<boolean>;
+  requestPinShortcut?(): Promise<boolean>;
+  requestAddTile?(): Promise<boolean>;
+  openAppSettings?(): Promise<boolean>;
+  getSystemEntryStatus?(): Promise<{ widgetCount: number; overlayAllowed: boolean; floatingPetActive?: boolean } | null>;
+  isOverlayPermissionGranted?(): Promise<boolean>;
+  requestOverlayPermission?(): Promise<boolean>;
+  setFloatingPetEnabled?(enabled: boolean, role: string | null, state: string | null): Promise<boolean>;
+  setFloatingPetVisible?(visible: boolean): Promise<boolean>;
+  getFloatingPetStatus?(): Promise<{ isShowing: boolean; allowed: boolean; role: string; state: string } | null>;
+  captureAndShareView?(reactTag: number, title: string | null): Promise<boolean>;
+  captureAndSaveView?(reactTag: number, title: string | null): Promise<string>;
+  syncDshAccountGrant?(token: string | null, deviceId: string | null): Promise<boolean>;
+  getBottomInsetDp?(): Promise<number>;
 }
 
 const native: HostNativeModule | null =
@@ -62,6 +96,21 @@ export async function setHostRunActive(active: boolean): Promise<boolean> {
   }
 }
 
+export async function updateHostRunProgress(text: string, progress = -1): Promise<boolean> {
+  if (!native?.updateRunProgress) return false;
+  try {
+    return await native.updateRunProgress(text, Math.trunc(progress));
+  } catch {
+    return false;
+  }
+}
+
+export function onHostStopRunRequest(listener: () => void): () => void {
+  if (Platform.OS !== 'android') return () => undefined;
+  const sub = DeviceEventEmitter.addListener('dshPalmStopRun', listener);
+  return () => sub.remove();
+}
+
 /** 读充电 / WiFi 状态；问不到返回 null（智能预热就不会触发） */
 export async function deviceConditions(): Promise<DeviceConditions | null> {
   if (!native?.deviceConditions) return null;
@@ -71,6 +120,163 @@ export async function deviceConditions(): Promise<DeviceConditions | null> {
     return { charging: result.charging, wifi: result.wifi };
   } catch {
     return null;
+  }
+}
+
+export async function requestLanPermission(): Promise<boolean> {
+  if (!native?.requestLanPermission) return false;
+  try {
+    return await native.requestLanPermission();
+  } catch {
+    return false;
+  }
+}
+
+export async function discoverLanHosts(timeoutMs = 10000): Promise<DiscoveredHost[]> {
+  if (!native?.discoverLanHosts) return [];
+  try {
+    const list = await native.discoverLanHosts(timeoutMs);
+    if (!Array.isArray(list)) return [];
+    return list.filter((item) => {
+      if (!item || !item.host || !(item.port > 0)) return false;
+      if (item.kind === 'phone') return false;
+      const h = item.host.trim();
+      if (!h || h === 'localhost' || h === '::1' || h.startsWith('127.')) return false;
+      return true;
+    });
+  } catch {
+    return [];
+  }
+}
+
+export async function stopLanDiscovery(): Promise<boolean> {
+  if (!native?.stopLanDiscovery) return false;
+  try {
+    return await native.stopLanDiscovery();
+  } catch {
+    return false;
+  }
+}
+
+export async function requestPinWidget(): Promise<boolean> {
+  if (!native?.requestPinWidget) return false;
+  try {
+    return await native.requestPinWidget();
+  } catch {
+    return false;
+  }
+}
+
+export async function requestPinShortcut(): Promise<boolean> {
+  if (!native?.requestPinShortcut) return false;
+  try {
+    return await native.requestPinShortcut();
+  } catch {
+    return false;
+  }
+}
+
+export async function openAppSettings(): Promise<boolean> {
+  if (!native?.openAppSettings) return false;
+  try {
+    return await native.openAppSettings();
+  } catch {
+    return false;
+  }
+}
+
+export async function requestAddTile(): Promise<boolean> {
+  if (!native?.requestAddTile) return false;
+  try {
+    return await native.requestAddTile();
+  } catch {
+    return false;
+  }
+}
+
+export async function systemEntryStatus(): Promise<{
+  widgetCount: number;
+  overlayAllowed: boolean;
+  floatingPetActive?: boolean;
+} | null> {
+  if (!native?.getSystemEntryStatus) return null;
+  try {
+    return await native.getSystemEntryStatus();
+  } catch {
+    return null;
+  }
+}
+
+export async function isOverlayPermissionGranted(): Promise<boolean> {
+  if (!native?.isOverlayPermissionGranted) return false;
+  try {
+    return await native.isOverlayPermissionGranted();
+  } catch {
+    return false;
+  }
+}
+
+export async function requestOverlayPermission(): Promise<boolean> {
+  if (!native?.requestOverlayPermission) return false;
+  try {
+    return await native.requestOverlayPermission();
+  } catch {
+    return false;
+  }
+}
+
+export async function setFloatingPetEnabled(
+  enabled: boolean,
+  role?: string,
+  state?: string,
+): Promise<boolean> {
+  if (!native?.setFloatingPetEnabled) return false;
+  try {
+    return await native.setFloatingPetEnabled(enabled, role ?? null, state ?? null);
+  } catch {
+    return false;
+  }
+}
+
+export async function setFloatingPetVisible(visible: boolean): Promise<boolean> {
+  if (!native?.setFloatingPetVisible) return false;
+  try {
+    return await native.setFloatingPetVisible(visible);
+  } catch {
+    return false;
+  }
+}
+
+export async function getFloatingPetStatus(): Promise<{
+  isShowing: boolean;
+  allowed: boolean;
+  role: string;
+  state: string;
+} | null> {
+  if (!native?.getFloatingPetStatus) return null;
+  try {
+    return await native.getFloatingPetStatus();
+  } catch {
+    return null;
+  }
+}
+
+export async function captureAndShareView(reactTag: number, title?: string): Promise<boolean> {
+  if (!native?.captureAndShareView) return false;
+  try {
+    return await native.captureAndShareView(reactTag, title ?? null);
+  } catch {
+    return false;
+  }
+}
+
+export async function captureAndSaveView(reactTag: number, title?: string): Promise<boolean> {
+  if (!native?.captureAndSaveView) return false;
+  try {
+    const res = await native.captureAndSaveView(reactTag, title ?? null);
+    return Boolean(res);
+  } catch {
+    return false;
   }
 }
 
@@ -163,5 +369,28 @@ export async function getInitialNotificationSession(): Promise<string | null> {
     return await native.getInitialNotificationSession();
   } catch {
     return null;
+  }
+}
+
+/** 同步写账号凭据到 .credentials.yaml 并设 0600 */
+export async function syncDshAccountGrant(
+  token: string | null,
+  deviceId: string | null = null,
+): Promise<boolean> {
+  if (!native?.syncDshAccountGrant) return false;
+  try {
+    return await native.syncDshAccountGrant(token, deviceId);
+  } catch {
+    return false;
+  }
+}
+
+export async function getBottomInsetDp(): Promise<number> {
+  if (!native?.getBottomInsetDp) return 24;
+  try {
+    const value = await native.getBottomInsetDp();
+    return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 24;
+  } catch {
+    return 24;
   }
 }

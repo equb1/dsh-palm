@@ -5,12 +5,16 @@
  * UI 永远只连这里，dsh 换版本时改的是桥，不是界面。
  */
 import { createServer } from 'node:http';
+import { dirname, resolve, sep } from 'node:path';
+import { homedir } from 'node:os';
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { WebSocketServer, WebSocket } from 'ws';
 
 import type {
   AccountState,
   Capabilities,
   CatalogProvider,
+  EngineEvent,
   ProviderModel,
   ProviderRow,
   Method,
@@ -25,7 +29,7 @@ import type {
   Turn,
   Workspace,
 } from '../../../app/src/protocol';
-import { PROTOCOL_VERSION } from '../../../app/src/protocol';
+import { PROTOCOL_VERSION, eventSessionId } from '../../../app/src/protocol';
 import { DshRealClient, type RealSessionListItem } from './dshClient';
 import {
   addUsage,
@@ -39,6 +43,20 @@ import {
 } from './project';
 import { promptWithProotFiles, PROOT_WORKSPACE_ROOT } from './promptParts';
 import { deleteWorkspace, listWorkspace, renameWorkspace } from './workspaceFs';
+import { readSessionLogBuffer } from './logReader';
+import { buildSessionSearchText, matchSessionText } from './sessionSearch';
+import {
+  deleteSessionDir,
+  findSessionDir,
+  latestSessionLog,
+  projectKey,
+  readSessionLogFile,
+  resolveDshHome,
+  sessionDirFor,
+} from './sessionFs';
+import { makeNodeBackend } from '../../../app/src/engine/fs/nodeBackend';
+import { createWorkspaceMount } from '../../../app/src/engine/fs/mount';
+import { ShellRunner as ShellRunnerClass } from '../../../app/src/engine/shell/bash';
 import { canonicalRunId, canonicalTurnId, liveBlockId, mergeLiveTurn } from '../../../app/src/protocol/turns';
 import {
   buildWebFrontendEndpoint,
@@ -46,6 +64,8 @@ import {
   WebFrontendError,
 } from '../../../app/src/lib/webFrontend';
 import { DeviceStore } from './devices';
+import { loadBridgeIdentity } from './identity';
+import { advertiseBridge, type BridgeAdvertiser } from './discovery';
 
 export interface RealBridgeOptions {
   /** 真 dsh 的根地址，例如 http://127.0.0.1:8899 */
@@ -59,18 +79,48 @@ export interface RealBridgeOptions {
   devicesFile?: string;
   /** 工作区真实路径；默认 proot 的 /root/work，测试可传临时目录 */
   workspaceRoot?: string;
+  /** dsh 数据目录；默认 $DSH_HOME 或 ~/.dsh，测试可传临时目录 */
+  dshHome?: string;
+  /** 宿主身份文件；默认跟设备密钥同目录，测试可传临时文件 */
+  identityFile?: string;
+  /** 覆盖广播名称；默认 os.hostname() */
+  hostName?: string;
+  /** 关掉 mDNS（测试/受限网络）；桌面默认开，手机默认关 */
+  advertise?: boolean;
+  /** 宿主形态；HostService 会传 phone，桌面默认 desktop */
+  hostKind?: 'phone' | 'desktop';
+  /** 跨端 Vault 备份目录；默认 ~/.dsh-palm/vault */
+  vaultDir?: string;
 }
 
 const HOST_ID = 'host-real-dsh';
 
+interface WorkspaceView {
+  workspaceId?: string;
+  path?: string;
+  title?: string;
+  sessionIds?: string[];
+  createdAt?: number;
+  updatedAt?: number;
+}
+
 let seq = 0;
+const EVENT_BUFFER_LIMIT = 500;
+const eventBuffer: EngineEvent[] = [];
 const clients = new Set<WebSocket>();
 
 function broadcast<K extends string>(event: K, data: unknown): void {
   seq += 1;
-  const msg = { type: 'event', v: PROTOCOL_VERSION, event, seq, data };
+  const msg = { type: 'event', v: PROTOCOL_VERSION, event, seq, data } as EngineEvent;
+  if (event !== 'device.paired') {
+    eventBuffer.push(msg);
+    if (eventBuffer.length > EVENT_BUFFER_LIMIT) {
+      eventBuffer.splice(0, eventBuffer.length - EVENT_BUFFER_LIMIT);
+    }
+  }
+  const raw = JSON.stringify(msg);
   for (const ws of clients) {
-    if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
+    if (ws.readyState === WebSocket.OPEN) ws.send(raw);
   }
 }
 
@@ -129,7 +179,12 @@ function summarizeToolArgs(raw: unknown): string {
   return '';
 }
 
-function toSummary(item: RealSessionListItem): SessionSummary {
+function toSummary(
+  item: RealSessionListItem,
+  workspaceId?: string,
+  pinned = false,
+  hostId = HOST_ID,
+): SessionSummary {
   const v = item.projections?.values;
   const title = v?.title?.trim();
   const stats = v?.sessionStats;
@@ -141,13 +196,46 @@ function toSummary(item: RealSessionListItem): SessionSummary {
     id: item.sessionId,
     title: title && title.length > 0 ? title : '(未命名会话)',
     presetId: v?.agentPreset ?? 'standard',
-    workspaceId: basename(v?.workingDirectory ?? item.cwd) || 'workspace',
-    hostId: HOST_ID,
+    workspaceId: workspaceId || basename(v?.workingDirectory ?? item.cwd) || 'workspace',
+    hostId,
     status: item.running ? 'running' : 'idle',
     updatedAt: item.updatedAt,
     unread: 0,
     preview,
+    ...(pinned ? { pinned: true } : {}),
   };
+}
+
+interface StoredVaultEntry {
+  key: string;
+  updatedAt: number;
+  size: number;
+  engine: 'light' | 'full' | 'meta';
+  title?: string;
+}
+
+function sanitizeVaultDeviceId(raw: string): string {
+  const cleaned = String(raw ?? '').replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 64);
+  return cleaned || 'default-device';
+}
+
+function resolveVaultFilePath(filesDir: string, key: string): string | null {
+  const raw = String(key ?? '').replace(/\\/g, '/');
+  if (!raw || raw.startsWith('/') || raw.length > 180 || raw.includes('..')) return null;
+  if (!/^[A-Za-z0-9][A-Za-z0-9_.\/-]*$/.test(raw)) return null;
+  const target = resolve(filesDir, raw);
+  if (target !== filesDir && !target.startsWith(filesDir + sep)) return null;
+  return target;
+}
+
+async function loadVaultManifestFile(manifestPath: string): Promise<Record<string, StoredVaultEntry>> {
+  try {
+    const raw = await readFile(manifestPath, 'utf8');
+    const parsed = JSON.parse(raw) as { entries?: Record<string, StoredVaultEntry> };
+    return parsed?.entries && typeof parsed.entries === 'object' ? parsed.entries : {};
+  } catch {
+    return {};
+  }
 }
 
 export interface RealBridge {
@@ -157,8 +245,130 @@ export interface RealBridge {
 
 export async function startRealBridge(options: RealBridgeOptions): Promise<RealBridge> {
   const workspaceRoot = options.workspaceRoot ?? PROOT_WORKSPACE_ROOT;
+  const dshHome = resolveDshHome(options.dshHome);
+  const identity = loadBridgeIdentity(options.identityFile, options.hostName);
+  const hostId = identity.hostId;
+  const hostKind = options.hostKind ?? (process.env.DSH_PALM_HOST_KIND === 'phone' ? 'phone' : 'desktop');
   const client = new DshRealClient(options.baseUrl, options.token);
   await client.login();
+
+  /** 已经删掉、但上游内存里可能还留着的会话：列表/详情/搜索都过滤掉 */
+  const tombstones = new Set<string>();
+  /** workspace/follow 的最新快照；列表和建会话都要用它做 session → workspace 映射 */
+  let workspaceViews: WorkspaceView[] = [];
+  let workspaceList: Workspace[] = [];
+  let pinnedSessions = new Set<string>();
+  let archivedSessions = new Set<string>();
+  /** 默认会话 cwd；文件页/终端用它当根，避免停在 /root/work 这层容器 */
+  let sessionCwd = '';
+  let workspaceFetch: Promise<WorkspaceView[]> | null = null;
+
+  function rebuildWorkspaceIndex(views: WorkspaceView[]): void {
+    workspaceViews = views;
+    const byIdByPath = new Map<string, string>();
+    const bySession = new Map<string, string>();
+    for (const view of views) {
+      const id = String(view.workspaceId ?? '');
+      const path = String(view.path ?? '');
+      if (!id) continue;
+      if (path) byIdByPath.set(path, id);
+      for (const sessionId of view.sessionIds ?? []) {
+        if (typeof sessionId === 'string' && sessionId) bySession.set(sessionId, id);
+      }
+    }
+    workspaceIdByPath = byIdByPath;
+    workspaceIdBySession = bySession;
+  }
+
+  let workspaceIdByPath = new Map<string, string>();
+  let workspaceIdBySession = new Map<string, string>();
+
+  /** 工作区快照的 sessionIds 又会变；映射每次刷新都重建 */
+  async function fetchWorkspaceViews(): Promise<{ ok: boolean; items: WorkspaceView[] }> {
+    if (workspaceFetch) {
+      const items = await workspaceFetch;
+      return { ok: true, items };
+    }
+    let receivedBaseline = false;
+    workspaceFetch = new Promise<WorkspaceView[]>((resolve) => {
+      let done = false;
+      let dispose: (() => void) | null = null;
+      const finish = (list: WorkspaceView[], ok: boolean): void => {
+        if (done) return;
+        done = true;
+        receivedBaseline = ok;
+        clearTimeout(timer);
+        if (dispose) dispose();
+        resolve(list);
+      };
+      dispose = client.openStream('workspace/follow', {}, (value) => {
+        const v = value as {
+          type?: string;
+          value?: {
+            items?: WorkspaceView[];
+            archivedSessionIds?: string[];
+            pinnedSessionIds?: string[];
+          };
+        };
+        if (v.type !== 'baseline') return;
+        archivedSessions = new Set((v.value?.archivedSessionIds ?? []).filter((id): id is string => typeof id === 'string'));
+        pinnedSessions = new Set((v.value?.pinnedSessionIds ?? []).filter((id): id is string => typeof id === 'string'));
+        finish(v.value?.items ?? [], true);
+      });
+      const timer = setTimeout(() => {
+        dispose?.();
+        finish([], false);
+      }, 8_000);
+    }).finally(() => {
+      workspaceFetch = null;
+    });
+    const items = await workspaceFetch;
+    return { ok: receivedBaseline, items };
+  }
+
+  async function refreshWorkspaces(): Promise<WorkspaceView[]> {
+    const res = await fetchWorkspaceViews().catch(() => ({ ok: false, items: [] as WorkspaceView[] }));
+    if (!res.ok) return workspaceViews;
+    rebuildWorkspaceIndex(res.items);
+    workspaceList = res.items
+      .map((view) => ({
+        id: String(view.workspaceId ?? ''),
+        name: String(view.title ?? view.path ?? ''),
+        root: String(view.path ?? ''),
+        presetIds: [],
+      }))
+      .filter((workspace) => workspace.id.length > 0);
+    return res.items;
+  }
+
+  function sessionWorkingDir(item: RealSessionListItem): string {
+    return item.projections?.values?.workingDirectory ?? item.cwd ?? '';
+  }
+
+  function rememberSessionCwd(item: RealSessionListItem): void {
+    const cwd = sessionWorkingDir(item);
+    if (!sessionCwd && cwd) sessionCwd = cwd;
+  }
+
+  /** 文件页/终端的根：优先会话真实 cwd，而不是 /root/work 这层“项目容器” */
+  function activeWorkspaceRoot(): string {
+    if (sessionCwd) return sessionCwd;
+    const first = workspaceViews.find((view) => typeof view.path === 'string' && view.path.length > 0);
+    return first?.path ?? workspaceRoot;
+  }
+
+  function workspaceIdFor(item: RealSessionListItem): string {
+    const mapped = workspaceIdBySession.get(item.sessionId);
+    if (mapped) return mapped;
+    const cwd = item.projections?.values?.workingDirectory ?? item.cwd;
+    if (cwd) {
+      const byPath = workspaceIdByPath.get(cwd);
+      if (byPath) return byPath;
+    }
+    return basename(cwd) || 'workspace';
+  }
+
+  await refreshWorkspaces().catch(() => undefined);
 
   type PendingEvent = {
     eventId: string;
@@ -236,6 +446,11 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
           questionIds: list.map((item) => String(item.id ?? '')),
           approval,
         });
+        const waitCallId = String(
+          (request.wait as Record<string, unknown> | undefined)?.callId ?? '',
+        );
+        if (waitCallId) questionWaitCallIds.set(eventId, waitCallId);
+        claimQuestionWait(agentId, waitCallId);
         broadcast('approval.requested', { approval });
         return;
       }
@@ -284,6 +499,11 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
     if (!pending) return false;
     await client.submitEventResult({ clientId: eventClientId, eventId: pending.eventId, outcome });
     pendingEvents.delete(approvalId);
+    const waitCallId = questionWaitCallIds.get(approvalId);
+    if (waitCallId) {
+      questionWaitCallIds.delete(approvalId);
+      releaseQuestionWait(waitCallId);
+    }
     broadcast('approval.resolved', {
       sessionId: pending.sessionId,
       approvalId,
@@ -388,6 +608,85 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
     if (url.protocol !== 'http:') return null;
     if (!['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) return null;
     return `${url.protocol}//${url.hostname}:${url.port || '80'}`;
+  }
+
+  /**
+   * 浏览器 OAuth 的本地回调中继。
+   *
+   * 上游 dsh 的 /oauth/callback 只接受 code+state；用户拒绝授权时浏览器会
+   * 带 error=access_denied 回来，上游直接 400 并让 attempt 等到 600s 超时。
+   * 桥起一个自己的 loopback 端口：成功时把 query 原样转给上游，失败时立刻
+   * 调 account/cancelSignIn，让 App 的 1s 轮询马上看到 cancelled。
+   */
+  let signInRelay: { origin: string; close: () => Promise<void> } | null = null;
+
+  async function signInCallbackOrigin(): Promise<string> {
+    const upstreamOrigin = callbackOrigin();
+    if (!upstreamOrigin) {
+      throw Object.assign(new Error('这个宿主不在这台设备上，没法从手机完成登录'), {
+        code: 'unsupported' satisfies ProtocolError['code'],
+        hint: '连电脑时请在那台电脑的 dsh 界面里登录；手机只显示登录状态。',
+      });
+    }
+    if (signInRelay) return signInRelay.origin;
+
+    const relay = createServer((req, res) => {
+      const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+      if (req.method !== 'GET' || url.pathname !== '/oauth/callback') {
+        res.writeHead(404, { 'cache-control': 'no-store' }).end();
+        return;
+      }
+      const error = url.searchParams.get('error');
+      if (error) {
+        // 不把 error_description 反射进 HTML；只给一个固定的人话页面。
+        void (async () => {
+          try {
+            const state = await accountRpc<{ attempt?: { id?: string } }>('account/getState', {});
+            const attemptId = state?.attempt?.id;
+            if (attemptId) await accountRpc('account/cancelSignIn', { attemptId });
+          } catch {
+            /* 取消失败也让浏览器看到固定页面；App 侧仍会走超时兜底 */
+          }
+        })();
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+        res.end(
+          '<!doctype html><meta charset="utf-8"><title>已取消授权</title>'
+            + '<body style="font:16px system-ui;padding:32px">已取消授权，请回到锦囊重新登录。</body>',
+        );
+        return;
+      }
+
+      // 成功：保持 query 原样转发；上游只校验 code/state，不校验 Host。
+      const target = new URL('/oauth/callback', upstreamOrigin);
+      target.search = url.search;
+      void fetch(target, { redirect: 'manual' })
+        .then(async (upstream) => {
+          const body = Buffer.from(await upstream.arrayBuffer());
+          const headers: Record<string, string> = {};
+          upstream.headers.forEach((value, key) => {
+            if (key === 'content-length' || key === 'transfer-encoding') return;
+            headers[key] = value;
+          });
+          res.writeHead(upstream.status, headers);
+          res.end(body);
+        })
+        .catch(() => {
+          if (!res.headersSent) res.writeHead(502, { 'cache-control': 'no-store' });
+          res.end('登录回调转发失败，请回到锦囊重试。');
+        });
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      relay.once('error', reject);
+      relay.listen(0, '127.0.0.1', () => resolve());
+    });
+    const address = relay.address();
+    const port = typeof address === 'object' && address ? address.port : 0;
+    signInRelay = {
+      origin: `http://127.0.0.1:${port}`,
+      close: () => new Promise<void>((resolve) => relay.close(() => resolve())),
+    };
+    return signInRelay.origin;
   }
 
   /** 账号 RPC 都要带客户端身份（宿主的平台请求头由它派生） */
@@ -532,11 +831,24 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
     client.listSessions().catch(() => ({ items: [] as RealSessionListItem[] })),
   ]);
 
+  for (const item of sessionList.items) rememberSessionCwd(item);
   console.log(
-    `  已连上真 dsh：${sessionList.items.length} 个会话，${presetList.presets.length} 个宿主预设`,
+    `  已连上真 dsh：${sessionList.items.length} 个会话，${presetList.presets.length} 个宿主预设`
+      + (sessionCwd ? `，工作区 ${sessionCwd}` : ''),
   );
 
   const presets = presetList.presets.map((p) => presetFromId(p.id, p.isDefault));
+  /**
+   * 手机侧的锦囊 id（`light` / 只读 …）和电脑宿主的预设（`standard` / `ptc` …）不是一套。
+   * 建会话时遇到不认识的 id 就落到宿主默认预设，别把手机 id 直接塞给 `session/create`。
+   */
+  const defaultPresetId = presetList.presets.find((p) => p.isDefault)?.id ?? presets[0]?.id ?? '';
+
+  function resolveHostPreset(requested: string | undefined): string {
+    const want = String(requested ?? '').trim();
+    if (want && presets.some((p) => p.id === want)) return want;
+    return defaultPresetId;
+  }
 
   function capabilities(): Capabilities {
     // 桥和引擎都在手机里（baseUrl 是 loopback）时，别把宿主说成"桌面"
@@ -544,17 +856,18 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
     return {
       protocol: PROTOCOL_VERSION,
       host: {
-        id: HOST_ID,
-        kind: local ? 'phone' : 'desktop',
-        name: local ? '本机 dsh' : '真 dsh（桌面）',
+        id: hostId,
+        kind: hostKind,
+        name: identity.name,
         platform: 'dsh-web',
         engineVersion: '0.2.1-rc.5',
+        fingerprint: identity.fingerprint,
       },
       events: ['engine.status', 'session.created', 'session.updated', 'account.updated'],
       // 桥实际实现了这些动作；switch_preset 不在内（真宿主没有会话内换预设）
       actions: ['approve', 'reject', 'steer', 'stop', 'create_session'],
       presets,
-      workspaces: [],
+      workspaces: workspaceList,
       limits: { maxAttachmentMB: 20, maxFetchFileMB: 50 },
     };
   }
@@ -571,7 +884,19 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
   let liveStepNo = 0;
   /** 正在流式的回合按会话存一份，sessions.get 时补进快照，避免重进会话看到两份 */
   const liveTurns = new Map<string, Turn>();
+  /** 记录每轮真实起始时间（sessions.send 受理或流 start 时），避免出错/重连丢失 durationMs */
+  const runStartedAtBySession = new Map<string, number>();
+  const blockIdsBySession = new Map<string, Map<number, string>>();
   const blockIdByIndex = new Map<number, string>();
+
+  function getSessionBlockIds(sid: string): Map<number, string> {
+    let map = blockIdsBySession.get(sid);
+    if (!map) {
+      map = new Map<number, string>();
+      blockIdsBySession.set(sid, map);
+    }
+    return map;
+  }
   /** 非流式 assistant/message 可能与流式帧/重连快照重复，按事件指纹去重 */
   const seenAssistant = new Set<string>();
   /** 已收尾的 run，防止迟到的 turn/end 或 assistant/message 把回合重新拉起来 */
@@ -580,6 +905,35 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
   const pendingQuestions = new Map<string, Approval>();
   /** 每个待回答问题的 attachWait 流，回答后要关掉 */
   const waitStreams = new Map<string, () => void>();
+  /** waterfall eventId → ask_user_question 的 wait callId */
+  const questionWaitCallIds = new Map<string, string>();
+
+  /**
+   * 手机端用户可能锁屏/切后台很久。dsh 的 timed 提问到点会变成 continued，
+   * 卡片就消失了；用 userQuestions/attachWait 把等待流挂住，超时也不会丢。
+   * 这是 dsh-go 的做法，桥进程活着就一直挂着。
+   */
+  function claimQuestionWait(sessionId: string, callId: string): void {
+    if (!callId || waitStreams.has(callId)) return;
+    try {
+      waitStreams.set(callId, client.attachWait(sessionId, callId));
+    } catch {
+      /* 问题已经 continued/结束：不挂也不影响当前卡片 */
+    }
+  }
+
+  function releaseQuestionWait(...callIds: string[]): void {
+    for (const callId of callIds) {
+      const close = waitStreams.get(callId);
+      if (!close) continue;
+      waitStreams.delete(callId);
+      try {
+        close();
+      } catch {
+        /* ignore */
+      }
+    }
+  }
 
   /**
    * 把 ask_user_question 的工具调用翻成一张"请选择"卡片。
@@ -620,17 +974,25 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
 
   function startFollow(sessionId: string): void {
     const sameSession = followSessionId === sessionId;
-    // 同一会话重开 follow 时保留 liveTurn/blockId 映射；否则中途重连后 delta 找不到 block
+    if (sameSession && followDispose) {
+      liveTurn = liveTurns.get(sessionId) ?? liveTurn;
+      liveRunId = liveTurn?.runId ?? liveRunId;
+      return;
+    }
+    // 换会话时保留 liveTurn 与对应会话的 blockId 映射；切走再切回不会丢流式状态
     followDispose?.();
     followDispose = null;
     followSessionId = sessionId;
-    if (!sameSession) {
-      liveTurn = null;
+    liveTurn = liveTurns.get(sessionId) ?? null;
+    liveRunId = liveTurn?.runId ?? '';
+    const blockIds = getSessionBlockIds(sessionId);
+    blockIdByIndex.clear();
+    for (const [idx, bId] of blockIds.entries()) {
+      blockIdByIndex.set(idx, bId);
+    }
+    if (!sameSession && !liveTurn) {
       liveStep = 0;
       liveStepNo = 0;
-      blockIdByIndex.clear();
-    } else if (!liveTurn) {
-      liveTurn = liveTurns.get(sessionId) ?? null;
     }
 
     followDispose = client.follow(sessionId, (value) => {
@@ -670,12 +1032,14 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
     createdAt: number,
     usage?: Turn['usage'],
   ): Turn {
+    const startedAt = runStartedAtBySession.get(sessionId) ?? createdAt;
+    runStartedAtBySession.set(sessionId, startedAt);
     liveRunId = runId;
     liveTurn = {
       id: canonicalTurnId(runId),
       runId,
       role: 'assistant',
-      createdAt,
+      createdAt: startedAt,
       blocks: [],
       status: 'streaming',
       ...(usage ? { usage } : {}),
@@ -697,6 +1061,9 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
     if (turn) addUsage(turn, usage);
     const runId = turn?.runId ?? runIdHint ?? liveRunId;
     if (runId) markRunFinished(sessionId, runId);
+    const startedAt = runStartedAtBySession.get(sessionId) ?? turn?.createdAt;
+    const durationMs = typeof startedAt === 'number' ? Math.max(1, Date.now() - startedAt) : undefined;
+    runStartedAtBySession.delete(sessionId);
 
     if (!turn) {
       broadcast('run.finished', {
@@ -704,6 +1071,7 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
         runId: runId || 'run',
         reason: finalReason,
         ...(usage ? { usage } : {}),
+        ...(durationMs ? { durationMs } : {}),
         ...(errMsg ? { error: errMsg } : {}),
       });
     } else {
@@ -718,7 +1086,7 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
       pruneEmptyLiveBlocks(turn);
       turn.meta = {
         steps: turn.blocks.length,
-        durationMs: Math.max(1, Date.now() - turn.createdAt),
+        durationMs: durationMs ?? Math.max(1, Date.now() - turn.createdAt),
       };
       let preview = '';
       for (let i = turn.blocks.length - 1; i >= 0; i -= 1) {
@@ -734,12 +1102,14 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
         runId: runId || 'run',
         reason: finalReason,
         usage: turn.usage ?? usage,
+        ...(durationMs ? { durationMs } : {}),
         ...(errMsg ? { error: errMsg } : {}),
         ...(preview ? { preview } : {}),
       });
     }
 
     liveTurns.delete(sessionId);
+    blockIdsBySession.delete(sessionId);
     liveTurn = null;
     liveRunId = '';
     liveStepNo = 0;
@@ -841,6 +1211,31 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
       const evType = (value as { event?: { type?: string } }).event?.type;
       console.error('[follow]', String(value.type), evType ?? '');
     }
+    // 重连/打开 follow 时若回合已在 snapshot 截止前结束，补发终态避免永远卡在"等待模型"
+    if (value.type === 'snapshot') {
+      const records = Array.isArray((value as { records?: unknown[] }).records)
+        ? ((value as { records: RealRecord[] }).records)
+        : [];
+      const activeTurn = liveTurns.get(sessionId);
+      if (activeTurn?.runId && records.length > 0) {
+        const endRecord = [...records].reverse().find((rec) => {
+          const ev = rec?.event as { type?: string; data?: Record<string, unknown> } | undefined;
+          if (ev?.type !== 'turn/end') return false;
+          const runId = canonicalRunId(ev.data?.turn);
+          return runId === activeTurn.runId;
+        });
+        if (endRecord) {
+          const proj = projectRecords(records, { finalizeUnfinished: true });
+          const matched = [...proj.turns].reverse().find((t) => t.role === 'assistant' && t.runId === activeTurn.runId);
+          if (matched) {
+            liveTurn = { ...activeTurn, blocks: matched.blocks, usage: matched.usage ?? activeTurn.usage };
+            liveTurns.set(sessionId, liveTurn);
+          }
+          handleFollowValue(sessionId, endRecord as unknown as Record<string, unknown>);
+        }
+      }
+      return;
+    }
     // 真引擎的事件（turn/end 之类）
     if (value.type === 'event') {
       const ev = (value as { event?: { type?: string; data?: Record<string, unknown> } }).event;
@@ -852,7 +1247,7 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
             .then(({ items }) => {
               const found = items.find((s) => s.sessionId === sessionId);
               if (found) {
-                const summary = toSummary(found);
+                const summary = toSummary(found, undefined, false, hostId);
                 summary.title = nextTitle;
                 broadcast('session.updated', { session: summary });
               }
@@ -982,12 +1377,13 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
         }
         if (!liveTurn && finalReason === 'error') {
           const runId = runIdHint ?? canonicalRunId(ev.data?.turn, crypto.randomUUID())!;
+          const startedAt = runStartedAtBySession.get(sessionId) ?? Date.now();
           liveRunId = runId;
           liveTurn = {
             id: canonicalTurnId(runId),
             runId,
             role: 'assistant',
-            createdAt: Date.now(),
+            createdAt: startedAt,
             blocks: errMsg
               ? [{ kind: 'text', id: `${runId}:live:error`, text: `错误：${errMsg}` }]
               : [],
@@ -1011,17 +1407,20 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
       liveStep += 1;
       liveStepNo = typeof frame.step === 'number' ? frame.step : liveStep;
       const previous = liveTurn && liveTurn.runId === runId ? liveTurn : null;
+      const startedAt = runStartedAtBySession.get(sessionId) ?? previous?.createdAt ?? Date.now();
+      runStartedAtBySession.set(sessionId, startedAt);
       liveRunId = runId;
       liveTurn = {
         id: canonicalTurnId(runId),
         runId,
         role: 'assistant',
-        createdAt: previous?.createdAt ?? Date.now(),
+        createdAt: startedAt,
         blocks: [],
         status: 'streaming',
         ...(previous?.usage ? { usage: previous.usage } : {}),
       };
       blockIdByIndex.clear();
+      getSessionBlockIds(sessionId).clear();
       liveTurns.set(sessionId, liveTurn);
       reviveRun(sessionId, runId);
       broadcast('run.started', { sessionId, runId: liveRunId, turnId: liveTurn.id });
@@ -1029,14 +1428,25 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
       return;
     }
 
-    if (frame.type !== 'chunk' || !liveTurn) return;
+    if (frame.type !== 'chunk') return;
+    if (!liveTurn) {
+      liveTurn = liveTurns.get(sessionId) ?? null;
+      if (!liveTurn) {
+        liveTurn = beginLiveTurn(
+          sessionId,
+          liveRunId || canonicalRunId(undefined, crypto.randomUUID())!,
+          Date.now(),
+        );
+      }
+    }
     const chunk = (frame.chunk ?? {}) as Record<string, any>;
     const index = typeof chunk.index === 'number' ? chunk.index : 0;
 
     if (chunk.type === 'block-start') {
       const kind = chunk.blockType === 'reasoning' ? 'thinking' : 'text';
-      const id = liveBlockId(liveRunId, liveStep, index);
+      const id = liveBlockId(liveRunId || 'run', liveStep, index);
       blockIdByIndex.set(index, id);
+      getSessionBlockIds(sessionId).set(index, id);
       liveTurn.blocks.push({ kind, id, text: '' } as Block);
       broadcast('block.appended', { sessionId, runId: liveRunId, turn: liveTurn });
       return;
@@ -1045,8 +1455,15 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
     if (chunk.type === 'reasoning-delta' || chunk.type === 'text-delta') {
       const text = typeof chunk.text === 'string' ? chunk.text : '';
       if (!text) return;
-      const blockId = blockIdByIndex.get(index);
-      if (!blockId) return;
+      let blockId = blockIdByIndex.get(index) ?? getSessionBlockIds(sessionId).get(index);
+      if (!blockId) {
+        const kind = chunk.type === 'reasoning-delta' ? 'thinking' : 'text';
+        blockId = liveBlockId(liveRunId || 'run', liveStep, index);
+        blockIdByIndex.set(index, blockId);
+        getSessionBlockIds(sessionId).set(index, blockId);
+        liveTurn.blocks.push({ kind, id: blockId, text: '' } as Block);
+        broadcast('block.appended', { sessionId, runId: liveRunId, turn: liveTurn });
+      }
       const block = liveTurn.blocks.find((b) => b.id === blockId);
       if (block && (block.kind === 'text' || block.kind === 'thinking')) block.text += text;
       broadcast('block.delta', {
@@ -1061,7 +1478,7 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
     }
 
     if (chunk.type === 'block-end' && chunk.block) {
-      const blockId = blockIdByIndex.get(index);
+      const blockId = blockIdByIndex.get(index) ?? getSessionBlockIds(sessionId).get(index);
       const block = liveTurn.blocks.find((b) => b.id === blockId);
       if (block && (block.kind === 'text' || block.kind === 'thinking')) {
         const finalText = typeof chunk.block.text === 'string' ? chunk.block.text : '';
@@ -1101,7 +1518,9 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
     for (const [callId, argsJson] of asked) {
       if (answered.has(callId) || pendingQuestions.has(callId)) continue;
       const approval = questionFromToolCall(sessionId, callId, argsJson);
-      if (approval) pendingQuestions.set(callId, approval);
+      if (!approval) continue;
+      pendingQuestions.set(callId, approval);
+      claimQuestionWait(sessionId, callId);
     }
   }
 
@@ -1152,26 +1571,38 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
     return null;
   }
 
+  const routableCheckedSessions = new Set<string>();
+
   /** 老会话可能已经存了 deepseek-official；发消息前纠正一次，否则会报 MISSING_CREDENTIAL。 */
   async function ensureRoutableModel(sessionId: string): Promise<void> {
+    if (routableCheckedSessions.has(sessionId)) return;
     try {
-      const catalog = await client.rpc<RoutableCatalog>('session/modelCatalog', {});
-      const routable = new Set(catalog.routableProviders ?? []);
-      const { items } = await client.listSessions();
-      const item = items.find((s) => s.sessionId === sessionId);
-      const current = (item as { projections?: { values?: { modelSelection?: { next?: { provider?: string } } } } } | undefined)
-        ?.projections?.values?.modelSelection?.next;
-      if (current?.provider && routable.has(current.provider)) return;
-      const selection = await pickRoutableModel();
-      if (!selection) return;
-      await client.rpc('session/selectModel', {
-        request: {
-          sessionId,
-          provider: selection.provider,
-          model: selection.model,
-          ...(selection.reasoningEffort ? { reasoningEffort: selection.reasoningEffort } : {}),
-        },
-      });
+      await Promise.race([
+        (async () => {
+          const catalog = await client.rpc<RoutableCatalog>('session/modelCatalog', {});
+          const routable = new Set(catalog.routableProviders ?? []);
+          const { items } = await client.listSessions();
+          const item = items.find((s) => s.sessionId === sessionId);
+          const current = (item as { projections?: { values?: { modelSelection?: { next?: { provider?: string } } } } } | undefined)
+            ?.projections?.values?.modelSelection?.next;
+          if (current?.provider && routable.has(current.provider)) {
+            routableCheckedSessions.add(sessionId);
+            return;
+          }
+          const selection = await pickRoutableModel();
+          if (!selection) return;
+          await client.rpc('session/selectModel', {
+            request: {
+              sessionId,
+              provider: selection.provider,
+              model: selection.model,
+              ...(selection.reasoningEffort ? { reasoningEffort: selection.reasoningEffort } : {}),
+            },
+          });
+          routableCheckedSessions.add(sessionId);
+        })(),
+        new Promise<void>((resolve) => setTimeout(resolve, 3_000)),
+      ]);
     } catch {
       // 尽力而为；失败时保留原始报错
     }
@@ -1179,6 +1610,21 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
 
   const handlers: { [M in Method]: Handler<M> } = {
     'capabilities.get': async () => capabilities(),
+
+    'events.since': async ({ sinceSeq, sessionId }) => {
+      const targetSeq = Number.isFinite(sinceSeq) ? Math.max(0, Math.trunc(sinceSeq)) : 0;
+      const oldest = eventBuffer[0]?.seq ?? seq;
+      const truncated = targetSeq > seq || (eventBuffer.length > 0 && targetSeq < oldest - 1);
+      const events = truncated
+        ? []
+        : eventBuffer.filter((ev) => {
+            if (ev.seq <= targetSeq) return false;
+            if (!sessionId) return true;
+            const sid = eventSessionId(ev.data);
+            return !sid || sid === sessionId;
+          });
+      return { events, latestSeq: seq, truncated };
+    },
 
     /**
      * 官方 Web 前端的入口 + token（M2.1）。
@@ -1198,8 +1644,10 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
 
     'sessions.list': async () => {
       const { items } = await client.listSessions();
+      for (const item of items) rememberSessionCwd(item);
       const sessions = items
-        .map(toSummary)
+        .filter((item) => !tombstones.has(item.sessionId) && !archivedSessions.has(item.sessionId))
+        .map((item) => toSummary(item, workspaceIdFor(item), pinnedSessions.has(item.sessionId), hostId))
         .sort((a, b) => b.updatedAt - a.updatedAt);
       return { sessions };
     },
@@ -1207,15 +1655,21 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
     'sessions.get': async ({ sessionId }) => {
       const { items } = await client.listSessions();
       const item = items.find((s) => s.sessionId === sessionId);
-      if (!item) throw Object.assign(new Error('会话不存在'), { code: 'not_found' satisfies ProtocolError['code'] });
+      if (!item || tombstones.has(sessionId)) {
+        throw Object.assign(new Error('会话不存在'), { code: 'not_found' satisfies ProtocolError['code'] });
+      }
 
       const snap = await client.snapshot(sessionId);
       const records = (snap?.records ?? []) as RealRecord[];
       const proj = projectRecords(records, { finalizeUnfinished: !item.running });
-      const live = liveTurns.get(sessionId);
+      if (!item.running) {
+        liveTurns.delete(sessionId);
+        blockIdsBySession.delete(sessionId);
+      }
+      const live = item.running ? liveTurns.get(sessionId) : undefined;
 
       const detail: SessionDetail = {
-        ...toSummary(item),
+        ...toSummary(item, workspaceIdFor(item), pinnedSessions.has(sessionId), hostId),
         turns: live ? mergeLiveTurn(proj.turns, live) : proj.turns,
         contract: { tools: [], net: 'allow' },
       };
@@ -1233,8 +1687,9 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
         };
       }
 
-      // 不再从历史日志重建 pending：pending 只认 live pendingEvents / Host open projection
-      // seedPendingQuestions(sessionId, records);
+      // 桥重启后 live pendingQuestions 会清空；从会话记录里补回"提了问但还没有
+      // tool/result"的卡片。answered 集合会跳过已经答过/已超时的调用，不会重复弹。
+      seedPendingQuestions(sessionId, records);
 
       // 有未决审批/提问时，detail 也要是等待态，并把卡片块补进回合
       const pending = [
@@ -1282,16 +1737,108 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
       return { session: detail };
     },
 
-    // 真引擎建会话：先拿默认工作区，再提交一个客户端生成的 sessionId
-    'sessions.create': async ({ presetId, title }) => {
-      const ws = await client.rpc<{ workspace: { workspaceId: string; title?: string } }>(
-        'workspace/initializeDefault',
-        {},
-      );
+    // 真引擎建会话：工作区由客户端指定；没给才回退到默认/已有工作区
+    'sessions.create': async ({ presetId, title, workspaceId: requestedWorkspaceId }) => {
+      const agentPreset = resolveHostPreset(presetId);
+      let selectedWorkspaceId = String(requestedWorkspaceId ?? '').trim();
+      let workspaceTitle = '';
+
+      // 轻引擎的合成 id `'workspace'` 只在轻引擎内部有效，不能透传给 dsh
+      if (
+        selectedWorkspaceId === 'workspace' &&
+        !workspaceViews.some((view) => view.workspaceId === 'workspace')
+      ) {
+        selectedWorkspaceId = '';
+      }
+
+      if (selectedWorkspaceId) {
+        if (workspaceViews.length === 0) await refreshWorkspaces().catch(() => []);
+        const known = workspaceViews.find((view) => view.workspaceId === selectedWorkspaceId);
+        workspaceTitle = known?.title ?? known?.path ?? '';
+      } else {
+        // dsh 在已有会话或删除过默认工作区时，workspace/initializeDefault 会合法返回 undefined
+        const ws = await client
+          .rpc<{ workspace?: { workspaceId?: string; title?: string } } | undefined>(
+            'workspace/initializeDefault',
+            {},
+          )
+          .catch(() => undefined);
+        const initId = ws?.workspace?.workspaceId ? String(ws.workspace.workspaceId) : '';
+        if (initId) {
+          selectedWorkspaceId = initId;
+          workspaceTitle = ws?.workspace?.title ?? '';
+        } else {
+          const views =
+            workspaceViews.length > 0
+              ? workspaceViews
+              : await refreshWorkspaces().catch(() => [] as WorkspaceView[]);
+          const activeRoot = activeWorkspaceRoot();
+          const preferred =
+            views.find((view) => view.workspaceId && view.path === activeRoot) ??
+            views.find((view) => Boolean(view.workspaceId));
+          if (preferred?.workspaceId) {
+            selectedWorkspaceId = String(preferred.workspaceId);
+            workspaceTitle = preferred.title ?? preferred.path ?? '';
+          } else {
+            const fallbackDir = activeRoot
+              ? resolve(activeRoot)
+              : resolve(workspaceRoot, 'deepseek-harness');
+            await mkdir(fallbackDir, { recursive: true });
+            const created = await client
+              .rpc<{ workspace?: WorkspaceView } | undefined>('workspace/create', {
+                request: { path: fallbackDir },
+              })
+              .catch(() => undefined);
+            const createdView = created?.workspace;
+            if (createdView?.workspaceId) {
+              selectedWorkspaceId = String(createdView.workspaceId);
+              workspaceTitle = String(createdView.title ?? createdView.path ?? '');
+              workspaceViews = [
+                ...workspaceViews.filter((item) => item.workspaceId !== selectedWorkspaceId),
+                createdView,
+              ];
+              rebuildWorkspaceIndex(workspaceViews);
+              if (createdView.path) workspaceIdByPath.set(createdView.path, selectedWorkspaceId);
+              workspaceList = [
+                ...workspaceList.filter((item) => item.id !== selectedWorkspaceId),
+                {
+                  id: selectedWorkspaceId,
+                  name: workspaceTitle || fallbackDir,
+                  root: String(createdView.path ?? fallbackDir),
+                  presetIds: [],
+                },
+              ];
+            }
+          }
+        }
+      }
+
+      if (!selectedWorkspaceId) {
+        throw Object.assign(
+          new Error('未能初始化工作区：请在侧栏「工作区」里新建或选择一个工作区后重试。'),
+          { code: 'internal' satisfies ProtocolError['code'] },
+        );
+      }
       const sessionId = 'session-' + crypto.randomUUID();
-      await client.rpc('session/create', {
-        request: { workspaceId: ws.workspace.workspaceId, sessionId, agentPreset: presetId },
-      });
+      try {
+        await client.rpc('session/create', {
+          request: {
+            workspaceId: selectedWorkspaceId,
+            sessionId,
+            ...(agentPreset ? { agentPreset } : {}),
+          },
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (message.includes('agent-preset/not-found')) {
+          const known = presets.map((preset) => preset.id).join(' / ') || '（电脑宿主没有预设）';
+          throw Object.assign(new Error(`电脑宿主没有锦囊「${presetId}」，可用：${known}`), {
+            code: 'bad_request' satisfies ProtocolError['code'],
+          });
+        }
+        throw error;
+      }
+      workspaceIdBySession.set(sessionId, selectedWorkspaceId);
       const selection = await pickRoutableModel();
       if (selection) {
         await client
@@ -1305,18 +1852,21 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
                 : {}),
             },
           })
+          .then(() => {
+            routableCheckedSessions.add(sessionId);
+          })
           .catch(() => undefined);
       }
       const session: SessionSummary = {
         id: sessionId,
         title: title ?? '新会话',
-        presetId,
-        workspaceId: ws.workspace.title ?? ws.workspace.workspaceId,
-        hostId: HOST_ID,
+        presetId: agentPreset || presetId,
+        workspaceId: selectedWorkspaceId,
+        hostId,
         status: 'idle',
         updatedAt: Date.now(),
         unread: 0,
-        preview: '',
+        preview: workspaceTitle,
       };
       broadcast('session.created', { session });
       return { session };
@@ -1331,30 +1881,89 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
       });
     },
 
+    'sessions.appendImport': async () => {
+      // 自动回轻的落地端是轻引擎；完整引擎只持有正文，不做原生导入。
+      throw Object.assign(new Error('完整引擎不支持原地追加导入'), {
+        code: 'unsupported' satisfies ProtocolError['code'],
+        hint: '自动回轻由轻引擎的 sessions.appendImport 完成；完整引擎只提供 sessions.get 快照',
+      });
+    },
+
+    'sessions.compact': async ({ sessionId }) => {
+      try {
+        await client.rpc('commands/execute', {
+          agentId: sessionId,
+          line: '/compact',
+          submittedAttachments: [],
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/nothing|short|empty|不需要|过短/i.test(msg)) {
+          const { items } = await client.listSessions();
+          const item = items.find((s) => s.sessionId === sessionId);
+          if (!item) throw Object.assign(new Error('会话不存在'), { code: 'not_found' satisfies ProtocolError['code'] });
+          const snap = await client.snapshot(sessionId);
+          const proj = projectRecords((snap?.records ?? []) as RealRecord[], { finalizeUnfinished: !item.running });
+          const live = liveTurns.get(sessionId);
+          const detail: SessionDetail = {
+            ...toSummary(item, undefined, false, hostId),
+            turns: live ? mergeLiveTurn(proj.turns, live) : proj.turns,
+            contract: { tools: [], net: 'allow' },
+          };
+          return { session: detail, compacted: false, removed: 0 };
+        }
+        throw Object.assign(new Error('完整引擎不支持手动压缩'), {
+          code: 'unsupported' satisfies ProtocolError['code'],
+          hint: '完整引擎由 DSH 自动压缩上下文',
+        });
+      }
+      const { items } = await client.listSessions();
+      const item = items.find((s) => s.sessionId === sessionId);
+      if (!item) throw Object.assign(new Error('会话不存在'), { code: 'not_found' satisfies ProtocolError['code'] });
+      const snap = await client.snapshot(sessionId);
+      const proj = projectRecords((snap?.records ?? []) as RealRecord[], { finalizeUnfinished: !item.running });
+      const live = liveTurns.get(sessionId);
+      const detail: SessionDetail = {
+        ...toSummary(item, undefined, false, hostId),
+        turns: live ? mergeLiveTurn(proj.turns, live) : proj.turns,
+        contract: { tools: [], net: 'allow' },
+      };
+      return { session: detail, compacted: true, removed: 0 };
+    },
+
     // 真引擎的发消息：session/prompt。mode=queue 排队，steer 立刻插入当前回合。
     'sessions.send': async ({ sessionId, text, attachments, files }) => {
-      startFollow(sessionId);
-      await ensureRoutableModel(sessionId);
-      const cleanText = text.trim();
-      const attList = attachments ?? [];
-      const fileList = files ?? [];
-      // 附件由原生收件复制进 workspace/uploads，这里只把 /root/work 下的路径告诉模型，
-      // 不再走 fileUploads/upload 的 base64（旧客户端的 receipts 继续兼容）。
-      const promptText = promptWithProotFiles(cleanText, fileList);
-      broadcastUserTurn(sessionId, userDisplayText(cleanText, text, attList.length + fileList.length));
-      const parts: Array<Record<string, unknown>> = [
-        { type: 'text', text: promptText.length > 0 ? promptText : '请查看并处理我上传的附件。' },
-      ];
-      for (const receiptId of attList) parts.push({ type: 'file', receiptId });
-      await client.rpc('session/prompt', {
-        request: {
-          requestId: crypto.randomUUID(),
-          sessionId,
-          mode: 'queue',
-          content: parts,
-        },
-      });
-      return { accepted: true as const, runId: crypto.randomUUID() };
+      const recordedHere = !runStartedAtBySession.has(sessionId) && !liveTurns.has(sessionId);
+      if (recordedHere) runStartedAtBySession.set(sessionId, Date.now());
+      try {
+        startFollow(sessionId);
+        await ensureRoutableModel(sessionId);
+        const cleanText = text.trim();
+        const attList = attachments ?? [];
+        const fileList = files ?? [];
+        // 附件由原生收件复制进 workspace/uploads，这里只把 /root/work 下的路径告诉模型，
+        // 不再走 fileUploads/upload 的 base64（旧客户端的 receipts 继续兼容）。
+        const promptText = promptWithProotFiles(cleanText, fileList);
+        broadcastUserTurn(sessionId, userDisplayText(cleanText, text, attList.length + fileList.length));
+        const parts: Array<Record<string, unknown>> = [
+          { type: 'text', text: promptText.length > 0 ? promptText : '请查看并处理我上传的附件。' },
+        ];
+        for (const receiptId of attList) parts.push({ type: 'file', receiptId });
+        await client.rpc('session/prompt', {
+          request: {
+            requestId: crypto.randomUUID(),
+            sessionId,
+            mode: 'queue',
+            content: parts,
+          },
+        });
+        return { accepted: true as const, runId: crypto.randomUUID() };
+      } catch (err) {
+        if (recordedHere && !liveTurns.has(sessionId)) {
+          runStartedAtBySession.delete(sessionId);
+        }
+        throw err;
+      }
     },
 
     'sessions.steer': async ({ sessionId, text, attachments, files }) => {
@@ -1364,6 +1973,9 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
       const fileList = files ?? [];
       const promptText = promptWithProotFiles(cleanText, fileList);
       broadcastUserTurn(sessionId, userDisplayText(cleanText, text, attList.length + fileList.length));
+      // DSH 的 `mode=steer` 是投递到 next-step：它不会中断正在执行的工具，
+      // 但也不会丢消息。不要在这里先 cancel——真机验证 cancel 会让模型把
+      // 整轮（包括已经跑过的 bash）重做一遍，反而更差。
       const parts: Array<Record<string, unknown>> = [
         { type: 'text', text: promptText.length > 0 ? promptText : '请查看并处理我上传的附件。' },
       ];
@@ -1404,7 +2016,7 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
       const live = liveTurns.get(sessionId);
       return {
         session: {
-          ...toSummary(item),
+          ...toSummary(item, workspaceIdFor(item), pinnedSessions.has(sessionId), hostId),
           turns: live ? mergeLiveTurn(proj.turns, live) : proj.turns,
           contract: { tools: [], net: 'allow' },
         },
@@ -1413,6 +2025,15 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
 
     'sessions.pin': async ({ sessionId, pinned }) => {
       await client.rpc(pinned ? 'workspace/pinSession' : 'workspace/unpinSession', { sessionId });
+      if (pinned) pinnedSessions.add(sessionId);
+      else pinnedSessions.delete(sessionId);
+      const { items } = await client.listSessions();
+      const item = items.find((s) => s.sessionId === sessionId);
+      if (item) {
+        broadcast('session.updated', {
+          session: toSummary(item, workspaceIdFor(item), pinnedSessions.has(sessionId), hostId),
+        });
+      }
       return { ok: true as const };
     },
 
@@ -1421,55 +2042,193 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
         sessionId,
         ...(archived ? { stopActivity: true } : {}),
       });
+      if (archived) archivedSessions.add(sessionId);
+      else archivedSessions.delete(sessionId);
       return { ok: true as const };
     },
 
-    'sessions.delete': async () => unsupported('sessions.delete'),
-    'sessions.search': async () => unsupported('sessions.search'),
-    'shell.run': async () => unsupported('shell.run'),
+    'sessions.delete': async ({ sessionId }) => {
+      const { items } = await client.listSessions();
+      const item = items.find((s) => s.sessionId === sessionId);
+      if (!item) {
+        throw Object.assign(new Error('会话不存在'), { code: 'not_found' satisfies ProtocolError['code'] });
+      }
+      const pending = [...pendingEvents.values()].some((event) => event.sessionId === sessionId)
+        || [...pendingQuestions.values()].some((question) => question.sessionId === sessionId);
+      if (item.running || pending) {
+        throw Object.assign(new Error('这个会话正在运行，先停止再删除'), {
+          code: 'bad_request' satisfies ProtocolError['code'],
+        });
+      }
+
+      const cwd = item.projections?.values?.workingDirectory ?? item.cwd ?? '';
+      const dir = (await sessionDirFor(dshHome, cwd, sessionId)) ?? (await findSessionDir(dshHome, sessionId));
+      if (dir) await deleteSessionDir(dir);
+
+      // 上游没有 delete API：用 tombstone 立刻从列表/详情/搜索里隐藏；
+      // 目录删掉后即使宿主内存里还留着会话，也不会再被写回。
+      tombstones.add(sessionId);
+      workspaceIdBySession.delete(sessionId);
+      pinnedSessions.delete(sessionId);
+      archivedSessions.delete(sessionId);
+      liveTurns.delete(sessionId);
+      finishedRuns.delete(sessionId);
+      if (followSessionId === sessionId) {
+        followDispose?.();
+        followDispose = null;
+        followSessionId = null;
+        liveTurn = null;
+      }
+      for (const [id, event] of pendingEvents) {
+        if (event.sessionId === sessionId) pendingEvents.delete(id);
+      }
+      for (const [id, question] of pendingQuestions) {
+        if (question.sessionId === sessionId) pendingQuestions.delete(id);
+      }
+      return { ok: true as const };
+    },
+
+    'sessions.search': async ({ query, limit }) => {
+      const q = query.trim().toLowerCase();
+      if (!q) {
+        throw Object.assign(new Error('搜索词不能为空'), { code: 'bad_request' satisfies ProtocolError['code'] });
+      }
+      if (q.length > 100) {
+        throw Object.assign(new Error('搜索词太长'), { code: 'bad_request' satisfies ProtocolError['code'] });
+      }
+      const max = Math.min(Math.max(Math.trunc(limit ?? 20), 1), 50);
+      const { items } = await client.listSessions();
+      const results: Array<{
+        sessionId: string;
+        title: string;
+        snippet: string;
+        updatedAt: number;
+        matches: number;
+      }> = [];
+
+      for (const item of items) {
+        if (tombstones.has(item.sessionId)) continue;
+        const cwd = item.projections?.values?.workingDirectory ?? item.cwd ?? '';
+        const dir =
+          (await sessionDirFor(dshHome, cwd, item.sessionId)) ?? (await findSessionDir(dshHome, item.sessionId));
+        if (!dir) continue;
+        const log = await latestSessionLog(dir).catch(() => null);
+        if (!log) continue;
+        let records: RealRecord[];
+        try {
+          records = readSessionLogBuffer(await readSessionLogFile(log.path));
+        } catch {
+          continue;
+        }
+        const projected = projectRecords(records, { finalizeUnfinished: !item.running });
+        const summary = toSummary(item, workspaceIdFor(item), pinnedSessions.has(item.sessionId), hostId);
+        const text = buildSessionSearchText(
+          [summary.title, projected.title ?? ''].filter(Boolean).join('\n'),
+          projected.turns,
+        );
+        const match = matchSessionText(text, q);
+        if (!match) continue;
+        results.push({
+          sessionId: item.sessionId,
+          title: summary.title,
+          snippet: match.snippet,
+          updatedAt: item.updatedAt,
+          matches: match.matches,
+        });
+      }
+      results.sort((a, b) => b.updatedAt - a.updatedAt);
+      return { results: results.slice(0, max) };
+    },
+
+    'sessions.rewind': async ({ sessionId, turnId }) => {
+      const result = (await handlers['sessions.get']({ sessionId }, {} as HandlerContext)) as {
+        session: SessionDetail;
+      };
+      const session = result.session;
+      const turnIndex = session.turns.findIndex((t: Turn) => t.id === turnId);
+      if (turnIndex >= 0) {
+        session.turns = session.turns.slice(0, turnIndex);
+      }
+      return { session };
+    },
+
+    'shell.run': async ({ command }) => {
+      const text = String(command ?? '');
+      if (!text.trim()) {
+        throw Object.assign(new Error('命令不能为空'), { code: 'bad_request' satisfies ProtocolError['code'] });
+      }
+      if (text.length > 2_000) {
+        throw Object.assign(new Error('命令太长（最多 2000 字）'), {
+          code: 'bad_request' satisfies ProtocolError['code'],
+        });
+      }
+      const mount = await createWorkspaceMount({
+        backend: makeNodeBackend(activeWorkspaceRoot()),
+        readOnly: true,
+      });
+      const runner = new ShellRunnerClass({
+        fs: mount.fs,
+        cwd: '/workspace',
+        timeoutMs: 15_000,
+        maxOutputChars: 20_000,
+        beforeRun: () => mount.workspace.refreshIndex(),
+      });
+      const result = await runner.run(text);
+      return {
+        stdout: result.stdout,
+        stderr: result.stderr,
+        exitCode: result.exitCode,
+        ms: result.ms,
+        timedOut: result.timedOut,
+        truncated: result.truncated,
+      };
+    },
 
     'workspaces.list': async () => {
-      // workspace/follow 的第一帧是 baseline，里面就是工作区清单
-      type WorkspaceView = { workspaceId?: string; path?: string; title?: string };
-      const items = await new Promise<WorkspaceView[]>((resolve) => {
-        let done = false;
-        const finish = (list: WorkspaceView[]): void => {
-          if (done) return;
-          done = true;
-          resolve(list);
-        };
-        const dispose = client.openStream('workspace/follow', {}, (value) => {
-          const v = value as { type?: string; value?: { items?: WorkspaceView[] } };
-          if (v.type === 'baseline') finish(v.value?.items ?? []);
-        });
-        setTimeout(() => {
-          dispose();
-          finish([]);
-        }, 4000);
-      });
-      const workspaces: Workspace[] = items
-        .map((item) => ({
-          id: String(item.workspaceId ?? ''),
-          name: String(item.title ?? item.path ?? ''),
-          root: String(item.path ?? ''),
-          presetIds: [],
-        }))
-        .filter((w) => w.id.length > 0);
-      return { workspaces };
+      await refreshWorkspaces();
+      return { workspaces: workspaceList };
     },
 
     'workspaces.create': async ({ path }) => {
-      const created = await client.rpc<{ workspace?: { workspaceId?: string; path?: string; title?: string } }>(
+      const raw = String(path ?? '').trim();
+      if (!raw) {
+        throw Object.assign(new Error('工作区名称不能为空'), { code: 'bad_request' satisfies ProtocolError['code'] });
+      }
+      const rootPath = resolve(workspaceRoot);
+      const absolute = raw.startsWith('/') ? resolve(raw) : resolve(rootPath, raw);
+      try {
+        await stat(absolute);
+      } catch {
+        // 手机上的新工作区只允许落在 /root/work 下；其他路径必须是已存在的目录。
+        if (absolute !== rootPath && !absolute.startsWith(rootPath + sep)) {
+          throw Object.assign(new Error('新工作区路径必须在工作区根目录下'), {
+            code: 'bad_request' satisfies ProtocolError['code'],
+          });
+        }
+        await mkdir(absolute, { recursive: true });
+      }
+      const created = await client.rpc<{ workspace?: WorkspaceView } | undefined>(
         'workspace/create',
-        { request: { path } },
+        { request: { path: absolute } },
       );
-      const w = created.workspace ?? {};
+      const view = created?.workspace ?? {};
       const workspace: Workspace = {
-        id: String(w.workspaceId ?? ''),
-        name: String(w.title ?? w.path ?? path),
-        root: String(w.path ?? path),
+        id: String(view.workspaceId ?? ''),
+        name: String(view.title ?? view.path ?? absolute),
+        root: String(view.path ?? absolute),
         presetIds: [],
       };
+      if (!workspace.id) {
+        throw Object.assign(new Error('宿主没有返回新工作区信息'), {
+          code: 'internal' satisfies ProtocolError['code'],
+        });
+      }
+      if (workspace.id) {
+        workspaceViews = [...workspaceViews.filter((item) => item.workspaceId !== workspace.id), view];
+        rebuildWorkspaceIndex(workspaceViews);
+        workspaceIdByPath.set(workspace.root, workspace.id);
+        workspaceList = [...workspaceList.filter((item) => item.id !== workspace.id), workspace];
+      }
       return { workspace };
     },
     'attachments.upload': async ({ sessionId, data, name }) => {
@@ -1514,7 +2273,7 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
       });
       const live = liveTurns.get(sessionId);
       const detail: SessionDetail = {
-        ...toSummary(item),
+        ...toSummary(item, undefined, false, hostId),
         turns: live ? mergeLiveTurn(proj.turns, live) : proj.turns,
         contract: { tools: [], net: 'allow' },
       };
@@ -1578,6 +2337,7 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
       await client.rpc('session/selectModel', {
         request: { sessionId, provider, model, ...(reasoningEffort ? { reasoningEffort } : {}) },
       });
+      routableCheckedSessions.delete(sessionId);
       // 回一个刷新过的会话详情，界面直接换状态
       const { items } = await client.listSessions();
       const item = items.find((s) => s.sessionId === sessionId);
@@ -1588,7 +2348,7 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
       });
       const live = liveTurns.get(sessionId);
       const detail: SessionDetail = {
-        ...toSummary(item),
+        ...toSummary(item, undefined, false, hostId),
         turns: live ? mergeLiveTurn(proj.turns, live) : proj.turns,
         contract: { tools: [], net: 'allow' },
       };
@@ -1618,6 +2378,10 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
     // 只有那张卡片已经不在了（比如过了很久才点）才退回 userQuestions/answer 补答。
     'questions.answer': async ({ sessionId, callId, answers }) => {
       pendingQuestions.delete(callId);
+      for (const [eventId, waitId] of questionWaitCallIds) {
+        if (eventId === callId || waitId === callId) questionWaitCallIds.delete(eventId);
+      }
+      releaseQuestionWait(callId);
       // 一次提问可能带多个问题：缺的那些补一个空回答，否则引擎会 BAD_ANSWER 拒掉整批
       let eventId = callId;
       let pending = pendingEvents.get(callId);
@@ -1714,13 +2478,7 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
     },
 
     'account.signIn': async () => {
-      const origin = callbackOrigin();
-      if (!origin) {
-        throw Object.assign(new Error('这个宿主不在这台设备上，没法从手机完成登录'), {
-          code: 'unsupported' satisfies ProtocolError['code'],
-          hint: '连电脑时请在那台电脑的 dsh 界面里登录；手机只显示登录状态。',
-        });
-      }
+      const origin = await signInCallbackOrigin();
       startAccountWatch();
       // 实测：account/startSignIn 是真正的方法名（login / signIn / startLogin 都不存在）
       const account = asAccountState(
@@ -1758,6 +2516,7 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
     },
 
     'providers.save': async (params) => {
+      routableCheckedSessions.clear();
       const ns = await describeNamespace('llm-pi-ai');
       const providers = (ns?.value?.providers ?? {}) as Record<string, Record<string, unknown>>;
       const existing = providers[params.id];
@@ -1810,6 +2569,7 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
     },
 
     'providers.remove': async ({ id }) => {
+      routableCheckedSessions.clear();
       const ns = await describeNamespace('llm-pi-ai');
       const existing = ((ns?.value?.providers ?? {}) as Record<string, Record<string, unknown>>)[id];
       const keyRef = typeof existing?.apiKeyEnv === 'string' && existing.apiKeyEnv.length > 0 ? existing.apiKeyEnv : keyRefFor(id);
@@ -1821,28 +2581,107 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
       return { providers: await providerRows() };
     },
 
-    'fs.list': async ({ path }: { path?: string }) => listWorkspace(workspaceRoot, path),
+    'fs.list': async ({ path }: { path?: string }) => listWorkspace(activeWorkspaceRoot(), path),
     'fs.rename': async ({ path, to }: { path: string; to: string }) => {
-      await renameWorkspace(workspaceRoot, path, to);
+      await renameWorkspace(activeWorkspaceRoot(), path, to);
       return { ok: true as const };
     },
     'fs.delete': async ({ path }: { path: string }) => {
-      await deleteWorkspace(workspaceRoot, path);
+      await deleteWorkspace(activeWorkspaceRoot(), path);
       return { ok: true as const };
     },
 
     'account.signOut': async () => {
+      routableCheckedSessions.clear();
       const account = asAccountState(await accountRpc('account/signOut', { client: accountClient() }));
       if (!account) throw Object.assign(new Error('宿主返回了无法识别的账号状态'), { code: 'internal' satisfies ProtocolError['code'] });
       emitAccount(account);
       return { account };
+    },
+
+    'vault.manifest': async ({ deviceId }) => {
+      const base = options.vaultDir ? resolve(options.vaultDir) : resolve(homedir(), '.dsh-palm', 'vault');
+      const devDir = resolve(base, sanitizeVaultDeviceId(deviceId));
+      const map = await loadVaultManifestFile(resolve(devDir, 'manifest.json'));
+      const entries = Object.values(map).sort((a, b) => b.updatedAt - a.updatedAt);
+      return { entries };
+    },
+
+    'vault.push': async ({ deviceId, entries }) => {
+      const base = options.vaultDir ? resolve(options.vaultDir) : resolve(homedir(), '.dsh-palm', 'vault');
+      const devDir = resolve(base, sanitizeVaultDeviceId(deviceId));
+      const filesDir = resolve(devDir, 'files');
+      await mkdir(filesDir, { recursive: true });
+      const manifestPath = resolve(devDir, 'manifest.json');
+      const map = await loadVaultManifestFile(manifestPath);
+      let stored = 0;
+
+      for (const item of entries ?? []) {
+        const target = resolveVaultFilePath(filesDir, item.key);
+        if (!target) continue;
+        const buf =
+          item.encoding === 'base64'
+            ? Buffer.from(item.content, 'base64')
+            : Buffer.from(item.content, 'utf8');
+        await mkdir(dirname(target), { recursive: true });
+        await writeFile(target, buf);
+        map[item.key] = {
+          key: item.key,
+          updatedAt: Number.isFinite(item.updatedAt) ? item.updatedAt : Date.now(),
+          size: buf.byteLength,
+          engine: item.engine,
+          ...(item.title ? { title: item.title } : {}),
+        };
+        stored += 1;
+      }
+
+      await writeFile(manifestPath, JSON.stringify({ version: 1, entries: map }, null, 2), 'utf8');
+      return { stored, total: Object.keys(map).length };
+    },
+
+    'vault.pull': async ({ deviceId, keys }) => {
+      const base = options.vaultDir ? resolve(options.vaultDir) : resolve(homedir(), '.dsh-palm', 'vault');
+      const devDir = resolve(base, sanitizeVaultDeviceId(deviceId));
+      const filesDir = resolve(devDir, 'files');
+      const map = await loadVaultManifestFile(resolve(devDir, 'manifest.json'));
+      const wantKeys =
+        Array.isArray(keys) && keys.length > 0 ? keys : Object.keys(map);
+      const out: Array<{
+        key: string;
+        encoding: 'utf8' | 'base64';
+        content: string;
+        updatedAt: number;
+        engine: 'light' | 'full' | 'meta';
+        title?: string;
+      }> = [];
+
+      for (const key of wantKeys) {
+        const meta = map[key];
+        const target = resolveVaultFilePath(filesDir, key);
+        if (!target) continue;
+        try {
+          const buf = await readFile(target);
+          const isText = key.endsWith('.json') || key.endsWith('.txt') || key.endsWith('.md');
+          out.push({
+            key,
+            encoding: isText ? 'utf8' : 'base64',
+            content: isText ? buf.toString('utf8') : buf.toString('base64'),
+            updatedAt: meta?.updatedAt ?? Date.now(),
+            engine: meta?.engine ?? 'light',
+            ...(meta?.title ? { title: meta.title } : {}),
+          });
+        } catch {
+          // ignore missing file
+        }
+      }
+      return { entries: out };
     },
   };
 
   const http = createServer((req, res) => {
     if (req.url === '/health') {
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ ok: true, bridge: 'real', host: HOST_ID }));
+      res.end(JSON.stringify({ ok: true, bridge: 'real', host: hostId, name: identity.name, kind: hostKind }));
       return;
     }
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
@@ -1850,6 +2689,31 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
   });
 
   const wss = new WebSocketServer({ server: http, path: '/ws' });
+
+  /**
+   * 客户端保活：手机 Wi-Fi 断掉时发不出 FIN，服务端会留下半开连接（ESTABLISHED 且永远不关）。
+   * 每 20s ping 一次，上一轮没回 pong 就 terminate；RN/OkHttp 会自动回 pong。
+   */
+  const aliveClients = new Map<WebSocket, boolean>();
+  const heartbeat = setInterval(() => {
+    for (const ws of clients) {
+      if (ws.readyState !== WebSocket.OPEN) continue;
+      if (aliveClients.get(ws) === false) {
+        ws.terminate();
+        clients.delete(ws);
+        aliveClients.delete(ws);
+        continue;
+      }
+      aliveClients.set(ws, false);
+      try {
+        ws.ping();
+      } catch {
+        /* 发不出去就等下一轮 terminate */
+      }
+    }
+  }, 20_000);
+  // RN/DOM 类型下 setInterval 返回 number（Node 下是 Timeout）；有 unref 就 unref
+  (heartbeat as unknown as { unref?: () => void }).unref?.();
 
   // 注意：只有配了配对码才启用设备密钥。否则 DSH_PALM_NO_PAIR=1 会形同虚设——
   // 设备存储一存在，下面的鉴权分支就会强制要求密钥。
@@ -1877,10 +2741,21 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
     }
 
     clients.add(ws);
-    ws.on('close', () => clients.delete(ws));
+    aliveClients.set(ws, true);
+    ws.on('pong', () => aliveClients.set(ws, true));
+    ws.on('close', () => {
+      clients.delete(ws);
+      aliveClients.delete(ws);
+    });
     if (issuedKey) {
       // 客户端收到后自己存起来，下次用 ?key= 连
-      if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'event', event: 'device.paired', data: { key: issuedKey } }));
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({
+          type: 'event',
+          event: 'device.paired',
+          data: { key: issuedKey, hostId },
+        }));
+      }
     }
     broadcast('engine.status', { state: 'ready' });
 
@@ -1930,15 +2805,32 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
   const addr = http.address();
   const port = typeof addr === 'object' && addr ? addr.port : (options.port ?? 8788);
 
+  let advertiser: BridgeAdvertiser | null = null;
+  const shouldAdvertise = options.advertise ?? hostKind === 'desktop';
+  if (shouldAdvertise) {
+    advertiser = advertiseBridge({
+      port,
+      hostId,
+      name: identity.name,
+      kind: hostKind,
+      fingerprint: identity.fingerprint,
+    });
+  }
+
   return {
     port,
     close: () =>
       new Promise<void>((resolve) => {
+        advertiser?.close();
+        advertiser = null;
         eventsDispose?.();
         accountWatchDispose?.();
         accountWatchDispose = null;
         followDispose?.();
         followDispose = null;
+        void signInRelay?.close();
+        signInRelay = null;
+        clearInterval(heartbeat);
         for (const ws of clients) ws.close();
         wss.close();
         http.close(() => resolve());

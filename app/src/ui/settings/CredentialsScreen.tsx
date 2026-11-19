@@ -3,7 +3,7 @@ import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-
 
 import { store, useStore } from '../useStore';
 import { Btn, IconButton, Pill } from '../parts';
-import { SmoothKeyboardAvoid } from '../SmoothKeyboardAvoid';
+import { SmoothKeyboardAvoid, useKeyboardScrollAssist } from '../SmoothKeyboardAvoid';
 import { radius, space, topInset, useTheme, useThemedStyles, type Theme } from '../theme';
 
 const REF = 'DEEPSEEK_API_KEY';
@@ -18,6 +18,7 @@ export function CredentialsScreen({ onClose }: { onClose: () => void }): React.R
   const state = useStore();
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
+  const kbScroll = useKeyboardScrollAssist();
   const [key, setKey] = React.useState('');
   const [saved, setSaved] = React.useState(false);
   /** API Key 是备选方式，默认收起；账号登录是主路径 */
@@ -43,8 +44,18 @@ export function CredentialsScreen({ onClose }: { onClose: () => void }): React.R
         <View style={{ width: 36 }} />
       </View>
 
-      <SmoothKeyboardAvoid style={styles.body}>
-        <ScrollView contentContainerStyle={styles.scroll}>
+      <SmoothKeyboardAvoid
+        style={styles.body}
+        scrollRef={kbScroll.scrollRef}
+        scrollOffsetY={kbScroll.scrollOffsetY}
+      >
+        <ScrollView
+          ref={kbScroll.scrollRef}
+          onScroll={kbScroll.onScroll}
+          scrollEventThrottle={16}
+          contentContainerStyle={styles.scroll}
+          keyboardShouldPersistTaps="handled"
+        >
           <View style={styles.card}>
             <Pressable
               style={styles.rowTop}

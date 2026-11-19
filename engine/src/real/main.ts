@@ -1,51 +1,12 @@
-import { startRealBridge } from './server';
+import { runRealBridgeCli } from './launcher';
 
 /**
- * 用法：
- *   node --import tsx engine/src/real/main.ts <baseUrl> <token> [port]
- * 例：
- *   node --import tsx engine/src/real/main.ts http://127.0.0.1:8899 iqMrfs… 8788
- *
- * 环境变量：
- *   DSH_PALM_NO_PAIR=1   关闭鉴权（只在本机调试时用）
- *   DSH_PALM_DEVICES     设备密钥文件路径，默认 ./.dsh-palm-devices.json
+ * dsh-palm 电脑宿主统一入口（打包产物 `dist/dsh-palm-bridge.cjs` 的入口点）：
+ * - 免参运行：自动探测 ~/.dsh/app_server.json（若未启动则每 2s 轮询等待）
+ * - 带参运行：<baseUrl> <token> [port]（兼容手动上游模式）
+ * - 支持 --port <8787> / --no-pair / --no-wait / --help
  */
-async function main(): Promise<void> {
-  const baseUrl = process.argv[2];
-  const token = process.argv[3];
-  const port = Number(process.argv[4] ?? 8788);
-
-  if (!baseUrl || !token) {
-    console.error('用法: node --import tsx engine/src/real/main.ts <baseUrl> <token> [port]');
-    process.exit(1);
-  }
-
-  const pairCode =
-    process.env.DSH_PALM_NO_PAIR === '1' ? '' : String(Math.floor(100000 + Math.random() * 900000));
-
-  // 设备密钥存在桥旁边；换目录就等于清空所有已配对设备
-  const devicesFile = process.env.DSH_PALM_DEVICES ?? '.dsh-palm-devices.json';
-
-  const bridge = await startRealBridge({ baseUrl, token, port, pairCode, devicesFile });
-
-  console.log('');
-  console.log('  dsh-palm 真引擎桥');
-  console.log(`  WS     ws://localhost:${bridge.port}/ws`);
-  console.log(`  上游   ${baseUrl}`);
-  if (pairCode) {
-    console.log(`  配对码  ${pairCode}   首次连要输，之后这台设备免输`);
-  } else {
-    console.log('  配对码  已关闭鉴权（仅限本机调试）');
-  }
-  console.log('  按 Ctrl+C 停止');
-  console.log('');
-
-  const stop = async (): Promise<void> => {
-    await bridge.close();
-    process.exit(0);
-  };
-  process.on('SIGINT', () => void stop());
-  process.on('SIGTERM', () => void stop());
-}
-
-void main();
+void runRealBridgeCli().catch((err) => {
+  console.error('电脑宿主服务启动失败：', err);
+  process.exit(1);
+});

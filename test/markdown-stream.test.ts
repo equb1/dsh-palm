@@ -1,0 +1,97 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+
+import { splitStableMarkdown } from '../app/src/ui/markdown/split';
+import { computeShareTableWeights } from '../app/src/ui/markdown/tableLayout';
+import {
+  nextRevealLength,
+  safeMarkdownRevealIndex,
+  safeRevealIndex,
+} from '../app/src/ui/streaming/reveal';
+
+describe('流式 Markdown · stable/tail', () => {
+  it('没有空行时全部是 tail', () => {
+    assert.deepEqual(splitStableMarkdown('第一段\n还在写'), { stable: '', tail: '第一段\n还在写' });
+  });
+
+  it('最后一个空行之后是 tail，stable 只保留已稳定块', () => {
+    const text = '# 标题\n\n第一段\n\n第二段正在写';
+    assert.deepEqual(splitStableMarkdown(text), {
+      stable: '# 标题\n\n第一段',
+      tail: '第二段正在写',
+    });
+  });
+
+  it('code fence 里的空行不切', () => {
+    const text = '前言\n\n```ts\nconst a = 1;\n\nconst b = 2;\n```\n\n尾部';
+    const result = splitStableMarkdown(text);
+    assert.equal(result.tail, '尾部');
+    assert.ok(result.stable.includes('const b = 2;'));
+  });
+
+  it('未闭合的 fence 不切', () => {
+    const text = '前言\n\n```ts\nconst a = 1;\n\nconst b = 2;';
+    assert.deepEqual(splitStableMarkdown(text), {
+      stable: '前言',
+      tail: '```ts\nconst a = 1;\n\nconst b = 2;',
+    });
+  });
+});
+
+describe('流式 Markdown · reveal', () => {
+  it('正常积压按帧推进，至少 1 字符', () => {
+    assert.ok(nextRevealLength(0, 5, 16) >= 1);
+    assert.ok(nextRevealLength(0, 100, 16) > 1);
+  });
+
+  it('积压越大追赶越快', () => {
+    const slow = nextRevealLength(0, 20, 16);
+    const fast = nextRevealLength(0, 500, 16);
+    assert.ok(fast > slow);
+  });
+
+  it('超大积压跳到尾部附近，不无限拖尾', () => {
+    const next = nextRevealLength(0, 10_000, 16);
+    assert.ok(next >= 9_760);
+    assert.ok(next <= 10_000);
+  });
+
+  it('target 变短（replace）立即对齐', () => {
+    assert.equal(nextRevealLength(500, 10, 16), 10);
+  });
+
+  it('UTF-16 代理对不被切开', () => {
+    const text = 'a😀b';
+    // 😀 占两个 code unit；切在它中间时退回到 a
+    assert.equal(safeRevealIndex(text, 2), 1);
+    assert.equal(safeRevealIndex(text, 3), 3);
+  });
+
+  it('流式揭示尾部避开孤立的半截 Markdown 符号，并保证不倒退停滞', () => {
+    const text = '查看 **重点** 内容';
+    // index=5 落在第二个 '*' 上，回退避开连续 '**' 前缀，减少星号闪现
+    assert.equal(safeMarkdownRevealIndex(text, 5, 0), 3);
+    // 若已推进到星号之后且无可回退空间，直接向前推进防止卡死
+    assert.equal(safeMarkdownRevealIndex(text, 5, 4), 5);
+  });
+});
+
+describe('分享长图表格列宽权重 · computeShareTableWeights', () => {
+  it('窄列与长正文列按视觉宽度比例分配且保留合理下限', () => {
+    const weights = computeShareTableWeights(
+      ['日期', '在职期间主张什么'],
+      [
+        ['9/25 法定节假日', '钱，1103 元（300%），当月工资一并发放，不以补休替代。'],
+        ['9/26-27 休息日', '假，2 天补休，公司应优先安排倒休并在年底前兑现。'],
+      ],
+    );
+    assert.equal(weights.length, 2);
+    assert.ok(weights[0]! >= 10 && weights[0]! < weights[1]!);
+    assert.ok(weights[1]! >= 30);
+  });
+
+  it('空表返回非零均分权重', () => {
+    assert.deepEqual(computeShareTableWeights(['A', 'B', 'C'], []), [6, 6, 6]);
+    assert.deepEqual(computeShareTableWeights(['单列'], [['x']]), [1]);
+  });
+});
