@@ -253,7 +253,7 @@ function ChatScreenInner({
   const positionFallbackTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   // 浮动顶栏：先量高度给正文留位，列表滚起来再加底色/描边（玻璃感用半透明近似，不引原生 blur）
   // 先给顶栏一个稳定高度，避免首帧 onLayout 后列表整体下跳；实际高度仍以 onLayout 为准。
-  const [headerH, setHeaderH] = React.useState(Math.round(topInset + 52));
+  const [headerH, setHeaderH] = React.useState(52);
   const [scrolled, setScrolled] = React.useState(false);
   const listRef = React.useRef<FlatList<Turn>>(null);
   const following = React.useRef(true);
@@ -1243,7 +1243,7 @@ function ChatScreenInner({
       <View
         style={[styles.header, scrolled && styles.headerScrolled]}
         onLayout={(event) => {
-          const next = Math.round(event.nativeEvent.layout.height);
+          const next = Math.round(Math.max(0, event.nativeEvent.layout.height - topInset));
           setHeaderH((current) => (current === next ? current : next));
         }}
       >
@@ -1634,21 +1634,21 @@ const createStyles = ({ palette: c, resolved }: Theme) =>
 
   header: {
     position: 'absolute',
-    // 绝对定位以 padding box 为基准，root 的 paddingTop 不会自动生效，这里显式加安全区
-    top: topInset,
+    // 从 y=0 起铺并在顶栏内补 topInset，避免状态栏与标题栏之间在动效背景下被切出明显色差断层
+    top: 0,
     left: 0,
     right: 0,
     zIndex: 10,
     flexDirection: 'row',
     alignItems: 'center',
     gap: space.sm,
+    paddingTop: topInset + space.sm,
+    paddingBottom: space.sm,
     paddingHorizontal: space.lg,
-    paddingVertical: space.sm,
-    // 玻璃感近似：半透明白；列表滚到下面时再加深并补描边/投影
-    backgroundColor: c.headerOverlay,
+    backgroundColor: resolved === 'seaside' ? 'transparent' : c.headerOverlay,
   },
   headerScrolled: {
-    backgroundColor: c.headerSolid,
+    backgroundColor: resolved === 'seaside' ? 'rgba(235,247,254,0.88)' : c.headerSolid,
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: c.border,
     elevation: 3,
@@ -1732,7 +1732,7 @@ const createStyles = ({ palette: c, resolved }: Theme) =>
     left: 0,
     right: 0,
     bottom: 0,
-    backgroundColor: c.bg,
+    backgroundColor: resolved === 'seaside' ? 'transparent' : c.bg,
     paddingTop: space.sm,
     zIndex: 2,
   },

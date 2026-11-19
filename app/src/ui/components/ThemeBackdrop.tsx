@@ -10,24 +10,26 @@ import {
 import Svg, {
   Circle,
   Defs,
+  Ellipse,
   LinearGradient,
   Path,
   Polygon,
+  RadialGradient,
   Rect,
   Stop,
 } from 'react-native-svg';
 
 import { useTheme } from '../theme';
-import { buildSeamlessWavePaths, buildSeaSparklePoints } from './seasideMath';
+import { buildSeamlessWavePaths } from './seasideMath';
 
 /**
- * 动态主题氛围背景层（`seaside` 碧海晴空 V2）：
- * - 全屏晴空浅雾到浅金沙滩渐变（中段留出柔和明亮护眼阅读区）；
- * - 顶部错速流云 + 右上角日光暖晕与斜向微光 + 远天极简海鸥；
- * - 中下海平线波光星芒碎闪；
- * - 抬升至底栏以上仍可见的三重潮汐海浪 + 白色海沫拍岸 + 湿润暖金沙滩；
- * - 全部仅用 `react-native-svg` 预烘焙路径 + RN `Animated` GPU transform，零 JS 阻塞且兼容 OTA 热更；
- * - 监听 AppState，切入后台自动停止动画省电。
+ * 动态主题氛围背景层（`seaside` 碧海晴空 V3）：
+ * 去除卡通元素与生硬描边，改用类似 Apple Weather / 静谧水彩玻璃质感：
+ * - 顶部状态栏至底部沙滩连贯柔和空气感渐变；
+ * - 右上角漫反射柔光晨晕与宽幅轻透斜光（无硬边缘太阳贴纸）；
+ * - 高空极淡柔雾光带缓移（无卡通云朵/海鸥/星芒）；
+ * - 三层低饱和渐变水幕潮汐（无粗白边描线），仅前沿留一道极细微光水膜贴合暖金浅沙；
+ * - 全程仅用 GPU 原生驱动，后台自动停帧省电，文字对比度安全留足。
  */
 export function ThemeBackdrop(): React.ReactElement | null {
   const { resolved } = useTheme();
@@ -38,10 +40,7 @@ export function ThemeBackdrop(): React.ReactElement | null {
   const waveMidShift = useRef(new Animated.Value(0)).current;
   const tideSurge = useRef(new Animated.Value(0)).current;
   const sunBreath = useRef(new Animated.Value(0)).current;
-  const cloudFarShift = useRef(new Animated.Value(0)).current;
-  const cloudNearShift = useRef(new Animated.Value(0)).current;
-  const glintA = useRef(new Animated.Value(0)).current;
-  const glintB = useRef(new Animated.Value(0)).current;
+  const hazeDrift = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
     if (resolved !== 'seaside') return;
@@ -54,15 +53,12 @@ export function ThemeBackdrop(): React.ReactElement | null {
       waveMidShift.setValue(0);
       tideSurge.setValue(0);
       sunBreath.setValue(0);
-      cloudFarShift.setValue(0);
-      cloudNearShift.setValue(0);
-      glintA.setValue(0);
-      glintB.setValue(0);
+      hazeDrift.setValue(0);
 
       const waveBackLoop = Animated.loop(
         Animated.timing(waveBackShift, {
           toValue: 1,
-          duration: 10500,
+          duration: 14000,
           easing: Easing.linear,
           useNativeDriver: true,
         }),
@@ -70,7 +66,7 @@ export function ThemeBackdrop(): React.ReactElement | null {
       const waveMidLoop = Animated.loop(
         Animated.timing(waveMidShift, {
           toValue: 1,
-          duration: 8400,
+          duration: 10800,
           easing: Easing.linear,
           useNativeDriver: true,
         }),
@@ -79,13 +75,13 @@ export function ThemeBackdrop(): React.ReactElement | null {
         Animated.sequence([
           Animated.timing(tideSurge, {
             toValue: 1,
-            duration: 2600,
+            duration: 3600,
             easing: Easing.inOut(Easing.sin),
             useNativeDriver: true,
           }),
           Animated.timing(tideSurge, {
             toValue: 0,
-            duration: 2800,
+            duration: 3800,
             easing: Easing.inOut(Easing.sin),
             useNativeDriver: true,
           }),
@@ -95,61 +91,29 @@ export function ThemeBackdrop(): React.ReactElement | null {
         Animated.sequence([
           Animated.timing(sunBreath, {
             toValue: 1,
-            duration: 3600,
+            duration: 4400,
             easing: Easing.inOut(Easing.sin),
             useNativeDriver: true,
           }),
           Animated.timing(sunBreath, {
             toValue: 0,
-            duration: 3600,
+            duration: 4400,
             easing: Easing.inOut(Easing.sin),
             useNativeDriver: true,
           }),
         ]),
       );
-      const cloudFarLoop = Animated.loop(
-        Animated.timing(cloudFarShift, {
-          toValue: 1,
-          duration: 34000,
-          easing: Easing.linear,
-          useNativeDriver: true,
-        }),
-      );
-      const cloudNearLoop = Animated.loop(
-        Animated.timing(cloudNearShift, {
-          toValue: 1,
-          duration: 25000,
-          easing: Easing.linear,
-          useNativeDriver: true,
-        }),
-      );
-      const glintALoop = Animated.loop(
+      const hazeLoop = Animated.loop(
         Animated.sequence([
-          Animated.timing(glintA, {
+          Animated.timing(hazeDrift, {
             toValue: 1,
-            duration: 1300,
+            duration: 18000,
             easing: Easing.inOut(Easing.sin),
             useNativeDriver: true,
           }),
-          Animated.timing(glintA, {
+          Animated.timing(hazeDrift, {
             toValue: 0,
-            duration: 1400,
-            easing: Easing.inOut(Easing.sin),
-            useNativeDriver: true,
-          }),
-        ]),
-      );
-      const glintBLoop = Animated.loop(
-        Animated.sequence([
-          Animated.timing(glintB, {
-            toValue: 1,
-            duration: 1650,
-            easing: Easing.inOut(Easing.sin),
-            useNativeDriver: true,
-          }),
-          Animated.timing(glintB, {
-            toValue: 0,
-            duration: 1750,
+            duration: 18000,
             easing: Easing.inOut(Easing.sin),
             useNativeDriver: true,
           }),
@@ -161,10 +125,7 @@ export function ThemeBackdrop(): React.ReactElement | null {
         waveMidLoop,
         tideLoop,
         sunLoop,
-        cloudFarLoop,
-        cloudNearLoop,
-        glintALoop,
-        glintBLoop,
+        hazeLoop,
       ]);
       runningLoop.start();
     };
@@ -187,39 +148,28 @@ export function ThemeBackdrop(): React.ReactElement | null {
       runningLoop?.stop();
       runningLoop = null;
     };
-  }, [
-    cloudFarShift,
-    cloudNearShift,
-    glintA,
-    glintB,
-    resolved,
-    sunBreath,
-    tideSurge,
-    waveBackShift,
-    waveMidShift,
-  ]);
+  }, [hazeDrift, resolved, sunBreath, tideSurge, waveBackShift, waveMidShift]);
 
   const waveSpecs = useMemo(() => {
     const back = buildSeamlessWavePaths({
       periodWidth: viewportW,
       baseY: 44,
-      amplitude: 16,
+      amplitude: 11,
       svgHeight: 168,
     });
     const mid = buildSeamlessWavePaths({
       periodWidth: viewportW,
       baseY: 42,
-      amplitude: 19,
+      amplitude: 13,
       svgHeight: 158,
     });
     const front = buildSeamlessWavePaths({
       periodWidth: viewportW,
-      baseY: 38,
-      amplitude: 14,
-      svgHeight: 146,
+      baseY: 40,
+      amplitude: 10,
+      svgHeight: 148,
     });
-    const sparkles = buildSeaSparklePoints(viewportW);
-    return { back, mid, front, sparkles };
+    return { back, mid, front };
   }, [viewportW]);
 
   if (resolved !== 'seaside') return null;
@@ -234,27 +184,27 @@ export function ThemeBackdrop(): React.ReactElement | null {
   });
   const waveBackY = tideSurge.interpolate({
     inputRange: [0, 1],
-    outputRange: [-3, 4],
+    outputRange: [-3, 3],
   });
   const waveMidY = tideSurge.interpolate({
     inputRange: [0, 1],
-    outputRange: [5, -6],
+    outputRange: [4, -5],
   });
   const frontSurgeY = tideSurge.interpolate({
     inputRange: [0, 1],
-    outputRange: [13, -11],
+    outputRange: [11, -9],
   });
   const frontSurgeX = tideSurge.interpolate({
     inputRange: [0, 1],
-    outputRange: [-Math.round(viewportW * 0.22), -Math.round(viewportW * 0.08)],
+    outputRange: [-Math.round(viewportW * 0.2), -Math.round(viewportW * 0.06)],
   });
   const frontScaleY = tideSurge.interpolate({
     inputRange: [0, 1],
-    outputRange: [0.95, 1.07],
+    outputRange: [0.96, 1.05],
   });
   const wetSandOpacity = tideSurge.interpolate({
     inputRange: [0, 1],
-    outputRange: [0.68, 0.22],
+    outputRange: [0.52, 0.16],
   });
 
   const sunScale = sunBreath.interpolate({
@@ -263,196 +213,99 @@ export function ThemeBackdrop(): React.ReactElement | null {
   });
   const sunOpacity = sunBreath.interpolate({
     inputRange: [0, 1],
-    outputRange: [0.82, 1],
-  });
-  const gullBob = sunBreath.interpolate({
-    inputRange: [0, 1],
-    outputRange: [0, -4],
+    outputRange: [0.76, 1],
   });
 
-  const cloudFarX = cloudFarShift.interpolate({
+  const hazeX = hazeDrift.interpolate({
     inputRange: [0, 1],
-    outputRange: [-170, viewportW + 40],
+    outputRange: [-36, 36],
   });
-  const cloudNearX = cloudNearShift.interpolate({
+  const hazeOpacity = hazeDrift.interpolate({
     inputRange: [0, 1],
-    outputRange: [-130, viewportW + 60],
-  });
-  const cloudNearY = tideSurge.interpolate({
-    inputRange: [0, 1],
-    outputRange: [-3, 3],
-  });
-
-  const glintAOpacity = glintA.interpolate({
-    inputRange: [0, 1],
-    outputRange: [0.16, 0.92],
-  });
-  const glintAScale = glintA.interpolate({
-    inputRange: [0, 1],
-    outputRange: [0.74, 1.16],
-  });
-  const glintBOpacity = glintB.interpolate({
-    inputRange: [0, 1],
-    outputRange: [0.86, 0.16],
-  });
-  const glintBScale = glintB.interpolate({
-    inputRange: [0, 1],
-    outputRange: [1.14, 0.72],
+    outputRange: [0.55, 0.92],
   });
 
   const totalWaveWidth = viewportW * 2;
-  const backFoamBubbles = [
-    Math.round(viewportW * 0.24),
-    Math.round(viewportW * 0.62),
-    Math.round(viewportW * 1.18),
-    Math.round(viewportW * 1.66),
-  ];
 
   return (
     <View pointerEvents="none" style={styles.container}>
-      {/* Layer 0: 全屏昼空 -> 护眼中景雾白 -> 浅海滩金沙基底 */}
+      {/* Layer 0: 连贯晴空水雾 -> 明亮正文阅读带 -> 浅海滩柔沙基底 */}
       <Svg style={StyleSheet.absoluteFill} viewBox="0 0 100 100" preserveAspectRatio="none">
         <Defs>
-          <LinearGradient id="seasideSkyCanvas" x1="0" y1="0" x2="0" y2="1">
-            <Stop offset="0" stopColor="#7ED0FA" stopOpacity="0.62" />
-            <Stop offset="0.16" stopColor="#BAE6FD" stopOpacity="0.38" />
-            <Stop offset="0.34" stopColor="#EAF7FF" stopOpacity="0.16" />
-            <Stop offset="0.62" stopColor="#F3FAFE" stopOpacity="0.06" />
-            <Stop offset="0.78" stopColor="#BCE8FC" stopOpacity="0.36" />
-            <Stop offset="0.92" stopColor="#F7E3BA" stopOpacity="0.46" />
-            <Stop offset="1" stopColor="#EAD098" stopOpacity="0.64" />
+          <LinearGradient id="seasideAtmosphere" x1="0" y1="0" x2="0" y2="1">
+            <Stop offset="0" stopColor="#8ED6FA" stopOpacity="0.46" />
+            <Stop offset="0.16" stopColor="#CBEFFE" stopOpacity="0.28" />
+            <Stop offset="0.34" stopColor="#EDF8FF" stopOpacity="0.12" />
+            <Stop offset="0.62" stopColor="#F5FBFF" stopOpacity="0.04" />
+            <Stop offset="0.80" stopColor="#CBEFFD" stopOpacity="0.24" />
+            <Stop offset="0.93" stopColor="#F6E9D0" stopOpacity="0.42" />
+            <Stop offset="1" stopColor="#EAD5AD" stopOpacity="0.58" />
           </LinearGradient>
         </Defs>
-        <Rect x="0" y="0" width="100" height="100" fill="url(#seasideSkyCanvas)" />
+        <Rect x="0" y="0" width="100" height="100" fill="url(#seasideAtmosphere)" />
       </Svg>
 
-      {/* Layer 1: 右上角日光暖晕与晨光斜束 */}
+      {/* Layer 1: 右上角漫反射晨光光晕（全渐变柔边，无卡通太阳圆环） */}
       <Animated.View
         style={[
           styles.sunWrap,
           { opacity: sunOpacity, transform: [{ scale: sunScale }] },
         ]}
       >
-        <Svg width={270} height={270} viewBox="0 0 270 270">
+        <Svg width={320} height={320} viewBox="0 0 320 320">
           <Defs>
-            <LinearGradient id="sunGlowV2" x1="0" y1="0" x2="1" y2="1">
-              <Stop offset="0" stopColor="#FEF08A" stopOpacity="0.54" />
-              <Stop offset="0.55" stopColor="#FDE68A" stopOpacity="0.22" />
+            <RadialGradient id="coastalSunMist" cx="0.72" cy="0.24" r="0.68">
+              <Stop offset="0" stopColor="#FFFBEB" stopOpacity="0.56" />
+              <Stop offset="0.32" stopColor="#FEF3C7" stopOpacity="0.30" />
+              <Stop offset="0.68" stopColor="#BAE6FD" stopOpacity="0.10" />
               <Stop offset="1" stopColor="#BAE6FD" stopOpacity="0" />
-            </LinearGradient>
-            <LinearGradient id="sunBeam" x1="1" y1="0" x2="0" y2="1">
-              <Stop offset="0" stopColor="#FEF9C3" stopOpacity="0.24" />
+            </RadialGradient>
+            <LinearGradient id="coastalSunBeam" x1="1" y1="0" x2="0" y2="1">
+              <Stop offset="0" stopColor="#FEF9C3" stopOpacity="0.16" />
+              <Stop offset="0.6" stopColor="#FFFFFF" stopOpacity="0.05" />
               <Stop offset="1" stopColor="#FFFFFF" stopOpacity="0" />
             </LinearGradient>
           </Defs>
-          <Polygon points="205,66 238,88 110,250 48,225" fill="url(#sunBeam)" />
-          <Polygon points="175,78 194,95 52,208 22,188" fill="url(#sunBeam)" />
-          <Circle cx="194" cy="76" r="102" fill="url(#sunGlowV2)" />
-          <Circle cx="204" cy="68" r="42" fill="#FEF3C7" fillOpacity="0.46" />
-          <Circle cx="208" cy="64" r="22" fill="#FFFBEB" fillOpacity="0.74" />
+          <Polygon points="240,38 292,74 115,310 18,265" fill="url(#coastalSunBeam)" />
+          <Circle cx="230" cy="76" r="145" fill="url(#coastalSunMist)" />
         </Svg>
       </Animated.View>
 
-      {/* Layer 2: 错速漂移晴空白云 + 远天海鸥 */}
-      <Animated.View
-        style={[styles.cloudFar, { transform: [{ translateX: cloudFarX }] }]}
-      >
-        <Svg width={156} height={54} viewBox="0 0 156 54">
-          <Path
-            d="M22 44 C10 44 4 36 8 27 C12 20 22 18 29 22 C35 10 51 5 66 11 C75 4 93 6 101 17 C112 15 126 22 128 32 C139 33 145 40 138 44 Z"
-            fill="#FFFFFF"
-            fillOpacity="0.78"
-          />
-          <Path
-            d="M24 44 L136 44 C132 47 28 47 24 44 Z"
-            fill="#BAE6FD"
-            fillOpacity="0.38"
-          />
-        </Svg>
-      </Animated.View>
-
+      {/* Layer 2: 极淡高空柔雾光带（自然大气层感，无插画轮廓） */}
       <Animated.View
         style={[
-          styles.cloudNear,
-          { transform: [{ translateX: cloudNearX }, { translateY: cloudNearY }] },
+          styles.hazeRibbon,
+          { opacity: hazeOpacity, transform: [{ translateX: hazeX }] },
         ]}
       >
-        <Svg width={118} height={42} viewBox="0 0 118 42">
-          <Path
-            d="M16 34 C8 34 4 27 8 21 C12 15 21 15 26 18 C32 8 46 6 58 12 C67 7 82 11 86 21 C96 20 105 26 102 34 Z"
-            fill="#FFFFFF"
-            fillOpacity="0.64"
-          />
-        </Svg>
-      </Animated.View>
-
-      <Animated.View
-        style={[styles.gullsWrap, { transform: [{ translateY: gullBob }] }]}
-      >
-        <Svg width={78} height={36} viewBox="0 0 78 36">
-          <Path
-            d="M6 16 Q13 8 20 15 Q27 8 34 16"
-            stroke="#0369A1"
-            strokeOpacity="0.28"
-            strokeWidth="1.6"
-            strokeLinecap="round"
-            fill="none"
-          />
-          <Path
-            d="M42 25 Q47 19 52 24 Q57 19 62 25"
-            stroke="#0369A1"
-            strokeOpacity="0.22"
-            strokeWidth="1.4"
-            strokeLinecap="round"
-            fill="none"
-          />
-        </Svg>
-      </Animated.View>
-
-      {/* Layer 3: 中下海天一线微光与错相海面碎闪 */}
-      <View style={styles.horizonGlow}>
-        <Svg width={viewportW} height={34} viewBox={`0 0 ${viewportW} 34`} preserveAspectRatio="none">
+        <Svg width={viewportW + 80} height={110} viewBox={`0 0 ${viewportW + 80} 110`}>
           <Defs>
-            <LinearGradient id="horizonShimmer" x1="0" y1="0" x2="0" y2="1">
-              <Stop offset="0" stopColor="#7DD3FC" stopOpacity="0" />
-              <Stop offset="0.5" stopColor="#FFFFFF" stopOpacity="0.42" />
-              <Stop offset="1" stopColor="#7DD3FC" stopOpacity="0.16" />
-            </LinearGradient>
+            <RadialGradient id="mistOvalA" cx="0.5" cy="0.5" r="0.5">
+              <Stop offset="0" stopColor="#FFFFFF" stopOpacity="0.34" />
+              <Stop offset="0.6" stopColor="#F0F9FF" stopOpacity="0.14" />
+              <Stop offset="1" stopColor="#F0F9FF" stopOpacity="0" />
+            </RadialGradient>
           </Defs>
-          <Rect x="0" y="0" width={viewportW} height="34" fill="url(#horizonShimmer)" />
+          <Ellipse
+            cx={(viewportW + 80) * 0.42}
+            cy={46}
+            rx={(viewportW + 80) * 0.38}
+            ry={32}
+            fill="url(#mistOvalA)"
+          />
+          <Ellipse
+            cx={(viewportW + 80) * 0.68}
+            cy={74}
+            rx={(viewportW + 80) * 0.28}
+            ry={24}
+            fill="url(#mistOvalA)"
+          />
         </Svg>
-      </View>
+      </Animated.View>
 
-      {waveSpecs.sparkles.map((sp, idx) => {
-        const isGroupA = sp.group === 'a';
-        const op = isGroupA ? glintAOpacity : glintBOpacity;
-        const sc = isGroupA ? glintAScale : glintBScale;
-        const box = sp.size * 2;
-        return (
-          <Animated.View
-            key={idx}
-            style={{
-              position: 'absolute',
-              left: sp.x - sp.size,
-              bottom: sp.bottomOffset,
-              opacity: op,
-              transform: [{ scale: sc }],
-            }}
-          >
-            <Svg width={box} height={box} viewBox="0 0 16 16">
-              <Path
-                d="M8 0 L9.8 6.2 L16 8 L9.8 9.8 L8 16 L6.2 9.8 L0 8 L6.2 6.2 Z"
-                fill="#FFFFFF"
-                fillOpacity="0.90"
-              />
-            </Svg>
-          </Animated.View>
-        );
-      })}
-
-      {/* Layer 4: 抬升后的三重海浪 + 白色泡沫浪脊 + 湿润暖金沙滩（在底栏上方依然鲜明可见） */}
+      {/* Layer 3: 低饱和渐变水幕潮汐 + 细微水膜反光 + 柔沙质感 */}
       <View style={styles.shore}>
-        {/* 远海深青浪 */}
+        {/* 远海渐变薄纱浪 */}
         <Animated.View
           style={[
             styles.waveBack,
@@ -468,23 +321,17 @@ export function ThemeBackdrop(): React.ReactElement | null {
             viewBox={`0 0 ${totalWaveWidth} ${waveSpecs.back.svgHeight}`}
           >
             <Defs>
-              <LinearGradient id="backWaveGrad" x1="0" y1="0" x2="0" y2="1">
-                <Stop offset="0" stopColor="#0284C7" stopOpacity="0.26" />
-                <Stop offset="1" stopColor="#0EA5E9" stopOpacity="0.14" />
+              <LinearGradient id="backVeilGrad" x1="0" y1="0" x2="0" y2="1">
+                <Stop offset="0" stopColor="#0284C7" stopOpacity="0.15" />
+                <Stop offset="0.65" stopColor="#38BDF8" stopOpacity="0.06" />
+                <Stop offset="1" stopColor="#E0F2FE" stopOpacity="0" />
               </LinearGradient>
             </Defs>
-            <Path d={waveSpecs.back.fillPath} fill="url(#backWaveGrad)" />
-            <Path
-              d={waveSpecs.back.crestPath}
-              stroke="#E0F2FE"
-              strokeOpacity="0.45"
-              strokeWidth="1.5"
-              fill="none"
-            />
+            <Path d={waveSpecs.back.fillPath} fill="url(#backVeilGrad)" />
           </Svg>
         </Animated.View>
 
-        {/* 中段翡翠浅浪 */}
+        {/* 中层浅滩水幕 */}
         <Animated.View
           style={[
             styles.waveMid,
@@ -500,23 +347,24 @@ export function ThemeBackdrop(): React.ReactElement | null {
             viewBox={`0 0 ${totalWaveWidth} ${waveSpecs.mid.svgHeight}`}
           >
             <Defs>
-              <LinearGradient id="midWaveGrad" x1="0" y1="0" x2="0" y2="1">
-                <Stop offset="0" stopColor="#06B6D4" stopOpacity="0.28" />
-                <Stop offset="1" stopColor="#38BDF8" stopOpacity="0.16" />
+              <LinearGradient id="midVeilGrad" x1="0" y1="0" x2="0" y2="1">
+                <Stop offset="0" stopColor="#0EA5E9" stopOpacity="0.16" />
+                <Stop offset="0.68" stopColor="#22D3EE" stopOpacity="0.07" />
+                <Stop offset="1" stopColor="#F0F9FF" stopOpacity="0" />
               </LinearGradient>
             </Defs>
-            <Path d={waveSpecs.mid.fillPath} fill="url(#midWaveGrad)" />
+            <Path d={waveSpecs.mid.fillPath} fill="url(#midVeilGrad)" />
             <Path
               d={waveSpecs.mid.crestPath}
-              stroke="#ECFEFF"
-              strokeOpacity="0.58"
-              strokeWidth="1.8"
+              stroke="#FFFFFF"
+              strokeOpacity="0.28"
+              strokeWidth="1"
               fill="none"
             />
           </Svg>
         </Animated.View>
 
-        {/* 前排拍岸浪 + 清晰白色泡沫线与小泡沫点 */}
+        {/* 近岸漫滩水纱 + 极轻微光水膜 */}
         <Animated.View
           style={[
             styles.waveFront,
@@ -536,71 +384,52 @@ export function ThemeBackdrop(): React.ReactElement | null {
             viewBox={`0 0 ${totalWaveWidth} ${waveSpecs.front.svgHeight}`}
           >
             <Defs>
-              <LinearGradient id="frontWaveGrad" x1="0" y1="0" x2="0" y2="1">
-                <Stop offset="0" stopColor="#38BDF8" stopOpacity="0.34" />
-                <Stop offset="1" stopColor="#7DD3FC" stopOpacity="0.10" />
+              <LinearGradient id="frontVeilGrad" x1="0" y1="0" x2="0" y2="1">
+                <Stop offset="0" stopColor="#38BDF8" stopOpacity="0.20" />
+                <Stop offset="0.55" stopColor="#7DD3FC" stopOpacity="0.08" />
+                <Stop offset="1" stopColor="#F6E9D0" stopOpacity="0" />
               </LinearGradient>
             </Defs>
-            <Path d={waveSpecs.front.fillPath} fill="url(#frontWaveGrad)" />
+            <Path d={waveSpecs.front.fillPath} fill="url(#frontVeilGrad)" />
             <Path
               d={waveSpecs.front.crestPath}
               stroke="#FFFFFF"
-              strokeOpacity="0.92"
-              strokeWidth="3.2"
-              strokeLinecap="round"
+              strokeOpacity="0.46"
+              strokeWidth="1.2"
               fill="none"
             />
-            <Path
-              d={waveSpecs.front.crestPath}
-              transform="translate(0, 7)"
-              stroke="#E0F7FF"
-              strokeOpacity="0.60"
-              strokeWidth="1.6"
-              strokeDasharray="10 8"
-              fill="none"
-            />
-            {backFoamBubbles.map((bx, idx) => (
-              <Circle
-                key={idx}
-                cx={bx}
-                cy={idx % 2 === 0 ? 31 : 48}
-                r={idx % 2 === 0 ? 3.2 : 2.3}
-                fill="#FFFFFF"
-                fillOpacity="0.72"
-              />
-            ))}
           </Svg>
         </Animated.View>
 
-        {/* 退潮湿润琥珀反光沙带 */}
+        {/* 退潮湿润琥珀反光 */}
         <Animated.View style={[styles.wetSandBar, { opacity: wetSandOpacity }]}>
           <Svg width={viewportW} height={172} viewBox="0 0 400 172" preserveAspectRatio="none">
+            <Defs>
+              <LinearGradient id="wetSandVeil" x1="0" y1="0" x2="0" y2="1">
+                <Stop offset="0" stopColor="#D6B884" stopOpacity="0.24" />
+                <Stop offset="1" stopColor="#D6B884" stopOpacity="0" />
+              </LinearGradient>
+            </Defs>
             <Path
-              d="M0 32 Q 130 12 260 28 T 400 22 L 400 84 L 0 84 Z"
-              fill="#D4AF6A"
-              fillOpacity="0.34"
+              d="M0 32 Q 130 16 260 28 T 400 22 L 400 84 L 0 84 Z"
+              fill="url(#wetSandVeil)"
             />
           </Svg>
         </Animated.View>
 
-        {/* 底部暖金干沙与细微沙砾点缀 */}
+        {/* 柔和浅金香槟沙滩过渡（无颗粒点缀） */}
         <Svg style={styles.sandBar} viewBox="0 0 400 160" preserveAspectRatio="none">
           <Defs>
-            <LinearGradient id="seasideSandV2" x1="0" y1="0" x2="0" y2="1">
-              <Stop offset="0" stopColor="#F8E7C4" stopOpacity="0.52" />
-              <Stop offset="0.55" stopColor="#F2D9A7" stopOpacity="0.70" />
-              <Stop offset="1" stopColor="#E6C687" stopOpacity="0.82" />
+            <LinearGradient id="seasideSandV3" x1="0" y1="0" x2="0" y2="1">
+              <Stop offset="0" stopColor="#F7ECD6" stopOpacity="0.44" />
+              <Stop offset="0.55" stopColor="#F2DFBE" stopOpacity="0.62" />
+              <Stop offset="1" stopColor="#E9D2A8" stopOpacity="0.78" />
             </LinearGradient>
           </Defs>
           <Path
-            d="M0 44 Q 140 20 280 38 T 400 32 L 400 160 L 0 160 Z"
-            fill="url(#seasideSandV2)"
+            d="M0 44 Q 140 26 280 38 T 400 32 L 400 160 L 0 160 Z"
+            fill="url(#seasideSandV3)"
           />
-          <Circle cx="48" cy="78" r="1.4" fill="#B88E4A" fillOpacity="0.22" />
-          <Circle cx="122" cy="94" r="1.6" fill="#B88E4A" fillOpacity="0.20" />
-          <Circle cx="215" cy="70" r="1.2" fill="#B88E4A" fillOpacity="0.24" />
-          <Circle cx="294" cy="102" r="1.5" fill="#B88E4A" fillOpacity="0.18" />
-          <Circle cx="348" cy="64" r="1.4" fill="#B88E4A" fillOpacity="0.22" />
         </Svg>
       </View>
     </View>
@@ -618,51 +447,35 @@ const styles = StyleSheet.create({
   },
   sunWrap: {
     position: 'absolute',
-    top: -18,
-    right: -34,
+    top: -40,
+    right: -46,
   },
-  cloudFar: {
+  hazeRibbon: {
     position: 'absolute',
-    top: 54,
-    left: 0,
-  },
-  cloudNear: {
-    position: 'absolute',
-    top: 108,
-    left: 0,
-  },
-  gullsWrap: {
-    position: 'absolute',
-    top: 84,
-    left: '16%',
-  },
-  horizonGlow: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    bottom: 232,
+    top: 46,
+    left: -40,
   },
   shore: {
     position: 'absolute',
     left: 0,
     right: 0,
     bottom: 0,
-    height: 268,
+    height: 256,
     overflow: 'hidden',
   },
   waveBack: {
     position: 'absolute',
-    bottom: 92,
+    bottom: 88,
     left: 0,
   },
   waveMid: {
     position: 'absolute',
-    bottom: 72,
+    bottom: 68,
     left: 0,
   },
   waveFront: {
     position: 'absolute',
-    bottom: 52,
+    bottom: 48,
     left: 0,
   },
   wetSandBar: {
