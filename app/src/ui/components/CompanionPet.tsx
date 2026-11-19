@@ -15,7 +15,7 @@ import {
   View,
 } from 'react-native';
 
-import { store, useStoreSelector } from '../useStore';
+import { ScreenActiveContext, store, useStoreSelector } from '../useStore';
 import type { AppState as StoreAppState } from '../../state/store';
 import { BottomSheet } from './BottomSheet';
 import { BrandIcon } from './BrandIcon';
@@ -196,6 +196,7 @@ export function CompanionPet({
   mode?: 'home' | 'chat';
   avoidBottom?: number;
 }): React.ReactElement | null {
+  const screenActive = React.useContext(ScreenActiveContext);
   const snap = useStoreSelector(selectPetSnapshot, petSnapshotEqual);
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
@@ -621,6 +622,9 @@ export function CompanionPet({
             : petState === 'sleeping'
               ? '暂时没有任务，正在省电小憩 · 轻点我就能唤醒互动'
               : roleBio;
+
+  // 切换入后台栈页时立即隐去桌宠，避免透明背景切换期间首页与会话页同时出现两只桌宠
+  if (!screenActive) return null;
 
   return (
     <>
