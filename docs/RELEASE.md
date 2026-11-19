@@ -7,25 +7,25 @@
 - 最新 APK：<https://github.com/equb1/dsh-palm/releases/latest>
 - 构建运行时：GitHub Release `runtime-v1`（pre-release）包含 `rootfs.bin` / `payload.bin` / `python.bin`；
   `scripts/setup-android.sh` 默认从这里下载，`DSH_PALM_RUNTIME_BASE` 可覆盖，失败回退 cnb。
-- 当前主线基线为 `0.2.14`（`versionCode 34`）；已公开的 Release 页面资产以 GitHub Releases 为准，本地最新版构建好后使用同证书上传覆盖。
+- 当前主线基线为 `0.2.15`（`versionCode 35`）；已公开的 Release 页面资产以 GitHub Releases 为准，本地最新版构建好后使用同证书上传覆盖。
 
-> 状态：2026-11-18。当前统一采用 Windows 本机 release keystore（`CN=DSH Palm`）构建发布包，支持同签名覆盖升级保留数据（`debug` 切换为 `release` 时若签名不同仍需确认卸载首装）。
+> 状态：2026-11-19。当前统一采用 Windows 本机 release keystore（`CN=DSH Palm`）构建发布包，支持同签名覆盖升级保留数据（`debug` 切换为 `release` 时若签名不同仍需确认卸载首装）。
 
 ## 1. 当前制品
 
 | 项 | 值 |
 |---|---|
-| APK | `dist/dsh-palm-0.2.14-arm64.apk`（构建产物在 `app/android/app/build/outputs/apk/release/app-release.apk`） |
-| 大小 / sha256 | `217,893,681 B`（约 `207.8 MiB`）/ `979756a6c0e4bd74ac5be27df4f868a468291071c50ce4bb81eb6fd67f99e01b` |
+| APK | `dist/dsh-palm-0.2.15-arm64.apk`（构建产物在 `app/android/app/build/outputs/apk/release/app-release.apk`） |
+| 大小 / sha256 | `217,977,913 B`（约 `207.9 MiB`）/ `2963d7c7a3c1ef53f24c2a0718ef1b3370611d10695067e394e39acc51ba6e77` |
 | applicationId | `cool.cnb.dshpalm` |
-| versionName / versionCode | `0.2.14` / `34` |
+| versionName / versionCode | `0.2.15` / `35` |
 | 签名 | V2，`CN=DSH Palm`，证书 SHA-256 `50de0609c1f781651301906c0781fe0dd039288bd5efc32883d03b9dac86628c` |
 | keystore | `app/android/keystore/release.jks` + `app/android/keystore.properties`（gitignore） |
 | 签名备份 | `D:\dsh-palm-backup\keystore-2026-11-05\`、`C:\Users\chenf\Desktop\dsh-palm-keystore-backup-2026-11-05\` |
 
-构建：`powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release-android.ps1 -VersionName 0.2.14 -VersionCode 34`；脚本会清 Metro 缓存、重打内置桥补丁 `dsh-palm-bridge.cjs`、校验运行时资产、执行 `:app:assembleRelease`，把 APK 复制到 `dist/dsh-palm-<version>-arm64.apk`，并写出 `site/assets/release.json`（落地页读取版本、大小、SHA-256 与直链）。
+构建：`powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release-android.ps1 -VersionName 0.2.15 -VersionCode 35`；脚本会清 Metro 缓存、重打内置桥补丁 `dsh-palm-bridge.cjs`（同步产出 `dist/dsh-plugin-palm/`）、校验运行时资产、执行 `:app:assembleRelease`，把 APK 复制到 `dist/dsh-palm-<version>-arm64.apk`，并写出 `site/assets/release.json`（落地页读取版本、大小、SHA-256 与直链）。
 
-> 注：检查发现 `app/android/app/src/main/res/values/strings.xml` 的 `expo_runtime_version` 当前仍为 `0.2.12`；下一轮发正式原生包时需与 `app.json`（`version`/`runtimeVersion`）一并递增对齐，确保纯 JS EAS OTA 通道准确命中。
+> 注：`app/android/app/src/main/res/values/strings.xml` 中的 `expo_runtime_version` 已自 `0.2.15` 起与 `app.json`（`version`/`runtimeVersion`）保持一致。
 
 > 2026-11-09：新图标（锦囊袋 + 抽绳 + 四芒星）、Material Design 3 落地页、明暗双语 README 展示图；
 > versionCode `18` / versionName `0.2.2`，APK 需上传到同一个 GitHub Release 后落地页直链才会生效。
