@@ -1,6 +1,6 @@
 # 锦囊 · 技术文档
 
-> 状态：2026-11-03。**本文件是实现方式的唯一来源**（需求见 [REQUIREMENTS](REQUIREMENTS.md)）。
+> 状态：2026-11-19（同步至 `0.2.14` 基线）。**本文件是实现方式的唯一来源**（需求见 [REQUIREMENTS](REQUIREMENTS.md)，待办与排期见 [ROADMAP](ROADMAP.md)）。
 > 深细节保留在 archive：dsh API 原文 [archive/10-dsh-api.md](archive/10-dsh-api.md)、
 > 插件矩阵 [archive/24-plugin-compat-matrix.md](archive/24-plugin-compat-matrix.md)。
 
@@ -13,10 +13,15 @@
 5. 运行时 B：轻引擎
 6. 引擎路由与加载
 7. 登录与配对
-8. UI 基线
+8. UI 基线与长会话/分享渲染
 9. 构建与验证
 10. 插件兼容
 11. 目录结构
+12. 电脑真实宿主桥与桌宠规范
+13. 运行时裁剪与完整引擎启动自检
+14. 轻出身租约与自动回轻
+15. 插话与命令面板
+16. 版本边界与历史交接索引
 
 ## 1. 总架构
 
@@ -92,8 +97,8 @@ UI 侧统一经 `app/src/lib/errors.ts` 翻成人话。
 - 文件接口 `fs.list/rename/delete` 不经过 dsh：桥在 proot 内直接用 Node fs 读写
   默认工作区（优先会话真实 cwd，回退 `/root/work`；见 §5.1）。
 - 事件投影：`engine/src/real/project.ts` 把 `user/message`、`assistant/message`、工具调用等
-  折成 `Turn/Block`；`run.finished` 映射状态。非流式 `assistant/message` 用最终全文覆盖
-  同一步骤的流式块，按 seq/message id 去重，工具调用按 callId 去重，usage 累加到回合。
+  折成 `Turn/Block`；基于用户边界与 `turn/end` 记录计算 `meta.durationMs`（多段只记在最后一段），与 `server.ts` `finishLiveTurn()` 广播的 `run.finished.durationMs` 对齐，确保完整模式完成/停止/出错均保留耗时。非流式 `assistant/message` 用最终全文覆盖同一步骤的流式块，按 seq/message id 去重，工具调用按 callId 去重，usage 累加到回合。
+- 工作区回退：`dsh-workspace` 在已有会话/工作区而未设 `defaultWorkspaceId` 时 `workspace/initializeDefault` 会合法返回 `undefined`；桥端 `sessions.create` 按「`initializeDefault` → `workspace/follow` 已有列表 → `workspace/create` 自动注册目录」三级安全回退，且超时不清空既有工作区列表。
 
 ### 3.3 账号
 
@@ -123,7 +128,7 @@ UI 侧统一经 `app/src/lib/errors.ts` 翻成人话。
 | `RuntimeInstaller` | Kotlin | 解压、迁移、DNS、补丁、权限、进度 |
 | `HostService` | Kotlin FGS | 前台服务，起 proot/Node/桥，通知进度 |
 | `HostRuntime` | Kotlin | 进程管理、看门狗、日志、状态 |
-| `dsh-palm-bridge.cjs` | APK assets → rootfs | 单文件桥（78KB），WS :8788 ↔ dsh :8787 |
+| `dsh-palm-bridge.cjs` | APK assets → rootfs | 单文件桥（约 1.66 MB），WS :8788 ↔ dsh :8787 |
 
 ### 4.2 启动链
 
@@ -344,11 +349,10 @@ C17 统一会话列表第一步只做“缓存 + 徽标 + 先切引擎再打开�
 
 ## 7. 登录与配对
 
-### 7.1 配对
+### 7.1 配对与免密发现
 
-- 桥打印六位配对码；App `ws://<host>:8788/ws?pair=<code>` 首连；
-- 成功后桥发设备密钥，App 存 SecureStore；之后用 `key=<deviceKey>` 免码；
-- 设备密钥文件在 `files/bridge/devices.json`；`dshpalm://pair?url=...&code=...` 可外部唤起。
+- 局域网/本机默认配对策略：本机 proot 桥打印六位配对码（格式兼容 `配对码 : 123456`），App `ws://127.0.0.1:8788/ws?pair=<code>` 首连并在 `files/bridge/devices.json` 持久化设备密钥；电脑 LAN 启动器（`npm run bridge:pc`）默认放行免码直连，亦支持 `dshpalm://pair?url=...&code=...` 扫码与 SSH 隧道 `allowLoopbackRemote` 回环直连；
+- `/health` 暴露 `kind: 'desktop' | 'phone'`，手机端桥默认关闭广播，`LanDiscovery.kt` 与 `store.attach` 双层拦截本机网卡及 `kind === 'phone'` 防误自连。
 
 ### 7.2 官方账号
 
@@ -413,7 +417,7 @@ C17 统一会话列表第一步只做“缓存 + 徽标 + 先切引擎再打开�
 通用 token：圆角 4 / 8 / 12 / 16 / 20 / 28 / 999；间距 4 / 8 / 12 / 16 / 20 / 28；
 字体系统/monospace，正文 14/22、次级 13/20、说明 12/18；动效 100 / 200 / 300ms，
 `cubic-bezier(.4,0,.2,1)`；页面/抽屉/弹层用 `motion.spring.page|sheet`（约 300ms 收敛）。
-主题模式 `system` / `light` / `dark` 存 UI cache，
+主题模式现支持 `system` / `light` / `dark` / `deepy` / `violet` / `emerald`（存 UI cache），
 `ThemeProvider` 用 `useColorScheme()` 解析 system；根 View/StatusBar、启动 Overlay 和
 web `colorScheme` 一起切换。深色对比度按正文 ≥ 4.5:1 选值。
 
@@ -509,27 +513,22 @@ VirtualizedList 慢更新/内存增长（PITFALLS I10）继续观察。
 - 错误只显示人话（`lib/errors.ts`），不把 `gateway/...` 抛给用户；
 - 术语克制：会话、锦囊、完整模式、轻模式；不混用 session/preset/engine。
 
-### 8.7 未做
+### 8.7 已知未接与演进项
 
-多工作区的置顶/分组/排序、悬浮球、E2E 加密 WS、多宿主索引/密钥分仓、完整离线状态机。
-完整引擎文件系统/终端/delete/search、工作区新建、浅色/深色主题、字号档、动效 token、
-全部功能页、通知直达、QS 磁贴、桌面小组件均已完成；任务状态见 [AI-TASKS](AI-TASKS.md)。
+多工作区的置顶/分组/排序、E2E 加密 WS、多宿主索引/密钥分仓、完整离线状态机、悬浮球 4 向快捷轮盘。
+基础桌面悬浮窗（`FloatPetService.kt`）、完整引擎文件系统/终端/delete/search、工作区新建、多套主题、
+字号档、全部功能页、通知直达、QS 磁贴、桌面小组件均已落地；具体排期见 [ROADMAP](ROADMAP.md)。
 
-### 8.8 LAN 发现与系统入口（M3.2/M3.3 第一步）
+### 8.8 LAN 发现与系统入口
 
 - 桥身份：`engine/src/real/identity.ts` 把 hostId/name/fingerprint 持久化到
   `DSH_PALM_DEVICES` 同目录；`capabilities.host` 带 `fingerprint`。
-- mDNS：`engine/src/real/discovery.ts` 广播 `_dsh-palm._tcp`，TXT 只含 id/name/kind/path/fp/v；
-  不广播会话正文或凭据。找不到组播时静默降级。
-- Android：`HostModule.discoverLanHosts` 用 `NsdManager` 扫描并 resolve；HostService 持有
-  Wi-Fi multicast lock；Android 16 声明 `ACCESS_LOCAL_NETWORK` 并按需请求。
-- 连接页：扫描结果点一下填 `ws://host:port/ws`，配对码仍由用户输入；`remoteHost` 存在
-  UI cache，断线后可「重连」。仍未做多宿主密钥分仓和 E2E。
-- 系统入口：`DshTileService`（QS）、`DshWidgetProvider`（桌面小组件）、通知 ACTION_VIEW
-  直达会话/审批；HostService 常驻通知也可点回 App。悬浮球未接。
+- mDNS + C 段探活：`engine/src/real/discovery.ts` 广播 `_dsh-palm._tcp`（手机桥默认关闭广播）；
+  Android `LanDiscovery.kt` 同时支持 `NsdManager` 与网段主动探活，并过滤本机 IPv4 及 `kind === 'phone'`。
+- 系统入口：`DshTileService`（QS）、`DshWidgetProvider`（桌面小组件）、通知 ACTION_VIEW 直达会话/审批、
+  `HostService` 前台保活通知（实时进度 + 「停止」按钮）与 `FloatPetService` 基础悬浮窗。
 
-> 注：1.5 的「生成文件」弹层（`GeneratedFilesSheet`，只列本会话工具生成的文件、可打开）已落地，
-> 不等于这里的 U8 全功能文件面板（全工作区浏览/上传管理/重命名/搜索/分享）。
+> 注：「生成文件」弹层（`GeneratedFilesSheet`，只列本会话工具生成的文件、校验存在性并支持系统查看器打开/分享）已落地；已从工作区删除的历史文件会保留记录并用删除线 + 「已删除」徽标标示。
 
 ### 8.9 页面栈与动效（2026-11-07）
 
@@ -556,7 +555,11 @@ VirtualizedList 慢更新/内存增长（PITFALLS I10）继续观察。
   不再在顶栏堆连接状态和两个切换入口。
 - `TypewriterText` / `RotatingHint` 驱动首页问候；页面非顶层时暂停定时器。
 - `JumpButton` 自绘下箭头、弹簧显隐、流式中上下浮动；思考行图标旋转 + 三点跳动。
-- 用户气泡、Markdown 正文/代码块 `selectable`；AI 回复操作栏改成带文字的复制/分享胶囊。
+- 用户气泡、Markdown 正文/代码块 `selectable`；AI 回复操作栏改成带文字的复制/分享胶囊；
+  长会话通过 `ChatComposerArea`、`chatTurnMeta.ts`（O(N) 预处理）、`areTurnViewPropsEqual`、
+  `parseInlineTokens` 256 项 LRU 缓存、350ms 防抖 `schedulePersistUiCache`、同期同步卸载防闪折叠与
+  `ShareTurnSheet` `forShareCard` 自适应表格（配合 `HostModule.computeFullBounds` 截断子滚动宽度）保障流畅度与分享排版。
+- 正文文件打开：Markdown 超链接与符合工作区产物格式的 inline-code 路径通过 `normalizeWorkspaceRelPath` / `looksLikeWorkspaceFileRef` 统一拉起 `openWorkspaceFile`。
 - 详细方案见 [archive/50](archive/50-brand-ui.md)。
 
 ## 9. 构建与验证

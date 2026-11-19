@@ -1034,6 +1034,30 @@
   2. 新增 `app/src/lib/chatTurnMeta.ts` 的 O(N) `buildChatTimelineMeta()` 预计算邻接用户回合与 `/plan` 生命周期，去掉 `renderTurn` 全部内联闭包；`TurnView.tsx` 补精确 `areTurnViewPropsEqual`、按需/局部订阅 `running` 与懒挂载 `<ShareTurnSheet>`/`<TableModal>`，恢复历史回合 100% memo 命中；
   3. `MarkdownView.tsx` 为 `parseInlineTokens` 增加 256 项有界 LRU 缓存，并为 `ContinuousProseText` / `MarkdownBlock` 增加结构对比 comparator 固定已完成段落；
   4. `ChatScreen.tsx` 简化键盘单次非动画贴底并调优 `FlatList` 批渲染（`windowSize={5}`、`maxToRenderPerBatch={4}`、`updateCellsBatchingPeriod={32}`）；`store.ts` 新增 `schedulePersistUiCache()` 350ms 防抖合批与 `onAppBackground()` 立即 `flushPersistUiCache()`。
-- 验证：新增 `test/chat-perf.test.ts`，`npm --prefix app run typecheck`、`node scripts/build-bridge.mjs` 与 `npm run verify`（478 pass / 0 fail / 1 skip）通过；统一对齐至 `0.2.12`（`versionCode 32`）通过 EAS 打包。
+- 验证：新增 `test/chat-perf.test.ts`，`npm --prefix app run typecheck`、`node scripts/build-bridge.mjs` 与 `npm run verify` 通过；对齐 `0.2.12`（`versionCode 32`）打包。
+
+### I36. 思考/过程折叠收起时下方正文闪烁跳回，流式思考展开卡顿（2026-11-17）
+
+- 现象：收起 `ThinkingRow` 或已完成过程折叠区时，下方 `MarkdownView` 正文会先闪一下并跳回展开前位置；流式生成思考期间展开/收起同样掉帧卡顿。
+- 原因：`useCollapsibleMotion` 在 `useEffect`（渲染提交之后）调用 `LayoutAnimation.configureNext()`，同时把 `setRenderBody(false)` 延迟到 140ms `Animated.timing` 结束后才执行——前 140ms 节点高度并未缩减，而在流式 64ms token 刷新的场景下，挂起的 `LayoutAnimation` 又碰撞到 `ScrollView`/列表重排与 `6000` 字 `<Text>` 重排版，在 Android Fabric 上造成兄弟节点闪烁跳变与掉帧。
+- 处理：改造 [TurnView.tsx](file:///d:/dsh-palm/app/src/ui/chat/TurnView.tsx) 的 `useCollapsibleMotion`——使 `renderBody` 与 `open` 严格同步，移除延迟卸载、`translateY: -6` 与列表内原生 `LayoutAnimation`，保留 `useNativeDriver: true` 箭头旋转与展开淡入；`ThinkingRow` 流式实时窗口收敛为最近 `2400` 字符。
+- 验证：`npm --prefix app run typecheck`、`npm run verify` 全绿；并打入 `0.2.13` / `0.2.14` 签名包。
+
+### I37. 分享长图表格右侧大块空白与表格截断（2026-11-17）
+
+- 现象：包含表格的回合使用「分享 → 长图卡片」保存后，图片右侧出现整条宽空白，表格文本仍被截断，顶部还带有交互工具栏。
+- 原因：[TableView](file:///d:/dsh-palm/app/src/ui/MarkdownView.tsx) 用 `<ScrollView horizontal>` 包裹较宽的 `tableGrid`；原生 [HostModule.kt](file:///d:/dsh-palm/app/android/app/src/main/java/cool/cnb/dshpalm/host/HostModule.kt) 的 `computeFullBounds()` 递归累加子视图完整宽度把溢出视口的宽度算进导出位图，但绘制阶段 `HorizontalScrollView` 又按自身可视边界裁切内容，产生“画布被撑宽 + 内容被裁掉”的双重现象。
+- 处理：新增 [tableLayout.ts](file:///d:/dsh-palm/app/src/ui/markdown/tableLayout.ts) 的 `computeShareTableWeights()` 按列视觉宽度分配比例 `flex`；`MarkdownView` 新增 `forShareCard` 模式，在 [ShareTurnSheet.tsx](file:///d:/dsh-palm/app/src/ui/chat/ShareTurnSheet.tsx) 中隐藏交互操作栏、移除横向 `ScrollView` 并让表格/代码块 100% 宽度自动折行；同时在 `HostModule.computeFullBounds(view, isRoot)` 中限制非根节点 `HorizontalScrollView` 不撑宽整张画布。
+- 验证：新增 [markdown-stream.test.ts](file:///d:/dsh-palm/test/markdown-stream.test.ts) 列宽权重用例；Kotlin 与 RN 类型编译通过。
+
+### I38. 完整模式报 `Cannot read properties of undefined (reading 'workspace')` 且工作区只剩 1 个（2026-11-18）
+
+- 现象：在已有会话/工作区历史的设备切换到「完整模式」发送消息，首页报红字 `Cannot read properties of undefined (reading 'workspace')`，且工作区抽屉只见 1 个默认工作区。
+- 原因：
+  1. 查阅 `dsh-workspace` 源码确认：`workspace/initializeDefault` 仅在「会话与工作区注册表均为空」或 `defaultWorkspaceId` 仍有效时才返回 `{ workspace }`，**在已有历史记录而 `defaultWorkspaceId` 为空时会合法返回 `undefined`**；而桥端 [server.ts](file:///d:/dsh-palm/engine/src/real/server.ts) 直接读 `ws.workspace.workspaceId`（及 `workspaces.create` 读 `created.workspace`）触发 V8 空指针异常。
+  2. `fetchWorkspaceViews()` 原 4s 超时且失败后直接用空数组覆盖 `workspaceList`（并经 `refreshWorkspaces` 清空客户端 `workspaceCache['phone-proot']`），导致侧栏仅余轻引擎的 1 个 `/workspace`；若切到完整模式时误传轻引擎合成 id `'workspace'` 也会导致建会话异常。
+- 处理：`server.ts` 放宽 `workspace/follow` 超时至 8s、仅收到 `baseline` 时更新列表，在 `sessions.create` 忽略合成 `'workspace'` id 并按「`initializeDefault` → `workspaceViews` 匹配 → `workspace/create` 自动注册目录」三级安全回退；`store.ts` 屏蔽向完整引擎传 `'workspace'` 并在新建工作区时同步 `workspaceCache`。
+- 验证：[real-bridge-parity.test.ts](file:///d:/dsh-palm/test/real-bridge-parity.test.ts) 新增 `initializeDefault` 返回 `undefined` 与轻引擎 `'workspace'` id 回归测试，重新打桥并编译通过 `0.2.14` 正式签名 APK。
+
 
 
