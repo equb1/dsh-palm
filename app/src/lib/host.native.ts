@@ -36,6 +36,7 @@ interface HostNativeModule {
   stop(): Promise<boolean>;
   status(): Promise<HostStatus>;
   logs(): Promise<string[]>;
+  appendLog?(line: string): void;
   isBatteryWhitelisted(): Promise<boolean>;
   openBatterySettings(): Promise<boolean>;
   setSafeModeNext(enabled: boolean): Promise<boolean>;
@@ -352,6 +353,15 @@ export async function setHostSafeModeNext(enabled: boolean): Promise<boolean> {
 export async function hostLogs(): Promise<string[]> {
   if (!native) return [];
   return await native.logs();
+}
+
+export function appendHostLog(line: string): void {
+  if (!line.trim()) return;
+  try {
+    native?.appendLog?.(line);
+  } catch {
+    // ignore
+  }
 }
 
 /** 原生分享工作区文件；老 APK 没有 shareFile 时返回 false，由调用方提示 */
