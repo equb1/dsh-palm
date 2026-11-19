@@ -284,14 +284,20 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
   let workspaceIdBySession = new Map<string, string>();
 
   /** 工作区快照的 sessionIds 又会变；映射每次刷新都重建 */
-  async function fetchWorkspaceViews(): Promise<WorkspaceView[]> {
-    if (workspaceFetch) return workspaceFetch;
+  async function fetchWorkspaceViews(): Promise<{ ok: boolean; items: WorkspaceView[] }> {
+    if (workspaceFetch) {
+      const items = await workspaceFetch;
+      return { ok: true, items };
+    }
+    let receivedBaseline = false;
     workspaceFetch = new Promise<WorkspaceView[]>((resolve) => {
       let done = false;
       let dispose: (() => void) | null = null;
-      const finish = (list: WorkspaceView[]): void => {
+      const finish = (list: WorkspaceView[], ok: boolean): void => {
         if (done) return;
         done = true;
+        receivedBaseline = ok;
+        clearTimeout(timer);
         if (dispose) dispose();
         resolve(list);
       };
@@ -307,22 +313,24 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
         if (v.type !== 'baseline') return;
         archivedSessions = new Set((v.value?.archivedSessionIds ?? []).filter((id): id is string => typeof id === 'string'));
         pinnedSessions = new Set((v.value?.pinnedSessionIds ?? []).filter((id): id is string => typeof id === 'string'));
-        finish(v.value?.items ?? []);
+        finish(v.value?.items ?? [], true);
       });
-      setTimeout(() => {
+      const timer = setTimeout(() => {
         dispose?.();
-        finish([]);
-      }, 4_000);
+        finish([], false);
+      }, 8_000);
     }).finally(() => {
       workspaceFetch = null;
     });
-    return workspaceFetch;
+    const items = await workspaceFetch;
+    return { ok: receivedBaseline, items };
   }
 
   async function refreshWorkspaces(): Promise<WorkspaceView[]> {
-    const views = await fetchWorkspaceViews().catch(() => [] as WorkspaceView[]);
-    if (views.length > 0) rebuildWorkspaceIndex(views);
-    workspaceList = views
+    const res = await fetchWorkspaceViews().catch(() => ({ ok: false, items: [] as WorkspaceView[] }));
+    if (!res.ok) return workspaceViews;
+    rebuildWorkspaceIndex(res.items);
+    workspaceList = res.items
       .map((view) => ({
         id: String(view.workspaceId ?? ''),
         name: String(view.title ?? view.path ?? ''),
@@ -330,7 +338,7 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
         presetIds: [],
       }))
       .filter((workspace) => workspace.id.length > 0);
-    return views;
+    return res.items;
   }
 
   function sessionWorkingDir(item: RealSessionListItem): string {
@@ -876,6 +884,8 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
   let liveStepNo = 0;
   /** 正在流式的回合按会话存一份，sessions.get 时补进快照，避免重进会话看到两份 */
   const liveTurns = new Map<string, Turn>();
+  /** 记录每轮真实起始时间（sessions.send 受理或流 start 时），避免出错/重连丢失 durationMs */
+  const runStartedAtBySession = new Map<string, number>();
   const blockIdsBySession = new Map<string, Map<number, string>>();
   const blockIdByIndex = new Map<number, string>();
 
@@ -1022,12 +1032,14 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
     createdAt: number,
     usage?: Turn['usage'],
   ): Turn {
+    const startedAt = runStartedAtBySession.get(sessionId) ?? createdAt;
+    runStartedAtBySession.set(sessionId, startedAt);
     liveRunId = runId;
     liveTurn = {
       id: canonicalTurnId(runId),
       runId,
       role: 'assistant',
-      createdAt,
+      createdAt: startedAt,
       blocks: [],
       status: 'streaming',
       ...(usage ? { usage } : {}),
@@ -1049,6 +1061,9 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
     if (turn) addUsage(turn, usage);
     const runId = turn?.runId ?? runIdHint ?? liveRunId;
     if (runId) markRunFinished(sessionId, runId);
+    const startedAt = runStartedAtBySession.get(sessionId) ?? turn?.createdAt;
+    const durationMs = typeof startedAt === 'number' ? Math.max(1, Date.now() - startedAt) : undefined;
+    runStartedAtBySession.delete(sessionId);
 
     if (!turn) {
       broadcast('run.finished', {
@@ -1056,6 +1071,7 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
         runId: runId || 'run',
         reason: finalReason,
         ...(usage ? { usage } : {}),
+        ...(durationMs ? { durationMs } : {}),
         ...(errMsg ? { error: errMsg } : {}),
       });
     } else {
@@ -1070,7 +1086,7 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
       pruneEmptyLiveBlocks(turn);
       turn.meta = {
         steps: turn.blocks.length,
-        durationMs: Math.max(1, Date.now() - turn.createdAt),
+        durationMs: durationMs ?? Math.max(1, Date.now() - turn.createdAt),
       };
       let preview = '';
       for (let i = turn.blocks.length - 1; i >= 0; i -= 1) {
@@ -1086,6 +1102,7 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
         runId: runId || 'run',
         reason: finalReason,
         usage: turn.usage ?? usage,
+        ...(durationMs ? { durationMs } : {}),
         ...(errMsg ? { error: errMsg } : {}),
         ...(preview ? { preview } : {}),
       });
@@ -1360,12 +1377,13 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
         }
         if (!liveTurn && finalReason === 'error') {
           const runId = runIdHint ?? canonicalRunId(ev.data?.turn, crypto.randomUUID())!;
+          const startedAt = runStartedAtBySession.get(sessionId) ?? Date.now();
           liveRunId = runId;
           liveTurn = {
             id: canonicalTurnId(runId),
             runId,
             role: 'assistant',
-            createdAt: Date.now(),
+            createdAt: startedAt,
             blocks: errMsg
               ? [{ kind: 'text', id: `${runId}:live:error`, text: `错误：${errMsg}` }]
               : [],
@@ -1389,12 +1407,14 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
       liveStep += 1;
       liveStepNo = typeof frame.step === 'number' ? frame.step : liveStep;
       const previous = liveTurn && liveTurn.runId === runId ? liveTurn : null;
+      const startedAt = runStartedAtBySession.get(sessionId) ?? previous?.createdAt ?? Date.now();
+      runStartedAtBySession.set(sessionId, startedAt);
       liveRunId = runId;
       liveTurn = {
         id: canonicalTurnId(runId),
         runId,
         role: 'assistant',
-        createdAt: previous?.createdAt ?? Date.now(),
+        createdAt: startedAt,
         blocks: [],
         status: 'streaming',
         ...(previous?.usage ? { usage: previous.usage } : {}),
@@ -1717,21 +1737,87 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
       return { session: detail };
     },
 
-    // 真引擎建会话：工作区由客户端指定；没给才回退到默认工作区
+    // 真引擎建会话：工作区由客户端指定；没给才回退到默认/已有工作区
     'sessions.create': async ({ presetId, title, workspaceId: requestedWorkspaceId }) => {
       const agentPreset = resolveHostPreset(presetId);
       let selectedWorkspaceId = String(requestedWorkspaceId ?? '').trim();
       let workspaceTitle = '';
-      if (!selectedWorkspaceId) {
-        const ws = await client.rpc<{ workspace: { workspaceId: string; title?: string } }>(
-          'workspace/initializeDefault',
-          {},
-        );
-        selectedWorkspaceId = ws.workspace.workspaceId;
-        workspaceTitle = ws.workspace.title ?? '';
-      } else {
+
+      // 轻引擎的合成 id `'workspace'` 只在轻引擎内部有效，不能透传给 dsh
+      if (
+        selectedWorkspaceId === 'workspace' &&
+        !workspaceViews.some((view) => view.workspaceId === 'workspace')
+      ) {
+        selectedWorkspaceId = '';
+      }
+
+      if (selectedWorkspaceId) {
+        if (workspaceViews.length === 0) await refreshWorkspaces().catch(() => []);
         const known = workspaceViews.find((view) => view.workspaceId === selectedWorkspaceId);
         workspaceTitle = known?.title ?? known?.path ?? '';
+      } else {
+        // dsh 在已有会话或删除过默认工作区时，workspace/initializeDefault 会合法返回 undefined
+        const ws = await client
+          .rpc<{ workspace?: { workspaceId?: string; title?: string } } | undefined>(
+            'workspace/initializeDefault',
+            {},
+          )
+          .catch(() => undefined);
+        const initId = ws?.workspace?.workspaceId ? String(ws.workspace.workspaceId) : '';
+        if (initId) {
+          selectedWorkspaceId = initId;
+          workspaceTitle = ws?.workspace?.title ?? '';
+        } else {
+          const views =
+            workspaceViews.length > 0
+              ? workspaceViews
+              : await refreshWorkspaces().catch(() => [] as WorkspaceView[]);
+          const activeRoot = activeWorkspaceRoot();
+          const preferred =
+            views.find((view) => view.workspaceId && view.path === activeRoot) ??
+            views.find((view) => Boolean(view.workspaceId));
+          if (preferred?.workspaceId) {
+            selectedWorkspaceId = String(preferred.workspaceId);
+            workspaceTitle = preferred.title ?? preferred.path ?? '';
+          } else {
+            const fallbackDir = activeRoot
+              ? resolve(activeRoot)
+              : resolve(workspaceRoot, 'deepseek-harness');
+            await mkdir(fallbackDir, { recursive: true });
+            const created = await client
+              .rpc<{ workspace?: WorkspaceView } | undefined>('workspace/create', {
+                request: { path: fallbackDir },
+              })
+              .catch(() => undefined);
+            const createdView = created?.workspace;
+            if (createdView?.workspaceId) {
+              selectedWorkspaceId = String(createdView.workspaceId);
+              workspaceTitle = String(createdView.title ?? createdView.path ?? '');
+              workspaceViews = [
+                ...workspaceViews.filter((item) => item.workspaceId !== selectedWorkspaceId),
+                createdView,
+              ];
+              rebuildWorkspaceIndex(workspaceViews);
+              if (createdView.path) workspaceIdByPath.set(createdView.path, selectedWorkspaceId);
+              workspaceList = [
+                ...workspaceList.filter((item) => item.id !== selectedWorkspaceId),
+                {
+                  id: selectedWorkspaceId,
+                  name: workspaceTitle || fallbackDir,
+                  root: String(createdView.path ?? fallbackDir),
+                  presetIds: [],
+                },
+              ];
+            }
+          }
+        }
+      }
+
+      if (!selectedWorkspaceId) {
+        throw Object.assign(
+          new Error('未能初始化工作区：请在侧栏「工作区」里新建或选择一个工作区后重试。'),
+          { code: 'internal' satisfies ProtocolError['code'] },
+        );
       }
       const sessionId = 'session-' + crypto.randomUUID();
       try {
@@ -1847,28 +1933,37 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
 
     // 真引擎的发消息：session/prompt。mode=queue 排队，steer 立刻插入当前回合。
     'sessions.send': async ({ sessionId, text, attachments, files }) => {
-      startFollow(sessionId);
-      await ensureRoutableModel(sessionId);
-      const cleanText = text.trim();
-      const attList = attachments ?? [];
-      const fileList = files ?? [];
-      // 附件由原生收件复制进 workspace/uploads，这里只把 /root/work 下的路径告诉模型，
-      // 不再走 fileUploads/upload 的 base64（旧客户端的 receipts 继续兼容）。
-      const promptText = promptWithProotFiles(cleanText, fileList);
-      broadcastUserTurn(sessionId, userDisplayText(cleanText, text, attList.length + fileList.length));
-      const parts: Array<Record<string, unknown>> = [
-        { type: 'text', text: promptText.length > 0 ? promptText : '请查看并处理我上传的附件。' },
-      ];
-      for (const receiptId of attList) parts.push({ type: 'file', receiptId });
-      await client.rpc('session/prompt', {
-        request: {
-          requestId: crypto.randomUUID(),
-          sessionId,
-          mode: 'queue',
-          content: parts,
-        },
-      });
-      return { accepted: true as const, runId: crypto.randomUUID() };
+      const recordedHere = !runStartedAtBySession.has(sessionId) && !liveTurns.has(sessionId);
+      if (recordedHere) runStartedAtBySession.set(sessionId, Date.now());
+      try {
+        startFollow(sessionId);
+        await ensureRoutableModel(sessionId);
+        const cleanText = text.trim();
+        const attList = attachments ?? [];
+        const fileList = files ?? [];
+        // 附件由原生收件复制进 workspace/uploads，这里只把 /root/work 下的路径告诉模型，
+        // 不再走 fileUploads/upload 的 base64（旧客户端的 receipts 继续兼容）。
+        const promptText = promptWithProotFiles(cleanText, fileList);
+        broadcastUserTurn(sessionId, userDisplayText(cleanText, text, attList.length + fileList.length));
+        const parts: Array<Record<string, unknown>> = [
+          { type: 'text', text: promptText.length > 0 ? promptText : '请查看并处理我上传的附件。' },
+        ];
+        for (const receiptId of attList) parts.push({ type: 'file', receiptId });
+        await client.rpc('session/prompt', {
+          request: {
+            requestId: crypto.randomUUID(),
+            sessionId,
+            mode: 'queue',
+            content: parts,
+          },
+        });
+        return { accepted: true as const, runId: crypto.randomUUID() };
+      } catch (err) {
+        if (recordedHere && !liveTurns.has(sessionId)) {
+          runStartedAtBySession.delete(sessionId);
+        }
+        throw err;
+      }
     },
 
     'sessions.steer': async ({ sessionId, text, attachments, files }) => {
@@ -2112,17 +2207,22 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
         }
         await mkdir(absolute, { recursive: true });
       }
-      const created = await client.rpc<{ workspace?: WorkspaceView }>(
+      const created = await client.rpc<{ workspace?: WorkspaceView } | undefined>(
         'workspace/create',
         { request: { path: absolute } },
       );
-      const view = created.workspace ?? {};
+      const view = created?.workspace ?? {};
       const workspace: Workspace = {
         id: String(view.workspaceId ?? ''),
         name: String(view.title ?? view.path ?? absolute),
         root: String(view.path ?? absolute),
         presetIds: [],
       };
+      if (!workspace.id) {
+        throw Object.assign(new Error('宿主没有返回新工作区信息'), {
+          code: 'internal' satisfies ProtocolError['code'],
+        });
+      }
       if (workspace.id) {
         workspaceViews = [...workspaceViews.filter((item) => item.workspaceId !== workspace.id), view];
         rebuildWorkspaceIndex(workspaceViews);

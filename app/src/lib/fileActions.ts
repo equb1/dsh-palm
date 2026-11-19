@@ -8,6 +8,10 @@ import type { OpenFileResult } from './fileActions.types';
 
 export type { OpenFileResult } from './fileActions.types';
 
+export async function workspaceFileExists(_relPath: string): Promise<boolean> {
+  return false;
+}
+
 export async function openWorkspaceFile(_relPath: string, _mime?: string): Promise<OpenFileResult> {
   return {
     ok: false,

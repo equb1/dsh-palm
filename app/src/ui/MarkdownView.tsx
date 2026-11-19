@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  Alert,
   Clipboard,
   findNodeHandle,
   Image,
@@ -27,9 +28,12 @@ import {
 import { highlight, type SyntaxKind } from './syntax';
 import { TableModal } from './chat/TableModal';
 import { BrandIcon } from './components';
+import { openWorkspaceFile } from '../lib/fileActions';
+import { looksLikeWorkspaceFileRef, normalizeWorkspaceRelPath } from '../lib/generatedFiles';
 import { captureAndShareView, captureAndSaveView } from '../lib/host';
 import { store } from './useStore';
 import { splitStableMarkdown } from './markdown/split';
+import { computeShareTableWeights } from './markdown/tableLayout';
 import { useSmoothedText } from './streaming/useSmoothedText';
 
 type SyntaxStyles = Record<SyntaxKind, TextStyle>;
@@ -54,9 +58,10 @@ type MarkdownStyles = ReturnType<typeof createStyles>;
 const MarkdownStylesContext = React.createContext<{
   styles: MarkdownStyles;
   syntax: SyntaxStyles;
+  forShareCard: boolean;
 } | null>(null);
 
-function useMarkdownStyles(): { styles: MarkdownStyles; syntax: SyntaxStyles } {
+function useMarkdownStyles(): { styles: MarkdownStyles; syntax: SyntaxStyles; forShareCard: boolean } {
   const value = React.useContext(MarkdownStylesContext);
   if (!value) throw new Error('MarkdownView must be rendered inside its styles provider');
   return value;
@@ -180,25 +185,47 @@ function parseInlineTokens(text: string): InlineToken[] {
   return tokens;
 }
 
+function openGeneratedPath(relPath: string): void {
+  void openWorkspaceFile(relPath).then((res) => {
+    if (!res.ok) {
+      Alert.alert(
+        '无法打开文件',
+        res.message ?? '文件可能已被删除、移动，或手机上没有可用的查看器。',
+      );
+    }
+  });
+}
+
 function handleOpenUrl(url?: string): void {
   if (!url) return;
   const target = url.trim();
+  if (!target) return;
   // 网页链接全部在 App 内部 WebView 运行，不跳出 App
   if (/^https?:\/\//i.test(target)) {
     store.openInAppBrowser(target);
     return;
   }
+  if (/^(mailto|tel|sms|dshpalm):/i.test(target)) {
+    Linking.openURL(target).catch(() => {});
+    return;
+  }
+  const relPath = normalizeWorkspaceRelPath(target);
+  if (relPath) {
+    openGeneratedPath(relPath);
+    return;
+  }
   Linking.canOpenURL(target)
     .then((supported) => {
       if (supported) {
-        Linking.openURL(target).catch(() => {});
-      } else {
-        // 部分 deep link 或协议可能 canOpenURL 返回 false，仍尝试唤起
-        Linking.openURL(target).catch(() => {});
+        return Linking.openURL(target);
       }
+      Alert.alert('无法打开链接', `不支持的链接地址：${target}`);
+      return undefined;
     })
     .catch(() => {
-      Linking.openURL(target).catch(() => {});
+      Linking.openURL(target).catch(() => {
+        Alert.alert('无法打开链接', `无法打开：${target}`);
+      });
     });
 }
 
@@ -211,7 +238,7 @@ const InlineTokenSpans = React.memo(function InlineTokenSpans({
   baseStyle?: object;
   trailingCursor?: boolean;
 }): React.ReactElement {
-  const { styles } = useMarkdownStyles();
+  const { styles, forShareCard } = useMarkdownStyles();
   const tokens = parseInlineTokens(text);
 
   return (
@@ -236,12 +263,25 @@ const InlineTokenSpans = React.memo(function InlineTokenSpans({
                 {token.content}
               </Text>
             );
-          case 'code':
+          case 'code': {
+            const fileRelPath = !forShareCard ? looksLikeWorkspaceFileRef(token.content) : null;
+            if (fileRelPath) {
+              return (
+                <Text
+                  key={idx}
+                  style={[styles.inlineCode, styles.inlineCodeLink]}
+                  onPress={() => openGeneratedPath(fileRelPath)}
+                >
+                  {` ${token.content} `}
+                </Text>
+              );
+            }
             return (
               <Text key={idx} style={styles.inlineCode}>
                 {` ${token.content} `}
               </Text>
             );
+          }
           case 'link':
             return (
               <Text
@@ -537,7 +577,7 @@ function parseMarkdownBlocks(rawText: string): BlockItem[] {
  * ------------------------------------------------------------------ */
 
 function CodeBlockView({ lang, code }: { lang: string; code: string }): React.ReactElement {
-  const { styles, syntax } = useMarkdownStyles();
+  const { styles, syntax, forShareCard } = useMarkdownStyles();
   const [copied, setCopied] = React.useState(false);
   const timerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -560,44 +600,53 @@ function CodeBlockView({ lang, code }: { lang: string; code: string }): React.Re
 
   const displayLang = lang ? lang.toUpperCase() : 'TEXT';
   const tokens = React.useMemo(() => highlight(code, lang), [code, lang]);
+  const codeText = (
+    <Text style={[styles.codeBlockText, forShareCard && styles.codeBlockTextShare]} selectable={!forShareCard}>
+      {tokens.map((token, i) =>
+        token.kind === 'plain' ? (
+          token.text
+        ) : (
+          <Text key={i} style={syntax[token.kind]}>
+            {token.text}
+          </Text>
+        ),
+      )}
+    </Text>
+  );
 
   return (
     <View style={styles.codeBlockWrap}>
       <View style={styles.codeBlockHeader}>
         <Text style={styles.codeBlockLang}>{displayLang}</Text>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="复制代码"
-          onPress={handleCopy}
-          hitSlop={6}
-          style={({ pressed }) => [
-            styles.codeCopyBtn,
-            copied && styles.codeCopyBtnCopied,
-            pressed && styles.codeCopyBtnPressed,
-          ]}
-        >
-          <Text style={[styles.codeCopyText, copied && styles.codeCopyTextCopied]}>
-            {copied ? '✓ 已复制' : '❐ 复制'}
-          </Text>
-        </Pressable>
+        {!forShareCard ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="复制代码"
+            onPress={handleCopy}
+            hitSlop={6}
+            style={({ pressed }) => [
+              styles.codeCopyBtn,
+              copied && styles.codeCopyBtnCopied,
+              pressed && styles.codeCopyBtnPressed,
+            ]}
+          >
+            <Text style={[styles.codeCopyText, copied && styles.codeCopyTextCopied]}>
+              {copied ? '✓ 已复制' : '❐ 复制'}
+            </Text>
+          </Pressable>
+        ) : null}
       </View>
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={styles.codeScroll}
-      >
-        <Text style={styles.codeBlockText} selectable>
-          {tokens.map((token, i) =>
-            token.kind === 'plain' ? (
-              token.text
-            ) : (
-              <Text key={i} style={syntax[token.kind]}>
-                {token.text}
-              </Text>
-            ),
-          )}
-        </Text>
-      </ScrollView>
+      {forShareCard ? (
+        <View style={styles.codeScroll}>{codeText}</View>
+      ) : (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.codeScroll}
+        >
+          {codeText}
+        </ScrollView>
+      )}
     </View>
   );
 }
@@ -654,12 +703,16 @@ function TableView({
   align: Array<'left' | 'center' | 'right'>;
   rows: string[][];
 }): React.ReactElement {
-  const { styles } = useMarkdownStyles();
+  const { styles, forShareCard } = useMarkdownStyles();
   const [modalOpen, setModalOpen] = React.useState(false);
   const [copied, setCopied] = React.useState(false);
   const [saved, setSaved] = React.useState(false);
   const tableRef = React.useRef<React.ComponentRef<typeof View>>(null);
   const wide = header.length >= 4;
+  const shareWeights = React.useMemo(
+    () => (forShareCard ? computeShareTableWeights(header, rows) : []),
+    [forShareCard, header, rows],
+  );
   const cellAlign = (col: number): TextStyleAlign => {
     return align[col] ?? 'left';
   };
@@ -698,6 +751,79 @@ function TableView({
     if (!node) return;
     void captureAndShareView(node, '表格分享');
   };
+
+  const tableGrid = (
+    <View
+      ref={tableRef}
+      collapsable={false}
+      style={[styles.tableGrid, forShareCard && styles.tableGridShare]}
+    >
+      <View style={[styles.tableRow, styles.tableHeaderRow, forShareCard && styles.tableRowShare]}>
+        {header.map((cell, col) => (
+          <View
+            key={col}
+            style={[
+              styles.tableCell,
+              col === 0 ? styles.tableCellFirst : null,
+              forShareCard
+                ? [
+                    wide ? styles.tableCellShareNarrow : null,
+                    { flex: shareWeights[col] ?? 1, minWidth: 0 },
+                  ]
+                : wide
+                  ? styles.tableCellWide
+                  : { flex: 1 },
+            ]}
+          >
+            <InlineText
+              text={cell}
+              baseStyle={{ ...styles.tableHeaderText, textAlign: cellAlign(col) }}
+            />
+          </View>
+        ))}
+      </View>
+      {rows.map((row, r) => (
+        <View
+          key={r}
+          style={[
+            styles.tableRow,
+            r % 2 === 1 ? styles.tableRowStripe : null,
+            forShareCard && styles.tableRowShare,
+          ]}
+        >
+          {header.map((_, col) => {
+            const cell = row[col] ?? '';
+            return (
+              <View
+                key={col}
+                style={[
+                  styles.tableCell,
+                  col === 0 ? styles.tableCellFirst : null,
+                  forShareCard
+                    ? [
+                        wide ? styles.tableCellShareNarrow : null,
+                        { flex: shareWeights[col] ?? 1, minWidth: 0 },
+                      ]
+                    : wide
+                      ? styles.tableCellWide
+                      : { flex: 1 },
+                ]}
+              >
+                <InlineText
+                  text={cell}
+                  baseStyle={{ ...styles.tableCellText, textAlign: cellAlign(col) }}
+                />
+              </View>
+            );
+          })}
+        </View>
+      ))}
+    </View>
+  );
+
+  if (forShareCard) {
+    return <View style={styles.tableCardContainer}>{tableGrid}</View>;
+  }
 
   return (
     <View style={styles.tableCardContainer}>
@@ -746,44 +872,7 @@ function TableView({
 
       {/* 横向滚动表格正文：截图 Ref 仅挂载在包含所有列完整宽度的 tableGrid 上，不包含上方操作栏 */}
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tableScrollContent}>
-        <View ref={tableRef} collapsable={false} style={styles.tableGrid}>
-          <View style={[styles.tableRow, styles.tableHeaderRow]}>
-            {header.map((cell, col) => (
-              <View
-                key={col}
-                style={[
-                  styles.tableCell,
-                  col === 0 ? styles.tableCellFirst : null,
-                  wide ? styles.tableCellWide : { flex: 1 },
-                ]}
-              >
-                <InlineText
-                  text={cell}
-                  baseStyle={{ ...styles.tableHeaderText, textAlign: cellAlign(col) }}
-                />
-              </View>
-            ))}
-          </View>
-          {rows.map((row, r) => (
-            <View key={r} style={[styles.tableRow, r % 2 === 1 ? styles.tableRowStripe : null]}>
-              {row.map((cell, col) => (
-                <View
-                  key={col}
-                  style={[
-                    styles.tableCell,
-                    col === 0 ? styles.tableCellFirst : null,
-                    wide ? styles.tableCellWide : { flex: 1 },
-                  ]}
-                >
-                  <InlineText
-                    text={cell}
-                    baseStyle={{ ...styles.tableCellText, textAlign: cellAlign(col) }}
-                  />
-                </View>
-              ))}
-            </View>
-          ))}
-        </View>
+        {tableGrid}
       </ScrollView>
 
       {modalOpen ? (
@@ -818,6 +907,8 @@ export interface MarkdownViewProps {
   selectionResetKey?: number;
   /** 允许覆盖原生可选中态（默认仅在流式结束后开启行内自由选择） */
   selectable?: boolean;
+  /** 分享长图卡片模式：隐藏交互工具栏并禁用横向滚动条，确保表格/代码块全宽折行 */
+  forShareCard?: boolean;
 }
 
 type ProseBlockItem = Extract<BlockItem, { type: 'quote' | 'ul' | 'ol' | 'p' }>;
@@ -1160,6 +1251,7 @@ function MarkdownViewImpl({
   fontScale = 1,
   selectionResetKey,
   selectable,
+  forShareCard = false,
 }: MarkdownViewProps): React.ReactElement {
   const theme = useTheme();
   const baseStyles = useThemedStyles(createStyles);
@@ -1180,7 +1272,10 @@ function MarkdownViewImpl({
     [activeStreaming, visibleText],
   );
   // 关键：Provider value 不能每帧新建，否则内部消费方全部重渲染。
-  const markdownContext = React.useMemo(() => ({ styles, syntax }), [styles, syntax]);
+  const markdownContext = React.useMemo(
+    () => ({ styles, syntax, forShareCard }),
+    [styles, syntax, forShareCard],
+  );
 
   return (
     <MarkdownStylesContext.Provider value={markdownContext}>
@@ -1248,6 +1343,10 @@ const createStyles = ({ palette: c, semantic: s }: Theme) =>
     borderColor: c.border,
     borderRadius: 4,
     paddingHorizontal: 5,
+  },
+  inlineCodeLink: {
+    color: s.link,
+    textDecorationLine: 'underline',
   },
   link: {
     color: s.link,
@@ -1356,6 +1455,9 @@ const createStyles = ({ palette: c, semantic: s }: Theme) =>
     lineHeight: 17,
     color: c.codeText,
   },
+  codeBlockTextShare: {
+    flexShrink: 1,
+  },
   /* 图片 */
   imageCard: {
     marginVertical: 6,
@@ -1454,6 +1556,10 @@ const createStyles = ({ palette: c, semantic: s }: Theme) =>
     borderRadius: radius.sm,
     overflow: 'hidden',
   },
+  tableGridShare: {
+    alignSelf: 'stretch',
+    width: '100%',
+  },
   tableHeaderBar: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1493,6 +1599,9 @@ const createStyles = ({ palette: c, semantic: s }: Theme) =>
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: c.border,
   },
+  tableRowShare: {
+    width: '100%',
+  },
   tableHeaderRow: {
     backgroundColor: c.glassStrong,
     borderTopWidth: 0,
@@ -1508,6 +1617,10 @@ const createStyles = ({ palette: c, semantic: s }: Theme) =>
   },
   tableCellWide: {
     minWidth: 100,
+  },
+  tableCellShareNarrow: {
+    paddingHorizontal: 6,
+    paddingVertical: 6,
   },
   tableCellFirst: { borderLeftWidth: 0 },
   tableHeaderText: { color: c.text, fontSize: 12, fontWeight: '500', lineHeight: 18 },

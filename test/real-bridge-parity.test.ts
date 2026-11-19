@@ -17,6 +17,7 @@ let bridge: RealBridge;
 let fake: Server;
 let client: EngineClient;
 let itemDeleted = false;
+let initDefaultReturnsUndefined = false;
 
 function jsonl(events: Array<Record<string, unknown>>): string {
   return events.map((event) => JSON.stringify({ type: 'event', event })).join('\n') + '\n';
@@ -79,7 +80,9 @@ before(async () => {
         };
       } else if (method === 'session/modelCatalog') value = { groups: [] };
       else if (method === 'workspace/initializeDefault') {
-        value = { workspace: { workspaceId: 'ws-test', title: 'Test', path: workspace } };
+        value = initDefaultReturnsUndefined
+          ? undefined
+          : { workspace: { workspaceId: 'ws-test', title: 'Test', path: workspace } };
       } else if (method === 'workspace/create') {
         value = { workspace: { workspaceId: 'ws-test', title: 'Test', path: workspace } };
       } else if (method === 'session/create') value = {};
@@ -176,6 +179,26 @@ describe('真桥平权：完整引擎 delete/search/shell/workspace', () => {
       title: '新会话',
     });
     assert.equal(created.session.workspaceId, 'ws-test');
+  });
+
+  it('initializeDefault 返回 undefined（或带轻引擎 workspace）时回退已有工作区不报错', async () => {
+    initDefaultReturnsUndefined = true;
+    try {
+      const noWs = await client.request('sessions.create', {
+        presetId: 'standard',
+        title: '除非',
+      });
+      assert.equal(noWs.session.workspaceId, 'ws-test');
+
+      const lightWs = await client.request('sessions.create', {
+        presetId: 'standard',
+        workspaceId: 'workspace',
+        title: '切引擎后',
+      });
+      assert.equal(lightWs.session.workspaceId, 'ws-test');
+    } finally {
+      initDefaultReturnsUndefined = false;
+    }
   });
 
   it('sessions.delete 删目录并从列表/搜索隐藏', async () => {

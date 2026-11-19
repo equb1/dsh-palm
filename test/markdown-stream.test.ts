@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import { splitStableMarkdown } from '../app/src/ui/markdown/split';
+import { computeShareTableWeights } from '../app/src/ui/markdown/tableLayout';
 import {
   nextRevealLength,
   safeMarkdownRevealIndex,
@@ -72,5 +73,25 @@ describe('流式 Markdown · reveal', () => {
     assert.equal(safeMarkdownRevealIndex(text, 5, 0), 3);
     // 若已推进到星号之后且无可回退空间，直接向前推进防止卡死
     assert.equal(safeMarkdownRevealIndex(text, 5, 4), 5);
+  });
+});
+
+describe('分享长图表格列宽权重 · computeShareTableWeights', () => {
+  it('窄列与长正文列按视觉宽度比例分配且保留合理下限', () => {
+    const weights = computeShareTableWeights(
+      ['日期', '在职期间主张什么'],
+      [
+        ['9/25 法定节假日', '钱，1103 元（300%），当月工资一并发放，不以补休替代。'],
+        ['9/26-27 休息日', '假，2 天补休，公司应优先安排倒休并在年底前兑现。'],
+      ],
+    );
+    assert.equal(weights.length, 2);
+    assert.ok(weights[0]! >= 10 && weights[0]! < weights[1]!);
+    assert.ok(weights[1]! >= 30);
+  });
+
+  it('空表返回非零均分权重', () => {
+    assert.deepEqual(computeShareTableWeights(['A', 'B', 'C'], []), [6, 6, 6]);
+    assert.deepEqual(computeShareTableWeights(['单列'], [['x']]), [1]);
   });
 });

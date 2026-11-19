@@ -3451,11 +3451,18 @@ export class Store {
     const rawTitle = outgoing || this.state.pendingAttachments[0]?.name || '新会话';
     this.patch({ busy: true, error: null });
     try {
+      const draftWorkspaceId =
+        this.state.engineKind !== 'light' && this.state.draftWorkspaceId === 'workspace'
+          ? null
+          : this.state.draftWorkspaceId;
       const { session } = await this.client.request('sessions.create', {
         presetId,
-        ...(this.state.draftWorkspaceId ? { workspaceId: this.state.draftWorkspaceId } : {}),
+        ...(draftWorkspaceId ? { workspaceId: draftWorkspaceId } : {}),
         title: rawTitle.length > 18 ? `${rawTitle.slice(0, 18)}…` : rawTitle,
       });
+      if (session.workspaceId && !this.state.workspaces.some((w) => w.id === session.workspaceId)) {
+        void this.refreshWorkspaces();
+      }
       await this.openSession(session.id);
       // 首页选的模型/权限带进新会话
       if (draftPermission) await this.setPermission(draftPermission);
@@ -3584,6 +3591,7 @@ export class Store {
     // 先发请求再插气泡会让权威 turn 排在前面，替换逻辑找不到它，界面出现两条。
     const optimisticId = running ? this.appendOptimisticSteer(currentId, outgoing) : null;
     this.lastStreamActivityAt = this.now();
+    if (!running) this.runStartedAt = this.now();
     try {
       if (running) {
         await this.client.request('sessions.steer', payload);
@@ -3628,6 +3636,7 @@ export class Store {
             return true;
           }
         }
+        this.runStartedAt = null;
         this.patch({ busy: false });
         this.fail(steerError);
         return false;
@@ -5195,7 +5204,14 @@ export class Store {
     try {
       const { workspace } = await this.client.request('workspaces.create', { path: name });
       const workspaces = [...this.state.workspaces.filter((item) => item.id !== workspace.id), workspace];
-      this.patch({ workspaces, error: null });
+      const source = this.sessionSource();
+      this.patch({
+        workspaces,
+        ...(source
+          ? { workspaceCache: { ...this.state.workspaceCache, [source]: workspaces } }
+          : {}),
+        error: null,
+      });
       return true;
     } catch (error) {
       this.setError(humanizeError(error));
@@ -6681,9 +6697,17 @@ export class Store {
       }
 
       case 'run.started': {
-        // 回合开始：界面要变成"生成中"，发送键变成停止键，列表也立刻变运行中
-        this.runStartedAt = Date.now();
+        // 回合开始：界面要变成"生成中"，发送键变成停止键，列表也立刻变运行中；
+        // 完整引擎多步骤会重复下发 run.started，同一轮次保留最早发送/开始时间戳，不覆盖整轮用时。
         const startedRunId = (data as { runId?: string }).runId;
+        const isDifferentRun = Boolean(
+          this.activeRun &&
+            (this.activeRun.sessionId !== data.sessionId ||
+              (startedRunId && this.activeRun.runId && this.activeRun.runId !== startedRunId)),
+        );
+        if (!this.runStartedAt || isDifferentRun) {
+          this.runStartedAt = Date.now();
+        }
         if (data.sessionId === currentId) {
           this.activeRun = {
             sessionId: data.sessionId,
@@ -6737,8 +6761,14 @@ export class Store {
         for (const [id, a] of Object.entries(approvals)) {
           if (!runId || a.runId === runId) delete approvals[id];
         }
-        const durationMs =
+        const serverDurationMs =
+          typeof (data as { durationMs?: unknown }).durationMs === 'number' &&
+          (data as { durationMs: number }).durationMs > 0
+            ? (data as { durationMs: number }).durationMs
+            : null;
+        const localDurationMs =
           !staleFinish && this.runStartedAt ? Math.max(1, Date.now() - this.runStartedAt) : null;
+        const durationMs = serverDurationMs ?? localDurationMs;
         if (!staleFinish) this.runStartedAt = null;
         const reason = (data as { reason?: string }).reason;
         const finalStatus: Turn['status'] =

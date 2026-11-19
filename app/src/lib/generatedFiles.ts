@@ -26,6 +26,8 @@ export interface GeneratedFile {
   kind: GeneratedFileKind;
   /** 工作区列表兜底时的修改时间，用于排序 */
   mtime?: number;
+  /** 面板打开时校验工作区磁盘，已不存在时标记为 true */
+  deleted?: boolean;
 }
 
 type ToolBlock = Extract<Block, { kind: 'tool' }>;
@@ -69,17 +71,28 @@ const RESULT_SPECS: Record<string, ResultSpec> = {
 };
 
 const WORKSPACE_ROOTS = ['/root/work/', '/workspace/', 'files/workspace/', 'workspace/'] as const;
+const EXTERNAL_URL_RE = /^(https?|mailto|tel|sms|data|blob|javascript|dshpalm):/i;
+const FILE_SCHEME_RE = /^(?:file:\/\/|sandbox:\/\/|sandbox:|dshfile:\/\/|dshfile:)/i;
+const DOC_OR_MEDIA_EXT_RE =
+  /\.(docx|doc|xlsx|xls|pptx|ppt|pdf|png|jpe?g|webp|gif|svg|csv|html|htm|zip|mp3|wav|mp4)$/i;
+const WORKSPACE_PATH_EXT_RE =
+  /\.(docx|doc|xlsx|xls|pptx|ppt|pdf|png|jpe?g|webp|gif|svg|csv|txt|md|json|html|htm|zip|mp3|wav|mp4)$/i;
 
 /**
- * 把轻引擎 `/workspace/...`、完整引擎 `/root/work/...`、原生 files/workspace
- * 以及相对路径统一成工作区 relPath。非法路径返回 null。
+ * 把轻引擎 `/workspace/...`、完整引擎 `/root/work/...`、原生 files/workspace、
+ * `sandbox:` / `file://` URL 以及相对路径统一成工作区 relPath。非法或外链返回 null。
  */
 export function normalizeWorkspaceRelPath(input: string): string | null {
   let raw = String(input ?? '').trim();
   if (!raw) return null;
-  if (raw.startsWith('file://')) {
+  if (EXTERNAL_URL_RE.test(raw)) return null;
+  const schemeMatch = FILE_SCHEME_RE.exec(raw);
+  if (schemeMatch) {
+    raw = raw.slice(schemeMatch[0].length);
+    const hashOrQuery = raw.search(/[?#]/);
+    if (hashOrQuery >= 0) raw = raw.slice(0, hashOrQuery);
     try {
-      raw = decodeURIComponent(raw.slice('file://'.length));
+      raw = decodeURIComponent(raw);
     } catch {
       return null;
     }
@@ -89,13 +102,31 @@ export function normalizeWorkspaceRelPath(input: string): string | null {
   raw = raw.replace(/^[`'"“”‘’（(【\[]+/u, '').replace(/[`'"“”‘’）)】\]]+$/u, '');
   const root = WORKSPACE_ROOTS.find((prefix) => raw.startsWith(prefix));
   if (root) raw = raw.slice(root.length);
-  else if (raw.startsWith('/')) return null;
-  else raw = raw.replace(/^\/+/, '');
+  else {
+    const filesWsIdx = raw.indexOf('/files/workspace/');
+    if (filesWsIdx >= 0) raw = raw.slice(filesWsIdx + '/files/workspace/'.length);
+    else if (raw.startsWith('/')) return null;
+    else raw = raw.replace(/^\/+/, '');
+  }
   raw = raw.replace(/^\.\//, '').replace(/\/+$/, '');
   if (!raw) return null;
   const segments = raw.split('/');
   if (segments.some((segment) => !segment || segment === '.' || segment === '..')) return null;
   return segments.join('/');
+}
+
+/**
+ * 识别正文行内代码（如 `` `docs/在职仲裁方案与取舍.docx` ``）是否为工作区产物文件引用。
+ */
+export function looksLikeWorkspaceFileRef(input: string): string | null {
+  const trimmed = String(input ?? '').trim();
+  if (!trimmed || trimmed.length > 220 || /[\r\n]/.test(trimmed)) return null;
+  const relPath = normalizeWorkspaceRelPath(trimmed);
+  if (!relPath) return null;
+  if (relPath.includes('/')) {
+    return WORKSPACE_PATH_EXT_RE.test(relPath) ? relPath : null;
+  }
+  return DOC_OR_MEDIA_EXT_RE.test(relPath) ? relPath : null;
 }
 
 /** UI 上显示当前引擎的物理工作区根 */

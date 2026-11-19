@@ -470,6 +470,7 @@ export function projectRecords(records: RealRecord[], options: ProjectOptions = 
 
   let current: Turn | null = null;
   let currentTurnNo = -1;
+  let lastTurnBoundaryTime: number | null = null;
 
   const toolIndex = new Map<string, Extract<Block, { kind: 'tool' }>>();
   const seenAssistant = new Set<string>();
@@ -516,6 +517,7 @@ export function projectRecords(records: RealRecord[], options: ProjectOptions = 
 
         current = newTurn('user', time, typeof d.id === 'string' ? d.id : undefined);
         currentTurnNo = -1;
+        lastTurnBoundaryTime = time;
         const userId = current.id;
         current.blocks = contentToBlocks(d.content, userId);
         current.status = 'done';
@@ -680,20 +682,31 @@ export function projectRecords(records: RealRecord[], options: ProjectOptions = 
           }
         }
         if (targets.length === 0 && current?.role === 'assistant') targets.push(current);
+        const turnStartAt =
+          lastTurnBoundaryTime !== null && lastTurnBoundaryTime <= time
+            ? lastTurnBoundaryTime
+            : targets[0] && targets[0].createdAt > 0 && targets[0].createdAt <= time
+              ? targets[0].createdAt
+              : time;
         if (targets.length === 0 && status === 'error') {
           const last = turns[turns.length - 1];
           const repeated = last?.role === 'assistant' && last.status === 'error';
-          if (!repeated) targets.push(newTurn('assistant', time, undefined, runId));
+          if (!repeated) targets.push(newTurn('assistant', turnStartAt, undefined, runId));
         }
+        const turnDurationMs = time > turnStartAt ? time - turnStartAt : 1;
         for (let i = 0; i < targets.length; i += 1) {
           const target = targets[i]!;
           target.status = status;
           if (status === 'error' && errMsg && target.blocks.length === 0) {
             target.blocks.push({ kind: 'text', id: `err-${turns.length}-${i}`, text: `错误：${errMsg}` });
           }
-          target.meta = { steps: target.blocks.length };
+          target.meta = {
+            steps: target.blocks.length,
+            ...(i === targets.length - 1 ? { durationMs: turnDurationMs } : {}),
+          };
           addUsage(target, usageFrom(d.usage));
         }
+        lastTurnBoundaryTime = time;
         if (current && targets.includes(current)) {
           current = null;
           currentTurnNo = -1;

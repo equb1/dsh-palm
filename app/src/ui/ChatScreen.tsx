@@ -49,6 +49,7 @@ import {
   workspaceRootLabel,
   type GeneratedFile,
 } from '../lib/generatedFiles';
+import { workspaceFileExists } from '../lib/fileActions';
 import { TurnView, JumpButton, PlanReviewSheet } from './chat';
 import { ChatSkeleton } from './Skeletons';
 import type { AttachmentKind } from '../lib/attachments/types';
@@ -319,13 +320,48 @@ function ChatScreenInner({
     () => (state.engineKind === 'remote' ? stripEngineNoticeTurns(session.turns) : session.turns),
     [session.turns, state.engineKind],
   );
-  // 生成文件面板：打开时才算，避免每个 token 扫全历史工具结果。
+  // 生成文件面板：打开时才算，避免每个 token 扫全历史工具结果，并校验文件是否仍存在。
   const openGeneratedFiles = React.useCallback((): void => {
     setFilesOpen(true);
     const parsed = collectGeneratedFiles(session.turns);
     if (parsed.length > 0) {
       setSheetFiles(parsed);
       setSheetFallback(false);
+      void (async () => {
+        if (state.engineKind !== 'remote') {
+          const checked = await Promise.all(
+            parsed.map(async (file) => ({
+              ...file,
+              deleted: !(await workspaceFileExists(file.relPath)),
+            })),
+          );
+          setSheetFiles(checked);
+          return;
+        }
+        // 远端电脑宿主按父目录查询实际存在性（失败时不误判为已删除）
+        const dirCache = new Map<string, Set<string> | null>();
+        const checked = await Promise.all(
+          parsed.map(async (file) => {
+            const slash = file.relPath.lastIndexOf('/');
+            const dir = slash > 0 ? `/${file.relPath.slice(0, slash)}` : '/';
+            const leaf = slash > 0 ? file.relPath.slice(slash + 1) : file.relPath;
+            if (!dirCache.has(dir)) {
+              try {
+                const res = await store.listWorkspace(dir);
+                dirCache.set(
+                  dir,
+                  new Set(res.entries.filter((e) => e.kind === 'file').map((e) => e.name)),
+                );
+              } catch {
+                dirCache.set(dir, null);
+              }
+            }
+            const names = dirCache.get(dir);
+            return names ? { ...file, deleted: !names.has(leaf) } : file;
+          }),
+        );
+        setSheetFiles(checked);
+      })();
       return;
     }
     // 完整引擎的 /root/work 工具结果格式不固定：兜底列工作区最近文件，
@@ -350,7 +386,7 @@ function ChatScreenInner({
         .slice(0, 30);
       setSheetFiles(list);
     })();
-  }, [session.turns]);
+  }, [session.turns, state.engineKind]);
 
   React.useEffect(() => {
     setSheetFiles([]);

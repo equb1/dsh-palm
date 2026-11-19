@@ -140,7 +140,7 @@ export function ShareTurnSheet({
                 <View style={styles.assistantBlock}>
                   <Text style={styles.assistantLabel}>答</Text>
                   <View style={styles.mdContainer}>
-                    <MarkdownView text={assistantText} />
+                    <MarkdownView text={assistantText} selectable={false} forShareCard />
                   </View>
                 </View>
 
@@ -262,6 +262,7 @@ const createStyles = ({ palette: c }: Theme) =>
       paddingBottom: 36,
       borderWidth: 1,
       borderColor: '#E2E8F0',
+      overflow: 'hidden',
     },
     cardHeader: {
       flexDirection: 'row',
@@ -306,7 +307,7 @@ const createStyles = ({ palette: c }: Theme) =>
     },
     assistantBlock: {
       marginVertical: space.xs,
-      overflow: 'visible',
+      overflow: 'hidden',
     },
     assistantLabel: {
       color: '#10B981',
@@ -318,7 +319,7 @@ const createStyles = ({ palette: c }: Theme) =>
     mdContainer: {
       minHeight: 40,
       paddingBottom: 10,
-      overflow: 'visible',
+      overflow: 'hidden',
     },
     cardFooter: {
       flexDirection: 'row',

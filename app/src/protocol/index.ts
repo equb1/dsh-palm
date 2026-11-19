@@ -426,6 +426,7 @@ export interface EventPayloads {
     runId: string;
     reason: 'done' | 'stopped' | 'error' | 'capability_missing';
     usage?: { inputTokens?: number; outputTokens?: number };
+    durationMs?: number;
     error?: string;
     preview?: string;
   };

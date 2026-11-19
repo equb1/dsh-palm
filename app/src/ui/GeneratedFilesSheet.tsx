@@ -47,6 +47,8 @@ export function GeneratedFilesSheet({
   }, [visible]);
 
   const busy = opening !== null || sharing !== null;
+  const deletedCount = files.filter((file) => file.deleted).length;
+  const activeCount = files.length - deletedCount;
 
   const open = async (file: GeneratedFile): Promise<void> => {
     if (busy) return;
@@ -93,22 +95,37 @@ export function GeneratedFilesSheet({
               <>
                 <Text style={styles.count}>
                   {fallback
-                    ? `本会话工具记录未解析到文件，以下是工作区最近文件（${files.length} 个）`
-                    : `共 ${files.length} 个文件 · 可打开或分享`}
+                    ? `本会话工具记录未解析到文件，以下是工作区最近文件（${activeCount} 个）`
+                    : deletedCount > 0
+                      ? `可用 ${activeCount} 个 · 已删除 ${deletedCount} 个（已用删除线标出）`
+                      : `共 ${files.length} 个文件 · 可打开或分享`}
                 </Text>
                 {files.map((file) => {
+                  const isDeleted = Boolean(file.deleted);
                   const openingThis = opening === file.relPath;
                   const sharingThis = sharing === file.relPath;
                   return (
-                    <View key={file.relPath} style={styles.row}>
-                      <View style={styles.badge}>
-                        <Text style={styles.badgeText}>{generatedFileLabel(file.kind)}</Text>
+                    <View key={file.relPath} style={[styles.row, isDeleted && styles.rowDeleted]}>
+                      <View style={[styles.badge, isDeleted && styles.badgeDeleted]}>
+                        <Text style={[styles.badgeText, isDeleted && styles.badgeTextDeleted]}>
+                          {generatedFileLabel(file.kind)}
+                        </Text>
                       </View>
                       <View style={styles.meta}>
-                        <Text style={styles.name} numberOfLines={1}>
-                          {file.name}
-                        </Text>
-                        <Text style={styles.path} numberOfLines={1}>
+                        <View style={styles.nameRow}>
+                          <Text
+                            style={[styles.name, isDeleted && styles.nameDeleted]}
+                            numberOfLines={1}
+                          >
+                            {file.name}
+                          </Text>
+                          {isDeleted ? (
+                            <View style={styles.deletedTag}>
+                              <Text style={styles.deletedTagText}>已删除</Text>
+                            </View>
+                          ) : null}
+                        </View>
+                        <Text style={[styles.path, isDeleted && styles.pathDeleted]} numberOfLines={1}>
                           {`${workspaceRoot}/${file.relPath}`}
                         </Text>
                       </View>
@@ -116,14 +133,14 @@ export function GeneratedFilesSheet({
                         <Btn
                           label={openingThis ? '打开中…' : '打开'}
                           kind="ghost"
-                          disabled={busy}
+                          disabled={busy || isDeleted}
                           onPress={() => void open(file)}
                           style={styles.openBtn}
                         />
                         <Btn
                           label={sharingThis ? '分享中…' : '分享'}
                           kind="ghost"
-                          disabled={busy}
+                          disabled={busy || isDeleted}
                           onPress={() => void share(file)}
                           style={styles.openBtn}
                         />
@@ -180,6 +197,9 @@ const createStyles = ({ palette: c, semantic: s }: Theme) =>
     paddingVertical: 6,
     borderRadius: radius.sm,
   },
+  rowDeleted: {
+    opacity: 0.72,
+  },
   badge: {
     minWidth: 46,
     paddingHorizontal: 8,
@@ -188,10 +208,29 @@ const createStyles = ({ palette: c, semantic: s }: Theme) =>
     backgroundColor: s.accentSoft,
     alignItems: 'center',
   },
+  badgeDeleted: {
+    backgroundColor: c.glassStrong,
+  },
   badgeText: { color: c.blue, fontSize: 11, fontWeight: '600' },
+  badgeTextDeleted: { color: c.textFaint },
   meta: { flex: 1, gap: 2 },
-  name: { color: c.text, fontSize: 14, fontWeight: '500' },
+  nameRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  name: { color: c.text, fontSize: 14, fontWeight: '500', flexShrink: 1 },
+  nameDeleted: {
+    color: c.textFaint,
+    textDecorationLine: 'line-through',
+  },
+  deletedTag: {
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    borderRadius: radius.xs,
+    backgroundColor: c.glassStrong,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: c.border,
+  },
+  deletedTagText: { color: c.textFaint, fontSize: 10, fontWeight: '500' },
   path: { color: c.textFaint, fontSize: 11 },
+  pathDeleted: { textDecorationLine: 'line-through' },
   actions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   openBtn: { height: 34, paddingHorizontal: 8 },
   notice: { color: c.textDim, fontSize: 12, lineHeight: 18, paddingHorizontal: 18, paddingTop: 6 },

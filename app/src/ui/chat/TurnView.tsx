@@ -3,7 +3,6 @@ import {
   Animated,
   Clipboard,
   Easing,
-  LayoutAnimation,
   Pressable,
   ScrollView,
   Share,
@@ -30,55 +29,52 @@ import { ReadonlyQaCard } from './ReadonlyQaCard';
 import { ShareTurnSheet } from './ShareTurnSheet';
 
 /**
- * 共享折叠动效：全部走 useNativeDriver: true（chevron 旋转 + 内容 opacity/translateY），
- * 并只在用户主动切换展开/收起状态时触发一次原生 LayoutAnimation 过渡高度，
- * 彻底消除旧 maxHeight JS 插值在流式期间每帧重排导致的掉帧卡顿。
+ * 共享折叠动效：全部走 useNativeDriver: true，且 renderBody 与 open 严格同步，
+ * 不使用延迟卸载也不在列表内触发原生 LayoutAnimation，避免收起时下方正文在 Android Fabric
+ * 上出现重排闪烁回弹，以及流式输出期间展开/收起卡顿。
  */
 function useCollapsibleMotion(open: boolean, _defaultMaxHeight: number) {
-  const expandAnim = React.useRef(new Animated.Value(open ? 1 : 0)).current;
-  const [renderBody, setRenderBody] = React.useState(open);
+  const chevronAnim = React.useRef(new Animated.Value(open ? 1 : 0)).current;
+  const opacityAnim = React.useRef(new Animated.Value(open ? 1 : 0)).current;
   const prevOpenRef = React.useRef(open);
 
   React.useEffect(() => {
     const toggled = prevOpenRef.current !== open;
     prevOpenRef.current = open;
-    if (toggled) {
-      LayoutAnimation.configureNext({
-        duration: open ? 180 : 140,
-        create: { type: LayoutAnimation.Types.easeOut, property: LayoutAnimation.Properties.opacity },
-        update: { type: LayoutAnimation.Types.easeOut },
-      });
-    }
-    if (open) setRenderBody(true);
-    Animated.timing(expandAnim, {
+    Animated.timing(chevronAnim, {
       toValue: open ? 1 : 0,
-      duration: open ? 180 : 140,
+      duration: 140,
       easing: Easing.out(Easing.cubic),
       useNativeDriver: true,
-    }).start(({ finished }) => {
-      if (finished && !open) setRenderBody(false);
-    });
-  }, [expandAnim, open]);
+    }).start();
+    if (!open) {
+      opacityAnim.setValue(0);
+      return;
+    }
+    if (toggled) {
+      opacityAnim.setValue(0);
+      Animated.timing(opacityAnim, {
+        toValue: 1,
+        duration: 120,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }).start();
+    } else {
+      opacityAnim.setValue(1);
+    }
+  }, [chevronAnim, opacityAnim, open]);
 
   const onBodyLayout = React.useCallback((_height: number) => {}, []);
 
-  const chevronRotate = expandAnim.interpolate({
+  const chevronRotate = chevronAnim.interpolate({
     inputRange: [0, 1],
     outputRange: ['-90deg', '90deg'],
   });
   const bodyAnimatedStyle = {
-    opacity: expandAnim,
-    transform: [
-      {
-        translateY: expandAnim.interpolate({
-          inputRange: [0, 1],
-          outputRange: [-6, 0],
-        }),
-      },
-    ],
+    opacity: opacityAnim,
   };
 
-  return { renderBody, chevronRotate, bodyAnimatedStyle, onBodyLayout };
+  return { renderBody: open, chevronRotate, bodyAnimatedStyle, onBodyLayout };
 }
 
 function toolIconName(name: string): BrandIconName {
@@ -168,8 +164,8 @@ const ThinkingRow = React.memo(function ThinkingRow({
   const styles = useThemedStyles(createStyles);
   const [copied, setCopied] = React.useState(false);
   const previewText = React.useMemo(() => (open ? '' : thinkingPreviewLines(text, live)), [open, text, live]);
-  const visibleThinking =
-    live && text.length > 6000 ? `……\n${text.slice(-6000)}` : text;
+  const liveTruncated = live && text.length > 2400;
+  const visibleThinking = liveTruncated ? `……\n${text.slice(-2400)}` : text;
   const { renderBody, chevronRotate, bodyAnimatedStyle } = useCollapsibleMotion(open, 328);
 
   const handleTogglePress = React.useCallback((): void => {
@@ -241,7 +237,13 @@ const ThinkingRow = React.memo(function ThinkingRow({
             <Text selectable={!live} style={styles.thinkingBody}>
               {visibleThinking}
             </Text>
-            {live ? <Text style={styles.thinkingMore}>思考仍在输出…</Text> : null}
+            {live ? (
+              <Text style={styles.thinkingMore}>
+                {liveTruncated
+                  ? '思考实时预览最近片段，完成后可展开全文 / 复制'
+                  : '思考仍在输出…'}
+              </Text>
+            ) : null}
           </ScrollView>
         </Animated.View>
       ) : null}

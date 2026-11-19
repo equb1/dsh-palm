@@ -1118,7 +1118,7 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
         return null
     }
 
-    private fun computeFullBounds(view: View): Pair<Int, Int> {
+    private fun computeFullBounds(view: View, isRoot: Boolean = true): Pair<Int, Int> {
         var maxRight = if (view.width > 0) view.width else view.measuredWidth
         var maxBottom = if (view.height > 0) view.height else view.measuredHeight
         if (view is android.widget.TextView) {
@@ -1128,14 +1128,17 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
                 if (textBottom > maxBottom) maxBottom = textBottom
             }
         }
+        val capHorizontalByOwnWidth = !isRoot && view is android.widget.HorizontalScrollView
         if (view is ViewGroup) {
             for (i in 0 until view.childCount) {
                 val child = view.getChildAt(i)
                 if (child.visibility != View.GONE) {
-                    val (childW, childH) = computeFullBounds(child)
-                    val r = child.left + maxOf(child.width, childW)
+                    val (childW, childH) = computeFullBounds(child, isRoot = false)
+                    if (!capHorizontalByOwnWidth) {
+                        val r = child.left + maxOf(child.width, childW)
+                        if (r > maxRight) maxRight = r
+                    }
                     val b = child.top + maxOf(child.height, childH)
-                    if (r > maxRight) maxRight = r
                     if (b > maxBottom) maxBottom = b
                 }
             }

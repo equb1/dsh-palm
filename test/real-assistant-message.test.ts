@@ -280,3 +280,46 @@ test('内容读取支持字符串正文与常见 tool-call 变体', () => {
     ],
   );
 });
+
+test('projectRecords 为 done / error / stopped 回合保留用时 durationMs', () => {
+  const doneProjection = projectRecords([
+    user('写个总结', 1_000),
+    assistant(1, [{ type: 'text', text: '总结完成' }], {}, 11_500),
+    {
+      event: {
+        type: 'turn/end',
+        time: 12_000,
+        data: { turn: 1, reason: { kind: 'completed' } },
+      },
+    },
+  ]);
+  assert.equal(doneProjection.turns[1]?.meta?.durationMs, 11_000);
+
+  const errorProjection = projectRecords([
+    user('生成报告', 20_000),
+    {
+      event: {
+        type: 'turn/end',
+        time: 24_500,
+        data: { turn: 2, reason: { kind: 'error', message: 'rate limit' } },
+      },
+    },
+  ]);
+  const errTurn = errorProjection.turns[1]!;
+  assert.equal(errTurn.status, 'error');
+  assert.equal(errTurn.meta?.durationMs, 4_500);
+
+  const stoppedProjection = projectRecords([
+    user('查日志', 30_000),
+    assistant(3, [{ type: 'text', text: '半截内容' }], {}, 33_000),
+    {
+      event: {
+        type: 'turn/end',
+        time: 36_200,
+        data: { turn: 3, reason: { kind: 'aborted' } },
+      },
+    },
+  ]);
+  assert.equal(stoppedProjection.turns[1]?.status, 'stopped');
+  assert.equal(stoppedProjection.turns[1]?.meta?.durationMs, 6_200);
+});
