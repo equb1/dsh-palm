@@ -178,6 +178,7 @@ export const seasideColors: Palette = {
 
   infoBorder: 'rgba(2,132,199,0.28)',
   backdrop: 'rgba(12,45,72,0.24)',
+  skeleton: 'rgba(12,74,110,0.09)',
   headerOverlay: 'rgba(235,247,254,0.88)',
   headerSolid: 'rgba(243,250,254,0.96)',
   codeBlock: '#F4F9FD',
