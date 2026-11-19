@@ -7,12 +7,14 @@ import {
   hostLogs,
   hostStatus,
   onHostStopRunRequest,
+  onScreenshotCaptured,
   readHostUiCache,
   setHostRunActive as setNativeHostRunActive,
   startHost,
   stopHost,
   updateHostRunProgress,
   writeHostUiCache,
+  type CapturedScreenshot,
   type DeviceConditions,
   type HostStatus,
 } from '../lib/host';
@@ -338,6 +340,8 @@ export interface AppState {
   workspaceCache: Record<SessionSource, Workspace[]>;
   /** 已上传或暂存、等着跟下一条消息一起发的附件 */
   pendingAttachments: PendingAttachment[];
+  /** Android 14+ 刚捕获到的系统截屏提示，短时浮在输入框上方 */
+  recentScreenshot: CapturedScreenshot | null;
   /** 是否打开连接/诊断面板（本机模式下默认不挡首屏，直接进主页） */
   connectModalOpen: boolean;
   /** 内置浏览器打开的 URL，为 null 时关闭 */
@@ -610,6 +614,7 @@ export class Store {
     workspaces: [],
     workspaceCache: { 'phone-light': [], 'phone-proot': [], computer: [] },
     pendingAttachments: [],
+    recentScreenshot: null,
     connectModalOpen: false,
     inAppBrowserUrl: null,
     account: null,
@@ -3807,6 +3812,7 @@ export class Store {
     this.patch({
       busy: false,
       pendingAttachments: [],
+    recentScreenshot: null,
       ...(detail && detail.id === logicalId
         ? { detail: { ...detail, status: 'running' as const } }
         : {}),
@@ -5001,6 +5007,47 @@ export class Store {
   }
 
   /* ---------------------------- 附件 ---------------------------- */
+
+  private screenshotDismissTimer: ReturnType<typeof setTimeout> | null = null;
+
+  /** 原生捕获到截屏：弹出 18s 轻浮条提示一键附上，超时自动收起。 */
+  noteScreenshotCaptured(shot: CapturedScreenshot): void {
+    if (this.screenshotDismissTimer) clearTimeout(this.screenshotDismissTimer);
+    this.patch({ recentScreenshot: shot });
+    this.screenshotDismissTimer = setTimeout(() => {
+      this.screenshotDismissTimer = null;
+      if (this.state.recentScreenshot?.ts === shot.ts) {
+        this.patch({ recentScreenshot: null });
+      }
+    }, 18_000);
+  }
+
+  dismissScreenshotPrompt(): void {
+    if (this.screenshotDismissTimer) {
+      clearTimeout(this.screenshotDismissTimer);
+      this.screenshotDismissTimer = null;
+    }
+    if (this.state.recentScreenshot) this.patch({ recentScreenshot: null });
+  }
+
+  /** 一键把刚刚截好的图片附上，若作用域受限拿不到 URI 则直接拉起相册选图。 */
+  async attachRecentScreenshot(): Promise<'attached' | 'picker' | 'none'> {
+    const shot = this.state.recentScreenshot;
+    if (!shot) return 'none';
+    this.dismissScreenshotPrompt();
+    if (shot.uri) {
+      await this.attachFiles([
+        {
+          uri: shot.uri,
+          name: shot.name ?? `screenshot-${shot.ts}.png`,
+          ...(shot.mime ? { mime: shot.mime } : {}),
+        },
+      ]);
+      return 'attached';
+    }
+    await this.attachFromPicker('image');
+    return 'picker';
+  }
 
   /**
    * 相册 / 系统文件选择器 → 原生收件进 workspace/uploads → 挂进待发列表。

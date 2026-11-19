@@ -24,6 +24,7 @@ import { badgeFor, canSwitch } from '../state/engineManager';
 import { isConversationReadOnly, stripEngineNoticeTurns } from '../lib/handoff';
 import { engineTagForLink } from '../state/sessionList';
 import { Composer } from './Composer';
+import { ScreenshotPromptBanner } from './components';
 import { SmoothKeyboardAvoid } from './SmoothKeyboardAvoid';
 import { ModelSheet } from './ModelSheet';
 import { GeneratedFilesSheet } from './GeneratedFilesSheet';
@@ -1558,6 +1559,7 @@ function ChatScreenInner({
               : undefined
           }
         />
+        <ScreenshotPromptBanner />
         <ChatComposerArea
           ref={composerRef}
           onSendDraft={send}

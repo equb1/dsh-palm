@@ -22,7 +22,7 @@ import {
 } from './src/ui/components';
 import { store, useStoreSelector } from './src/ui/useStore';
 import { ThemeProvider, useTheme, useThemedStyles, type Theme } from './src/ui/theme';
-import { hostAvailable, setFloatingPetVisible } from './src/lib/host';
+import { hostAvailable, onScreenshotCaptured, setFloatingPetVisible } from './src/lib/host';
 import { parseDeepLink } from './src/lib/lightLink';
 import { parseWebSessionDeepLink } from './src/lib/webFrontend';
 import type { AppState as DshAppState } from './src/state/store';
@@ -92,6 +92,9 @@ function AppShell(): React.ReactElement {
   React.useEffect(() => {
     void store.consumeShare();
     void store.checkNotificationNavigation();
+    const unsubScreenshot = onScreenshotCaptured((shot) => {
+      store.noteScreenshotCaptured(shot);
+    });
     const sub = AppState.addEventListener('change', (next) => {
       if (next === 'active') {
         void setFloatingPetVisible(false);
@@ -104,7 +107,10 @@ function AppShell(): React.ReactElement {
         void store.onAppBackground().catch(() => undefined);
       }
     });
-    return () => sub.remove();
+    return () => {
+      unsubScreenshot();
+      sub.remove();
+    };
   }, []);
 
   React.useEffect(() => {

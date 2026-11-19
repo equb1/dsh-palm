@@ -1,5 +1,6 @@
 package cool.cnb.dshpalm
 
+import android.app.Activity
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
@@ -15,6 +16,8 @@ import cool.cnb.dshpalm.system.DshWidgetProvider
 import expo.modules.ReactActivityDelegateWrapper
 
 class MainActivity : ReactActivity() {
+  private var screenCaptureCallback: Any? = null
+
   override fun onCreate(savedInstanceState: Bundle?) {
     // Set the theme to AppTheme BEFORE onCreate to support
     // coloring the background, status bar, and navigation bar.
@@ -25,6 +28,28 @@ class MainActivity : ReactActivity() {
     ShareInbox.offer(intent)
     // 覆盖安装或从桌面回到 App 时主动刷新桌面小组件 PendingIntent，避免失效无响应
     runCatching { DshWidgetProvider.refresh(this) }
+  }
+
+  override fun onStart() {
+    super.onStart()
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && screenCaptureCallback == null) {
+      val cb = Activity.ScreenCaptureCallback {
+        HostModule.notifyScreenCaptured(applicationContext)
+      }
+      screenCaptureCallback = cb
+      runCatching { registerScreenCaptureCallback(mainExecutor, cb) }
+    }
+  }
+
+  override fun onStop() {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+      val cb = screenCaptureCallback as? Activity.ScreenCaptureCallback
+      if (cb != null) {
+        runCatching { unregisterScreenCaptureCallback(cb) }
+      }
+      screenCaptureCallback = null
+    }
+    super.onStop()
   }
 
   override fun onResume() {

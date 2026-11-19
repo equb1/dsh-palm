@@ -133,6 +133,18 @@ export function onHostStopRunRequest(_listener: () => void): () => void {
   return () => undefined;
 }
 
+export interface CapturedScreenshot {
+  ts: number;
+  uri?: string;
+  name?: string;
+  mime?: string;
+  bytes?: number;
+}
+
+export function onScreenshotCaptured(_listener: (shot: CapturedScreenshot) => void): () => void {
+  return () => undefined;
+}
+
 /** 读充电 / WiFi 状态；这台设备问不到就返回 null */
 export async function deviceConditions(): Promise<DeviceConditions | null> {
   return null;
