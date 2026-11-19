@@ -20,7 +20,12 @@ import { motion, radius, space, useTheme, useThemedStyles, type Theme } from './
 export interface ComposerAttachment {
   id: string;
   name: string;
+  displayName?: string;
   kind: AttachmentKind;
+  path?: string;
+  relPath?: string;
+  mime?: string;
+  bytes?: number;
   engine?: AttachmentEngine;
   /** 只保存路径、不解析内容（PDF/旧 Office/音视频/未知格式） */
   saveOnly?: boolean;
@@ -287,8 +292,14 @@ export function Composer({
               items={attachments.map((a) => ({
                 id: a.id,
                 name: a.name,
+                ...(a.displayName ? { displayName: a.displayName } : {}),
                 kind: a.kind,
+                ...(a.path ? { path: a.path } : {}),
+                ...(a.relPath ? { relPath: a.relPath } : {}),
+                ...(a.mime ? { mime: a.mime } : {}),
+                ...(typeof a.bytes === 'number' ? { bytes: a.bytes } : {}),
                 ...(a.engine ? { engine: a.engine } : {}),
+                ...(a.hint ? { hint: a.hint } : {}),
               }))}
               {...(onRemoveAttachment ? { onRemove: onRemoveAttachment } : {})}
             />
