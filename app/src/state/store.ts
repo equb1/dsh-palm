@@ -1,4 +1,6 @@
 import { EngineClient, type ConnectionState, type EngineTransport } from '../lib/client';
+import { DirectDshTransport } from '../lib/directDshTransport';
+import { isLoopbackHost, parsePcConnectInput } from '../lib/pcConnect';
 import { clearDeviceKey, loadDeviceKey, saveDeviceKey } from '../lib/deviceKey';
 import {
   deviceConditions as hostDeviceConditions,
@@ -1496,10 +1498,51 @@ export class Store {
   }
 
   async connect(url?: string, options?: { allowLoopbackRemote?: boolean }): Promise<void> {
-    const target = (url ?? this.state.url).trim();
-    if (!target) {
+    const rawInput = (url ?? this.state.url).trim();
+    if (!rawInput) {
       this.setError('请输入电脑宿主地址');
       return;
+    }
+    const parsedTarget = parsePcConnectInput(rawInput);
+    if (!parsedTarget) {
+      this.setError('无法识别该连接地址，请核对后重试');
+      return;
+    }
+
+    if (parsedTarget.kind === 'dsh-web') {
+      let parsedHostname = '';
+      try {
+        parsedHostname = new URL(parsedTarget.baseUrl).hostname;
+      } catch {
+        /* ignore */
+      }
+      if (!options?.allowLoopbackRemote && isLoopbackHost(parsedHostname)) {
+        this.setError('这是本机回环地址；若连电脑版 DeepSeek，请填电脑局域网 IP 或公网穿透链接（含 ?token=）。');
+        this.patch({ conn: 'closed', connectModalOpen: true });
+        return;
+      }
+      this.patch({ url: rawInput, error: null, conn: 'connecting', connectModalOpen: true });
+      this.closeEngines();
+      const directClient = new DirectDshTransport({
+        baseUrl: parsedTarget.baseUrl,
+        token: parsedTarget.token,
+      });
+      const ok = await this.attach(directClient, 'remote', 'remote');
+      if (!ok) {
+        const errMsg =
+          this.state.error ||
+          `直连失败：无法访问 ${parsedTarget.baseUrl}，请检查电脑 DSH 服务及 ?token= 是否有效。`;
+        await this.runEngineEffects(this.emitEngine({ type: 'LINK_LOST', error: errMsg, now: this.now() }));
+        this.patch({ error: errMsg, conn: 'closed', connectModalOpen: true });
+      } else {
+        this.patch({ connectModalOpen: false });
+      }
+      return;
+    }
+
+    const target = parsedTarget.wsUrl;
+    if (parsedTarget.pairCode) {
+      this.patch({ pairCode: parsedTarget.pairCode });
     }
     // 本机 proot 也走 127.0.0.1:8788；如果放进“电脑宿主”表单，会被误标成远程电脑。
     // 仅当用户通过 Termux SSH 转发显式连接时才放行 loopback，并随后校验远端 caps.host.kind !== 'phone'。
@@ -1521,13 +1564,13 @@ export class Store {
 
     this.closeEngines();
     const client = new EngineClient({
-      url: this.authEndpoint(target),
+      url: this.authEndpoint(target, parsedTarget.pairCode),
       autoReconnect: true,
       requestTimeoutMs: 45_000,
     });
     const ok = await this.attach(client, 'remote', 'remote');
     if (!ok) {
-      const errMsg = this.state.error || `连接失败：无法连接到 ${target}。请确认电脑已运行 npm run engine 且手机电脑在同一 Wi-Fi。`;
+      const errMsg = this.state.error || `连接失败：无法连接到 ${target}。请确认电脑已打开桌面版 DeepSeek（已装插件）或运行了连接器，且与手机互通。`;
       // 远程没连上：把轻引擎接回作为底层待命，但绝不关闭连接弹窗与错误提示
       await this.runEngineEffects(this.emitEngine({ type: 'LINK_LOST', error: errMsg, now: this.now() }));
       this.patch({ error: errMsg, conn: 'closed', connectModalOpen: true });

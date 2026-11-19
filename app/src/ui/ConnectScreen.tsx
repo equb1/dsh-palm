@@ -8,6 +8,7 @@ import {
   type DiscoveredHost,
 } from '../lib/host';
 import { QrScannerModal, qrScannerAvailable } from '../lib/qrScanner';
+import { parsePcConnectInput } from '../lib/pcConnect';
 import { store, useStore } from './useStore';
 import { Btn, IconButton, Pill } from './parts';
 import { BrandIcon } from './components/BrandIcon';
@@ -16,37 +17,16 @@ import { font, radius, space, topInset, useTheme, useThemedStyles, type Theme } 
 
 type Tab = 'lan' | 'pair' | 'remote';
 
-function parsePairInputToWs(text: string): { wsUrl: string; pairCode?: string } {
-  const trimmed = text.trim();
-  if (!trimmed) return { wsUrl: '' };
-
-  if (trimmed.startsWith('dshpalm://pair')) {
-    try {
-      const query = trimmed.split('?')[1] || '';
-      const params = new URLSearchParams(query);
-      const httpUrl = params.get('url');
-      const code = params.get('code') ?? params.get('pairCode') ?? undefined;
-      if (httpUrl) {
-        const u = new URL(httpUrl);
-        return {
-          wsUrl: `ws://${u.hostname}:${u.port || 8787}/ws`,
-          ...(code ? { pairCode: code } : {}),
-        };
-      }
-    } catch {
-      // fall through
-    }
+function parsePairInputToWs(text: string): { targetUrl: string; pairCode?: string; isDirectDsh?: boolean } {
+  const parsed = parsePcConnectInput(text);
+  if (!parsed) return { targetUrl: '' };
+  if (parsed.kind === 'dsh-web') {
+    return { targetUrl: text.trim(), isDirectDsh: true };
   }
-  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
-    const scheme = trimmed.startsWith('https://') ? 'wss://' : 'ws://';
-    const base = trimmed.replace(/^https?:\/\//i, '').replace(/\/$/, '');
-    return { wsUrl: base.endsWith('/ws') ? `${scheme}${base}` : `${scheme}${base}/ws` };
-  }
-  if (trimmed.startsWith('ws://') || trimmed.startsWith('wss://')) {
-    return { wsUrl: trimmed.endsWith('/ws') ? trimmed : `${trimmed.replace(/\/$/, '')}/ws` };
-  }
-  const clean = trimmed.replace(/\/$/, '');
-  return { wsUrl: `ws://${clean.endsWith('/ws') ? clean : `${clean}/ws`}` };
+  return {
+    targetUrl: parsed.wsUrl,
+    ...(parsed.pairCode ? { pairCode: parsed.pairCode } : {}),
+  };
 }
 
 export function ConnectScreen(): React.ReactElement {
@@ -84,24 +64,29 @@ export function ConnectScreen(): React.ReactElement {
     store.setPairCode(next);
   };
 
-  const scanLan = async (): Promise<void> => {
+  const scanLan = React.useCallback(async (): Promise<void> => {
     if (scanning) return;
     setScanning(true);
     setScanNote(null);
     try {
       await requestLanPermission();
-      const rawList = await discoverLanHosts(8000);
+      const rawList = await discoverLanHosts(5000);
       const desktopList = rawList.filter((item) => item.kind !== 'phone');
       setLanHosts(desktopList);
       if (desktopList.length === 0) {
         setScanNote(
-          '未发现电脑宿主。请确保电脑已打开 DeepSeek 并运行一键启动器（start-pc-host），且与手机在同一 Wi-Fi；若仍扫不到，请切到「扫码 / 直连」扫码或填电脑 IP。',
+          '暂未扫到同一 Wi-Fi 下的电脑。若电脑已装桌面插件请确认处在同一局域网，或直接点「扫码」扫桌面端连接二维码 / 粘贴带 ?token= 的 DSH 地址直连。',
         );
       }
     } finally {
       setScanning(false);
     }
-  };
+  }, [scanning]);
+
+  React.useEffect(() => {
+    if (hostAvailable) void scanLan();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const pickHost = (item: DiscoveredHost): void => {
     syncPairCode();
@@ -113,11 +98,12 @@ export function ConnectScreen(): React.ReactElement {
 
   const handleApplyPairLink = (text: string): void => {
     const parsed = parsePairInputToWs(text);
-    if (!parsed.wsUrl) return;
+    if (!parsed.targetUrl) return;
+    if (parsed.pairCode) setPairCodeInput(parsed.pairCode);
     syncPairCode(parsed.pairCode ?? pairCodeInput);
-    store.setUrl(parsed.wsUrl);
-    setScanNote(`正在连接: ${parsed.wsUrl}`);
-    void store.connect(parsed.wsUrl);
+    store.setUrl(parsed.targetUrl);
+    setScanNote(parsed.isDirectDsh ? '正在以原生免脚本模式直连电脑 DSH…' : `正在连接: ${parsed.targetUrl}`);
+    void store.connect(parsed.targetUrl);
   };
 
   const handleQuickIpConnect = (): void => {
@@ -212,17 +198,45 @@ export function ConnectScreen(): React.ReactElement {
               />
             </View>
 
-            {/* Tab 1: 局域网扫描 */}
+            {/* Tab 1: 局域网扫描 + 扫码一体优先 */}
             {tab === 'lan' && (
               <View style={styles.panelBox}>
+                {qrScannerAvailable ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="扫电脑二维码一键直连"
+                    onPress={() => setQrOpen(true)}
+                    style={({ pressed }) => [styles.scanBtn, pressed && styles.scanBtnPressed]}
+                  >
+                    <BrandIcon name="search" size={15} color="#fff" />
+                    <Text style={styles.scanText}>扫一扫电脑二维码（免输地址 / 配对码）</Text>
+                  </Pressable>
+                ) : null}
+
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel="扫描局域网宿主"
                   onPress={() => void scanLan()}
-                  style={({ pressed }) => [styles.scanBtn, pressed && styles.scanBtnPressed]}
+                  style={({ pressed }) => [
+                    qrScannerAvailable ? styles.hostRow : styles.scanBtn,
+                    { justifyContent: 'center' },
+                    pressed && styles.scanBtnPressed,
+                  ]}
                 >
-                  <BrandIcon name={scanning ? 'loader' : 'search'} size={15} color="#fff" />
-                  <Text style={styles.scanText}>{scanning ? '正在扫描同一 Wi-Fi 的电脑…' : '扫描附近的电脑宿主'}</Text>
+                  <BrandIcon
+                    name={scanning ? 'loader' : 'orbit'}
+                    size={15}
+                    color={qrScannerAvailable ? palette.blue : '#fff'}
+                  />
+                  <Text
+                    style={
+                      qrScannerAvailable
+                        ? [styles.scanText, { color: palette.blue }]
+                        : styles.scanText
+                    }
+                  >
+                    {scanning ? '正在自动搜寻同一 Wi-Fi 的电脑…' : '重新扫描附近电脑'}
+                  </Text>
                 </Pressable>
 
                 {lanHosts.length > 0 ? (
@@ -254,17 +268,19 @@ export function ConnectScreen(): React.ReactElement {
                   </View>
                 ) : (
                   <View style={styles.guideCard}>
-                    <Text style={styles.guideTitle}>电脑端准备（免安装 Node / Git）：</Text>
-                    <Text style={styles.guideItem}>1. 先在电脑打开桌面版 DeepSeek 并保持登录。</Text>
+                    <Text style={styles.guideTitle}>不用每次手动开脚本的两种连法：</Text>
                     <Text style={styles.guideItem}>
-                      2. 双击运行发布包中的 <Text style={styles.mono}>start-pc-host.bat</Text>（Win）或 <Text style={styles.mono}>start-pc-host.command</Text>（Mac），或在电脑终端粘贴下方命令直接启动：
+                      • <Text style={{ fontWeight: '600' }}>方案 A（零安装直连）</Text>：切到「扫码 / 直连」，贴入或扫码电脑 DSH 自带的 <Text style={styles.mono}>http(s)://.../?token=...</Text> 地址，无需任何插件/脚本。
+                    </Text>
+                    <Text style={styles.guideItem}>
+                      • <Text style={{ fontWeight: '600' }}>方案 B（装一次插件永久自动连）</Text>：在电脑运行一次插件安装脚本写入 <Text style={styles.mono}>~/.dsh/plugins/dsh-plugin-palm</Text>，之后打开桌面版 DeepSeek 即自动在上方列表现身。
                     </Text>
                     <Pressable
                       accessibilityRole="button"
-                      accessibilityLabel="复制电脑端一键启动命令"
+                      accessibilityLabel="复制电脑端插件一次安装命令"
                       onPress={() => {
                         const cmd =
-                          '$d="$env:USERPROFILE\\.dsh-palm";mkdir $d -Force|Out-Null;irm https://github.com/equb1/dsh-palm/releases/latest/download/start-pc-host.ps1 -OutFile "$d\\start-pc-host.ps1";powershell -ExecutionPolicy Bypass -File "$d\\start-pc-host.ps1"';
+                          '$d="$env:USERPROFILE\\.dsh-palm";mkdir $d -Force|Out-Null;irm https://github.com/equb1/dsh-palm/releases/latest/download/install-plugin.ps1 -OutFile "$d\\install-plugin.ps1";powershell -ExecutionPolicy Bypass -File "$d\\install-plugin.ps1"';
                         Clipboard.setString(cmd);
                         setCopiedCmd(true);
                         setTimeout(() => setCopiedCmd(false), 2000);
@@ -277,12 +293,9 @@ export function ConnectScreen(): React.ReactElement {
                         color={copiedCmd ? palette.ok : palette.blue}
                       />
                       <Text style={[styles.copyCmdText, copiedCmd && { color: palette.ok }]}>
-                        {copiedCmd ? '已复制 Windows 一键启动命令' : '复制 Windows PowerShell 一键命令'}
+                        {copiedCmd ? '已复制桌面插件一次安装命令' : '复制 Windows 插件一次安装命令（装完免开终端）'}
                       </Text>
                     </Pressable>
-                    <Text style={styles.guideItem}>
-                      3. 启动后可用「扫码」自动带入 6 位配对码直连，或在此页点击发现的电脑输入配对码连接（防火墙需放行 TCP 8787 / UDP 48788）。
-                    </Text>
                   </View>
                 )}
 
@@ -339,12 +352,14 @@ export function ConnectScreen(): React.ReactElement {
                   disabled={!manualIp.trim()}
                 />
 
-                <Text style={[styles.inputTitle, { marginTop: 8 }]}>方法二：粘贴控制台配对链接或 WS 地址</Text>
+                <Text style={[styles.inputTitle, { marginTop: 8 }]}>
+                  方法二：粘贴原生 DSH 地址（/?token=...）或配对链接
+                </Text>
                 <TextInput
                   style={styles.input}
                   value={pairInput}
                   onChangeText={setPairInput}
-                  placeholder="粘贴 dshpalm://pair?... 或 ws://..."
+                  placeholder="http(s)://.../?token=... 或 dshpalm://pair?..."
                   placeholderTextColor={palette.textFaint}
                   autoCapitalize="none"
                   autoCorrect={false}
