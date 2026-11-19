@@ -96,6 +96,15 @@ export function HomeScreen(): React.ReactElement {
   const [localFocusNonce, setLocalFocusNonce] = React.useState(0);
   const [drawer, setDrawer] = React.useState(false);
   const [modeSheetOpen, setModeSheetOpen] = React.useState(false);
+  const lastVoiceSeqRef = React.useRef(state.voiceResult?.seq ?? 0);
+
+  React.useEffect(() => {
+    const res = state.voiceResult;
+    if (!res || res.seq <= lastVoiceSeqRef.current) return;
+    lastVoiceSeqRef.current = res.seq;
+    if (state.currentId) return;
+    setDraft((prev) => (prev.trim() ? `${prev.trimEnd()} ${res.text}` : res.text));
+  }, [state.voiceResult, state.currentId]);
   // 抽屉 0→1 进度；首页主体同步轻微右移，形成“推开”而不是一张死板的面板。
   const drawerAnim = React.useRef(new Animated.Value(0)).current;
 
@@ -531,10 +540,9 @@ export function HomeScreen(): React.ReactElement {
           speechSupported={state.speechSupported}
           recordingVoice={state.recordingVoice}
           transcribingVoice={state.transcribingVoice}
+          voicePartialText={state.voicePartialText}
           onToggleVoice={() => {
-            void store.toggleVoiceRecording().then((text) => {
-              if (text) setDraft((prev) => (prev.trim() ? `${prev.trimEnd()} ${text}` : text));
-            });
+            void store.toggleVoiceRecording();
           }}
         />
       </SmoothKeyboardAvoid>

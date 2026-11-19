@@ -2,29 +2,36 @@ package cool.cnb.dshpalm.host
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.net.Uri
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.util.Log
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.WritableMap
 import java.io.File
 import java.io.RandomAccessFile
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * 轻量原生语音录制（16kHz 16-bit 单声道 PCM WAV）与音频播放（MediaPlayer）。
- *
- * 用于对接 DeepSeek /v1/tools/asr 与 /v1/tools/tts，不引入第三方重型音视频 SDK。
- * 受服务端限制约束：单次录音上限 8 MiB / 120 秒。
+ * 轻量原生语音录制（16kHz 16-bit 单声道 PCM WAV）、音频播放（MediaPlayer）
+ * 以及系统原生 SpeechRecognizer 实时语音转文字（全模式免 Key 可用）。
  */
 class HostAudio(
     private val context: Context,
     private val onPlaybackDone: () -> Unit,
+    private val onSpeechEvent: (WritableMap) -> Unit = {},
 ) {
     companion object {
         private const val TAG = "DshPalmAudio"
@@ -40,6 +47,179 @@ class HostAudio(
     @Volatile private var recordStartMs: Long = 0L
     @Volatile private var dataBytesWritten: Int = 0
     @Volatile private var player: MediaPlayer? = null
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var speechRecognizer: SpeechRecognizer? = null
+    @Volatile private var speechListening = false
+    @Volatile private var latestPartialSpeech = ""
+    @Volatile private var pendingSpeechStopPromise: Promise? = null
+    private var speechStopTimeoutRunnable: Runnable? = null
+
+    fun isSpeechRecognitionAvailable(): Boolean =
+        runCatching { SpeechRecognizer.isRecognitionAvailable(context) }.getOrDefault(false)
+
+    fun startSpeechRecognition(localeTag: String?, promise: Promise) {
+        if (!hasRecordPermission()) {
+            promise.reject("permission_denied", "没有麦克风录音权限")
+            return
+        }
+        if (!isSpeechRecognitionAvailable()) {
+            promise.reject("speech_unavailable", "系统暂未提供原生语音识别服务")
+            return
+        }
+        mainHandler.post {
+            destroySpeechInternal()
+            latestPartialSpeech = ""
+            speechListening = true
+            try {
+                val recognizer = SpeechRecognizer.createSpeechRecognizer(context)
+                speechRecognizer = recognizer
+                recognizer.setRecognitionListener(object : RecognitionListener {
+                    override fun onReadyForSpeech(params: Bundle?) {
+                        emitSpeech("ready")
+                    }
+
+                    override fun onBeginningOfSpeech() {}
+                    override fun onRmsChanged(rmsdB: Float) {}
+                    override fun onBufferReceived(buffer: ByteArray?) {}
+                    override fun onEndOfSpeech() {
+                        emitSpeech("end")
+                    }
+
+                    override fun onPartialResults(partialResults: Bundle?) {
+                        val list = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        val text = list?.firstOrNull()?.trim().orEmpty()
+                        if (text.isNotEmpty()) {
+                            latestPartialSpeech = text
+                            emitSpeech("partial", text = text)
+                        }
+                    }
+
+                    override fun onResults(results: Bundle?) {
+                        val list = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        val finalText = list?.firstOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+                            ?: latestPartialSpeech.trim()
+                        finishSpeechResult(finalText)
+                    }
+
+                    override fun onError(error: Int) {
+                        // 点了停止按钮后系统若报 CLIENT/NO_MATCH 且已有 partial 文本，兜底返回已识别句
+                        val stopPromise = pendingSpeechStopPromise
+                        val fallback = latestPartialSpeech.trim()
+                        if (stopPromise != null && fallback.isNotEmpty()) {
+                            finishSpeechResult(fallback)
+                            return
+                        }
+                        val message = mapSpeechError(error)
+                        destroySpeechInternal()
+                        if (stopPromise != null) {
+                            stopPromise.resolve(
+                                Arguments.createMap().apply {
+                                    putString("text", fallback)
+                                },
+                            )
+                        }
+                        emitSpeech("error", text = null, code = error, message = message)
+                    }
+
+                    override fun onEvent(eventType: Int, params: Bundle?) {}
+                })
+
+                val lang = localeTag?.trim()?.takeIf { it.isNotEmpty() } ?: Locale.getDefault().toLanguageTag()
+                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
+                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                    putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
+                }
+                recognizer.startListening(intent)
+                promise.resolve(true)
+            } catch (t: Throwable) {
+                destroySpeechInternal()
+                promise.reject("speech_start_failed", t.message ?: "启动系统语音识别失败", t)
+            }
+        }
+    }
+
+    fun stopSpeechRecognition(promise: Promise) {
+        mainHandler.post {
+            val recognizer = speechRecognizer
+            if (!speechListening || recognizer == null) {
+                val text = latestPartialSpeech.trim()
+                destroySpeechInternal()
+                promise.resolve(Arguments.createMap().apply { putString("text", text) })
+                return@post
+            }
+            pendingSpeechStopPromise?.resolve(
+                Arguments.createMap().apply { putString("text", latestPartialSpeech.trim()) },
+            )
+            pendingSpeechStopPromise = promise
+            speechStopTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+            val timeout = Runnable {
+                finishSpeechResult(latestPartialSpeech.trim())
+            }
+            speechStopTimeoutRunnable = timeout
+            mainHandler.postDelayed(timeout, 2_200L)
+            runCatching { recognizer.stopListening() }.onFailure {
+                finishSpeechResult(latestPartialSpeech.trim())
+            }
+        }
+    }
+
+    fun cancelSpeechRecognition(promise: Promise) {
+        mainHandler.post {
+            destroySpeechInternal()
+            promise.resolve(true)
+        }
+    }
+
+    private fun finishSpeechResult(finalText: String) {
+        val stopPromise = pendingSpeechStopPromise
+        destroySpeechInternal()
+        if (stopPromise != null) {
+            stopPromise.resolve(Arguments.createMap().apply { putString("text", finalText) })
+        } else {
+            emitSpeech("result", text = finalText)
+        }
+    }
+
+    private fun destroySpeechInternal() {
+        speechListening = false
+        speechStopTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        speechStopTimeoutRunnable = null
+        pendingSpeechStopPromise = null
+        val recognizer = speechRecognizer
+        speechRecognizer = null
+        if (recognizer != null) {
+            runCatching { recognizer.cancel() }
+            runCatching { recognizer.destroy() }
+        }
+    }
+
+    private fun emitSpeech(
+        type: String,
+        text: String? = null,
+        code: Int? = null,
+        message: String? = null,
+    ) {
+        val map = Arguments.createMap().apply {
+            putString("type", type)
+            if (text != null) putString("text", text)
+            if (code != null) putInt("code", code)
+            if (message != null) putString("message", message)
+        }
+        onSpeechEvent(map)
+    }
+
+    private fun mapSpeechError(code: Int): String = when (code) {
+        SpeechRecognizer.ERROR_AUDIO -> "麦克风采集失败，请检查设备权限"
+        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "需要麦克风权限才能语音输入"
+        SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "系统语音服务网络超时"
+        SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "没听清刚才的话，请再试一次"
+        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "系统语音识别正忙，请稍后重试"
+        else -> "语音识别未完成（$code）"
+    }
 
     fun hasRecordPermission(): Boolean =
         context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -194,6 +374,7 @@ class HostAudio(
         runCatching { recordThread?.join(500) }
         recordThread = null
         recorder = null
+        mainHandler.post { destroySpeechInternal() }
         stopPlaybackInternal(notify = false)
     }
 
