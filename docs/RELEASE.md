@@ -7,29 +7,25 @@
 - 最新 APK：<https://github.com/equb1/dsh-palm/releases/latest>
 - 构建运行时：GitHub Release `runtime-v1`（pre-release）包含 `rootfs.bin` / `payload.bin` / `python.bin`；
   `scripts/setup-android.sh` 默认从这里下载，`DSH_PALM_RUNTIME_BASE` 可覆盖，失败回退 cnb。
-- 当前 `main` 源码是 0.2.2（versionCode 18）；已上传的 APK 资产以 Releases 页面为准。
-  0.2.2 重新生成了应用图标并改写了落地页，APK 需要在有 release keystore 的机器上重建后上传。
+- 当前主线基线为 `0.2.14`（`versionCode 34`）；已公开的 Release 页面资产以 GitHub Releases 为准，本地最新版构建好后使用同证书上传覆盖。
 
-> 状态：2026-11-06 夜间。当前设备装的是 **release** 包（签名 `55df28b9`），
-> 新版 `0.2.0 (2)` 正在用同签名覆盖升级（`adb install -r`，保留数据）。
-> 本文只写发布流程和已确认的签名/数据迁移事实；**卸载/安装前必须让用户确认**。
+> 状态：2026-11-18。当前统一采用 Windows 本机 release keystore（`CN=DSH Palm`）构建发布包，支持同签名覆盖升级保留数据（`debug` 切换为 `release` 时若签名不同仍需确认卸载首装）。
 
 ## 1. 当前制品
 
 | 项 | 值 |
 |---|---|
-| APK | `dist/dsh-palm-0.2.2-arm64.apk`（构建产物在 `app/android/app/build/outputs/apk/release/app-release.apk`） |
-| 大小 / sha256 | 248.4 MiB（260,473,021 B）/ `e82483d99415f2324fe07a0cfacd399579b5fc13fe024d37630478da67edccf1` |
+| APK | `dist/dsh-palm-0.2.14-arm64.apk`（构建产物在 `app/android/app/build/outputs/apk/release/app-release.apk`） |
+| 大小 / sha256 | `217,893,681 B`（约 `207.8 MiB`）/ `979756a6c0e4bd74ac5be27df4f868a468291071c50ce4bb81eb6fd67f99e01b` |
 | applicationId | `cool.cnb.dshpalm` |
-| versionName / versionCode | `0.2.2` / `18` |
+| versionName / versionCode | `0.2.14` / `34` |
 | 签名 | V2，`CN=DSH Palm`，证书 SHA-256 `50de0609c1f781651301906c0781fe0dd039288bd5efc32883d03b9dac86628c` |
 | keystore | `app/android/keystore/release.jks` + `app/android/keystore.properties`（gitignore） |
 | 签名备份 | `D:\dsh-palm-backup\keystore-2026-11-05\`、`C:\Users\chenf\Desktop\dsh-palm-keystore-backup-2026-11-05\` |
 
-构建：`powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release-android.ps1`；脚本会清 Metro 缓存、
-递增版本、把 APK 复制到 `dist/dsh-palm-<version>-arm64.apk`，并写出 `site/assets/release.json`
-（落地页读取版本、大小、SHA-256 与直链）。版本号也可用
-`DSH_PALM_VERSION_CODE` / `DSH_PALM_VERSION_NAME` 覆盖（升级 release 必须递增 versionCode）。
+构建：`powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release-android.ps1 -VersionName 0.2.14 -VersionCode 34`；脚本会清 Metro 缓存、重打内置桥补丁 `dsh-palm-bridge.cjs`、校验运行时资产、执行 `:app:assembleRelease`，把 APK 复制到 `dist/dsh-palm-<version>-arm64.apk`，并写出 `site/assets/release.json`（落地页读取版本、大小、SHA-256 与直链）。
+
+> 注：检查发现 `app/android/app/src/main/res/values/strings.xml` 的 `expo_runtime_version` 当前仍为 `0.2.12`；下一轮发正式原生包时需与 `app.json`（`version`/`runtimeVersion`）一并递增对齐，确保纯 JS EAS OTA 通道准确命中。
 
 > 2026-11-09：新图标（锦囊袋 + 抽绳 + 四芒星）、Material Design 3 落地页、明暗双语 README 展示图；
 > versionCode `18` / versionName `0.2.2`，APK 需上传到同一个 GitHub Release 后落地页直链才会生效。

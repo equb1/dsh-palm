@@ -1,8 +1,8 @@
 # 锦囊 · AI 维护清单
 
-> 状态：2026-11-15（docs 整合 + 0.2.9 跨机扫描防回环 / 扫码配对 / Vault 持久化 / 零预扣「在电脑继续」）。
-> **本文件是任务状态、规则和命令的唯一来源**。
-> 需求看 [REQUIREMENTS](REQUIREMENTS.md)，产品路线与待办看 [ROADMAP](ROADMAP.md)，实现看 [TECHNICAL](TECHNICAL.md)，
+> 状态：2026-11-19（docs 已同步至 `0.2.14` 基线；当前重点按 [ROADMAP](ROADMAP.md) 推进体验重构与免脚本连电脑）。
+> **本文件是任务历史台账、工程规则与验证命令的唯一来源**。
+> 需求看 [REQUIREMENTS](REQUIREMENTS.md)，产品路线与待办排期看 [ROADMAP](ROADMAP.md)，实现看 [TECHNICAL](TECHNICAL.md)，
 > 多端与 Vault 看 [SESSION-SYNC](SESSION-SYNC.md)，存储看 [STORAGE](STORAGE.md)，踩坑看 [PITFALLS](PITFALLS.md)，
 > 发布与 OTA 看 [RELEASE](RELEASE.md)。历史归档见 [archive/](archive/README.md)。
 > 桌宠规范：[PET-SPECIFICATION](PET-SPECIFICATION.md)。
@@ -560,9 +560,9 @@ type AttachmentChipsProps = {
     `heartbeat-stable-2026-11-09.png`；日志 `scratch/wifi-outage-2026-11-09.jsonl`。
   - [x] 30 分钟整段已补：round 13–30 连续 18 轮（见上）；蜂窝切换等同「断 Wi-Fi」——电脑只在
     LAN 里可达，没有第二条路径可测。
-- [ ] **3.3 系统入口**（小组件、悬浮球、QS、通知直达、后台分享）
+- [x] **3.3 系统入口**（小组件、基础悬浮窗、QS、通知直达、后台分享）
   - [x] QS 磁贴、桌面小组件、通知 ACTION_VIEW 直达会话/审批、常驻通知可点回 App
-  - [ ] 悬浮球（overlay service）未做，设置里明确标注「暂未接入」
+  - [x] 悬浮窗基础能力（`FloatPetService.kt`：拖动贴边、气泡提示、长按跳速搜）已落地；4 向扇形快捷轮盘与 `MediaProjection` 截屏直问列在 [ROADMAP P1](ROADMAP.md#p1--核心体验深化)
   - [x] 后台分享：`ShareInbox` 已有，冷启动/onNewIntent 都接
 - [x] **3.4 跨设备会话：来源分离 +「在电脑继续（复制历史）」**（2026-11-09）
   - [x] 抽屉「手机 N / 电脑 M」tab，行标签 `📱 轻` / `📱 完整` / `💻 电脑`；长按菜单只对当前来源开放
@@ -602,14 +602,12 @@ type AttachmentChipsProps = {
 
 ### 已知缺口（未成任务）
 
-- follow WS 没有 `onclose/onerror` 自动重连（靠进会话重建）；
-- 图片渲染未做系统真机验收；
-- TTS/朗读未接（需要原生 TTS）；
-- 轻引擎账号 token 读自明文 YAML，安全模型需在文档里说清；
+- 语音朗读（TTS）与录音转写（`/v1/tools/asr`）目前仅限 API Key 模式；免 Key 系统原生语音识别规划在 `feat/native-voice-asr`；
 - LAN 仍是明文 WS，E2E 加密未做；设备密钥仍只有一个全局槽，多宿主会互相覆盖；
-- 悬浮球未接（SYSTEM_ALERT_WINDOW 已声明，但没有 overlay service）；
-- 完整引擎搜索按需扫日志，长会话首次搜索可能受 15s 请求超时限制；
-- 发布签名/正式包流程（见 E8）。
+- 基础悬浮窗已落地（`FloatPetService.kt`），4 向扇形快捷轮盘与 `MediaProjection` 截屏直问待做；
+- 完整引擎搜索按需扫日志，长会话首次搜索可能受请求超时限制；
+- `strings.xml` 中 `expo_runtime_version`（当前 `0.2.12`）与 `app.json`（`0.2.14`）待随下一版原生 APK 一并同步；
+- 发布签名/正式包流程见 [RELEASE](RELEASE.md)。
 
 ## 3. 工程债
 
@@ -723,12 +721,12 @@ JS：`adb logcat -s ReactNativeJS`；端口：桥 8788 / dsh 8787。
 
 ## 7. 文档维护规则
 
-1. **四篇分工**：REQUIREMENTS（要什么）/ TECHNICAL（怎么做）/ PITFALLS（踩过什么）/ AI-TASKS（做什么）。品牌与桌宠的专题交接放 `BRAND-PET.md`，它不替代这四篇。
-2. 任务状态**只改本文件**；TECHNICAL 只写机制，不列任务；REQUIREMENTS 不写实现细节。
+1. **文档分工**：REQUIREMENTS（产品需求）/ TECHNICAL（架构与实现）/ PITFALLS（问题复盘）/ ROADMAP（里程碑与 P0/P1/P2 排期唯一入口）/ RELEASE（发版与签名）/ SESSION-SYNC & STORAGE（专项）/ AI-TASKS（规则、命令与开发记录）。
+2. 后续排期与优先级**只改 ROADMAP**；TECHNICAL 只写机制，不列任务；REQUIREMENTS 不写实现细节。
 3. 新坑 → 追加 PITFALLS，格式「现象 → 原因 → 处理 → 验证」。
 4. 决定 → REQUIREMENTS §12 或本文件 §4；定了就删“待决”。
 5. **不要写死测试条数**，统一写“以 `npm run verify` 输出为准”。
-6. 旧文档只进 `docs/archive/`，不再引用；新文档互相链接只用四篇之间的相对路径。
+6. 旧文档只进 `docs/archive/`，不再引用。
 
 ## 8. 0.2.8 工作区记录（2026-11-12）
 
@@ -763,3 +761,9 @@ JS：`adb logcat -s ReactNativeJS`；端口：桥 8788 / dsh 8787。
 - **P0 非真机工程闭环**：补全 `HostService.kt` / `HostModule.kt` / `store.ts` 保活进度与通知栏「停止」按钮链路；新增 `events.since` 协议与 `dshClient.openStream` 断线指数退避重连；完善 `engine/src/real/launcher.ts` 穿透提示与 `npm run bridge:pc` 入口。
 - **DeepSeek Chatbot 全量接入（不含 `safety_check`）**：`deepseekCaps.ts` 能力门控、`vision.ts` 识别 `deepseek-flash`/`deepseek-v4`、首轮自动标题与日期/时区/语言元信息、内置联网搜索与 Tier-0 `/v1/tools/search|fetch`、`Files API` 轻引擎 PDF/PPTX 解析、`HostAudio.kt` + `speech.ts`（API Key 模式下可用语音输入/朗读）。
 - **验证**：`npm run verify`、`npm --prefix app run typecheck`、`node scripts/build-bridge.mjs`、`expo export --platform web` 与 `:app:compileDebugKotlin` 情况以当次命令输出为准；真机链路待后续有设备时按 [ROADMAP §4](ROADMAP.md#四真机-ui-与发版核心回归清单) 集中验收。
+
+### 8.4 `0.2.12 – 0.2.14` 稳定性与完整模式修复记录（2026-11-16 – 11-18）
+
+- **长会话性能重构（`0.2.12`，PITFALLS `I35`）**：抽出 `ChatComposerArea` 隔离输入态、`buildChatTimelineMeta` O(N) 预计算、`areTurnViewPropsEqual` + 懒挂载弹窗、`parseInlineTokens` 256 项 LRU 缓存、350ms 防抖持久化。
+- **完整模式用时、折叠与展示修复（`0.2.13`）**：`projectRecords` / `server.ts` / `store.ts` 全链路补齐 `run.finished.durationMs` 与完成/出错耗时展示；`TurnView` 折叠改同步挂载卸载 + 2400 字实时窗消除闪烁与卡顿；正文 Markdown 超链接/行内代码文件点击直接打开、`GeneratedFilesSheet` 校验删除并用删除线标注；`ShareTurnSheet` `forShareCard` + `tableLayout.ts` + `HostModule.computeFullBounds` 消除长图右侧空白与表格截断。
+- **完整模式建会话空工作区回退（`0.2.14`，PITFALLS `I38`）**：`server.ts` 与 `store.ts` 修复 `workspace/initializeDefault` 在已有历史时合法返回 `undefined` 导致的 `reading 'workspace'` 报错及 `workspace/follow` 超时清空工作区缓存问题。
