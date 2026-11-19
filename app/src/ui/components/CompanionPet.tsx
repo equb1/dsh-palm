@@ -50,6 +50,7 @@ interface PetSnapshot {
   waitingRows: Array<{ id: string; title: string; status: string }>;
   isThinking: boolean;
   activeTool?: string;
+  carryingCount: number;
   hasError: boolean;
   detailTitle?: string;
   engineKind: StoreAppState['engineKind'];
@@ -137,6 +138,7 @@ function selectPetSnapshot(state: StoreAppState): PetSnapshot {
     waitingRows,
     isThinking,
     activeTool,
+    carryingCount: state.pendingAttachments.length,
     hasError: Boolean(state.error),
     detailTitle: state.detail?.title,
     engineKind: state.engineKind,
@@ -148,6 +150,7 @@ function petSnapshotEqual(a: PetSnapshot, b: PetSnapshot): boolean {
   if (
     a.isThinking !== b.isThinking ||
     a.activeTool !== b.activeTool ||
+    a.carryingCount !== b.carryingCount ||
     a.hasError !== b.hasError ||
     a.detailTitle !== b.detailTitle ||
     a.engineKind !== b.engineKind ||
@@ -409,10 +412,11 @@ export function CompanionPet({
       waitingApprovalCount: waitingCount,
       hasError: snap.hasError,
       thinking: snap.isThinking,
+      carryingCount: snap.carryingCount,
       latestTurnTitle: snap.detailTitle,
       activeTool: snap.activeTool,
     });
-  }, [runningCount, waitingCount, snap.hasError, snap.isThinking, snap.detailTitle, snap.activeTool]);
+  }, [runningCount, waitingCount, snap.hasError, snap.isThinking, snap.carryingCount, snap.detailTitle, snap.activeTool]);
 
   // 贴边睡眠时轻微探头（Peek），有新活动/唤醒时立刻回正
   React.useEffect(() => {
@@ -586,9 +590,11 @@ export function CompanionPet({
             : '专心干活'
           : petState === 'thinking'
             ? '深思推演'
-            : petState === 'sleeping'
-              ? '打盹待命'
-              : '随时开工';
+            : petState === 'carrying'
+              ? `已扛 ${snap.carryingCount} 份`
+              : petState === 'sleeping'
+                ? '打盹待命'
+                : '随时开工';
   const hudStatusText =
     petState === 'attention'
       ? `有 ${Math.max(1, waitingCount)} 项重要操作正等你点头确认`
@@ -636,7 +642,7 @@ export function CompanionPet({
           pointerEvents="box-none"
         >
           {bubbleText ? (
-            <View style={styles.bubble}>
+            <View style={[styles.bubble, edgeSide === 'left' ? styles.bubbleLeft : undefined]}>
               <Text style={styles.bubbleText} numberOfLines={2}>
                 {bubbleText}
               </Text>
@@ -991,14 +997,15 @@ const createStyles = ({ palette: c }: Theme) =>
     },
     bubble: {
       position: 'absolute',
-      bottom: PET_SIZE + 4,
+      bottom: PET_SIZE + 6,
       right: 0,
-      maxWidth: 168,
+      minWidth: 112,
+      maxWidth: 184,
       backgroundColor: c.glassStrong,
       borderColor: c.border,
       borderWidth: StyleSheet.hairlineWidth,
-      paddingHorizontal: 8,
-      paddingVertical: 4,
+      paddingHorizontal: 10,
+      paddingVertical: 5,
       borderRadius: radius.md,
       shadowColor: c.shadow,
       shadowOpacity: 0.1,
@@ -1006,9 +1013,14 @@ const createStyles = ({ palette: c }: Theme) =>
       shadowOffset: { width: 0, height: 2 },
       elevation: 4,
     },
+    bubbleLeft: {
+      right: undefined,
+      left: 0,
+    },
     bubbleText: {
       color: c.text,
-      fontSize: 11,
+      fontSize: 11.5,
+      lineHeight: 16,
       fontWeight: '500',
     },
     petTouch: {
