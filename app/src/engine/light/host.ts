@@ -13,6 +13,7 @@ import { EngineProtocolError } from '../../lib/client';
 import { loadAccountToken } from '../../lib/accountToken';
 import { AttachmentPathError, promptWithFiles } from '../../lib/attachments/prompt';
 import { listProviderModels } from './catalog';
+import { isDeepSeekEndpoint } from './deepseekCaps';
 import {
   PROTOCOL_VERSION,
   eventSessionId,
@@ -1118,16 +1119,37 @@ export class LightHost {
         });
       },
       'credentials.describe': async ({ refs }: { refs: string[] }) => ({
-        credentials: Object.fromEntries(refs.map((ref) => [ref, { configured: false, writable: false }])),
+        credentials: Object.fromEntries(
+          refs.map((ref) => {
+            if (ref === 'DEEPSEEK_API_KEY') {
+              const configured =
+                isDeepSeekEndpoint(this.options.model.baseURL) &&
+                this.options.model.apiKey.trim().length > 0;
+              return [ref, { configured, writable: true }];
+            }
+            return [ref, { configured: false, writable: false }];
+          }),
+        ),
       }),
-      'credentials.set': async () => {
-        throw new EngineProtocolError({
-          code: 'unsupported',
-          message: '轻引擎的模型 Key 在「设置 → M1 实验室」里配置',
-          hint: '它只存在本机 SecureStore，不经过宿主',
-        });
+      'credentials.set': async ({ ref, value }: { ref: string; value: string }) => {
+        if (ref !== 'DEEPSEEK_API_KEY') {
+          throw new EngineProtocolError({
+            code: 'unsupported',
+            message: '轻引擎仅支持在这里配置 DeepSeek API Key，其他模型请在「设置 → 模型提供商」添加',
+          });
+        }
+        const trimmed = value.trim();
+        if (isDeepSeekEndpoint(this.options.model.baseURL)) {
+          this.options.model.apiKey = trimmed;
+        }
+        return { ok: true as const };
       },
-      'credentials.unset': async () => ({ ok: true as const }),
+      'credentials.unset': async ({ ref }: { ref: string }) => {
+        if (ref === 'DEEPSEEK_API_KEY' && isDeepSeekEndpoint(this.options.model.baseURL)) {
+          this.options.model.apiKey = '';
+        }
+        return { ok: true as const };
+      },
       'account.state': async () => {
         // 轻引擎不代表“没登录”：本机 <filesDir>/home/.dsh/.credentials.yaml 里
         // 有 DeepSeek 账号 token 时，抽屉/设置页必须和完整引擎显示一致。
@@ -1156,7 +1178,7 @@ export class LightHost {
         throw new EngineProtocolError({
           code: 'unsupported',
           message: '轻引擎不接账号登录',
-          hint: '用「M1 实验室」里的 Base URL / API Key；账号登录走完整引擎',
+          hint: '可在「设置 → API Key」或「设置 → 模型提供商」填写 API Key；账号登录请切完整引擎',
         });
       },
       'account.cancelSignIn': async () => ({ account: { status: 'signed-out' as const, attempt: null, links: { usageUrl: '', topUpUrl: '' } } }),

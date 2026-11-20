@@ -21,11 +21,11 @@ export function CredentialsScreen({ onClose }: { onClose: () => void }): React.R
   const kbScroll = useKeyboardScrollAssist();
   const [key, setKey] = React.useState('');
   const [saved, setSaved] = React.useState(false);
-  /** API Key 是备选方式，默认收起；账号登录是主路径 */
-  const [showKey, setShowKey] = React.useState(false);
-
   const status = state.credentials[REF];
   const configured = status?.configured === true;
+  const isLight = state.engineKind === 'light';
+  /** 未配置时直接展开输入框方便填 Key；已配置时默认收起 */
+  const [showKey, setShowKey] = React.useState(!configured);
 
   const save = async (value: string): Promise<void> => {
     const ok = await store.saveCredential(REF, value);
@@ -77,7 +77,9 @@ export function CredentialsScreen({ onClose }: { onClose: () => void }): React.R
             {showKey ? (
               <>
                 <Text style={styles.hint}>
-                  Key 存在宿主上（连电脑时存在电脑，本机模式下存在这台手机），App 不会保存。
+                  {isLight
+                    ? '轻引擎下 API Key 加密存在本机，保存后直接生效于对话模型以及 DeepSeek 语音输入/朗读。'
+                    : '完整模式下 Key 存在宿主上（连电脑时存在电脑，本机模式下存在这台手机），并同步解锁 DeepSeek 语音输入与朗读。'}
                 </Text>
                 <TextInput
                   style={styles.input}
