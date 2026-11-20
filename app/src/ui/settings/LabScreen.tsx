@@ -83,7 +83,7 @@ export function LabScreen({ onClose }: { onClose: () => void }): React.ReactElem
       <SmoothKeyboardAvoid style={styles.body}>
         <ScrollView contentContainerStyle={styles.scroll}>
           <View style={styles.card}>
-            <Text style={styles.cardTitle}>实验室 · M1</Text>
+            <Text style={styles.cardTitle}>实验室 · 调试与进阶工具</Text>
             <Text style={styles.hint}>
               L0 = 官方 web 界面（WebView，全部 web 插件原样）；L1 = just-bash 在 Hermes 上跑；
               轻引擎 = 进程内 agent loop（会话 / 流式 / 审批 / 提问 + 真实工作区）。

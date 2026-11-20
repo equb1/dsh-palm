@@ -86,6 +86,7 @@ import {
 import { classifyWithCapabilities, hashPrefix } from '../lib/attachments/classify';
 import {
   deepSeekRootUrl,
+  isDeepSeekEndpoint,
   supportsDeepSeekFilesApi,
   supportsDeepSeekSpeech,
 } from '../engine/light/deepseekCaps';
@@ -3190,6 +3191,20 @@ export class Store {
     if (!this.client) return;
     try {
       const { credentials } = await this.client.request('credentials.describe', { refs: [ref] });
+      if (
+        ref === 'DEEPSEEK_API_KEY' &&
+        this.state.engineKind === 'light' &&
+        !credentials.DEEPSEEK_API_KEY?.configured &&
+        this.deepSeekSpeechKey
+      ) {
+        this.patch({
+          credentials: {
+            ...credentials,
+            DEEPSEEK_API_KEY: { configured: true, writable: true },
+          },
+        });
+        return;
+      }
       this.patch({ credentials });
     } catch (err) {
       this.fail(err);
@@ -3204,6 +3219,18 @@ export class Store {
         const trimmed = value.trim();
         this.deepSeekSpeechKey = trimmed || null;
         await saveDeepSeekSpeechKey(trimmed);
+        if (this.state.engineKind === 'light') {
+          const base = this.lightSetup ?? (await loadLightConfig().catch(() => null));
+          if (!base || isDeepSeekEndpoint(base.baseURL)) {
+            const nextSetup = normalizeSetup({
+              ...(base ?? DEEPSEEK_DEFAULT),
+              apiKey: trimmed,
+            });
+            this.lightSetup = nextSetup;
+            await saveLightConfig(nextSetup).catch(() => undefined);
+          }
+          await this.refreshProviders().catch(() => undefined);
+        }
       }
       await this.refreshCredentials(ref);
       return true;
