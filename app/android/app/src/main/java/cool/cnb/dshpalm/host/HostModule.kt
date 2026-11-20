@@ -298,6 +298,52 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
         hostAudio.cancelSpeechRecognition(promise)
     }
 
+    @ReactMethod
+    fun uploadAudioMultipart(
+        endpoint: String,
+        authHeader: String?,
+        fileUri: String,
+        fileName: String,
+        mimeType: String,
+        model: String?,
+        timeoutMs: Double,
+        promise: Promise,
+    ) {
+        hostAudio.uploadAudioMultipart(
+            endpoint = endpoint,
+            authHeader = authHeader,
+            fileUri = fileUri,
+            fileName = fileName,
+            mimeType = mimeType,
+            model = model,
+            timeoutMs = if (timeoutMs > 0) timeoutMs.toInt() else 30_000,
+            promise = promise,
+        )
+    }
+
+    @ReactMethod
+    fun synthesizeTtsToFile(
+        endpoint: String,
+        authHeader: String?,
+        text: String,
+        voiceId: String,
+        format: String,
+        turnId: String,
+        timeoutMs: Double,
+        promise: Promise,
+    ) {
+        hostAudio.synthesizeTtsToFile(
+            endpoint = endpoint,
+            authHeader = authHeader,
+            text = text,
+            voiceId = voiceId,
+            format = format,
+            turnId = turnId,
+            timeoutMs = if (timeoutMs > 0) timeoutMs.toInt() else 45_000,
+            promise = promise,
+        )
+    }
+
     override fun invalidate() {
         hostAudio.release()
         if (activeInstance?.get() === this) activeInstance = null

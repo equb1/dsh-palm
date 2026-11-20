@@ -65,6 +65,8 @@ export interface CloudAsrConfigInput {
   asrBaseURL?: string;
   asrApiKey?: string;
   asrModel?: string;
+  /** 从「设置 → API Key」保存的 DeepSeek 标准 API Key，全模式共用 ASR / TTS 兜底 */
+  deepSeekApiKey?: string;
 }
 
 export interface ResolvedCloudAsrTarget {
@@ -72,6 +74,11 @@ export interface ResolvedCloudAsrTarget {
   baseURL: string;
   apiKey: string;
   model?: string;
+}
+
+export interface ResolvedDeepSeekTtsTarget {
+  baseURL: string;
+  apiKey: string;
 }
 
 export function defaultAsrModelForBaseUrl(baseURL: string): string {
@@ -91,7 +98,7 @@ function isKnownSttBaseUrl(baseURL: string): boolean {
   return /siliconflow|groq\.com|openai\.com/i.test(baseURL);
 }
 
-/** 解析可用的自用语音 API Key 配置：优先独立语音配置，其次自动复用支持 STT 的主渠道 Key */
+/** 解析可用的自用语音 API Key 配置：优先独立语音配置，其次自动复用支持 STT 的主渠道 Key，最后兜底全局 DeepSeek API Key */
 export function resolveCloudAsrTarget(
   config: CloudAsrConfigInput | null | undefined,
 ): ResolvedCloudAsrTarget | null {
@@ -112,17 +119,51 @@ export function resolveCloudAsrTarget(
 
   const primaryKey = config.apiKey?.trim() ?? '';
   const primaryBase = config.baseURL?.trim() ?? '';
-  if (!primaryKey || !primaryBase) return null;
-  if (isDeepSeekEndpoint(primaryBase)) {
-    return { kind: 'deepseek', baseURL: primaryBase, apiKey: primaryKey };
+  if (primaryKey && primaryBase) {
+    if (isDeepSeekEndpoint(primaryBase)) {
+      return { kind: 'deepseek', baseURL: primaryBase, apiKey: primaryKey };
+    }
+    if (isKnownSttBaseUrl(primaryBase)) {
+      return {
+        kind: 'openai-stt',
+        baseURL: normalizeSttBaseUrl(primaryBase),
+        apiKey: primaryKey,
+        model: config.asrModel?.trim() || defaultAsrModelForBaseUrl(primaryBase),
+      };
+    }
   }
-  if (isKnownSttBaseUrl(primaryBase)) {
+
+  const dsKey = config.deepSeekApiKey?.trim() ?? '';
+  if (dsKey) {
     return {
-      kind: 'openai-stt',
-      baseURL: normalizeSttBaseUrl(primaryBase),
-      apiKey: primaryKey,
-      model: config.asrModel?.trim() || defaultAsrModelForBaseUrl(primaryBase),
+      kind: 'deepseek',
+      baseURL: 'https://api.deepseek.com/v1',
+      apiKey: dsKey,
     };
+  }
+  return null;
+}
+
+/** 解析可用的 DeepSeek TTS 朗读凭据（全模式通用：独立语音页 DeepSeek Key > 轻引擎 DeepSeek Key > 全局 DeepSeek API Key） */
+export function resolveDeepSeekTtsTarget(
+  config: CloudAsrConfigInput | null | undefined,
+): ResolvedDeepSeekTtsTarget | null {
+  if (!config) return null;
+  const dedicatedKey = config.asrApiKey?.trim() ?? '';
+  const dedicatedBase = config.asrBaseURL?.trim() ?? '';
+  if (dedicatedKey && dedicatedBase && isDeepSeekEndpoint(dedicatedBase)) {
+    return { baseURL: dedicatedBase, apiKey: dedicatedKey };
+  }
+
+  const primaryKey = config.apiKey?.trim() ?? '';
+  const primaryBase = config.baseURL?.trim() ?? '';
+  if (primaryKey && primaryBase && isDeepSeekEndpoint(primaryBase)) {
+    return { baseURL: primaryBase, apiKey: primaryKey };
+  }
+
+  const dsKey = config.deepSeekApiKey?.trim() ?? '';
+  if (dsKey) {
+    return { baseURL: 'https://api.deepseek.com/v1', apiKey: dsKey };
   }
   return null;
 }
@@ -132,6 +173,16 @@ export interface AsrOptions {
   mimeType?: string;
   bytes?: Uint8Array;
   fetchImpl?: typeof fetch;
+  /** Android 原生 multipart 上传通道（绕开 RN 0.88 FormDataPart 实现异常） */
+  nativeUpload?: (params: {
+    endpoint: string;
+    authHeader?: string;
+    fileUri: string;
+    fileName: string;
+    mimeType: string;
+    model?: string;
+    timeoutMs?: number;
+  }) => Promise<string>;
   timeoutMs?: number;
   signal?: AbortSignal;
 }
@@ -152,6 +203,60 @@ export function speechUnsupportedHint(config: Pick<LightModelConfig, 'baseURL' |
   return '语音转写与朗读仅在配置 DeepSeek API Key 后可用';
 }
 
+/** 组装纯 RFC-7578 multipart/form-data 字节流，彻底规避 RN FormDataPart 兼容问题 */
+export function buildMultipartAudioBody(params: {
+  fileBytes: Uint8Array;
+  fileName: string;
+  mimeType: string;
+  model?: string;
+  boundary?: string;
+}): { contentType: string; body: Uint8Array } {
+  const boundary = params.boundary ?? `----DshPalmAsr${Date.now().toString(36)}`;
+  const enc = new TextEncoder();
+  const safeName = params.fileName.replace(/"/g, '') || 'recording.wav';
+  const head = enc.encode(
+    `--${boundary}\r\n` +
+      `Content-Disposition: form-data; name="file"; filename="${safeName}"\r\n` +
+      `Content-Type: ${params.mimeType || 'audio/wav'}\r\n\r\n`,
+  );
+  const modelChunk = params.model
+    ? enc.encode(
+        `\r\n--${boundary}\r\n` +
+          `Content-Disposition: form-data; name="model"\r\n\r\n` +
+          params.model,
+      )
+    : new Uint8Array(0);
+  const tail = enc.encode(`\r\n--${boundary}--\r\n`);
+  const body = new Uint8Array(
+    head.byteLength + params.fileBytes.byteLength + modelChunk.byteLength + tail.byteLength,
+  );
+  let offset = 0;
+  body.set(head, offset);
+  offset += head.byteLength;
+  body.set(params.fileBytes, offset);
+  offset += params.fileBytes.byteLength;
+  if (modelChunk.byteLength > 0) {
+    body.set(modelChunk, offset);
+    offset += modelChunk.byteLength;
+  }
+  body.set(tail, offset);
+  return {
+    contentType: `multipart/form-data; boundary=${boundary}`,
+    body,
+  };
+}
+
+function parseAsrResponseText(raw: string): string {
+  const json = JSON.parse(raw) as { text?: unknown; transcript?: unknown };
+  const text =
+    typeof json.text === 'string'
+      ? json.text
+      : typeof json.transcript === 'string'
+        ? json.transcript
+        : '';
+  return text.trim();
+}
+
 async function postAsrMultipart(params: {
   endpoint: string;
   headers: Record<string, string>;
@@ -160,36 +265,59 @@ async function postAsrMultipart(params: {
   options: AsrOptions;
 }): Promise<string> {
   const { endpoint, headers, model, fileUri, options } = params;
-  const fetchImpl = options.fetchImpl ?? fetch;
-  const form = new FormData();
   const fileName = options.fileName ?? 'recording.wav';
   const mimeType = options.mimeType ?? 'audio/wav';
+  const timeoutMs = options.timeoutMs ?? 30_000;
+
+  if (options.nativeUpload && !options.fetchImpl && !options.bytes) {
+    const raw = await options.nativeUpload({
+      endpoint,
+      ...(headers.Authorization ? { authHeader: headers.Authorization } : {}),
+      fileUri,
+      fileName,
+      mimeType,
+      ...(model ? { model } : {}),
+      timeoutMs,
+    });
+    return parseAsrResponseText(raw);
+  }
+
+  const fetchImpl = options.fetchImpl ?? fetch;
+  let reqHeaders: Record<string, string> = { ...headers };
+  let reqBody: RequestInit['body'];
 
   if (options.bytes) {
     if (options.bytes.byteLength > MAX_ASR_BYTES) {
       throw new Error('录音超过 8 MiB 上限');
     }
-    const copy = new Uint8Array(options.bytes.byteLength);
-    copy.set(options.bytes);
-    form.append('file', new Blob([copy.buffer], { type: mimeType }), fileName);
+    const multipart = buildMultipartAudioBody({
+      fileBytes: options.bytes,
+      fileName,
+      mimeType,
+      ...(model ? { model } : {}),
+    });
+    reqHeaders = { ...reqHeaders, 'Content-Type': multipart.contentType };
+    reqBody = multipart.body as unknown as RequestInit['body'];
   } else {
+    const form = new FormData();
     const uri = fileUri.startsWith('file://') ? fileUri : `file://${fileUri}`;
     form.append('file', { uri, name: fileName, type: mimeType } as unknown as Blob);
-  }
-  if (model) {
-    form.append('model', model);
+    if (model) {
+      form.append('model', model);
+    }
+    reqBody = form as unknown as RequestInit['body'];
   }
 
   const controller = new AbortController();
   const onAbort = (): void => controller.abort();
   options.signal?.addEventListener('abort', onAbort, { once: true });
-  const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 30_000);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
     const res = await fetchImpl(endpoint, {
       method: 'POST',
-      headers,
-      body: form as unknown as RequestInit['body'],
+      headers: reqHeaders,
+      body: reqBody,
       signal: controller.signal as unknown as RequestInit['signal'],
     });
     const raw = await res.text();
@@ -203,14 +331,7 @@ async function postAsrMultipart(params: {
       }
       throw new Error(`语音识别失败（HTTP ${res.status}）：${detail}`);
     }
-    const json = JSON.parse(raw) as { text?: unknown; transcript?: unknown };
-    const text =
-      typeof json.text === 'string'
-        ? json.text
-        : typeof json.transcript === 'string'
-          ? json.transcript
-          : '';
-    return text.trim();
+    return parseAsrResponseText(raw);
   } finally {
     clearTimeout(timer);
     options.signal?.removeEventListener('abort', onAbort);
@@ -269,12 +390,19 @@ export function normalizeTextForTts(markdown: string): string {
 }
 
 export async function synthesizeSpeechWithDeepSeek(
-  config: LightModelConfig,
+  config: LightModelConfig | CloudAsrConfigInput,
   rawText: string,
   options: TtsOptions = {},
 ): Promise<Uint8Array> {
-  const hint = speechUnsupportedHint(config);
-  if (hint) throw new Error(hint);
+  const target = resolveDeepSeekTtsTarget(config);
+  if (!target) {
+    const hasAccount = Boolean('authToken' in config && config.authToken?.trim());
+    throw new Error(
+      hasAccount
+        ? '朗读接口需要配置 DeepSeek API Key（官方账号登录模式暂不支持 /v1/tools/tts，可在「设置 → API Key」填写）'
+        : '请先在「设置 → API Key」或「模型提供商 → 语音转文字」配置 DeepSeek API Key 后再朗读',
+    );
+  }
 
   const text = normalizeTextForTts(rawText);
   if (!text) throw new Error('没有可朗读的文本内容');
@@ -286,11 +414,11 @@ export async function synthesizeSpeechWithDeepSeek(
   const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 45_000);
 
   try {
-    const res = await fetchImpl(`${deepSeekRootUrl(config.baseURL)}/v1/tools/tts`, {
+    const res = await fetchImpl(`${deepSeekRootUrl(target.baseURL)}/v1/tools/tts`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        ...deepSeekAuthHeaders(config),
+        Authorization: `Bearer ${target.apiKey}`,
       },
       body: JSON.stringify({
         text,

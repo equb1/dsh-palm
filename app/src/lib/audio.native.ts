@@ -1,9 +1,21 @@
 import { DeviceEventEmitter, NativeModules, Platform } from 'react-native';
 import { Directory, File, Paths } from 'expo-file-system';
 
-import type { RecordedAudio, SpeechDialogResult, SpeechRecognitionEvent } from './audio';
+import type {
+  NativeAsrUploadParams,
+  NativeTtsParams,
+  RecordedAudio,
+  SpeechDialogResult,
+  SpeechRecognitionEvent,
+} from './audio';
 
-export type { RecordedAudio, SpeechDialogResult, SpeechRecognitionEvent };
+export type {
+  NativeAsrUploadParams,
+  NativeTtsParams,
+  RecordedAudio,
+  SpeechDialogResult,
+  SpeechRecognitionEvent,
+};
 
 interface HostAudioNativeModule {
   requestAudioPermission?(): Promise<boolean>;
@@ -17,6 +29,24 @@ interface HostAudioNativeModule {
   startSpeechRecognition?(localeTag: string | null): Promise<boolean>;
   stopSpeechRecognition?(): Promise<{ text?: string } | null>;
   cancelSpeechRecognition?(): Promise<boolean>;
+  uploadAudioMultipart?(
+    endpoint: string,
+    authHeader: string | null,
+    fileUri: string,
+    fileName: string,
+    mimeType: string,
+    model: string | null,
+    timeoutMs: number,
+  ): Promise<string>;
+  synthesizeTtsToFile?(
+    endpoint: string,
+    authHeader: string | null,
+    text: string,
+    voiceId: string,
+    format: string,
+    turnId: string,
+    timeoutMs: number,
+  ): Promise<string>;
 }
 
 const native: HostAudioNativeModule | null =
@@ -145,4 +175,38 @@ export async function writeTempTtsWav(bytes: Uint8Array, turnId: string): Promis
   const file = new File(dir, `${safeId}-${Date.now()}.wav`);
   file.write(bytes);
   return file.uri;
+}
+
+export const nativeSpeechHttpAvailable = Boolean(
+  native?.uploadAudioMultipart && native?.synthesizeTtsToFile,
+);
+
+export async function uploadAudioMultipartNative(params: NativeAsrUploadParams): Promise<string> {
+  if (!native?.uploadAudioMultipart) {
+    throw new Error('原生音频上传通道不可用');
+  }
+  return await native.uploadAudioMultipart(
+    params.endpoint,
+    params.authHeader ?? null,
+    params.fileUri,
+    params.fileName,
+    params.mimeType,
+    params.model ?? null,
+    params.timeoutMs ?? 30_000,
+  );
+}
+
+export async function synthesizeTtsToFileNative(params: NativeTtsParams): Promise<string> {
+  if (!native?.synthesizeTtsToFile) {
+    throw new Error('原生语音合成下载通道不可用');
+  }
+  return await native.synthesizeTtsToFile(
+    params.endpoint,
+    params.authHeader ?? null,
+    params.text,
+    params.voiceId ?? 'stella',
+    params.format ?? 'wav',
+    params.turnId,
+    params.timeoutMs ?? 45_000,
+  );
 }
