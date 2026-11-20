@@ -61,6 +61,8 @@ export interface EngineTransport {
   on<K extends EventName>(event: K, listener: Listener<K>): () => void;
   onAny(listener: (event: EngineEvent) => void): () => void;
   onStateChange(listener: (state: ConnectionState, detail?: string) => void): () => void;
+  /** 切回前台时探活连接；若处于退避或半开假连接，立刻强制重连 */
+  verifyOrReconnect?(probeTimeoutMs?: number): Promise<boolean>;
   close(): void;
 }
 
@@ -281,6 +283,70 @@ export class EngineClient implements EngineTransport {
     this.ws?.close();
     this.ws = null;
     this.setState('closed');
+  }
+
+  /**
+   * 切回前台时快速探活：
+   *  - 若正在指数退避等待重连，立即取消等待马上重连；
+   *  - 若自认为已连接但后台期间已被桥 terminate 或成为半开死 TCP，3.5s 探活超时后强断重连。
+   */
+  async verifyOrReconnect(probeTimeoutMs = 3_500): Promise<boolean> {
+    if (this.disposed) return false;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (!this.ws || this.state !== 'connected') {
+      this.reconnectAttempt = 0;
+      try {
+        await this.openAndHandshake();
+        return true;
+      } catch {
+        return false;
+      }
+    }
+
+    const probeWs = this.ws;
+    let probeTimer: ReturnType<typeof setTimeout> | null = null;
+    const ok = await Promise.race<boolean>([
+      this.request('capabilities.get', {})
+        .then((caps) => {
+          this.capabilities = caps;
+          return true;
+        })
+        .catch(() => false),
+      new Promise<boolean>((resolve) => {
+        probeTimer = setTimeout(() => resolve(false), probeTimeoutMs);
+      }),
+    ]);
+    if (probeTimer) clearTimeout(probeTimer);
+    if (ok) return true;
+    if (this.disposed) return false;
+
+    // 探活失败：把半开死 socket 彻底断开并立刻重连
+    if (this.ws === probeWs) {
+      this.ws = null;
+      try {
+        probeWs.onclose = null;
+        probeWs.onerror = null;
+        probeWs.onmessage = null;
+        probeWs.close();
+      } catch {
+        // ignore
+      }
+      this.rejectAllPending(new Error('后台切回连接失效，正在重连'));
+    }
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.reconnectAttempt = 0;
+    try {
+      await this.openAndHandshake();
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /* ---------------------------------------------------------------- */

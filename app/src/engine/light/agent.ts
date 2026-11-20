@@ -41,6 +41,11 @@ import {
 } from './vision';
 import { errorKindOf, errorStatusOf } from '../../lib/errors';
 import {
+  isAppBackgrounded,
+  waitForForeground,
+  wasBackgroundedSince,
+} from '../../lib/backgroundRecovery';
+import {
   isPlanExecutionPromptText,
   PLAN_EXECUTE_SYSTEM_HINT,
   PLAN_PROMPT_INSTRUCTION,
@@ -282,6 +287,8 @@ export class Agent {
     const maxSteps = planOnly ? 1 : (this.deps.maxSteps ?? MAX_STEPS);
     let usage: RunOutcome['usage'];
     const visionCache = new Map<string, string>();
+    let bgResumeCount = 0;
+    const MAX_BG_RESUMES = 2;
 
     try {
       for (let step = 0; step < maxSteps; step += 1) {
@@ -496,6 +503,52 @@ export class Agent {
               continue;
             }
             return this.finish(run, { reason: 'stopped' });
+          }
+          const errKind = errorKindOf(error);
+          if (
+            (errKind === 'timeout' || errKind === 'offline') &&
+            bgResumeCount < MAX_BG_RESUMES &&
+            (isAppBackgrounded() || wasBackgroundedSince(streamStartedAt))
+          ) {
+            bgResumeCount += 1;
+            this.log?.(
+              `[bg-resume] light stream interrupted (${errKind}) attempt=${bgResumeCount} sid=${session.id}`,
+            );
+            const resumed = await waitForForeground(signal);
+            if (!resumed || signal.aborted) {
+              turn.status = 'stopped';
+              sink.emit('block.appended', { sessionId: session.id, runId: run.runId, turn: cloneTurn(turn) });
+              return this.finish(run, { reason: 'stopped' });
+            }
+            const partialText = turn.blocks
+              .filter((b): b is Extract<Turn['blocks'][number], { kind: 'text' }> => b.kind === 'text')
+              .map((b) => b.text)
+              .join('');
+            const partialThinking = turn.blocks
+              .filter((b): b is Extract<Turn['blocks'][number], { kind: 'thinking' }> => b.kind === 'thinking')
+              .map((b) => b.text)
+              .join('');
+            if (partialText.trim().length > 0) {
+              turn.status = 'done';
+              sink.emit('block.appended', { sessionId: session.id, runId: run.runId, turn: cloneTurn(turn) });
+              session.history.push({ role: 'assistant', content: partialText });
+              session.history.push({
+                role: 'user',
+                content:
+                  '由于刚才应用切到后台导致连接中断，请紧接上面已经输出的内容继续完成剩余部分（不要重复已输出的内容）。',
+              });
+              await sink.persist().catch(() => undefined);
+            } else {
+              // 尚未产出正文（仅思考或空流）：撤掉当前空/半截思考回合，直接重跑本步避免留白卡顿
+              const idx = session.turns.lastIndexOf(turn);
+              if (idx >= 0) session.turns.splice(idx, 1);
+              if (partialThinking.trim().length > 0) {
+                await sink.persist().catch(() => undefined);
+              }
+            }
+            // 不消耗正常步数配额
+            step = Math.max(-1, step - 1);
+            continue;
           }
           throw error;
         }

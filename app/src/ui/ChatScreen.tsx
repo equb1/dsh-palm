@@ -81,6 +81,7 @@ function selectChatScreenState(state: StoreAppState) {
     links: state.links,
     detailLoading: state.detailLoading,
     detailReadOnlyEngine: state.detailReadOnlyEngine,
+    lastStreamActivityAt: state.lastStreamActivityAt,
     collapseProcess: state.collapseProcess,
     chatFontScale: state.chatFontScale,
     error: state.error,
@@ -112,6 +113,7 @@ function chatScreenStateEqual(a: ChatScreenSlice, b: ChatScreenSlice): boolean {
     a.links === b.links &&
     a.detailLoading === b.detailLoading &&
     a.detailReadOnlyEngine === b.detailReadOnlyEngine &&
+    a.lastStreamActivityAt === b.lastStreamActivityAt &&
     a.collapseProcess === b.collapseProcess &&
     a.chatFontScale === b.chatFontScale &&
     a.error === b.error &&
@@ -1139,6 +1141,7 @@ function ChatScreenInner({
           onToggleSpeak={handleToggleSpeak}
           isPastTurn={index < turns.length - 1}
           interactiveDisabled={readOnly}
+          lastStreamActivityAt={item.status === 'streaming' ? state.lastStreamActivityAt : undefined}
           onRegenerate={
             previousUserTurnId && previousUserText && item.status !== 'streaming'
               ? handleRegenerateTurn
@@ -1167,6 +1170,7 @@ function ChatScreenInner({
       state.approvals,
       state.chatFontScale,
       state.collapseProcess,
+      state.lastStreamActivityAt,
       state.speechSupported,
       state.speakingTurnId,
       timelineMeta,
