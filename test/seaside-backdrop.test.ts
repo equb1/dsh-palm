@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 
@@ -55,5 +55,18 @@ describe('碧海晴空无缝波浪与波光分布校验', () => {
       'utf8',
     );
     assert.ok(hostPkg.includes('SeasideShaderViewManager'));
+    // 防止 Metro 扩展名不对称导致 Android 跳过 .native 实现（统一成对使用 .ts + .native.ts）
+    assert.equal(
+      existsSync(join(process.cwd(), 'app/src/ui/components/SeasideShaderView.ts')),
+      true,
+    );
+    assert.equal(
+      existsSync(join(process.cwd(), 'app/src/ui/components/SeasideShaderView.native.ts')),
+      true,
+    );
+    assert.equal(
+      existsSync(join(process.cwd(), 'app/src/ui/components/SeasideShaderView.native.tsx')),
+      false,
+    );
   });
 });
