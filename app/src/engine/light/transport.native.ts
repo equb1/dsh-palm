@@ -15,7 +15,12 @@ import {
   isOffline,
   lightTimeoutMessage,
 } from '../../lib/errors';
+import { onForegroundResume } from '../../lib/backgroundRecovery';
 import { SSE_IDLE_TIMEOUT_MS, type SseHttpResult, type SseRequest } from './transport.shared';
+
+/** 从后台切回前台后，若已沉寂的连接在 6 秒内仍无新分片，立即判定为半开死 Socket 触发自愈 */
+const FOREGROUND_STALE_GRACE_MS = 6_000;
+const FOREGROUND_QUIET_THRESHOLD_MS = 2_500;
 
 function offlineError(): LightRequestError {
   return isOffline()
@@ -35,6 +40,7 @@ export async function postSse(request: SseRequest): Promise<SseHttpResult> {
     let delivered = 0;
     let settled = false;
     let timedOut = false;
+    let lastDataAt = Date.now();
     let idleTimer: ReturnType<typeof setTimeout> | undefined;
 
     const clearIdle = (): void => {
@@ -46,8 +52,11 @@ export async function postSse(request: SseRequest): Promise<SseHttpResult> {
     const onAbort = (): void => {
       xhr.abort();
     };
+    let unsubResume: (() => void) | null = null;
     const cleanup = (): void => {
       clearIdle();
+      unsubResume?.();
+      unsubResume = null;
       request.signal?.removeEventListener('abort', onAbort);
     };
     const finishResolve = (result: SseHttpResult): void => {
@@ -62,23 +71,32 @@ export async function postSse(request: SseRequest): Promise<SseHttpResult> {
       cleanup();
       reject(error);
     };
-    const arm = (): void => {
+    const arm = (timeoutMs = idleMs): void => {
       clearIdle();
       idleTimer = setTimeout(() => {
         timedOut = true;
         // onabort 看到 timedOut 不会把它当用户取消
         xhr.abort();
-        finishReject(new LightRequestError('timeout', lightTimeoutMessage(idleMs)));
-      }, idleMs);
+        finishReject(new LightRequestError('timeout', lightTimeoutMessage(timeoutMs)));
+      }, timeoutMs);
     };
 
     const emitNew = (): void => {
       const text = xhr.responseText ?? '';
       if (text.length > delivered) {
+        lastDataAt = Date.now();
         request.onData(text.slice(delivered));
         delivered = text.length;
       }
     };
+
+    unsubResume = onForegroundResume(() => {
+      if (settled || timedOut) return;
+      if (Date.now() - lastDataAt >= FOREGROUND_QUIET_THRESHOLD_MS) {
+        // 切回前台时连接已静默：收紧超时到 6s 探测是否已成为半开僵尸连接
+        arm(Math.min(idleMs, FOREGROUND_STALE_GRACE_MS));
+      }
+    });
 
     xhr.open('POST', request.url, true);
     for (const [key, value] of Object.entries(request.headers)) {

@@ -13,7 +13,11 @@
 import type { AgentTool, ChatMessage, LightModelConfig, ToolCall } from './types';
 import { postSse } from './transport';
 import { LIGHT_ERROR_HINTS, LightRequestError, classifyStatus } from '../../lib/errors';
-import { isAppBackgrounded, waitForForeground } from '../../lib/backgroundRecovery';
+import {
+  isAppBackgrounded,
+  waitForForeground,
+  wasBackgroundedSince,
+} from '../../lib/backgroundRecovery';
 import {
   supportsDeepSeekBuiltinWebTools,
   supportsDeepSeekTitle,
@@ -437,6 +441,7 @@ export async function streamChat(
       ...(options.idleTimeoutMs ? { idleTimeoutMs: options.idleTimeoutMs } : {}),
     });
 
+  const requestStartedAt = Date.now();
   let http;
   try {
     http = await runSse();
@@ -448,7 +453,7 @@ export async function streamChat(
       !thinking &&
       partials.size === 0 &&
       !options.signal?.aborted &&
-      isAppBackgrounded()
+      (isAppBackgrounded() || wasBackgroundedSince(requestStartedAt))
     ) {
       const resumed = await waitForForeground(options.signal);
       if (resumed && !options.signal?.aborted) {

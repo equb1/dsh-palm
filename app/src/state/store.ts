@@ -404,6 +404,8 @@ export interface AppState {
   pendingShare: { text?: string } | null;
   /** 原生收件进行中（读取大文件时禁用发送） */
   attaching: boolean;
+  /** 当前活跃流的最近真实事件时间（ms），供 UI 显示准确的等待时长，回前台不归零 */
+  lastStreamActivityAt: number;
   /** 本机引擎（原生宿主服务）的状态；null 表示这台设备不支持 */
   host: HostStatus | null;
   /** 本机引擎最近日志 */
@@ -666,6 +668,7 @@ export class Store {
     providerCatalog: [],
     pendingShare: null,
     attaching: false,
+    lastStreamActivityAt: 0,
     host: null,
     hostLogs: [],
     hostEngineCmd: '',
@@ -1308,6 +1311,11 @@ export class Store {
   /** 冷启动检测到被杀前仍在生成中的会话 ID，在所属引擎就绪并加载后自动续写 */
   private interruptedResumeSessionId: string | null = null;
   private readonly autoContinuedTurnKeys = new Set<string>();
+  /** 回前台后用于探测完整/临时完整僵尸流的定时器和去重集合 */
+  private foregroundStallTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly foregroundRecoveredTurnKeys = new Set<string>();
+  /** 允许测试覆盖回前台僵尸流探测窗口（默认 10s） */
+  private foregroundStallProbeMs = 10_000;
   /** 已处理/回答过的审批/提问持久化记录，避免重启加载服务端旧快照后卡片再度变回可点击 */
   private resolvedApprovalCache: Record<string, ApprovalResolution> = {};
 
@@ -2955,17 +2963,38 @@ export class Store {
             ...rawResolved,
             turns: reconcileTurns(prevTurns, rawResolved.turns),
           };
+          const stillRunning =
+            resolved.status === 'running' || resolved.status === 'waiting_approval';
           this.rememberDetail(logicalId, resolved);
           this.persistUiCache();
-          this.patch({ detail: resolved, currentId: logicalId, busy: false });
+          this.patch({
+            detail: resolved,
+            currentId: logicalId,
+            busy: resolved.status === 'running',
+          });
           if (link.fullSessionId) {
             const { approvals } = await this.client!.request('approvals.list', {
               sessionId: link.fullSessionId,
             });
             if (seq !== undefined && this.openSessionSeq !== seq) return;
             const map: Record<string, Approval> = {};
-            for (const approval of approvals) map[approval.id] = approval;
+            for (const approval of approvals) {
+              map[approval.id] = { ...approval, sessionId: logicalId };
+            }
             this.patch({ approvals: map });
+          }
+          if (!stillRunning) {
+            this.reportRunActive(false);
+            this.stopRunReconciler();
+            if (conversationOriginOf(link) === 'light') {
+              if (link.pendingReturn) {
+                void this.runAutoReturn(link, { retry: true });
+              } else {
+                this.scheduleAutoReturn(logicalId, {});
+              }
+            }
+          } else {
+            this.ensureRunReconciler();
           }
           return;
         }
@@ -6803,6 +6832,154 @@ export class Store {
     }, IDLE_SWEEP_MS);
   }
 
+  private clearForegroundStallTimer(): void {
+    if (this.foregroundStallTimer) {
+      clearTimeout(this.foregroundStallTimer);
+      this.foregroundStallTimer = null;
+    }
+  }
+
+  private detailContentSignature(detail: SessionDetail | null | undefined): string {
+    if (!detail) return '';
+    return detail.turns
+      .map((t) => {
+        const blocksSig = t.blocks
+          .map((b) => {
+            if (b.kind === 'text' || b.kind === 'thinking') return `${b.kind}:${b.text.length}`;
+            if (b.kind === 'tool') return `tool:${b.state}:${b.summary.length}:${b.detail?.length ?? 0}`;
+            if (b.kind === 'approval') return `approval:${b.snapshot?.resolution ? 'done' : 'pending'}`;
+            return b.kind;
+          })
+          .join(',');
+        return `${t.id}:${t.status}:${blocksSig}`;
+      })
+      .join('|');
+  }
+
+  private hasPendingInteraction(detail: SessionDetail): boolean {
+    if (detail.status === 'waiting_approval') return true;
+    const hasOpenApproval = Object.values(this.state.approvals).some(
+      (a) => a.sessionId === detail.id,
+    );
+    if (hasOpenApproval) return true;
+    const lastTurn = detail.turns[detail.turns.length - 1];
+    if (!lastTurn) return false;
+    return lastTurn.blocks.some(
+      (b) => b.kind === 'approval' && (!b.snapshot?.resolution || b.snapshot.resolution.by === 'timeout'),
+    );
+  }
+
+  /**
+   * 完整 / 完整·临时会话切回前台后，若仍显示 running 且无待处理审批/提问，
+   * 开启短窗口探测（默认 10s）：若期间无任何新流事件且 sessions.get 内容纹丝不动，
+   * 说明 proot 内 dsh 上游 DeepSeek SSE 在后台已被系统冻断成僵尸流 → 自动 stop + 无缝续写。
+   */
+  private scheduleForegroundStallCheck(): void {
+    this.clearForegroundStallTimer();
+    if (!this.client || this.state.conn !== 'connected') return;
+    if (this.state.engineKind === null || this.state.engineKind === 'light') return;
+    if (this.state.detailReadOnlyEngine) return;
+    const detail = this.state.detail;
+    const currentId = this.state.currentId;
+    if (!detail || !currentId || detail.status !== 'running') return;
+    if (this.hasPendingInteraction(detail)) return;
+
+    const baselineSig = this.detailContentSignature(detail);
+    const baselineActivityAt = this.lastStreamActivityAt;
+    const lastTurn = detail.turns[detail.turns.length - 1];
+    const turnKey = `${currentId}:${lastTurn?.id ?? detail.turns.length}:${baselineSig}`;
+    if (this.foregroundRecoveredTurnKeys.has(turnKey)) return;
+
+    const timer = setTimeout(() => {
+      this.foregroundStallTimer = null;
+      void this.recoverStalledFullRunAfterForeground(
+        currentId,
+        baselineSig,
+        baselineActivityAt,
+        turnKey,
+      );
+    }, this.foregroundStallProbeMs);
+    (timer as unknown as { unref?: () => void }).unref?.();
+    this.foregroundStallTimer = timer;
+  }
+
+  private async recoverStalledFullRunAfterForeground(
+    sessionId: string,
+    baselineSig: string,
+    baselineActivityAt: number,
+    turnKey: string,
+  ): Promise<void> {
+    if (!this.client || this.state.conn !== 'connected') return;
+    if (this.state.engineKind === null || this.state.engineKind === 'light') return;
+    if (this.state.currentId !== sessionId || this.state.detailReadOnlyEngine) return;
+    if (this.lastStreamActivityAt !== baselineActivityAt) return;
+    const currentDetail = this.state.detail;
+    if (!currentDetail || currentDetail.status !== 'running') return;
+    if (this.hasPendingInteraction(currentDetail)) return;
+
+    try {
+      const physicalId = this.physicalIdFor(sessionId);
+      const { session } = await this.client.request('sessions.get', { sessionId: physicalId });
+      if (this.state.currentId !== sessionId || this.state.detailReadOnlyEngine) return;
+      const stillRunning = session.status === 'running' || session.status === 'waiting_approval';
+      if (!stillRunning) {
+        await this.syncActiveSessionAfterRecovery();
+        return;
+      }
+      if (session.status === 'waiting_approval') {
+        await this.syncActiveSessionAfterRecovery();
+        return;
+      }
+      const remoteNorm: SessionDetail = {
+        ...session,
+        id: sessionId,
+        turns: normalizeTurns(session.turns),
+      };
+      const link = this.linkForSession(sessionId);
+      let effectiveRemote = remoteNorm;
+      if (link && link.activeSide === 'full') {
+        const base = this.baseDetails.get(sessionId) ?? this.detailCache.get(link.lightSessionId) ?? null;
+        effectiveRemote = mergeDetail(link, base, remoteNorm) ?? remoteNorm;
+      }
+      const remoteSig = this.detailContentSignature({
+        ...effectiveRemote,
+        turns: reconcileTurns(currentDetail.turns, effectiveRemote.turns),
+      });
+      if (remoteSig !== baselineSig) {
+        // 后台其实有推进（只是漏了流事件），同步最新状态即可，不中断
+        await this.syncActiveSessionAfterRecovery();
+        return;
+      }
+      if (this.foregroundRecoveredTurnKeys.has(turnKey)) return;
+      this.foregroundRecoveredTurnKeys.add(turnKey);
+      appendHostLog(
+        `[bg-resume] full stream stalled after foreground; stopping zombie run and continuing sid=${sessionId}`,
+      );
+      await this.client.request('sessions.stop', { sessionId: physicalId }).catch(() => undefined);
+      await new Promise((r) => setTimeout(r, 350));
+      if (this.state.currentId !== sessionId || this.state.detailReadOnlyEngine) return;
+      const latestDetail = this.state.detail;
+      if (latestDetail && latestDetail.id === sessionId && latestDetail.status === 'running') {
+        const finalizedTurns = latestDetail.turns.map((t) =>
+          t.status === 'streaming' ? { ...t, status: 'done' as const } : t,
+        );
+        this.activeRun = null;
+        this.patch({
+          detail: { ...latestDetail, status: 'idle', turns: finalizedTurns },
+          busy: false,
+        });
+      } else {
+        this.patch({ busy: false });
+      }
+      await this.send(
+        '由于刚才应用切到后台导致连接中断，请紧接上文未完成的部分继续完成（已输出的内容不要重复）。',
+        { skipRoute: true },
+      );
+    } catch {
+      // 探测异常不打扰当前视图
+    }
+  }
+
   /** 断线重连或切回前台时，静默把远端/proot 在后台跑完的进度同步回界面，不闪骨架屏 */
   private async syncActiveSessionAfterRecovery(): Promise<void> {
     if (!this.client || this.state.conn !== 'connected') return;
@@ -6826,6 +7003,13 @@ export class Store {
           if (since.latestSeq > this.lastEventSeq) this.lastEventSeq = since.latestSeq;
           const activeDetail = this.state.detail;
           if (activeDetail?.status !== 'running' && activeDetail?.status !== 'waiting_approval') {
+            this.reportRunActive(false);
+            this.stopRunReconciler();
+            const finishedLink = this.linkForSession(currentId);
+            if (finishedLink && finishedLink.activeSide === 'full' && conversationOriginOf(finishedLink) === 'light') {
+              if (finishedLink.pendingReturn) void this.runAutoReturn(finishedLink, { retry: true });
+              else this.scheduleAutoReturn(currentId, {});
+            }
             return;
           }
         }
@@ -6848,13 +7032,20 @@ export class Store {
       if (!active) {
         turns = turns.map((t) => (t.status === 'streaming' ? { ...t, status: 'done' as const } : t));
       }
-      const syncedDetail = { ...session, turns };
+      const prevTurns = this.state.detail?.turns ?? [];
+      const syncedDetail = { ...session, turns: reconcileTurns(prevTurns, turns) };
       this.rememberDetail(currentId, syncedDetail);
       this.persistUiCache();
       this.patch({
         detail: syncedDetail,
-        ...(active ? {} : { busy: false }),
+        ...(active ? { busy: session.status === 'running' } : { busy: false }),
       });
+      if (!active) {
+        this.reportRunActive(false);
+        this.stopRunReconciler();
+      } else {
+        this.ensureRunReconciler();
+      }
       const { approvals } = await this.client.request('approvals.list', { sessionId: currentId });
       if (this.state.currentId !== currentId) return;
       const map: Record<string, Approval> = {};
@@ -6873,6 +7064,7 @@ export class Store {
    * 并把本会话切到完全权限，避免下一轮 bash/Office 再弹审批导致整轮被取消。
    */
   async onAppBackground(): Promise<void> {
+    this.clearForegroundStallTimer();
     setAppForeground(false);
     // 进后台先释放其他会话的详情缓存并立刻落盘待保存的 UI 快照；当前会话保留
     this.trimCaches();
@@ -6896,13 +7088,34 @@ export class Store {
     }
   }
 
-  /** 回到前台：重连轻引擎、按档位补预热、同步后台完成的会话进度 */
+  /** 回到前台：先探活/重连、按档位补预热、同步后台进度并在流已僵死时自动自愈 */
   async onAppForeground(): Promise<void> {
     setAppForeground(true);
     this.noteUserActivity();
     if (!this.engineStarted) return;
-    if (this.state.engineKind !== 'light' && this.state.conn === 'connected') {
-      void this.syncActiveSessionAfterRecovery();
+    if (this.client && this.state.engineKind !== null && this.state.engineKind !== 'light') {
+      // 完整/远程连接先快速探活：打破指数退避或强断后台半开死 Socket
+      const alive = this.client.verifyOrReconnect
+        ? await this.client.verifyOrReconnect(3_500).catch(() => false)
+        : this.state.conn === 'connected';
+      if (alive || this.state.conn === 'connected') {
+        await this.syncActiveSessionAfterRecovery();
+        // 完整·待回轻（自动回轻曾失败且已不在跑）：切回前台顺手自动重试回轻
+        const curId = this.state.currentId;
+        const curLink = curId ? this.linkForSession(curId) : undefined;
+        if (
+          curLink &&
+          curLink.activeSide === 'full' &&
+          conversationOriginOf(curLink) === 'light' &&
+          curLink.pendingReturn &&
+          this.state.detail?.status !== 'running' &&
+          this.state.detail?.status !== 'waiting_approval'
+        ) {
+          void this.runAutoReturn(curLink, { retry: true });
+        }
+        this.scheduleForegroundStallCheck();
+      }
+      return;
     }
     const engine = this.state.engine;
     if (engine.mode === 'light' && !engine.lightReady) {
@@ -7136,7 +7349,10 @@ export class Store {
       name === 'approval.requested' ||
       name === 'run.finished'
     ) {
-      this.lastStreamActivityAt = this.now();
+      const activityAt = this.now();
+      this.lastStreamActivityAt = activityAt;
+      this.state = { ...this.state, lastStreamActivityAt: activityAt };
+      this.clearForegroundStallTimer();
     }
 
     switch (name) {

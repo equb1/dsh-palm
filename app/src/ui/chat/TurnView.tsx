@@ -580,12 +580,13 @@ function processSummary(blocks: Block[]): string {
  */
 const StreamingHeartbeat = React.memo(function StreamingHeartbeat({
   turn,
+  lastStreamActivityAt,
 }: {
   turn: Turn;
+  lastStreamActivityAt?: number;
 }): React.ReactElement | null {
   const styles = useThemedStyles(createStyles);
   const [now, setNow] = React.useState(() => Date.now());
-  const lastChange = React.useRef(Date.now());
   const signature = React.useMemo(
     () =>
       turn.blocks
@@ -597,9 +598,17 @@ const StreamingHeartbeat = React.memo(function StreamingHeartbeat({
         .join('|'),
     [turn.blocks],
   );
+  const prevSigRef = React.useRef(signature);
+  const localChangeRef = React.useRef(
+    lastStreamActivityAt && lastStreamActivityAt > 0
+      ? Math.max(lastStreamActivityAt, turn.createdAt || 0)
+      : turn.createdAt || Date.now(),
+  );
 
   React.useEffect(() => {
-    lastChange.current = Date.now();
+    if (prevSigRef.current === signature) return;
+    prevSigRef.current = signature;
+    localChangeRef.current = Date.now();
     setNow(Date.now());
   }, [signature]);
 
@@ -610,7 +619,12 @@ const StreamingHeartbeat = React.memo(function StreamingHeartbeat({
   }, [turn.status]);
 
   if (turn.status !== 'streaming') return null;
-  const quietMs = now - lastChange.current;
+  const anchor = Math.max(
+    localChangeRef.current,
+    lastStreamActivityAt && lastStreamActivityAt > 0 ? lastStreamActivityAt : 0,
+    turn.createdAt || 0,
+  );
+  const quietMs = Math.max(0, now - anchor);
   const last = turn.blocks[turn.blocks.length - 1];
   const label =
     turn.blocks.length === 0
@@ -653,6 +667,7 @@ const AssistantTurn = React.memo(function AssistantTurn({
   onToggleSpeak,
   isPastTurn = false,
   interactiveDisabled = false,
+  lastStreamActivityAt,
 }: {
   turn: Turn;
   approvals: Record<string, Approval>;
@@ -677,6 +692,7 @@ const AssistantTurn = React.memo(function AssistantTurn({
   onToggleSpeak?: (turnId: string, text: string) => void;
   isPastTurn?: boolean;
   interactiveDisabled?: boolean;
+  lastStreamActivityAt?: number;
 }): React.ReactElement {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
@@ -919,7 +935,9 @@ const AssistantTurn = React.memo(function AssistantTurn({
               : []),
           ]}
 
-      {!completed ? <StreamingHeartbeat turn={turn} /> : null}
+      {!completed ? (
+        <StreamingHeartbeat turn={turn} lastStreamActivityAt={lastStreamActivityAt} />
+      ) : null}
 
       {completed ? (
         <AssistantActions
@@ -959,6 +977,7 @@ interface TurnViewProps {
   onToggleSpeak?: (turnId: string, text: string) => void;
   isPastTurn?: boolean;
   interactiveDisabled?: boolean;
+  lastStreamActivityAt?: number;
 }
 
 function TurnViewImpl({
@@ -984,6 +1003,7 @@ function TurnViewImpl({
   onToggleSpeak,
   isPastTurn = false,
   interactiveDisabled = false,
+  lastStreamActivityAt,
 }: TurnViewProps): React.ReactElement {
   const styles = useThemedStyles(createStyles);
   if (turn.role === 'user') {
@@ -1056,6 +1076,7 @@ function TurnViewImpl({
       onOpenPlanReview={onOpenPlanReview}
       isPastTurn={isPastTurn}
       interactiveDisabled={interactiveDisabled}
+      lastStreamActivityAt={lastStreamActivityAt}
       speechSupported={speechSupported}
       speakingTurnId={speakingTurnId}
       onToggleSpeak={onToggleSpeak}
@@ -1081,6 +1102,7 @@ function areTurnViewPropsEqual(prev: TurnViewProps, next: TurnViewProps): boolea
     prev.planStatus === next.planStatus &&
     prev.speechSupported === next.speechSupported &&
     prevSpeaking === nextSpeaking &&
+    (prev.turn.status !== 'streaming' || prev.lastStreamActivityAt === next.lastStreamActivityAt) &&
     prev.onToggleThinking === next.onToggleThinking &&
     prev.onPressUserTurn === next.onPressUserTurn &&
     prev.onRegenerate === next.onRegenerate &&

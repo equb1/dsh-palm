@@ -15,6 +15,7 @@ import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import cool.cnb.dshpalm.system.DshWidgetProvider
 
 /**
@@ -88,6 +89,8 @@ class HostService : Service() {
     private var multicastLock: WifiManager.MulticastLock? = null
     /** 后台生成/绘图期间保持 WiFi 连接不被系统休眠断开 */
     private var wifiLock: WifiManager.WifiLock? = null
+    /** 后台活跃生成期间持有部分唤醒锁，防止 ColorOS/Android 冻结 JS 线程与 proot 进程 */
+    private var wakeLock: PowerManager.WakeLock? = null
     /** 网络切换（Wi-Fi ↔ 5G）时同步更新 rootfs /etc/resolv.conf */
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
@@ -112,6 +115,7 @@ class HostService : Service() {
 
     override fun onDestroy() {
         unregisterDnsWatcher()
+        releaseWakeLock()
         releaseWifiLock()
         releaseMulticastLock()
         hostStarted = false
@@ -183,6 +187,28 @@ class HostService : Service() {
         }
     }
 
+    private fun acquireWakeLock() {
+        runCatching {
+            val pm = applicationContext.getSystemService(PowerManager::class.java) ?: return
+            val existing = wakeLock ?: pm.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                "dsh-palm:active-run",
+            ).apply {
+                setReferenceCounted(false)
+                wakeLock = this
+            }
+            // 带 20 分钟安全上限，避免极端异常场景永久占锁耗电；进度推进时会续期
+            existing.acquire(20L * 60L * 1000L)
+        }
+    }
+
+    private fun releaseWakeLock() {
+        runCatching {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+        }
+        wakeLock = null
+    }
+
     private fun releaseWifiLock() {
         runCatching {
             if (wifiLock?.isHeld == true) wifiLock?.release()
@@ -218,6 +244,7 @@ class HostService : Service() {
             runKeepalive = false
             foregroundStarted = false
             HostRuntime.stop()
+            releaseWakeLock()
             releaseWifiLock()
             releaseMulticastLock()
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -229,6 +256,7 @@ class HostService : Service() {
             runKeepalive = false
             runText = "正在后台继续生成…"
             runProgress = -1
+            releaseWakeLock()
             releaseWifiLock()
             sendBroadcast(Intent(BROADCAST_STOP_RUN).setPackage(packageName))
             if (!hostStarted) {
@@ -246,6 +274,7 @@ class HostService : Service() {
             val nextText = intent.getStringExtra(EXTRA_RUN_TEXT)?.trim()
             if (!nextText.isNullOrEmpty()) runText = nextText
             runProgress = intent.getIntExtra(EXTRA_RUN_PROGRESS, -1)
+            acquireWakeLock()
             if (foregroundStarted) {
                 updateNotification(runText, runProgress, true)
             }
@@ -263,10 +292,12 @@ class HostService : Service() {
                 } else {
                     updateNotification(runText, runProgress, true)
                 }
+                acquireWakeLock()
                 acquireWifiLock()
             } else {
                 runText = "正在后台继续生成…"
                 runProgress = -1
+                releaseWakeLock()
                 releaseWifiLock()
                 if (!hostStarted) {
                     foregroundStarted = false
