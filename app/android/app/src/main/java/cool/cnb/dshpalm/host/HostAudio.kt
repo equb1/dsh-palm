@@ -19,10 +19,18 @@ import android.util.Log
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.WritableMap
+import java.io.BufferedOutputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.RandomAccessFile
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import org.json.JSONObject
 
 /**
  * 轻量原生语音录制（16kHz 16-bit 单声道 PCM WAV）、音频播放（MediaPlayer）
@@ -382,6 +390,203 @@ class HostAudio(
     fun stopPlayback(promise: Promise) {
         stopPlaybackInternal(notify = false)
         promise.resolve(true)
+    }
+
+    /**
+     * 原生 RFC-7578 multipart/form-data 音频上传（用于 DeepSeek /v1/tools/asr 与 OpenAI 兼容 /audio/transcriptions）。
+     * 直接在后台线程流式读取本地 WAV 文件，绕开 React Native 0.88 FormDataPart 实现异常。
+     */
+    fun uploadAudioMultipart(
+        endpoint: String,
+        authHeader: String?,
+        fileUri: String,
+        fileName: String,
+        mimeType: String,
+        model: String?,
+        timeoutMs: Int,
+        promise: Promise,
+    ) {
+        val file = if (fileUri.startsWith("file://")) {
+            File(Uri.parse(fileUri).path ?: "")
+        } else {
+            File(fileUri)
+        }
+        if (!file.exists() || !file.isFile) {
+            promise.reject("not_found", "录音文件不存在，无法上传识别")
+            return
+        }
+        if (file.length() > 8L * 1024L * 1024L) {
+            promise.reject("too_large", "录音超过 8 MiB 上限")
+            return
+        }
+
+        Thread({
+            var conn: HttpURLConnection? = null
+            try {
+                val boundary = "----DshPalmAsr${UUID.randomUUID().toString().replace("-", "")}"
+                val safeName = fileName.replace("\"", "").ifBlank { "recording.wav" }
+                val safeMime = mimeType.ifBlank { "audio/wav" }
+                val timeout = timeoutMs.coerceIn(5_000, 120_000)
+
+                val fileHeader = buildString {
+                    append("--").append(boundary).append("\r\n")
+                    append("Content-Disposition: form-data; name=\"file\"; filename=\"").append(safeName).append("\"\r\n")
+                    append("Content-Type: ").append(safeMime).append("\r\n\r\n")
+                }.toByteArray(Charsets.UTF_8)
+
+                val modelPart = if (!model.isNullOrBlank()) {
+                    buildString {
+                        append("\r\n--").append(boundary).append("\r\n")
+                        append("Content-Disposition: form-data; name=\"model\"\r\n\r\n")
+                        append(model.trim())
+                    }.toByteArray(Charsets.UTF_8)
+                } else {
+                    ByteArray(0)
+                }
+
+                val closing = "\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8)
+                val totalLength = fileHeader.size.toLong() + file.length() + modelPart.size.toLong() + closing.size.toLong()
+
+                conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    doInput = true
+                    useCaches = false
+                    connectTimeout = minOf(timeout, 15_000)
+                    readTimeout = timeout
+                    setFixedLengthStreamingMode(totalLength)
+                    setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+                    setRequestProperty("Accept", "application/json")
+                    if (!authHeader.isNullOrBlank()) {
+                        setRequestProperty("Authorization", authHeader)
+                    }
+                }
+
+                BufferedOutputStream(conn.outputStream).use { out ->
+                    out.write(fileHeader)
+                    FileInputStream(file).use { input ->
+                        val buf = ByteArray(16 * 1024)
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read <= 0) break
+                            out.write(buf, 0, read)
+                        }
+                    }
+                    if (modelPart.isNotEmpty()) out.write(modelPart)
+                    out.write(closing)
+                    out.flush()
+                }
+
+                val status = conn.responseCode
+                val stream = if (status in 200..299) conn.inputStream else conn.errorStream
+                val raw = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                if (status !in 200..299) {
+                    val detail = extractApiErrorDetail(raw)
+                    promise.reject("asr_http_$status", "语音识别失败（HTTP $status）：$detail")
+                    return@Thread
+                }
+                promise.resolve(raw)
+            } catch (t: Throwable) {
+                Log.w(TAG, "uploadAudioMultipart failed: ${t.message}")
+                promise.reject("asr_network_error", t.message ?: "语音识别网络请求失败", t)
+            } finally {
+                runCatching { conn?.disconnect() }
+            }
+        }, "dsh-audio-asr").start()
+    }
+
+    /**
+     * 原生 DeepSeek /v1/tools/tts 请求：将返回的 WAV 音频直接流式落盘到 cache/tts/*.wav，
+     * 避免 React Native fetch arrayBuffer() 二进制解码异常。
+     */
+    fun synthesizeTtsToFile(
+        endpoint: String,
+        authHeader: String?,
+        text: String,
+        voiceId: String,
+        format: String,
+        turnId: String,
+        timeoutMs: Int,
+        promise: Promise,
+    ) {
+        Thread({
+            var conn: HttpURLConnection? = null
+            try {
+                val timeout = timeoutMs.coerceIn(5_000, 120_000)
+                val payload = JSONObject().apply {
+                    put("text", text)
+                    put("voice_id", voiceId.ifBlank { "stella" })
+                    put("format", format.ifBlank { "wav" })
+                }.toString().toByteArray(Charsets.UTF_8)
+
+                conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    doInput = true
+                    useCaches = false
+                    connectTimeout = minOf(timeout, 15_000)
+                    readTimeout = timeout
+                    setFixedLengthStreamingMode(payload.size)
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    if (!authHeader.isNullOrBlank()) {
+                        setRequestProperty("Authorization", authHeader)
+                    }
+                }
+
+                conn.outputStream.use { out ->
+                    out.write(payload)
+                    out.flush()
+                }
+
+                val status = conn.responseCode
+                if (status !in 200..299) {
+                    val raw = conn.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                    val detail = extractApiErrorDetail(raw)
+                    promise.reject("tts_http_$status", "语音合成失败（HTTP $status）：$detail")
+                    return@Thread
+                }
+
+                val dir = File(context.cacheDir, "tts").apply { mkdirs() }
+                val safeId = turnId.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(48).ifBlank { "turn" }
+                val ext = if (format.equals("pcm", ignoreCase = true)) "pcm" else "wav"
+                val outFile = File(dir, "$safeId-${System.currentTimeMillis()}.$ext")
+                var totalBytes = 0L
+                conn.inputStream.use { input ->
+                    FileOutputStream(outFile).use { output ->
+                        val buf = ByteArray(16 * 1024)
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read <= 0) break
+                            output.write(buf, 0, read)
+                            totalBytes += read
+                        }
+                    }
+                }
+                if (totalBytes <= 44L) {
+                    runCatching { outFile.delete() }
+                    promise.reject("tts_empty", "语音合成返回音频为空")
+                    return@Thread
+                }
+                promise.resolve(Uri.fromFile(outFile).toString())
+            } catch (t: Throwable) {
+                Log.w(TAG, "synthesizeTtsToFile failed: ${t.message}")
+                promise.reject("tts_network_error", t.message ?: "语音合成网络请求失败", t)
+            } finally {
+                runCatching { conn?.disconnect() }
+            }
+        }, "dsh-audio-tts").start()
+    }
+
+    private fun extractApiErrorDetail(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return "服务返回空错误"
+        return runCatching {
+            val obj = JSONObject(trimmed)
+            val errObj = obj.optJSONObject("error")
+            errObj?.optString("message")?.takeIf { it.isNotBlank() }
+                ?: obj.optString("message").takeIf { it.isNotBlank() }
+                ?: trimmed.take(200)
+        }.getOrDefault(trimmed.take(200))
     }
 
     fun release() {

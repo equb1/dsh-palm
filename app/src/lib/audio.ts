@@ -74,3 +74,33 @@ export function onSpeechRecognitionEvent(_listener: (event: SpeechRecognitionEve
 export async function writeTempTtsWav(_bytes: Uint8Array, _turnId: string): Promise<string> {
   throw new Error('当前环境不支持原生音频播放');
 }
+
+export interface NativeAsrUploadParams {
+  endpoint: string;
+  authHeader?: string;
+  fileUri: string;
+  fileName: string;
+  mimeType: string;
+  model?: string;
+  timeoutMs?: number;
+}
+
+export interface NativeTtsParams {
+  endpoint: string;
+  authHeader?: string;
+  text: string;
+  voiceId?: string;
+  format?: 'wav' | 'pcm';
+  turnId: string;
+  timeoutMs?: number;
+}
+
+export const nativeSpeechHttpAvailable = false;
+
+export async function uploadAudioMultipartNative(_params: NativeAsrUploadParams): Promise<string> {
+  throw new Error('当前环境不支持原生音频上传');
+}
+
+export async function synthesizeTtsToFileNative(_params: NativeTtsParams): Promise<string> {
+  throw new Error('当前环境不支持原生语音合成下载');
+}

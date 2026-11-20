@@ -5,6 +5,7 @@ import type { StoredSpeechConfig } from './speechConfig';
 export type { StoredSpeechConfig };
 
 const KEY = 'dsh-palm.speech.config.v1';
+const DS_SPEECH_KEY = 'dsh-palm.deepseek.speech.key.v1';
 
 export async function loadSpeechConfig(): Promise<StoredSpeechConfig | null> {
   try {
@@ -36,4 +37,31 @@ export async function clearSpeechConfig(): Promise<void> {
   } catch {
     // ignore
   }
+}
+
+export async function loadDeepSeekSpeechKey(): Promise<string | null> {
+  try {
+    const raw = await SecureStore.getItemAsync(DS_SPEECH_KEY);
+    const trimmed = raw?.trim() ?? '';
+    return trimmed.length > 0 ? trimmed : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveDeepSeekSpeechKey(apiKey: string): Promise<void> {
+  const trimmed = apiKey.trim();
+  try {
+    if (trimmed) {
+      await SecureStore.setItemAsync(DS_SPEECH_KEY, trimmed);
+    } else {
+      await SecureStore.deleteItemAsync(DS_SPEECH_KEY);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export async function clearDeepSeekSpeechKey(): Promise<void> {
+  await saveDeepSeekSpeechKey('');
 }
