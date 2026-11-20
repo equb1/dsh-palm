@@ -34,5 +34,5 @@ const NativeSeasideShaderView = seasideShaderAvailable
 
 export function SeasideShaderView(props: SeasideShaderViewProps): React.ReactElement | null {
   if (!NativeSeasideShaderView) return null;
-  return <NativeSeasideShaderView {...props} />;
+  return React.createElement(NativeSeasideShaderView, props);
 }
