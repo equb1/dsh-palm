@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, it } from 'node:test';
 
 import {
   buildSeamlessWavePaths,
   buildSeaSparklePoints,
 } from '../app/src/ui/components/seasideMath';
+import { seasideShaderAvailable } from '../app/src/ui/components/SeasideShaderView';
 
 describe('碧海晴空无缝波浪与波光分布校验', () => {
   it('双周期无缝波浪在 0 / W / 2W 处均精准回到 baseY', () => {
@@ -36,5 +39,21 @@ describe('碧海晴空无缝波浪与波光分布校验', () => {
       assert.ok(pt.x >= 0 && pt.x <= 412);
       assert.ok(pt.bottomOffset >= 200, '波光星芒需位于底部输入区之上以保证清晰可见');
     }
+  });
+
+  it('V4 原生 AGSL 着色器视图已注册且节点环境安全降级', () => {
+    assert.equal(seasideShaderAvailable, false);
+    const shaderKt = readFileSync(
+      join(process.cwd(), 'app/android/app/src/main/java/cool/cnb/dshpalm/ui/SeasideShaderView.kt'),
+      'utf8',
+    );
+    assert.ok(shaderKt.includes('RuntimeShader'));
+    assert.ok(shaderKt.includes('causticLayer'));
+    assert.ok(shaderKt.includes('Choreographer'));
+    const hostPkg = readFileSync(
+      join(process.cwd(), 'app/android/app/src/main/java/cool/cnb/dshpalm/host/HostPackage.kt'),
+      'utf8',
+    );
+    assert.ok(hostPkg.includes('SeasideShaderViewManager'));
   });
 });
