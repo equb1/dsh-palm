@@ -20,7 +20,6 @@ import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.WritableMap
 import java.io.BufferedOutputStream
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -496,7 +495,7 @@ class HostAudio(
     }
 
     /**
-     * 原生 DeepSeek /v1/tools/tts 请求：将返回的 WAV 音频直接流式落盘到 cache/tts/*.wav，
+     * 原生 DeepSeek /v1/tools/tts 请求：将返回的 WAV 音频直接流式落盘到 cache/tts 目录，
      * 避免 React Native fetch arrayBuffer() 二进制解码异常。
      */
     fun synthesizeTtsToFile(
