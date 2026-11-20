@@ -48,7 +48,7 @@ describe('碧海晴空无缝波浪与波光分布校验', () => {
       'utf8',
     );
     assert.ok(shaderKt.includes('RuntimeShader'));
-    assert.ok(shaderKt.includes('causticLayer'));
+    assert.ok(shaderKt.includes('waterCaustics'));
     assert.ok(shaderKt.includes('Choreographer'));
     const hostPkg = readFileSync(
       join(process.cwd(), 'app/android/app/src/main/java/cool/cnb/dshpalm/host/HostPackage.kt'),

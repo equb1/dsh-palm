@@ -12,14 +12,15 @@ import android.view.Choreographer
 import android.view.View
 
 /**
- * 旗舰级 GPU 动效背景视图（碧海晴空 · 流体液态网格 + 浅海日光焦散）。
+ * 旗舰级 GPU 实时动效壁纸视图（碧海晴空 · 透视果冻海 + 日光焦散 + 丁达尔晨光 + 有机海岸漫滩）。
  *
  * - Android 13+ (API 33+) 使用 AGSL RuntimeShader 单 Pass GPU 渲染：
- *   1. 多极有机流体网格渐变（晴空天青 + 右上晨曦暖光 + 中央瓷白高对比阅读区 + 浅海碧蓝 + 暖金香槟浅沙）；
- *   2. 浅海区域融入双层折射日光焦散（Water Caustics）微光网，无任何 2D 卡通波浪线条；
- *   3. OLED 防断层微颗粒抖动（Anti-banding dither）。
- * - Android 12 及以下降级为平滑多段柔和渐变，保证零崩溃、零额外开销。
- * - 通过 Choreographer 驱动动画，并在不可见/退后台/paused=true 时立即停帧省电。
+ *   1. 顶部地中海晴空渐变 + 右上动态斜射丁达尔晨光束（Volumetric Sunbeams）；
+ *   2. 中部高亮度瓷白晴雾阅读保护带，保障正文、按钮与卡片的高对比度；
+ *   3. 下半屏透视景深果冻海（浅海翡翠蓝 -> 清透碧蓝），叠加双层高速折射水底焦散光网（Water Caustics）
+ *      与随波轻闪的日光碎粼（Specular Sun Glints），肉眼 1 秒可见清晰、自然的流体动效；
+ *   4. 无任何 2D 卡通波浪线条：底部以域扭曲有机海岸潮汐漫滩轻缓呼吸，柔和融进暖金香槟浅沙与湿沙反光；
+ *   5. OLED 亚像素防色带微抖动；退后台或不可见时自动解绑 Choreographer 零耗电。
  */
 class SeasideShaderView(context: Context) : View(context) {
     companion object {
@@ -35,36 +36,55 @@ class SeasideShaderView(context: Context) : View(context) {
                 return fract((p3.x + p3.y) * p3.z);
             }
 
-            // 平滑 2D 流体域扭曲：构造丝滑液态渐变，无周期性机械条纹
+            float valueNoise(float2 p) {
+                float2 i = floor(p);
+                float2 f = fract(p);
+                float2 u = f * f * (3.0 - 2.0 * f);
+                float a = hash12(i);
+                float b = hash12(i + float2(1.0, 0.0));
+                float c = hash12(i + float2(0.0, 1.0));
+                float d = hash12(i + float2(1.0, 1.0));
+                return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+            }
+
+            // 2-octave 平滑流体域扭曲
             float2 fluidWarp(float2 p, float t) {
                 float2 q = float2(
-                    sin(p.y * 2.1 + t * 0.35) * 0.16 + cos(p.x * 1.7 - t * 0.24) * 0.12,
-                    cos(p.x * 2.3 + t * 0.29) * 0.14 + sin(p.y * 1.9 + t * 0.21) * 0.11
+                    sin(p.y * 2.4 + t * 0.55) * 0.14 + cos(p.x * 1.9 - t * 0.42) * 0.10,
+                    cos(p.x * 2.2 + t * 0.48) * 0.11 + sin(p.y * 2.1 + t * 0.36) * 0.08
                 );
                 float2 r = float2(
-                    sin((p.y + q.y) * 3.1 - t * 0.27) * 0.08,
-                    cos((p.x + q.x) * 2.8 + t * 0.22) * 0.08
+                    sin((p.y + q.y) * 3.6 - t * 0.52) * 0.06,
+                    cos((p.x + q.x) * 3.2 + t * 0.44) * 0.06
                 );
                 return p + q + r;
             }
 
-            // 双层旋转干涉浅海日光焦散（Organic Water Caustics）
-            float causticLayer(float2 uv, float t) {
-                float2 p = uv;
-                float v = 0.0;
-                // 第一组斜向流体波纹干涉
-                float2 p1 = float2(p.x * 0.86 - p.y * 0.51, p.x * 0.51 + p.y * 0.86);
-                float a = sin(p1.x * 7.5 + sin(p1.y * 4.2 + t * 0.65) * 1.35 + t * 0.45);
-                float b = cos(p1.y * 6.8 + cos(p1.x * 3.9 - t * 0.52) * 1.25 - t * 0.38);
-                v += pow(clamp(1.0 - abs(a + b) * 0.52, 0.0, 1.0), 3.4);
+            // 清晰通透的浅海折射焦散网（Dual-Layer Interference Water Caustics）
+            float waterCaustics(float2 uv, float t) {
+                float2 p1 = float2(uv.x * 0.85 - uv.y * 0.52, uv.x * 0.52 + uv.y * 0.85);
+                float w1 = sin(p1.x * 6.8 + sin(p1.y * 3.9 + t * 1.25) * 1.45 + t * 0.92);
+                float w2 = cos(p1.y * 6.2 + cos(p1.x * 3.5 - t * 1.05) * 1.35 - t * 0.78);
+                float ridge1 = 1.0 - abs(w1 + w2) * 0.50;
+                float c1 = pow(max(clamp(ridge1, 0.0, 1.0), 0.0001), 4.2);
 
-                // 第二组反旋细纹焦散
-                float2 p2 = float2(p.x * 0.64 + p.y * 0.77, -p.x * 0.77 + p.y * 0.64);
-                float c = sin(p2.x * 10.2 - cos(p2.y * 5.6 - t * 0.58) * 1.15 - t * 0.42);
-                float d = sin(p2.y * 9.4 + sin(p2.x * 5.1 + t * 0.49) * 1.10 + t * 0.34);
-                v += 0.65 * pow(clamp(1.0 - abs(c + d) * 0.54, 0.0, 1.0), 3.8);
+                float2 p2 = float2(uv.x * 0.60 + uv.y * 0.80, -uv.x * 0.80 + uv.y * 0.60);
+                float w3 = sin(p2.x * 9.4 - cos(p2.y * 4.8 - t * 1.15) * 1.25 - t * 0.86);
+                float w4 = sin(p2.y * 8.6 + sin(p2.x * 4.4 + t * 0.96) * 1.18 + t * 0.74);
+                float ridge2 = 1.0 - abs(w3 + w4) * 0.52;
+                float c2 = pow(max(clamp(ridge2, 0.0, 1.0), 0.0001), 4.8);
 
-                return clamp(v * 0.58, 0.0, 1.0);
+                return clamp(c1 * 0.78 + c2 * 0.55, 0.0, 1.0);
+            }
+
+            // 海面随波轻闪的细碎日光粼光（Specular Water Sparkles）
+            float waterGlints(float2 uv, float t) {
+                float2 g1 = uv * float2(13.0, 20.0) + float2(t * 0.65, -t * 0.35);
+                float2 g2 = uv * float2(17.0, 24.0) + float2(-t * 0.52, t * 0.42);
+                float n1 = valueNoise(g1);
+                float n2 = valueNoise(g2);
+                float spark = smoothstep(0.68, 0.95, n1 * n2 * 1.55);
+                return spark;
             }
 
             half4 main(float2 fragCoord) {
@@ -76,68 +96,99 @@ class SeasideShaderView(context: Context) : View(context) {
                 float t = iTime;
                 float2 w = fluidWarp(p, t);
 
-                // 基底：通透瓷白高对比阅读面，确保正文与卡片始终清晰
-                float3 porcelain = float3(0.962, 0.985, 0.998);
-                float3 skyAzure = float3(0.645, 0.870, 0.988);
-                float3 skyMist = float3(0.810, 0.938, 0.996);
-                float3 morningGold = float3(1.000, 0.968, 0.875);
-                float3 lagoonAqua = float3(0.455, 0.840, 0.945);
-                float3 lagoonDeep = float3(0.295, 0.730, 0.905);
-                float3 warmSand = float3(0.948, 0.892, 0.785);
-                float3 pearlSand = float3(0.916, 0.842, 0.715);
+                // 高级清爽海岸色板（明快通透、拒绝灰暗浑浊）
+                float3 porcelain = float3(0.955, 0.984, 1.000);
+                float3 skyZenith = float3(0.420, 0.780, 0.985);
+                float3 skyMid = float3(0.755, 0.922, 0.996);
+                float3 sunGlow = float3(1.000, 0.965, 0.840);
+                float3 seaFar = float3(0.165, 0.695, 0.945);
+                float3 seaLagoon = float3(0.180, 0.825, 0.920);
+                float3 seaShallow = float3(0.560, 0.925, 0.965);
+                float3 foamSheen = float3(0.965, 0.995, 1.000);
+                float3 drySand = float3(0.960, 0.896, 0.768);
+                float3 wetSand = float3(0.875, 0.790, 0.655);
 
-                // 1. 顶部晴空天青流光（柔和延展至状态栏下方，不遮挡标题）
-                float2 skyCenter = float2(-0.18 + sin(t * 0.16) * 0.10, -0.04 + cos(t * 0.13) * 0.03);
-                float skyField = exp(-dot((w - skyCenter) * float2(1.15, 2.75), (w - skyCenter) * float2(1.15, 2.75)));
-                float topWash = smoothstep(0.34, 0.0, uv.y + (w.y - p.y) * 0.18);
+                // ---------- 1. 顶部晴空流光 + 右上动态丁达尔晨光束 ----------
+                float topGrad = smoothstep(0.38, 0.0, uv.y + (w.y - p.y) * 0.14);
+                float3 col = mix(porcelain, skyMid, clamp(topGrad * 0.88, 0.0, 0.92));
+                float zenithGrad = smoothstep(0.18, 0.0, uv.y + sin(p.x * 2.2 + t * 0.42) * 0.03);
+                col = mix(col, skyZenith, clamp(zenithGrad * 0.52, 0.0, 0.58));
 
-                // 2. 右上角漫反射晨曦柔光（无硬边缘圆环）
-                float2 sunCenter = float2(0.32 * aspect + cos(t * 0.14) * 0.06, 0.06 + sin(t * 0.11) * 0.03);
-                float sunBloom = exp(-dot((p - sunCenter) * float2(1.65, 2.05), (p - sunCenter) * float2(1.65, 2.05)));
-                // 极淡斜向水汽晨光束
-                float beamCoord = (uv.x * 0.82 + uv.y * 0.45) - 0.74 - sin(t * 0.12) * 0.04;
-                float sunRay = exp(-beamCoord * beamCoord * 28.0) * smoothstep(0.66, 0.04, uv.y) * 0.18;
+                // 右上柔和太阳光晕
+                float2 sunPos = float2(0.36 * aspect + cos(t * 0.35) * 0.04, 0.04 + sin(t * 0.28) * 0.02);
+                float sunHalo = exp(-dot((p - sunPos) * float2(1.45, 1.85), (p - sunPos) * float2(1.45, 1.85)));
+                col = mix(col, sunGlow, clamp(sunHalo * 0.56, 0.0, 0.60));
 
-                // 3. 底部左侧至中部的浅海碧蓝液态流场（斜向自然流动，告别生硬水平波浪）
-                float2 lagoonCenterA = float2(-0.14 * aspect + sin(t * 0.18) * 0.14, 0.85 + cos(t * 0.15) * 0.04);
-                float2 lagoonCenterB = float2(0.22 * aspect + cos(t * 0.14) * 0.12, 0.79 + sin(t * 0.17) * 0.04);
-                float lagoonA = exp(-dot((w - lagoonCenterA) * float2(1.35, 3.10), (w - lagoonCenterA) * float2(1.35, 3.10)));
-                float lagoonB = exp(-dot((w - lagoonCenterB) * float2(1.55, 3.60), (w - lagoonCenterB) * float2(1.55, 3.60)));
-                float lagoonMask = clamp(lagoonA * 0.85 + lagoonB * 0.58, 0.0, 1.0) * smoothstep(0.56, 0.84, uv.y);
+                // 3 条柔和斜向摇曳的丁达尔晨光束（肉眼可见轻缓流动）
+                float rayAngle = uv.x * 0.78 + uv.y * 0.44;
+                float ray1 = exp(-pow((rayAngle - 0.64 - sin(t * 0.48) * 0.045) * 7.5, 2.0));
+                float ray2 = exp(-pow((rayAngle - 0.80 - cos(t * 0.38) * 0.040) * 9.5, 2.0));
+                float ray3 = exp(-pow((rayAngle - 0.48 + sin(t * 0.32) * 0.035) * 8.5, 2.0));
+                float rayFade = smoothstep(0.62, 0.02, uv.y) * smoothstep(0.0, 0.14, uv.y);
+                float rays = (ray1 * 0.55 + ray2 * 0.42 + ray3 * 0.28) * rayFade;
+                col = mix(col, float3(1.0, 0.992, 0.945), clamp(rays * 0.42, 0.0, 0.45));
 
-                // 4. 底部偏右及底边的暖金香槟浅沙光晕（与碧海无缝融色，无生硬分界线）
-                float2 sandCenter = float2(0.18 * aspect - sin(t * 0.13) * 0.11, 1.03 + cos(t * 0.12) * 0.02);
-                float sandField = exp(-dot((w - sandCenter) * float2(1.05, 3.30), (w - sandCenter) * float2(1.05, 3.30)));
-                float sandEdge = smoothstep(0.83, 1.01, uv.y + (w.x - p.x) * 0.08);
-                float sandMask = clamp(sandField * 0.65 + sandEdge * 0.72, 0.0, 1.0);
+                // ---------- 2. 透视果冻海 + 动态折射焦散 + 日光碎粼 ----------
+                // 柔和海天过渡（无生硬直线，约在屏幕 54% 下方温柔浮现）
+                float seaStart = 0.54 + (w.y - p.y) * 0.10;
+                float seaEnter = smoothstep(seaStart - 0.09, seaStart + 0.12, uv.y);
 
-                // 合成柔和色彩
-                float3 col = porcelain;
-                col = mix(col, skyMist, clamp(topWash * 0.68, 0.0, 0.75));
-                col = mix(col, skyAzure, clamp(skyField * 0.42 + topWash * 0.22, 0.0, 0.52));
-                col = mix(col, morningGold, clamp(sunBloom * 0.48 + sunRay, 0.0, 0.58));
+                // 有机呼吸海岸线（约 6.5 秒一次潮汐轻缓漫上又退下，无 2D 卡通正弦边）
+                float tidePhase = sin(t * 0.92);
+                float shoreNoise = (valueNoise(float2(uv.x * 3.2 + t * 0.22, 1.7)) - 0.5) * 0.045
+                    + sin(uv.x * 4.5 - t * 0.65) * 0.014;
+                float shoreY = 0.845 + tidePhase * 0.032 + shoreNoise;
+                float shoreMask = smoothstep(shoreY + 0.055, shoreY - 0.055, uv.y);
+                float seaMask = seaEnter * shoreMask;
 
-                // 浅海双色流动叠层
-                float lagoonDepthMix = clamp(0.45 + 0.35 * sin(w.x * 2.4 + t * 0.24), 0.0, 1.0);
-                float3 lagoonColor = mix(lagoonAqua, lagoonDeep, lagoonDepthMix * 0.45);
-                col = mix(col, lagoonColor, clamp(lagoonMask * 0.62, 0.0, 0.66));
+                // 透视深度坐标：越靠近远景越压缩，近岸更舒展
+                float seaDepth = clamp((uv.y - seaStart) / max(shoreY - seaStart, 0.12), 0.0, 1.0);
+                float perspScale = mix(2.25, 1.05, seaDepth);
+                float2 seaUv = float2(
+                    (uv.x - 0.5) * aspect * perspScale + sin(t * 0.28) * 0.08,
+                    seaDepth * 1.45 - t * 0.14
+                );
 
-                // 浅海日光焦散：仅在碧海浅滩区域细腻浮现，柔和提亮而不抢眼
-                float2 causticUv = float2(p.x * 1.15, (uv.y - 0.68) * 2.25);
-                float caustics = causticLayer(causticUv, t * 0.72);
-                float causticEnvelope = smoothstep(0.60, 0.80, uv.y) * smoothstep(0.99, 0.82, uv.y);
-                col += float3(0.95, 0.99, 1.0) * caustics * causticEnvelope * (0.14 + lagoonMask * 0.16);
+                // 果冻海多层透明度渐变（远海蔚蓝 -> 中景翡翠果冻蓝 -> 近岸清透浅绿）
+                float currentFlow = 0.5 + 0.5 * sin(w.x * 3.1 + uv.y * 4.2 + t * 0.65);
+                float3 waterBase = mix(seaFar, seaLagoon, clamp(seaDepth * 0.85 + currentFlow * 0.22, 0.0, 1.0));
+                waterBase = mix(waterBase, seaShallow, smoothstep(0.62, 1.0, seaDepth) * 0.72);
 
-                // 暖沙柔和收底（与底部输入框玻璃态自然融合）
-                float3 sandColor = mix(warmSand, pearlSand, smoothstep(0.88, 1.0, uv.y));
-                col = mix(col, sandColor, clamp(sandMask * 0.68, 0.0, 0.74));
+                // 在浅海中叠加清晰的日光折射焦散网（高可见度，不漂白）
+                float caustics = waterCaustics(seaUv, t);
+                float causticFade = smoothstep(0.05, 0.35, seaDepth) * smoothstep(1.0, 0.72, seaDepth);
+                waterBase = mix(waterBase, float3(0.84, 0.985, 1.0), clamp(caustics * causticFade * 0.58, 0.0, 0.62));
 
-                // 中央阅读保护层：轻轻托亮 0.24 ~ 0.66 区域，保障长文本极致舒适度
-                float readingBand = smoothstep(0.14, 0.34, uv.y) * smoothstep(0.76, 0.54, uv.y);
-                col = mix(col, porcelain, readingBand * 0.36);
+                // 海面随波轻闪的细碎日光粼光
+                float glints = waterGlints(seaUv * 1.15, t);
+                waterBase += float3(1.0, 0.99, 0.92) * glints * smoothstep(0.08, 0.50, seaDepth) * 0.36;
 
-                // OLED 防色带微颗粒抖动
-                float dither = (hash12(fragCoord + fract(t) * 37.0) - 0.5) * 0.007;
+                // 让海水轻盈柔和融入浅色 UI（不抢正文与按钮）
+                float seaOpacity = clamp(seaMask * mix(0.46, 0.74, seaDepth), 0.0, 0.78);
+                col = mix(col, waterBase, seaOpacity);
+
+                // ---------- 3. 暖金香槟浅沙 + 退潮湿沙镜面反光 + 珠光水膜边缘 ----------
+                float sandMask = smoothstep(shoreY - 0.025, shoreY + 0.055, uv.y);
+                // 湿沙带：紧贴潮汐上沿（退潮时透出温润湿沙反光）
+                float wetBand = smoothstep(shoreY - 0.01, shoreY + 0.045, uv.y)
+                    * smoothstep(shoreY + 0.13, shoreY + 0.035, uv.y);
+                float wetStrength = clamp(wetBand * (0.45 + 0.40 * (0.5 - 0.5 * tidePhase)), 0.0, 0.85);
+                float3 sandCol = mix(drySand, wetSand, wetStrength * 0.55);
+                // 湿沙表面反射淡淡天青微光
+                sandCol = mix(sandCol, skyMid, wetStrength * 0.24);
+                col = mix(col, sandCol, clamp(sandMask * 0.86, 0.0, 0.90));
+
+                // 珠光水膜前沿（极柔雾化潮汐水光，绝非卡通硬白线）
+                float foamDist = abs(uv.y - shoreY);
+                float foamMist = exp(-pow(foamDist / 0.018, 2.0)) * (0.58 + 0.42 * valueNoise(float2(uv.x * 16.0 + t * 0.5, uv.y * 24.0)));
+                col = mix(col, foamSheen, clamp(foamMist * 0.65 * seaEnter, 0.0, 0.68));
+
+                // ---------- 4. 中央正文阅读保护带（确保对话卡片与文字极致清晰） ----------
+                float readingShield = smoothstep(0.14, 0.30, uv.y) * smoothstep(0.60, 0.42, uv.y);
+                col = mix(col, porcelain, readingShield * 0.32);
+
+                // OLED 亚像素防色带抖动
+                float dither = (hash12(fragCoord + fract(t) * 41.0) - 0.5) * 0.006;
                 col = clamp(col + dither, 0.0, 1.0);
 
                 return half4(col, 1.0);
@@ -149,6 +200,7 @@ class SeasideShaderView(context: Context) : View(context) {
     private var runtimeShader: RuntimeShader? = null
     private var fallbackGradient: LinearGradient? = null
     private var lastFallbackHeight = 0
+    private var loggedFirstFrame = false
 
     private var paused = false
     private var running = false
@@ -162,7 +214,6 @@ class SeasideShaderView(context: Context) : View(context) {
                 startFrameNanos = frameTimeNanos
             } else {
                 val deltaSec = ((frameTimeNanos - startFrameNanos) / 1_000_000_000.0).toFloat()
-                // 单调慢速推进，避免超大浮点精度衰减
                 elapsedSeconds = (elapsedSeconds + deltaSec.coerceIn(0f, 0.1f)) % 3600f
                 startFrameNanos = frameTimeNanos
             }
@@ -175,8 +226,10 @@ class SeasideShaderView(context: Context) : View(context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             runtimeShader = runCatching {
                 RuntimeShader(AGSL_SOURCE)
+            }.onSuccess {
+                Log.i(TAG, "AGSL RuntimeShader compiled OK (sdk=${Build.VERSION.SDK_INT})")
             }.onFailure { err ->
-                Log.w(TAG, "AGSL RuntimeShader init failed, using gradient fallback: ${err.message}")
+                Log.e(TAG, "AGSL RuntimeShader compile failed: ${err.message}", err)
             }.getOrNull()
         }
     }
@@ -189,6 +242,7 @@ class SeasideShaderView(context: Context) : View(context) {
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        Log.i(TAG, "onAttachedToWindow shaderReady=${runtimeShader != null} paused=$paused")
         updateAnimationState()
     }
 
@@ -245,6 +299,10 @@ class SeasideShaderView(context: Context) : View(context) {
 
         val shader = runtimeShader
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && shader != null) {
+            if (!loggedFirstFrame) {
+                loggedFirstFrame = true
+                Log.i(TAG, "onDraw first AGSL GPU frame ${width}x${height}")
+            }
             shader.setFloatUniform("iResolution", w, h)
             shader.setFloatUniform("iTime", elapsedSeconds)
             paint.shader = shader
@@ -260,13 +318,13 @@ class SeasideShaderView(context: Context) : View(context) {
                 0f,
                 h,
                 intArrayOf(
-                    0xFFC5EBFE.toInt(),
-                    0xFFF5FAFE.toInt(),
-                    0xFFF7FCFF.toInt(),
-                    0xFFCBEFFD.toInt(),
-                    0xFFF2E4C9.toInt(),
+                    0xFF9ADAFD.toInt(),
+                    0xFFF4FAFF.toInt(),
+                    0xFFF5FBFF.toInt(),
+                    0xFF6CD9F2.toInt(),
+                    0xFFF1DEC0.toInt(),
                 ),
-                floatArrayOf(0f, 0.24f, 0.64f, 0.85f, 1f),
+                floatArrayOf(0f, 0.28f, 0.56f, 0.80f, 1f),
                 Shader.TileMode.CLAMP,
             )
         }
