@@ -27,6 +27,7 @@ import { CapabilityCard } from './CapabilityCard';
 import { PlanCard } from './PlanCard';
 import { ReadonlyQaCard } from './ReadonlyQaCard';
 import { ShareTurnSheet } from './ShareTurnSheet';
+import { shouldCollapseUserText, USER_BUBBLE_COLLAPSE_LINES } from './userBubbleCollapse';
 
 /**
  * 共享折叠动效：全部走 useNativeDriver: true，且绝不把刚挂载的展开体先置成 opacity: 0
@@ -1010,6 +1011,89 @@ interface TurnViewProps {
   lastStreamActivityAt?: number;
 }
 
+const UserBubble = React.memo(function UserBubble({
+  turn,
+  text,
+  steerTag,
+  fontScale,
+  onPressUserTurn,
+}: {
+  turn: Turn;
+  text: string;
+  steerTag: string | null;
+  fontScale: number;
+  onPressUserTurn?: (turn: Turn, text: string) => void;
+}): React.ReactElement {
+  const { palette } = useTheme();
+  const styles = useThemedStyles(createStyles);
+  const [expanded, setExpanded] = React.useState(false);
+  const [layoutOverflow, setLayoutOverflow] = React.useState(false);
+
+  const heuristicLong = React.useMemo(() => shouldCollapseUserText(text), [text]);
+  const collapsible = heuristicLong || layoutOverflow;
+
+  return (
+    <View style={styles.userRow}>
+      <View style={styles.userBubble}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`${steerTag ? `${steerTag}，` : ''}用户消息：${text}，点击回填到输入框`}
+          onPress={onPressUserTurn ? () => onPressUserTurn(turn, text) : undefined}
+          style={({ pressed }) => [pressed && styles.userBubblePressed]}
+        >
+          {steerTag ? (
+            <View
+              style={[
+                styles.userTag,
+                steerTag === '已排队' ? styles.userTagQueued : styles.userTagSteer,
+              ]}
+            >
+              <Text
+                style={[
+                  styles.userTagText,
+                  steerTag === '已排队' ? styles.userTagTextQueued : styles.userTagTextSteer,
+                ]}
+              >
+                {steerTag}
+              </Text>
+            </View>
+          ) : null}
+          <Text
+            numberOfLines={collapsible && !expanded ? USER_BUBBLE_COLLAPSE_LINES : undefined}
+            ellipsizeMode="tail"
+            onTextLayout={(e) => {
+              if (!layoutOverflow && e.nativeEvent.lines.length > USER_BUBBLE_COLLAPSE_LINES) {
+                setLayoutOverflow(true);
+              }
+            }}
+            style={[
+              styles.userText,
+              fontScale !== 1 && { fontSize: 14 * fontScale, lineHeight: 22 * fontScale },
+            ]}
+          >
+            {text}
+          </Text>
+        </Pressable>
+
+        {collapsible ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={expanded ? '收起用户消息' : '查看完整用户消息'}
+            hitSlop={6}
+            onPress={() => setExpanded((v) => !v)}
+            style={({ pressed }) => [styles.userExpandBtn, pressed && { opacity: 0.68 }]}
+          >
+            <Text style={styles.userExpandText}>{expanded ? '收起' : '查看完整内容'}</Text>
+            <View style={expanded ? { transform: [{ rotate: '180deg' }] } : undefined}>
+              <BrandIcon name="chevronDown" size={13} color={palette.blue} strokeWidth={2.2} />
+            </View>
+          </Pressable>
+        ) : null}
+      </View>
+    </View>
+  );
+});
+
 function TurnViewImpl({
   turn,
   approvals,
@@ -1035,7 +1119,6 @@ function TurnViewImpl({
   interactiveDisabled = false,
   lastStreamActivityAt,
 }: TurnViewProps): React.ReactElement {
-  const styles = useThemedStyles(createStyles);
   if (turn.role === 'user') {
     const text = turn.blocks
       .map((b) => (b.kind === 'text' ? b.text : ''))
@@ -1049,40 +1132,13 @@ function TurnViewImpl({
           : '插话'
         : null;
     return (
-      <View style={styles.userRow}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={`${steerTag ? `${steerTag}，` : ''}用户消息：${text}，点击回填到输入框`}
-          onPress={onPressUserTurn ? () => onPressUserTurn(turn, text) : undefined}
-          style={({ pressed }) => [styles.userBubble, pressed && styles.userBubblePressed]}
-        >
-          {steerTag ? (
-            <View
-              style={[
-                styles.userTag,
-                steerTag === '已排队' ? styles.userTagQueued : styles.userTagSteer,
-              ]}
-            >
-              <Text
-                style={[
-                  styles.userTagText,
-                  steerTag === '已排队' ? styles.userTagTextQueued : styles.userTagTextSteer,
-                ]}
-              >
-                {steerTag}
-              </Text>
-            </View>
-          ) : null}
-          <Text
-            style={[
-              styles.userText,
-              fontScale !== 1 && { fontSize: 14 * fontScale, lineHeight: 22 * fontScale },
-            ]}
-          >
-            {text}
-          </Text>
-        </Pressable>
-      </View>
+      <UserBubble
+        turn={turn}
+        text={text}
+        steerTag={steerTag}
+        fontScale={fontScale}
+        onPressUserTurn={onPressUserTurn}
+      />
     );
   }
 
@@ -1170,6 +1226,19 @@ const createStyles = ({ palette: c }: Theme) =>
   userTagTextSteer: { color: c.blue },
   userTagTextQueued: { color: c.warn },
   userText: { color: c.text, fontSize: 14, lineHeight: 22 },
+  userExpandBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 3,
+    marginTop: 6,
+    paddingTop: 2,
+  },
+  userExpandText: {
+    color: c.blue,
+    fontSize: 13,
+    fontWeight: '500',
+  },
 
   assistant: { gap: 8 },
   summary: {
