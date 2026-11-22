@@ -214,11 +214,18 @@ export function SessionDrawer({
   React.useEffect(() => {
     if (visible) setMounted(true);
     if (progress) return; // Home 统一驱动；本地不再起第二个动画
-    const animation = Animated.spring(anim, {
-      toValue: visible ? 1 : 0,
-      ...motion.spring.sheet,
-      useNativeDriver: true,
-    });
+    const animation = visible
+      ? Animated.spring(anim, {
+          toValue: 1,
+          ...motion.spring.sheet,
+          useNativeDriver: true,
+        })
+      : Animated.timing(anim, {
+          toValue: 0,
+          duration: 230,
+          easing: motion.easing.fluid,
+          useNativeDriver: true,
+        });
     if (visible && !mountedRef.current) {
       // 极端情况下用户在预挂载前就点开：等一帧让内容完成 layout 再动画。
       const timer = setTimeout(() => animation.start(), 16);

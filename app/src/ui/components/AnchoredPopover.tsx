@@ -104,8 +104,7 @@ export function AnchoredPopover({
         animRef.current?.stop();
         animRef.current = Animated.spring(progress, {
           toValue: 1,
-          speed: 24,
-          bounciness: 5,
+          ...motion.spring.snappy,
           useNativeDriver: true,
         });
         animRef.current.start();
@@ -116,8 +115,8 @@ export function AnchoredPopover({
     animRef.current?.stop();
     animRef.current = Animated.timing(progress, {
       toValue: 0,
-      duration: 120,
-      easing: motion.easing.standard,
+      duration: 180,
+      easing: motion.easing.fluid,
       useNativeDriver: true,
     });
     animRef.current.start(({ finished }) => {
