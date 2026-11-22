@@ -17,6 +17,8 @@ import {
   type ViewStyle,
 } from 'react-native';
 
+import { computeKeyboardAvoidPadding } from './keyboardAvoidMath';
+
 export interface KeyboardAvoidState {
   keyboardVisible: boolean;
   keyboardHeight: number;
@@ -49,11 +51,12 @@ type AvoidContainerRef = React.ElementRef<typeof View> & {
 };
 
 /**
- * 通用键盘避让容器（兼容 Android adjustResize、Android 15 edgeToEdge、iOS 及 Modal 内嵌场景）：
- * 1. 通过 measureInWindow 实时比对闭合态底边与当前键盘顶边，精确计算需要补足的 paddingBottom，
- *    既不在原生 adjustResize 生效时重复顶起，也不在 edgeToEdge/Modal 失效时漏避让。
- * 2. 通过 KeyboardAvoidContext 向 Composer 等子面板广播真实可用高度，避免上方展开面板把底部输入框挤进键盘。
- * 3. 可配合 useKeyboardScrollAssist / scrollRef 自动把表单底部获焦输入框滚到键盘上方可视区。
+ * 通用键盘避让容器（兼容 Android adjustResize、Android 15/16 edgeToEdge、iOS 及 Modal 内嵌场景）：
+ * 1. 用 syncEpochRef 严格隔离每次弹起/收起周期，彻底消灭长会话里异步 measureInWindow
+ *    在键盘收起后晚到从而把输入框永久顶卡在半空的竞态；
+ * 2. Android 键盘收起时立即同步归零 paddingBottom 并做 160ms 二次可见性复核，不被长列表
+ *    Markdown 重排阻塞；
+ * 3. KeyboardAvoidContext 仅在数值变化时触发更新，避免长会话流式渲染期间冗余广播。
  */
 export function SmoothKeyboardAvoid({
   children,
@@ -67,11 +70,14 @@ export function SmoothKeyboardAvoid({
   const keyboardPadding = React.useRef(new Animated.Value(0)).current;
   const activeAnimRef = React.useRef<Animated.CompositeAnimation | null>(null);
 
+  const syncEpochRef = React.useRef(0);
   const rawKeyboardHeightRef = React.useRef(0);
   const keyboardScreenYRef = React.useRef(0);
   const closedBottomRef = React.useRef(0);
   const layoutHeightRef = React.useRef(0);
+  const lastPaddingRef = React.useRef(0);
   const settleTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hideVerifyTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [avoidState, setAvoidState] = React.useState<KeyboardAvoidState>({
     keyboardVisible: false,
@@ -79,21 +85,40 @@ export function SmoothKeyboardAvoid({
     availableHeight: 0,
   });
 
+  const updateAvoidState = React.useCallback((next: KeyboardAvoidState): void => {
+    setAvoidState((prev) =>
+      prev.keyboardVisible === next.keyboardVisible &&
+      prev.keyboardHeight === next.keyboardHeight &&
+      prev.availableHeight === next.availableHeight
+        ? prev
+        : next,
+    );
+  }, []);
+
   const animatePadding = React.useCallback(
     (target: number, duration: number, isWill: boolean): void => {
       activeAnimRef.current?.stop();
-      if (target <= 0) {
-        keyboardPadding.setValue(0);
+      activeAnimRef.current = null;
+      const clamped = Math.max(0, Math.round(target));
+      if (clamped === lastPaddingRef.current) return;
+      lastPaddingRef.current = clamped;
+
+      // 收起归零或 Android 上直接同步到位，杜绝长会话下 JS paddingBottom 补间动画卡在半途
+      if (clamped <= 0 || (Platform.OS === 'android' && duration <= 120)) {
+        keyboardPadding.setValue(clamped);
         return;
       }
-      activeAnimRef.current = Animated.timing(keyboardPadding, {
-        toValue: target,
+      const anim = Animated.timing(keyboardPadding, {
+        toValue: clamped,
         duration,
-        easing: isWill ? Easing.bezier(0.2, 0.8, 0.25, 1) : Easing.out(Easing.quad),
+        easing: isWill ? Easing.bezier(0.22, 1, 0.36, 1) : Easing.out(Easing.cubic),
         useNativeDriver: false,
       });
-      activeAnimRef.current.start(({ finished }) => {
-        if (finished) activeAnimRef.current = null;
+      activeAnimRef.current = anim;
+      anim.start(({ finished }) => {
+        if (finished && activeAnimRef.current === anim) {
+          activeAnimRef.current = null;
+        }
       });
     },
     [keyboardPadding],
@@ -113,6 +138,7 @@ export function SmoothKeyboardAvoid({
       ).State?.currentlyFocusedInput?.();
       if (!focused?.measureInWindow) return;
       focused.measureInWindow((_x, y, _w, h) => {
+        if (rawKeyboardHeightRef.current <= 0) return;
         if (!Number.isFinite(y) || !Number.isFinite(h) || h <= 0) return;
         const bottom = y + h;
         const clearance = keyboardTopY - 20;
@@ -127,50 +153,56 @@ export function SmoothKeyboardAvoid({
   );
 
   const syncWithWindow = React.useCallback(
-    (duration: number, isWill: boolean): void => {
+    (duration: number, isWill: boolean, requestEpoch: number): void => {
       const rawHeight = rawKeyboardHeightRef.current;
-      if (rawHeight <= 0) {
-        activeAnimRef.current?.stop();
-        animatePadding(0, duration, isWill);
-        setAvoidState({ keyboardVisible: false, keyboardHeight: 0, availableHeight: 0 });
+      if (rawHeight <= 0 || requestEpoch !== syncEpochRef.current) {
+        animatePadding(0, 0, false);
+        updateAvoidState({ keyboardVisible: false, keyboardHeight: 0, availableHeight: 0 });
         return;
       }
 
       const apply = (measuredBottom: number | null, measuredHeight: number | null): void => {
-        const containerH = measuredHeight && measuredHeight > 0 ? measuredHeight : layoutHeightRef.current;
-        const alreadyShrunk =
-          measuredBottom !== null && closedBottomRef.current > 0
-            ? Math.max(0, closedBottomRef.current - measuredBottom)
-            : 0;
-        const neededPadding = Math.max(0, Math.round(rawHeight - offset - alreadyShrunk));
-        const safeAvailable =
-          containerH > 0
-            ? Math.max(160, Math.round(containerH - neededPadding))
-            : Math.max(160, Math.round(windowHeight - rawHeight - 64));
+        const result = computeKeyboardAvoidPadding({
+          requestEpoch,
+          currentEpoch: syncEpochRef.current,
+          rawKeyboardHeight: rawKeyboardHeightRef.current,
+          offset,
+          closedBottom: closedBottomRef.current,
+          measuredBottom,
+          measuredHeight,
+          layoutHeight: layoutHeightRef.current,
+          windowHeight,
+        });
+        if (result.stale) return;
 
-        animatePadding(neededPadding, duration, isWill);
-        setAvoidState({
+        animatePadding(result.paddingBottom, duration, isWill);
+        updateAvoidState({
           keyboardVisible: true,
-          keyboardHeight: rawHeight,
-          availableHeight: safeAvailable,
+          keyboardHeight: rawKeyboardHeightRef.current,
+          availableHeight: result.availableHeight,
         });
 
         const screenY = keyboardScreenYRef.current;
         const keyboardTopY =
-          screenY > 0 && screenY < windowHeight ? screenY : Math.max(0, windowHeight - rawHeight);
+          screenY > 0 && screenY < windowHeight
+            ? screenY
+            : Math.max(0, windowHeight - rawKeyboardHeightRef.current);
         ensureFocusedVisible(keyboardTopY);
       };
 
       const node = containerRef.current as AvoidContainerRef | null;
       if (node?.measureInWindow) {
         node.measureInWindow((_x, y, _w, h) => {
-          apply(Number.isFinite(y) && Number.isFinite(h) ? y + h : null, Number.isFinite(h) ? h : null);
+          apply(
+            Number.isFinite(y) && Number.isFinite(h) ? y + h : null,
+            Number.isFinite(h) ? h : null,
+          );
         });
       } else {
         apply(null, null);
       }
     },
-    [animatePadding, ensureFocusedVisible, offset, windowHeight],
+    [animatePadding, ensureFocusedVisible, offset, updateAvoidState, windowHeight],
   );
 
   const onLayout = React.useCallback(
@@ -179,63 +211,109 @@ export function SmoothKeyboardAvoid({
       layoutHeightRef.current = height;
 
       if (rawKeyboardHeightRef.current <= 0) {
+        // 键盘未弹出时，确保 padding 恒为 0 并校准闭合态底边
+        if (lastPaddingRef.current !== 0) {
+          animatePadding(0, 0, false);
+        }
+        const epochAtLayout = syncEpochRef.current;
         const node = containerRef.current as AvoidContainerRef | null;
         if (node?.measureInWindow) {
           node.measureInWindow((_x, y, _w, h) => {
-            if (rawKeyboardHeightRef.current <= 0 && Number.isFinite(y) && Number.isFinite(h) && h > 0) {
-              closedBottomRef.current = y + h;
+            if (
+              syncEpochRef.current === epochAtLayout &&
+              rawKeyboardHeightRef.current <= 0 &&
+              Number.isFinite(y) &&
+              Number.isFinite(h) &&
+              h > 0
+            ) {
+              closedBottomRef.current = Math.max(closedBottomRef.current, y + h);
             }
           });
         }
         return;
       }
 
-      // Android adjustResize 常在 keyboardDidShow 后补发一次 onLayout，这里重新对齐一次消除多余 padding
-      syncWithWindow(90, false);
+      // Android adjustResize 常在 keyboardDidShow 后补发一次 onLayout，这里按当前 epoch 重对齐消除多余 padding
+      syncWithWindow(80, false, syncEpochRef.current);
     },
-    [syncWithWindow],
+    [animatePadding, syncWithWindow],
   );
 
   React.useEffect(() => {
-    const clearSettle = (): void => {
+    const clearTimers = (): void => {
       if (settleTimerRef.current) {
         clearTimeout(settleTimerRef.current);
         settleTimerRef.current = null;
       }
+      if (hideVerifyTimerRef.current) {
+        clearTimeout(hideVerifyTimerRef.current);
+        hideVerifyTimerRef.current = null;
+      }
     };
 
     const handleShow = (e: KeyboardEvent, isWill: boolean): void => {
+      clearTimers();
+      syncEpochRef.current += 1;
+      const epoch = syncEpochRef.current;
       const rawHeight = e.endCoordinates.height;
       rawKeyboardHeightRef.current = rawHeight;
       keyboardScreenYRef.current = e.endCoordinates.screenY ?? 0;
       const duration =
-        e.duration && e.duration > 0 ? e.duration : Platform.OS === 'ios' ? 250 : 140;
+        e.duration && e.duration > 0 ? e.duration : Platform.OS === 'ios' ? 240 : 100;
 
-      syncWithWindow(duration, isWill);
-      clearSettle();
+      syncWithWindow(duration, isWill, epoch);
       if (!isWill) {
-        // Android 上部分机型键盘弹出与窗口缩放分两帧到位，延迟再校验并自动滚焦点
+        // Android 上部分机型键盘弹出与窗口缩放分两帧到位，延迟校验一次即可
         settleTimerRef.current = setTimeout(() => {
           settleTimerRef.current = null;
-          if (rawKeyboardHeightRef.current > 0) syncWithWindow(80, false);
+          if (syncEpochRef.current === epoch && rawKeyboardHeightRef.current > 0) {
+            syncWithWindow(80, false, epoch);
+          }
         }, 90);
       }
     };
 
     const handleHide = (e: KeyboardEvent | undefined, isWill: boolean): void => {
-      clearSettle();
+      clearTimers();
+      syncEpochRef.current += 1;
+      const hideEpoch = syncEpochRef.current;
       rawKeyboardHeightRef.current = 0;
       keyboardScreenYRef.current = 0;
-      const duration =
-        e?.duration && e.duration > 0 ? e.duration : Platform.OS === 'ios' ? 250 : 120;
       activeAnimRef.current?.stop();
-      Animated.timing(keyboardPadding, {
-        toValue: 0,
-        duration,
-        easing: isWill ? Easing.bezier(0.2, 0.8, 0.25, 1) : Easing.out(Easing.quad),
-        useNativeDriver: false,
-      }).start();
-      setAvoidState({ keyboardVisible: false, keyboardHeight: 0, availableHeight: 0 });
+      activeAnimRef.current = null;
+      if (Platform.OS === 'ios' && isWill) {
+        const duration = e?.duration && e.duration > 0 ? e.duration : 240;
+        lastPaddingRef.current = 0;
+        const anim = Animated.timing(keyboardPadding, {
+          toValue: 0,
+          duration,
+          easing: Easing.bezier(0.22, 1, 0.36, 1),
+          useNativeDriver: false,
+        });
+        activeAnimRef.current = anim;
+        anim.start(({ finished }) => {
+          if (finished && activeAnimRef.current === anim) activeAnimRef.current = null;
+        });
+      } else {
+        lastPaddingRef.current = 0;
+        keyboardPadding.setValue(0);
+      }
+      updateAvoidState({ keyboardVisible: false, keyboardHeight: 0, availableHeight: 0 });
+      // 160ms 复核：防止部分 Android 机型键盘关闭瞬间重排导致残留非零 padding
+      hideVerifyTimerRef.current = setTimeout(() => {
+        hideVerifyTimerRef.current = null;
+        if (syncEpochRef.current !== hideEpoch) return;
+        const visible =
+          typeof (Keyboard as unknown as { isVisible?: () => boolean }).isVisible === 'function'
+            ? (Keyboard as unknown as { isVisible: () => boolean }).isVisible()
+            : false;
+        if (!visible) {
+          rawKeyboardHeightRef.current = 0;
+          lastPaddingRef.current = 0;
+          keyboardPadding.setValue(0);
+          updateAvoidState({ keyboardVisible: false, keyboardHeight: 0, availableHeight: 0 });
+        }
+      }, 160);
     };
 
     const willShowSub = Keyboard.addListener('keyboardWillShow', (e) => handleShow(e, true));
@@ -244,14 +322,15 @@ export function SmoothKeyboardAvoid({
     const didHideSub = Keyboard.addListener('keyboardDidHide', (e) => handleHide(e, false));
 
     return () => {
-      clearSettle();
+      clearTimers();
       activeAnimRef.current?.stop();
+      activeAnimRef.current = null;
       willShowSub.remove();
       didShowSub.remove();
       willHideSub.remove();
       didHideSub.remove();
     };
-  }, [keyboardPadding, syncWithWindow]);
+  }, [keyboardPadding, syncWithWindow, updateAvoidState]);
 
   return (
     <KeyboardAvoidContext.Provider value={avoidState}>
