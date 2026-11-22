@@ -185,6 +185,21 @@ const ChatComposerArea = React.memo(
       void store.toggleVoiceRecording();
     }, []);
 
+    const handleHoldVoiceStart = React.useCallback(() => {
+      return store.startHoldVoiceRecording();
+    }, []);
+
+    const handleHoldVoiceCancel = React.useCallback(() => {
+      return store.cancelHoldVoiceRecording();
+    }, []);
+
+    const handleHoldVoiceFinish = React.useCallback(async () => {
+      const recognized = await store.finishHoldVoiceRecording({ commitToDraft: false });
+      if (recognized && recognized.trim().length > 0) {
+        onSendDraft(recognized);
+      }
+    }, [onSendDraft]);
+
     const handleDismissVoiceHint = React.useCallback(() => {
       store.dismissVoiceHint();
     }, []);
@@ -199,6 +214,9 @@ const ChatComposerArea = React.memo(
         onChangeDraft={setDraft}
         onSend={handleSend}
         onToggleVoice={handleToggleVoice}
+        onHoldVoiceStart={handleHoldVoiceStart}
+        onHoldVoiceFinish={handleHoldVoiceFinish}
+        onHoldVoiceCancel={handleHoldVoiceCancel}
         onDismissVoiceHint={handleDismissVoiceHint}
         onOpenVoiceSettings={handleOpenVoiceSettings}
       />

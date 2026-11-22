@@ -26,6 +26,14 @@ export async function stopAudioRecord(): Promise<RecordedAudio | null> {
   return null;
 }
 
+export async function cancelAudioRecord(): Promise<boolean> {
+  return false;
+}
+
+export function onAudioAmplitude(_listener: (level: number) => void): () => void {
+  return () => undefined;
+}
+
 export async function playAudioFile(_pathOrUri: string): Promise<boolean> {
   return false;
 }

@@ -21,6 +21,7 @@ interface HostAudioNativeModule {
   requestAudioPermission?(): Promise<boolean>;
   startAudioRecord?(): Promise<boolean>;
   stopAudioRecord?(): Promise<RecordedAudio | null>;
+  cancelAudioRecord?(): Promise<boolean>;
   playAudioFile?(pathOrUri: string): Promise<boolean>;
   stopAudioPlayback?(): Promise<boolean>;
   isNativeSpeechAvailable?(): Promise<boolean>;
@@ -75,6 +76,25 @@ export async function startAudioRecord(): Promise<boolean> {
 export async function stopAudioRecord(): Promise<RecordedAudio | null> {
   if (!native?.stopAudioRecord) return null;
   return await native.stopAudioRecord();
+}
+
+export async function cancelAudioRecord(): Promise<boolean> {
+  if (!native?.cancelAudioRecord) return false;
+  try {
+    return Boolean(await native.cancelAudioRecord());
+  } catch {
+    return false;
+  }
+}
+
+export function onAudioAmplitude(listener: (level: number) => void): () => void {
+  if (Platform.OS !== 'android') return () => undefined;
+  const sub = DeviceEventEmitter.addListener('dshPalmAudioAmplitude', (raw: unknown) => {
+    const map = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+    const level = typeof map.level === 'number' && Number.isFinite(map.level) ? map.level : 0;
+    listener(Math.max(0, Math.min(1, level)));
+  });
+  return () => sub.remove();
 }
 
 export async function playAudioFile(pathOrUri: string): Promise<boolean> {

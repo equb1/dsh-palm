@@ -1,9 +1,22 @@
 import React from 'react';
-import { Animated, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import {
+  Animated,
+  Keyboard,
+  Modal,
+  PanResponder,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  Vibration,
+  View,
+} from 'react-native';
 
 import type { AttachmentEngine, AttachmentKind } from '../lib/attachments/types';
 import type { PermissionOption, Preset } from '../protocol';
 import { commandQueryForDraft, firstExecutableCommand, matchCommands, type CommandDef } from '../lib/commands';
+import { isVoiceCancelZone } from '../lib/voiceHold';
 import { AttachmentChips } from './AttachmentChips';
 import { CommandPalette } from './CommandPalette';
 import { ComposerPlusPanel } from './ComposerPlusPanel';
@@ -12,6 +25,7 @@ import {
   AnchoredPopover,
   BrandIcon,
   CompanionPet,
+  VoiceHoldWaveform,
   type BrandIconName,
   type PopoverAnchorRect,
 } from './components';
@@ -112,6 +126,9 @@ export function Composer({
   voicePartialText = '',
   voiceHint = null,
   onToggleVoice,
+  onHoldVoiceStart,
+  onHoldVoiceFinish,
+  onHoldVoiceCancel,
   onDismissVoiceHint,
   onOpenVoiceSettings,
   activeCapability,
@@ -155,6 +172,9 @@ export function Composer({
   voicePartialText?: string;
   voiceHint?: string | null;
   onToggleVoice?: () => void;
+  onHoldVoiceStart?: () => Promise<boolean> | boolean | void;
+  onHoldVoiceFinish?: () => Promise<void> | void;
+  onHoldVoiceCancel?: () => Promise<void> | void;
   onDismissVoiceHint?: () => void;
   onOpenVoiceSettings?: () => void;
   activeCapability?: { id: string; label: string; icon: BrandIconName } | null;
@@ -184,6 +204,121 @@ export function Composer({
   const [presetMenuOpen, setPresetMenuOpen] = React.useState(false);
   const [permissionMenuOpen, setPermissionMenuOpen] = React.useState(false);
   const [pendingPermission, setPendingPermission] = React.useState<string | null>(null);
+  const [voiceInputMode, setVoiceInputMode] = React.useState(false);
+  const [voiceHolding, setVoiceHolding] = React.useState(false);
+  const [voiceCancelZone, setVoiceCancelZone] = React.useState(false);
+
+  const holdSupport = Boolean(onHoldVoiceStart && onHoldVoiceFinish && onHoldVoiceCancel);
+  const voiceHoldCallbacksRef = React.useRef({
+    onHoldVoiceStart,
+    onHoldVoiceFinish,
+    onHoldVoiceCancel,
+    transcribingVoice,
+  });
+  voiceHoldCallbacksRef.current = {
+    onHoldVoiceStart,
+    onHoldVoiceFinish,
+    onHoldVoiceCancel,
+    transcribingVoice,
+  };
+  const holdSessionIdRef = React.useRef(0);
+  const holdActiveRef = React.useRef(false);
+  const holdStartedRef = React.useRef(false);
+  const holdCancelRef = React.useRef(false);
+
+  const voiceHoldPanResponder = React.useMemo(
+    () =>
+      PanResponder.create({
+        onStartShouldSetPanResponder: () => !voiceHoldCallbacksRef.current.transcribingVoice,
+        onMoveShouldSetPanResponder: () => holdActiveRef.current,
+        onPanResponderTerminationRequest: () => false,
+        onPanResponderGrant: () => {
+          if (voiceHoldCallbacksRef.current.transcribingVoice) return;
+          const sessionId = holdSessionIdRef.current + 1;
+          holdSessionIdRef.current = sessionId;
+          holdActiveRef.current = true;
+          holdStartedRef.current = false;
+          holdCancelRef.current = false;
+          setVoiceHolding(true);
+          setVoiceCancelZone(false);
+          try {
+            Vibration.vibrate(14);
+          } catch {
+            /* ignore */
+          }
+          void Promise.resolve(voiceHoldCallbacksRef.current.onHoldVoiceStart?.()).then((ok) => {
+            if (holdSessionIdRef.current !== sessionId) {
+              // 手指在录音真正就绪前就已经松开，立刻清理避免遗留后台录音
+              if (ok !== false) {
+                void voiceHoldCallbacksRef.current.onHoldVoiceCancel?.();
+              }
+              return;
+            }
+            if (ok === false) {
+              holdActiveRef.current = false;
+              holdStartedRef.current = false;
+              setVoiceHolding(false);
+              setVoiceCancelZone(false);
+              return;
+            }
+            holdStartedRef.current = true;
+          });
+        },
+        onPanResponderMove: (_evt, gesture) => {
+          if (!holdActiveRef.current) return;
+          const inCancel = isVoiceCancelZone(gesture.dy);
+          if (inCancel !== holdCancelRef.current) {
+            holdCancelRef.current = inCancel;
+            setVoiceCancelZone(inCancel);
+            try {
+              Vibration.vibrate(10);
+            } catch {
+              /* ignore */
+            }
+          }
+        },
+        onPanResponderRelease: () => {
+          if (!holdActiveRef.current) return;
+          holdSessionIdRef.current += 1;
+          const wasStarted = holdStartedRef.current;
+          const shouldCancel = holdCancelRef.current;
+          holdActiveRef.current = false;
+          holdStartedRef.current = false;
+          holdCancelRef.current = false;
+          setVoiceHolding(false);
+          setVoiceCancelZone(false);
+          if (!wasStarted || shouldCancel) {
+            void voiceHoldCallbacksRef.current.onHoldVoiceCancel?.();
+          } else {
+            void voiceHoldCallbacksRef.current.onHoldVoiceFinish?.();
+          }
+        },
+        onPanResponderTerminate: () => {
+          if (!holdActiveRef.current) return;
+          holdSessionIdRef.current += 1;
+          holdActiveRef.current = false;
+          holdStartedRef.current = false;
+          holdCancelRef.current = false;
+          setVoiceHolding(false);
+          setVoiceCancelZone(false);
+          void voiceHoldCallbacksRef.current.onHoldVoiceCancel?.();
+        },
+      }),
+    [],
+  );
+
+  // 如果切出语音模式时仍在录音，自动取消清理
+  React.useEffect(() => {
+    if (!voiceInputMode && holdActiveRef.current) {
+      holdSessionIdRef.current += 1;
+      holdActiveRef.current = false;
+      holdStartedRef.current = false;
+      holdCancelRef.current = false;
+      setVoiceHolding(false);
+      setVoiceCancelZone(false);
+      void voiceHoldCallbacksRef.current.onHoldVoiceCancel?.();
+    }
+  }, [voiceInputMode]);
   const riskProgress = React.useRef(new Animated.Value(0)).current;
   React.useEffect(() => {
     if (pendingPermission === null) {
@@ -425,7 +560,13 @@ export function Composer({
           />
         ) : null}
 
-        {recordingVoice ? (
+        {voiceHolding ? (
+          <VoiceHoldWaveform
+            active={voiceHolding}
+            cancelZone={voiceCancelZone}
+            partialText={voicePartialText}
+          />
+        ) : recordingVoice ? (
           <View style={styles.voiceLivePill}>
             <View style={styles.voiceLiveDot} />
             <Text numberOfLines={2} style={styles.voiceLiveText}>
@@ -474,8 +615,13 @@ export function Composer({
           </Text>
         ) : null}
 
-        <View style={styles.box}>
-          {activeCapability ? (
+        <View
+          style={[
+            styles.box,
+            voiceHolding && (voiceCancelZone ? styles.boxVoiceCancel : styles.boxVoiceActive),
+          ]}
+        >
+          {activeCapability && !voiceHolding ? (
             <View style={styles.capabilityRow}>
               <View style={styles.capabilityChip}>
                 <BrandIcon name={activeCapability.icon} size={14} color={palette.text} strokeWidth={1.9} />
@@ -495,85 +641,166 @@ export function Composer({
             </View>
           ) : null}
 
-          <View style={styles.boxRow}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="添加附件"
-              onPress={handlePlus}
-              disabled={!onPickAttachment && !onAttach}
-              style={({ pressed }) => [styles.key, pressed && { opacity: 0.65 }]}
-            >
-              <BrandIcon
-                name={plusOpen ? 'close' : 'plus'}
-                size={18}
-                color={palette.textDim}
-                strokeWidth={2}
-              />
-            </Pressable>
-
-            <TextInput
-              ref={inputRef}
-              style={styles.input}
-              value={draft}
-              onChangeText={onChangeDraft}
-              onFocus={() => {
-                if (plusOpen) setPlusOpen(false);
-              }}
-              placeholder={placeholder}
-              placeholderTextColor={palette.textFaint}
-              multiline
-              scrollEnabled
-              textAlignVertical="top"
-              accessibilityLabel="输入框"
-              // 面板打开时空格旁的回车直接执行第一个匹配项；平时保持换行
-              submitBehavior={commandOpen ? 'submit' : 'newline'}
-              onSubmitEditing={commandOpen ? handleSubmitCommand : undefined}
-            />
-
-            {speechSupported && onToggleVoice ? (
+          {voiceInputMode && holdSupport ? (
+            <View style={styles.voiceModeRow}>
               <Pressable
-                onPress={onToggleVoice}
-                disabled={transcribingVoice}
                 accessibilityRole="button"
-                accessibilityLabel={
-                  recordingVoice ? '停止录音并转写' : transcribingVoice ? '正在语音转写' : '语音输入'
-                }
+                accessibilityLabel="切回键盘输入"
+                onPress={() => {
+                  setVoiceInputMode(false);
+                  setTimeout(() => inputRef.current?.focus(), 60);
+                }}
+                disabled={voiceHolding}
                 style={({ pressed }) => [
                   styles.key,
-                  recordingVoice && { backgroundColor: palette.dangerSoft },
-                  { opacity: transcribingVoice ? 0.5 : pressed ? 0.7 : 1 },
+                  voiceHolding && styles.voiceHiddenBtn,
+                  pressed && { opacity: 0.65 },
                 ]}
+                pointerEvents={voiceHolding ? 'none' : 'auto'}
+              >
+                <BrandIcon name="keyboard" size={18} color={palette.textDim} strokeWidth={1.9} />
+              </Pressable>
+
+              <View
+                style={styles.voiceHoldZone}
+                accessible
+                accessibilityRole="button"
+                accessibilityLabel={
+                  voiceHolding
+                    ? voiceCancelZone
+                      ? '松开取消录音'
+                      : '松开发送语音'
+                    : transcribingVoice
+                      ? '正在识别语音并发送'
+                      : '按住说话'
+                }
+                {...voiceHoldPanResponder.panHandlers}
+              >
+                {voiceHolding ? null : transcribingVoice ? (
+                  <View style={styles.voiceHoldLabelRow}>
+                    <BrandIcon name="loader" size={15} color={palette.blue} strokeWidth={2} />
+                    <Text style={[styles.voiceHoldText, { color: palette.blue }]}>正在识别发送…</Text>
+                  </View>
+                ) : (
+                  <Text style={styles.voiceHoldText}>按住说话</Text>
+                )}
+              </View>
+
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="添加附件"
+                onPress={handlePlus}
+                disabled={voiceHolding || (!onPickAttachment && !onAttach)}
+                style={({ pressed }) => [
+                  styles.key,
+                  voiceHolding && styles.voiceHiddenBtn,
+                  pressed && { opacity: 0.65 },
+                ]}
+                pointerEvents={voiceHolding ? 'none' : 'auto'}
               >
                 <BrandIcon
-                  name={recordingVoice ? 'square' : transcribingVoice ? 'loader' : 'mic'}
-                  size={recordingVoice ? 14 : 17}
-                  color={recordingVoice ? palette.danger : palette.textDim}
+                  name={plusOpen ? 'close' : 'plus'}
+                  size={18}
+                  color={palette.textDim}
                   strokeWidth={2}
                 />
               </Pressable>
-            ) : null}
+            </View>
+          ) : (
+            <View style={styles.boxRow}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="添加附件"
+                onPress={handlePlus}
+                disabled={!onPickAttachment && !onAttach}
+                style={({ pressed }) => [styles.key, pressed && { opacity: 0.65 }]}
+              >
+                <BrandIcon
+                  name={plusOpen ? 'close' : 'plus'}
+                  size={18}
+                  color={palette.textDim}
+                  strokeWidth={2}
+                />
+              </Pressable>
 
-            <Pressable
-              onPress={showStop ? onStop : onSend}
-              disabled={!showStop && !canSend}
-              accessibilityRole="button"
-              accessibilityLabel={
-                showStop ? '停止' : running && hasText && canSteer ? '插话并继续' : '发送'
-              }
-              style={({ pressed }) => [
-                styles.send,
-                showStop && { backgroundColor: palette.glassStrong },
-                { opacity: showStop || canSend ? (pressed ? 0.75 : 1) : 0.3 },
-              ]}
-            >
-              <BrandIcon
-                name={showStop ? 'square' : 'arrowUp'}
-                size={16}
-                color={showStop ? palette.text : palette.bg}
-                strokeWidth={2.4}
+              <TextInput
+                ref={inputRef}
+                style={styles.input}
+                value={draft}
+                onChangeText={onChangeDraft}
+                onFocus={() => {
+                  if (plusOpen) setPlusOpen(false);
+                }}
+                placeholder={placeholder}
+                placeholderTextColor={palette.textFaint}
+                multiline
+                scrollEnabled
+                textAlignVertical="top"
+                accessibilityLabel="输入框"
+                // 面板打开时空格旁的回车直接执行第一个匹配项；平时保持换行
+                submitBehavior={commandOpen ? 'submit' : 'newline'}
+                onSubmitEditing={commandOpen ? handleSubmitCommand : undefined}
               />
-            </Pressable>
-          </View>
+
+              {speechSupported && (holdSupport || onToggleVoice) ? (
+                <Pressable
+                  onPress={() => {
+                    if (holdSupport) {
+                      Keyboard.dismiss();
+                      if (plusOpen) setPlusOpen(false);
+                      setVoiceInputMode(true);
+                    } else {
+                      onToggleVoice?.();
+                    }
+                  }}
+                  disabled={transcribingVoice}
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    holdSupport
+                      ? '切换到按住说话'
+                      : recordingVoice
+                        ? '停止录音并转写'
+                        : transcribingVoice
+                          ? '正在语音转写'
+                          : '语音输入'
+                  }
+                  style={({ pressed }) => [
+                    styles.key,
+                    recordingVoice && { backgroundColor: palette.dangerSoft },
+                    { opacity: transcribingVoice ? 0.5 : pressed ? 0.7 : 1 },
+                  ]}
+                >
+                  <BrandIcon
+                    name={recordingVoice ? 'square' : transcribingVoice ? 'loader' : 'mic'}
+                    size={recordingVoice ? 14 : 17}
+                    color={recordingVoice ? palette.danger : palette.textDim}
+                    strokeWidth={2}
+                  />
+                </Pressable>
+              ) : null}
+
+              <Pressable
+                onPress={showStop ? onStop : onSend}
+                disabled={!showStop && !canSend}
+                accessibilityRole="button"
+                accessibilityLabel={
+                  showStop ? '停止' : running && hasText && canSteer ? '插话并继续' : '发送'
+                }
+                style={({ pressed }) => [
+                  styles.send,
+                  showStop && { backgroundColor: palette.glassStrong },
+                  { opacity: showStop || canSend ? (pressed ? 0.75 : 1) : 0.3 },
+                ]}
+              >
+                <BrandIcon
+                  name={showStop ? 'square' : 'arrowUp'}
+                  size={16}
+                  color={showStop ? palette.text : palette.bg}
+                  strokeWidth={2.4}
+                />
+              </Pressable>
+            </View>
+          )}
         </View>
       </View>
 
@@ -762,10 +989,45 @@ const createStyles = ({ palette: c }: Theme) =>
     shadowOffset: { width: 0, height: 2 },
     elevation: 2,
   },
+  boxVoiceActive: {
+    backgroundColor: '#08B88E',
+    borderColor: '#06A27C',
+  },
+  boxVoiceCancel: {
+    backgroundColor: c.danger,
+    borderColor: c.danger,
+  },
   boxRow: {
     flexDirection: 'row',
     alignItems: 'flex-end',
     gap: 8,
+  },
+  voiceModeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    minHeight: 40,
+  },
+  voiceHoldZone: {
+    flex: 1,
+    height: 40,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: radius.pill,
+  },
+  voiceHoldLabelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  voiceHoldText: {
+    color: c.text,
+    fontSize: 15.5,
+    fontWeight: '600',
+    letterSpacing: 0.4,
+  },
+  voiceHiddenBtn: {
+    opacity: 0,
   },
   capabilityRow: {
     flexDirection: 'row',

@@ -29,6 +29,8 @@ import java.net.URL
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.pow
+import kotlin.math.sqrt
 import org.json.JSONObject
 
 /**
@@ -39,6 +41,7 @@ class HostAudio(
     private val context: Context,
     private val onPlaybackDone: () -> Unit,
     private val onSpeechEvent: (WritableMap) -> Unit = {},
+    private val onAudioAmplitude: (Float) -> Unit = {},
 ) {
     companion object {
         private const val TAG = "DshPalmAudio"
@@ -102,7 +105,10 @@ class HostAudio(
                     }
 
                     override fun onBeginningOfSpeech() {}
-                    override fun onRmsChanged(rmsdB: Float) {}
+                    override fun onRmsChanged(rmsdB: Float) {
+                        val normalized = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
+                        onAudioAmplitude(normalized)
+                    }
                     override fun onBufferReceived(buffer: ByteArray?) {}
                     override fun onEndOfSpeech() {
                         emitSpeech("end")
@@ -298,6 +304,7 @@ class HostAudio(
                 raf.write(ByteArray(44)) // WAV header 占位
                 ar.startRecording()
                 val buf = ByteArray(bufSize)
+                var lastAmpAt = 0L
                 while (recording.get()) {
                     if (System.currentTimeMillis() - recordStartMs >= MAX_DURATION_MS) break
                     if (dataBytesWritten >= MAX_BYTES) break
@@ -305,12 +312,32 @@ class HostAudio(
                     if (read > 0) {
                         raf.write(buf, 0, read)
                         dataBytesWritten += read
+                        val nowMs = System.currentTimeMillis()
+                        if (nowMs - lastAmpAt >= 48L) {
+                            lastAmpAt = nowMs
+                            val samples = read / 2
+                            if (samples > 0) {
+                                var sumSq = 0.0
+                                var idx = 0
+                                while (idx + 1 < read) {
+                                    val lo = buf[idx].toInt() and 0xFF
+                                    val hi = buf[idx + 1].toInt()
+                                    val sample = (hi shl 8) or lo
+                                    sumSq += sample.toDouble() * sample.toDouble()
+                                    idx += 2
+                                }
+                                val rms = sqrt(sumSq / samples) / 32768.0
+                                val level = (rms * 4.8).coerceIn(0.0, 1.0).pow(0.65).toFloat()
+                                onAudioAmplitude(level)
+                            }
+                        }
                     }
                 }
             } catch (t: Throwable) {
                 Log.w(TAG, "record loop error: ${t.message}")
             } finally {
                 recording.set(false)
+                onAudioAmplitude(0f)
                 runCatching { ar.stop() }
                 runCatching { ar.release() }
                 runCatching {
@@ -324,6 +351,22 @@ class HostAudio(
         recordThread = thread
         thread.start()
         promise.resolve(true)
+    }
+
+    fun cancelRecord(promise: Promise) {
+        val thread = recordThread
+        val file = recordFile
+        recording.set(false)
+        Thread({
+            runCatching { thread?.join(1_500) }
+            recordThread = null
+            recorder = null
+            recordFile = null
+            dataBytesWritten = 0
+            runCatching { file?.delete() }
+            onAudioAmplitude(0f)
+            promise.resolve(true)
+        }, "dsh-audio-cancel").start()
     }
 
     fun stopRecord(promise: Promise) {

@@ -28,6 +28,7 @@ import {
   Globe,
   Image,
   Info,
+  Keyboard,
   KeyRound,
   Laptop,
   Layers,
@@ -137,6 +138,7 @@ export type BrandIconName =
   | 'download'
   | 'external'
   | 'mic'
+  | 'keyboard'
   | 'volume';
 
 const ICONS = {
@@ -203,6 +205,7 @@ const ICONS = {
   download: Download,
   external: ExternalLink,
   mic: Mic,
+  keyboard: Keyboard,
   volume: Volume2,
 } as const;
 
