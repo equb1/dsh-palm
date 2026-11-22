@@ -29,13 +29,12 @@ import { ReadonlyQaCard } from './ReadonlyQaCard';
 import { ShareTurnSheet } from './ShareTurnSheet';
 
 /**
- * 共享折叠动效：全部走 useNativeDriver: true，且 renderBody 与 open 严格同步，
- * 不使用延迟卸载也不在列表内触发原生 LayoutAnimation，避免收起时下方正文在 Android Fabric
- * 上出现重排闪烁回弹，以及流式输出期间展开/收起卡顿。
+ * 共享折叠动效：全部走 useNativeDriver: true，且绝不把刚挂载的展开体先置成 opacity: 0
+ * （此前 setValue(0) 再淡入在 Android Fabric FlatList 动态项高重算帧里会造成明显白闪）。
  */
 function useCollapsibleMotion(open: boolean, _defaultMaxHeight: number) {
   const chevronAnim = React.useRef(new Animated.Value(open ? 1 : 0)).current;
-  const opacityAnim = React.useRef(new Animated.Value(open ? 1 : 0)).current;
+  const opacityAnim = React.useRef(new Animated.Value(1)).current;
   const prevOpenRef = React.useRef(open);
 
   React.useEffect(() => {
@@ -43,20 +42,21 @@ function useCollapsibleMotion(open: boolean, _defaultMaxHeight: number) {
     prevOpenRef.current = open;
     Animated.timing(chevronAnim, {
       toValue: open ? 1 : 0,
-      duration: 140,
-      easing: Easing.out(Easing.cubic),
+      duration: 220,
+      easing: Easing.bezier(0.22, 1, 0.36, 1),
       useNativeDriver: true,
     }).start();
     if (!open) {
-      opacityAnim.setValue(0);
+      opacityAnim.setValue(1);
       return;
     }
     if (toggled) {
-      opacityAnim.setValue(0);
+      // 从 0.82 轻柔过渡到 1，彻底消除首帧透明闪烁，同时保留呼吸感
+      opacityAnim.setValue(0.82);
       Animated.timing(opacityAnim, {
         toValue: 1,
-        duration: 120,
-        easing: Easing.out(Easing.cubic),
+        duration: 180,
+        easing: Easing.bezier(0.22, 1, 0.36, 1),
         useNativeDriver: true,
       }).start();
     } else {
@@ -163,9 +163,34 @@ const ThinkingRow = React.memo(function ThinkingRow({
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
   const [copied, setCopied] = React.useState(false);
+  const scrollRef = React.useRef<React.ElementRef<typeof ScrollView>>(null);
+
+  // 流式展开态下对超长思考文本做 140ms 节流，避免每 50ms 重排整段文字导致掉帧与闪烁
+  const [throttledLiveText, setThrottledLiveText] = React.useState(text);
+  const lastLiveSyncRef = React.useRef(0);
+  React.useEffect(() => {
+    if (!open || !live) {
+      setThrottledLiveText(text);
+      lastLiveSyncRef.current = Date.now();
+      return;
+    }
+    const elapsed = Date.now() - lastLiveSyncRef.current;
+    if (elapsed >= 140) {
+      lastLiveSyncRef.current = Date.now();
+      setThrottledLiveText(text);
+      return;
+    }
+    const timer = setTimeout(() => {
+      lastLiveSyncRef.current = Date.now();
+      setThrottledLiveText(text);
+    }, 140 - elapsed);
+    return () => clearTimeout(timer);
+  }, [live, open, text]);
+
   const previewText = React.useMemo(() => (open ? '' : thinkingPreviewLines(text, live)), [open, text, live]);
-  const liveTruncated = live && text.length > 2400;
-  const visibleThinking = liveTruncated ? `……\n${text.slice(-2400)}` : text;
+  const displaySource = open && live ? throttledLiveText : text;
+  const liveTruncated = live && displaySource.length > 2400;
+  const visibleThinking = liveTruncated ? `……\n${displaySource.slice(-2400)}` : displaySource;
   const { renderBody, chevronRotate, bodyAnimatedStyle } = useCollapsibleMotion(open, 328);
 
   const handleTogglePress = React.useCallback((): void => {
@@ -178,10 +203,8 @@ const ThinkingRow = React.memo(function ThinkingRow({
     setTimeout(() => setCopied(false), 1500);
   };
 
-  // 固定外层 View 与 header 节点，用原生 heightAnim（useNativeDriver: false）驱动 maxHeight，
-  // 即使 50ms 流式 delta 持续刷新也能在 Android Fabric 上平滑展开/收起。
   return (
-    <View style={open ? styles.thinkingOpenBox : styles.thinkingBox}>
+    <View style={styles.thinkingBox}>
       <View style={styles.thinkingHeaderRow}>
         <Pressable
           onPress={handleTogglePress}
@@ -228,11 +251,15 @@ const ThinkingRow = React.memo(function ThinkingRow({
       </View>
 
       {renderBody ? (
-        <Animated.View style={bodyAnimatedStyle}>
+        <Animated.View style={[styles.thinkingBodyContainer, bodyAnimatedStyle]}>
           <ScrollView
-            style={styles.thinkingScroll}
+            ref={scrollRef}
+            style={live ? styles.thinkingScrollLive : styles.thinkingScroll}
             nestedScrollEnabled
             showsVerticalScrollIndicator
+            onContentSizeChange={
+              live ? () => scrollRef.current?.scrollToEnd({ animated: false }) : undefined
+            }
           >
             <Text selectable={!live} style={styles.thinkingBody}>
               {visibleThinking}
@@ -760,6 +787,9 @@ const AssistantTurn = React.memo(function AssistantTurn({
   React.useEffect(() => {
     const wasCompleted = prevCompletedRef.current;
     prevCompletedRef.current = completed;
+    if (!wasCompleted && completed && !expandProcess) {
+      setOpen(false);
+    }
     if (!isPlanTurn || planApproved || !onOpenPlanReview) return;
     // 计划回合开始生成时立即弹出独立窗口实时生成；若用户尚未见过且刚完成，也弹出一次。
     // 已完成的历史计划回看（挂载时就是 completed）不自动弹窗，点卡片即可查看。
@@ -772,7 +802,7 @@ const AssistantTurn = React.memo(function AssistantTurn({
       autoOpenedPlanRef.current = true;
       onOpenPlanReview(turn.id, true);
     }
-  }, [answerText, completed, isPlanTurn, onOpenPlanReview, planApproved, turn.id]);
+  }, [answerText, completed, expandProcess, isPlanTurn, onOpenPlanReview, planApproved, turn.id]);
 
   const showPlanCard = isPlanTurn && (!completed || answerText.trim().length > 0);
   const handleOpenPlanReview = React.useCallback(
@@ -1192,11 +1222,10 @@ const createStyles = ({ palette: c }: Theme) =>
   chevron: { color: c.textFaint, fontSize: 11 },
 
   thinkingBox: {
-    paddingVertical: 0,
-  },
-  thinkingOpenBox: {
-    gap: 6,
     paddingVertical: 2,
+  },
+  thinkingBodyContainer: {
+    marginTop: 6,
   },
   thinkingHeaderRow: {
     flexDirection: 'row',
@@ -1232,6 +1261,14 @@ const createStyles = ({ palette: c }: Theme) =>
   },
   thinkingScroll: {
     maxHeight: 320,
+    marginLeft: 18,
+    paddingLeft: 12,
+    paddingBottom: 6,
+    borderLeftWidth: 2,
+    borderLeftColor: c.border,
+  },
+  thinkingScrollLive: {
+    height: 204,
     marginLeft: 18,
     paddingLeft: 12,
     paddingBottom: 6,
