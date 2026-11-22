@@ -91,9 +91,10 @@ export function BottomSheet({
     }
     if (!renderRef.current) return;
     animationRef.current?.stop();
-    animationRef.current = Animated.spring(progress, {
+    animationRef.current = Animated.timing(progress, {
       toValue: 0,
-      ...motion.spring.sheet,
+      duration: 220,
+      easing: motion.easing.fluid,
       useNativeDriver: true,
     });
     animationRef.current.start(({ finished }) => {

@@ -20,11 +20,18 @@ export function JumpButton({
   const bob = React.useRef(new Animated.Value(0)).current;
 
   React.useEffect(() => {
-    const animation = Animated.spring(progress, {
-      toValue: visible ? 1 : 0,
-      ...motion.spring.sheet,
-      useNativeDriver: true,
-    });
+    const animation = visible
+      ? Animated.spring(progress, {
+          toValue: 1,
+          ...motion.spring.snappy,
+          useNativeDriver: true,
+        })
+      : Animated.timing(progress, {
+          toValue: 0,
+          duration: 180,
+          easing: motion.easing.fluid,
+          useNativeDriver: true,
+        });
     animation.start();
     return () => animation.stop();
   }, [visible, progress]);
@@ -39,14 +46,14 @@ export function JumpButton({
       Animated.sequence([
         Animated.timing(bob, {
           toValue: 1,
-          duration: 700,
-          easing: Easing.inOut(Easing.quad),
+          duration: 850,
+          easing: Easing.inOut(Easing.sin),
           useNativeDriver: true,
         }),
         Animated.timing(bob, {
           toValue: 0,
-          duration: 700,
-          easing: Easing.inOut(Easing.quad),
+          duration: 850,
+          easing: Easing.inOut(Easing.sin),
           useNativeDriver: true,
         }),
       ]),

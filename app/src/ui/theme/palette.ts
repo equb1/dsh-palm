@@ -71,26 +71,38 @@ export const typography = {
 } as const;
 
 export const motion = {
-  duration: { fast: 100, base: 200, slow: 300, breathing: 450 },
+  duration: { micro: 160, fast: 180, base: 260, slow: 340, breathing: 520 },
   easing: {
-    standard: Easing.bezier(0.4, 0, 0.2, 1),
-    decelerate: Easing.out(Easing.cubic),
-    accelerate: Easing.in(Easing.cubic),
-    emphasis: Easing.inOut(Easing.quad),
+    fluid: Easing.bezier(0.22, 1, 0.36, 1),
+    standard: Easing.bezier(0.2, 0, 0, 1),
+    decelerate: Easing.bezier(0.05, 0.7, 0.1, 1),
+    accelerate: Easing.bezier(0.3, 0, 0.8, 0.15),
+    emphasis: Easing.inOut(Easing.sin),
   },
   spring: {
+    /** 120Hz 舒展页面推拉：柔和初速 + 丝滑长阻尼尾韵，无急刹紧绷感 */
     page: {
-      stiffness: 600,
-      damping: 44,
-      mass: 0.9,
+      stiffness: 260,
+      damping: 32,
+      mass: 1.0,
       overshootClamping: true,
       restDisplacementThreshold: 0.001,
       restSpeedThreshold: 0.001,
     },
+    /** 底部面板与侧栏抽屉：从容轻盈滑出 */
     sheet: {
-      stiffness: 700,
-      damping: 46,
-      mass: 0.9,
+      stiffness: 290,
+      damping: 31,
+      mass: 0.95,
+      overshootClamping: true,
+      restDisplacementThreshold: 0.001,
+      restSpeedThreshold: 0.001,
+    },
+    /** 浮窗与轻交互控件：跟手利落、无廉价弹跳 */
+    snappy: {
+      stiffness: 350,
+      damping: 30,
+      mass: 0.85,
       overshootClamping: true,
       restDisplacementThreshold: 0.001,
       restSpeedThreshold: 0.001,

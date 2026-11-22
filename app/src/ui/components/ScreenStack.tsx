@@ -81,22 +81,29 @@ export function ScreenStack({
   React.useEffect(() => {
     if (!transition) return;
     animationRef.current?.stop();
-    const animation = Animated.spring(progress, {
-      toValue: 1,
-      ...motion.spring.page,
-      useNativeDriver: true,
-    });
-    animationRef.current = animation;
-    animation.start(({ finished }) => {
-      if (!finished) return;
-      animationRef.current = null;
-      if (transition.direction === 'back') {
-        setStack((current) => current.slice(0, transition.targetIndex + 1));
-      }
-      setTransition(null);
+    let cancelled = false;
+    // 延后 1 帧启动原生位移弹簧，让新页面首帧挂载完成后再起滑，避免前两帧被 JS 布局吃掉产生跳帧感
+    const frame = requestAnimationFrame(() => {
+      if (cancelled) return;
+      const animation = Animated.spring(progress, {
+        toValue: 1,
+        ...motion.spring.page,
+        useNativeDriver: true,
+      });
+      animationRef.current = animation;
+      animation.start(({ finished }) => {
+        if (!finished) return;
+        animationRef.current = null;
+        if (transition.direction === 'back') {
+          setStack((current) => current.slice(0, transition.targetIndex + 1));
+        }
+        setTransition(null);
+      });
     });
     return () => {
-      animation.stop();
+      cancelled = true;
+      cancelAnimationFrame(frame);
+      animationRef.current?.stop();
     };
   }, [transition, progress]);
 
