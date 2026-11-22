@@ -1059,5 +1059,52 @@
 - 处理：`server.ts` 放宽 `workspace/follow` 超时至 8s、仅收到 `baseline` 时更新列表，在 `sessions.create` 忽略合成 `'workspace'` id 并按「`initializeDefault` → `workspaceViews` 匹配 → `workspace/create` 自动注册目录」三级安全回退；`store.ts` 屏蔽向完整引擎传 `'workspace'` 并在新建工作区时同步 `workspaceCache`。
 - 验证：[real-bridge-parity.test.ts](file:///d:/dsh-palm/test/real-bridge-parity.test.ts) 新增 `initializeDefault` 返回 `undefined` 与轻引擎 `'workspace'` id 回归测试，重新打桥并编译通过 `0.2.14` 正式签名 APK。
 
+### I39. RN 0.88 使用 `fetch(FormData)` 调用 DeepSeek ASR 报 `Unsupported FormDataPart implementation`（2026-11-20）
+
+- 现象：完整模式配置 DeepSeek API Key 后，点击语音输入录音结束上传转写时报错 `Unsupported FormDataPart implementation`；朗读 TTS 在二进制读取环节同样不稳定。
+- 原因：React Native 0.88 的 `FormData` 文件分片与新网络层实现存在兼容缺口，且 JS 侧读取大段二进制 WAV 音频进内存再经 bridge 写盘效率低。
+- 处理：在 [HostAudio.kt](file:///d:/dsh-palm/app/android/app/src/main/java/cool/cnb/dshpalm/host/HostAudio.kt) 与 [HostModule.kt](file:///d:/dsh-palm/app/android/app/src/main/java/cool/cnb/dshpalm/host/HostModule.kt) 中实现原生 `uploadAudioMultipart`（RFC-7578 后台线程流式上传本地 WAV）与 `synthesizeTtsToFile`（直接将响应二进制流写至 `cache/tts/` 后播放）；另注意 Kotlin KDoc 中勿出现 `/*`（如 `cache/tts/*.wav`）以免触发嵌套块注释编译报错。
+- 验证：`0.2.19` 真机实测 DeepSeek ASR 语音识别与 TTS 朗读均恢复正常；单测覆盖 `speech.ts` 原生回调通道。
+
+### I40. Metro 优先解析 `.ts` 吞掉 `.native.tsx` + Bridgeless Fabric 返回空 ViewManagerConfig 导致 AGSL 动效背景不可见（2026-11-20）
+
+- 现象：新增 `SeasideShaderView.ts`（Web 降级空桩）与 `SeasideShaderView.native.tsx`（Android AGSL 原生视图）后，打包安装到 Android 16 真机，碧海晴空页完全看不到 AGSL 果冻海动态背景。
+- 原因：
+  1. Metro 默认 `sourceExts` 中 `.ts` 排在 `.tsx` 之前，对于 `import './SeasideShaderView'`，Metro 命中通用 `SeasideShaderView.ts` 后直接返回，完全跳过了平台专用 `SeasideShaderView.native.tsx`；
+  2. RN 0.88 Bridgeless Fabric 模式下 `UIManager.getViewManagerConfig('DshSeasideShaderView')` 会返回 `null`，旧代码据此误判原生视图未注册而退回静态渐变。
+- 处理：严格使用同名同扩展名配对 [SeasideShaderView.ts](file:///d:/dsh-palm/app/src/ui/components/SeasideShaderView.ts) + [SeasideShaderView.native.ts](file:///d:/dsh-palm/app/src/ui/components/SeasideShaderView.native.ts)，并将支持判定改为 `Platform.OS === 'android' && Platform.Version >= 33 && Boolean(NativeModules.DshPalmHost)`。
+- 验证：`test/seaside-backdrop.test.ts` 回归锁定文件配对与降级行为；`0.2.21` 真机截图确认 AGSL 果冻海与日光焦散正常渲染。
+
+### I41. 对话运行中切后台再切回停滞卡死且等待耗时归零（2026-11-21）
+
+- 现象：无论轻会话、完整·临时、完整·待回轻还是原生完整会话，在回答生成期间把 App 切到后台过一段时间再回来，界面停在切走前的文字不再推进，等待耗时从 `0s` 重新计数，一直卡死。
+- 原因：
+  1. `HostService.kt` 虽已启动前台保活通知，但未持有 `PowerManager.PARTIAL_WAKE_LOCK`，在 ColorOS 等省电 ROM 息屏/后台策略下 CPU 被挂起；
+  2. 回前台恢复逻辑只处理了部分连接态，未对 4 种会话形态统一做 WS 探活/重连 + 快照终态对账 + 僵尸流清理 + 挂起自动回轻重试；
+  3. `TurnView` 耗时心跳计时状态放在组件本地，回前台重渲染时基准时间被重置。
+- 处理：`HostService.kt` 在活跃运行期间持有 30 分钟上限的 `PARTIAL_WAKE_LOCK`；`store.ts` 重构 `onAppForeground()` 全链路恢复对账与 `lastStreamActivityAt` 权威时间戳。
+- 验证：`test/background-resume.test.ts` 覆盖 4 种会话态切后台恢复、僵尸流自愈与耗时连续性，打入 `0.2.21`。
+
+### I42. 长会话继续对话时输入框悬停卡在屏幕中部（2026-11-22）
+
+- 现象：在内容较长的会话里继续输入并收起键盘，底部输入框会稳定复现卡死在原键盘高度位置，无法回落到底部。
+- 原因：[SmoothKeyboardAvoid.tsx](file:///d:/dsh-palm/app/src/ui/SmoothKeyboardAvoid.tsx) 在键盘事件到来时异步调用 `measureInWindow`，长列表在键盘收起瞬间触发布局重算，导致早先键盘打开期的 `measureInWindow` 回调晚于 `keyboardDidHide` 到达并覆盖 `avoidState`，把本已归零的 `paddingBottom` 又顶了回去。
+- 处理：抽出纯计算函数 [keyboardAvoidMath.ts](file:///d:/dsh-palm/app/src/ui/keyboardAvoidMath.ts)，引入单调递增 `syncEpochRef` 丢弃过期回调；Android `keyboardDidHide` 时立即同步清零 `paddingBottom` 并附加 160ms 二次可见性核验。
+- 验证：`test/keyboard-avoid.test.ts` 验证过期回调丢弃与收起即时归零。
+
+### I43. 命令审批框静置 450 秒后同意卡死在「正在准备下一步」（2026-11-22）
+
+- 现象：完整/轻模式弹出执行命令审批框，用户过 450 秒后才点允许，按钮消失但界面一直显示「正在准备下一步」且暂停按钮常亮卡死。
+- 原因：轻引擎 `APPROVAL_TIMEOUT` 仅 5 分钟（300 秒），450 秒时审批早已被超时拒绝；完整引擎在长时静置后 WS 可能处于半开假连或远端 approval 已失效（返回 `not_found`），而 `store.resolveApproval` 未先探活重连，也没有对失效审批做状态收敛和自动续跑。
+- 处理：将轻引擎 `APPROVAL_TIMEOUT` / `QUESTION_TIMEOUT` 放宽至 24 小时；`store.resolveApproval` 先 `verifyOrReconnect(3_500)`，批准后刷新 `lastStreamActivityAt` 并启动停滞看门狗，遇到 `not_found` 自动同步终态、停止僵尸运行态并在用户允许时自动续发继续指令。
+- 验证：`test/approval-long-wait.test.ts` 全通过。
+
+### I44. 会话列表与备份中出现 `(未命名会话)` 幽灵条目（2026-11-22）
+
+- 现象：会话抽屉里出现若干标题为 `(未命名会话)` 的空会话。
+- 原因：对真机备份包 `crabstack-backup-2026-11-20.zip` 取证定位到孤儿文件 `session-257d291d-e14a-4d93-a18f-76ffec08dbf4`（仅 412B 压缩包、5 个头部帧、0 条对话、`title: null`）——完整引擎在建会话未成功发首条消息时会在磁盘留下 0 轮空目录，随后被列表与备份同步原样带出。
+- 处理：在桥端 `engine/src/real/server.ts`（`sessions.list` + `sessions.get` 首句标题兜底）、客户端 `app/src/state/sessionList.ts`（`mergeSessionRows`）及 `app/src/lib/vaultSync.native.ts`（跳过 0 轮轻 JSON 与 `< 600B` 仅头部 `.zstd` 文件）三层统一过滤。
+- 验证：`test/unnamed-sessions.test.ts` 覆盖孤儿空会话拦截与历史正常会话保留。
+
 
 

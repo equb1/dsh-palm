@@ -1,8 +1,8 @@
 # 锦囊 · AI 维护清单
 
-> 状态：2026-11-19（docs 已同步至 `0.2.14` 基线；当前重点按 [ROADMAP](ROADMAP.md) 推进体验重构与免脚本连电脑）。
+> 状态：2026-11-22（docs 已同步至 `0.2.22` 基线；当前重点按 [ROADMAP](ROADMAP.md) 推进真机验收与后续 P1 能力）。
 > **本文件是任务历史台账、工程规则与验证命令的唯一来源**。
-> 需求看 [REQUIREMENTS](REQUIREMENTS.md)，产品路线与待办排期看 [ROADMAP](ROADMAP.md)，实现看 [TECHNICAL](TECHNICAL.md)，
+> 需求看 [REQUIREMENTS](REQUIREMENTS.md)，产品路线与待办排期看 [ROADMAP](ROADMAP.md)，实现看 [TECHNICAL](TECHNICAL.md)，海岸着色器看 [SEASIDE-THEME](SEASIDE-THEME.md)，
 > 多端与 Vault 看 [SESSION-SYNC](SESSION-SYNC.md)，存储看 [STORAGE](STORAGE.md)，踩坑看 [PITFALLS](PITFALLS.md)，
 > 发布与 OTA 看 [RELEASE](RELEASE.md)。历史归档见 [archive/](archive/README.md)。
 > 桌宠规范：[PET-SPECIFICATION](PET-SPECIFICATION.md)。
@@ -767,3 +767,20 @@ JS：`adb logcat -s ReactNativeJS`；端口：桥 8788 / dsh 8787。
 - **长会话性能重构（`0.2.12`，PITFALLS `I35`）**：抽出 `ChatComposerArea` 隔离输入态、`buildChatTimelineMeta` O(N) 预计算、`areTurnViewPropsEqual` + 懒挂载弹窗、`parseInlineTokens` 256 项 LRU 缓存、350ms 防抖持久化。
 - **完整模式用时、折叠与展示修复（`0.2.13`）**：`projectRecords` / `server.ts` / `store.ts` 全链路补齐 `run.finished.durationMs` 与完成/出错耗时展示；`TurnView` 折叠改同步挂载卸载 + 2400 字实时窗消除闪烁与卡顿；正文 Markdown 超链接/行内代码文件点击直接打开、`GeneratedFilesSheet` 校验删除并用删除线标注；`ShareTurnSheet` `forShareCard` + `tableLayout.ts` + `HostModule.computeFullBounds` 消除长图右侧空白与表格截断。
 - **完整模式建会话空工作区回退（`0.2.14`，PITFALLS `I38`）**：`server.ts` 与 `store.ts` 修复 `workspace/initializeDefault` 在已有历史时合法返回 `undefined` 导致的 `reading 'workspace'` 报错及 `workspace/follow` 超时清空工作区缓存问题。
+
+### 8.5 `0.2.19 – 0.2.22` 语音原生化、后台保活自愈与 8 项体验精修（2026-11-20 – 11-22）
+
+- **原生语音管线与 AGSL 海岸壁纸（`0.2.19 – 0.2.21`，PITFALLS `I39 – I41`）**：
+  - `HostAudio.kt` 新增原生 `uploadAudioMultipart` 与 `synthesizeTtsToFile`，解决 RN 0.88 `FormDataPart` 报错；轻模式支持直配 `DEEPSEEK_API_KEY`；
+  - `SeasideShaderView.kt` 实现 Android 13+ AGSL 透视果冻海 + 日光焦散单 Pass 渲染，修复 Metro `.ts`/`.native.ts` 解析规则，详见 [SEASIDE-THEME](SEASIDE-THEME.md)；
+  - `HostService.kt` 增加 `PARTIAL_WAKE_LOCK`，`store.ts` 完成 4 种会话态切后台恢复、僵尸流自愈与权威 `lastStreamActivityAt` 耗时连续性。
+- **`0.2.22` 8 项核心体验与性能升级（PITFALLS `I42 – I44`）**：
+  - `SmoothKeyboardAvoid` 引入单调 epoch 令牌防长会话输入框悬停卡死；
+  - `TurnView` 思考展开去白闪、流式 140ms 节流与固定高度滚窗、完成后自动收起；
+  - 桥/列表/Vault 三层过滤 0 轮 `(未命名会话)` 孤儿会话；
+  - `palette.ts` 流体动效体系重构（`motion.easing.fluid` + 自然阻尼弹簧）全量覆盖转场与弹层；
+  - 轻引擎审批超时放宽至 24h，完整引擎审批前探活重连 + 失效审批自动续跑；
+  - WorkBuddy 风格按住说话（`⌨ | 按住说话 | +`、原生 PCM RMS 26 柱实时音波、上滑变红取消、松开转写直接发送）；
+  - `MainActivity` 解锁 120Hz 高刷新率模式 + AGSL 着色器 `< 2ms` 精调 + 列表 `scrollEventThrottle={8}`；
+  - 长用户消息气泡默认折叠为 4 行，点击「查看完整内容 ⌄ / 收起 ⌃」展开收起。
+- **验证**：所有单项均按「一需求一分支 → `--no-ff` 合入 `develop`」推进，单测与类型检查全绿（具体条数以 `npm run verify` 输出为准）。
