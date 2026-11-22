@@ -119,6 +119,8 @@ async function walkFullSessions(
       try {
         const buf = await entry.arrayBuffer();
         if (buf.byteLength <= 0 || buf.byteLength > MAX_FULL_FILE_BYTES) continue;
+        // 跳过 0 轮仅含会话头的空壳完整会话（实测约 400B），防止备份导出/恢复带入「(未命名会话)」
+        if (entry.name.toLowerCase().endsWith('.zstd') && buf.byteLength < 600) continue;
         const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
         const isJson = entry.name.toLowerCase().endsWith('.json');
         out.push({
@@ -148,8 +150,16 @@ export async function collectLocalVaultEntries(meta?: VaultUiMeta): Promise<Vaul
             const text = await entry.text();
             let updatedAt = Date.now();
             let title: string | undefined;
+            let skipEmptyLight = false;
             try {
-              const parsed = JSON.parse(text) as { updatedAt?: unknown; title?: unknown };
+              const parsed = JSON.parse(text) as {
+                updatedAt?: unknown;
+                title?: unknown;
+                turns?: unknown[];
+              };
+              if (Array.isArray(parsed.turns) && parsed.turns.length === 0) {
+                skipEmptyLight = true;
+              }
               if (typeof parsed.updatedAt === 'number' && Number.isFinite(parsed.updatedAt)) {
                 updatedAt = parsed.updatedAt;
               }
@@ -159,6 +169,7 @@ export async function collectLocalVaultEntries(meta?: VaultUiMeta): Promise<Vaul
             } catch {
               // ignore non-standard json
             }
+            if (skipEmptyLight) continue;
             entries.push({
               key: `light/${entry.name}`,
               bytes: new Uint8Array(Buffer.from(text, 'utf8')),
