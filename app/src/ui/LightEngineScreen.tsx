@@ -176,7 +176,7 @@ export function LightEngineScreen({ onClose }: { onClose: () => void }): React.R
         <ScrollView
           ref={kbScroll.scrollRef}
           onScroll={kbScroll.onScroll}
-          scrollEventThrottle={16}
+          scrollEventThrottle={8}
           contentContainerStyle={styles.scroll}
           keyboardShouldPersistTaps="handled"
         >

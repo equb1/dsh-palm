@@ -60,19 +60,21 @@ class SeasideShaderView(context: Context) : View(context) {
                 return p + q + r;
             }
 
-            // 清晰通透的浅海折射焦散网（Dual-Layer Interference Water Caustics）
+            // 清晰通透的浅海折射焦散网（120Hz 优化：用快速四次幂替代 pow，避免 SFU 停顿）
             float waterCaustics(float2 uv, float t) {
                 float2 p1 = float2(uv.x * 0.85 - uv.y * 0.52, uv.x * 0.52 + uv.y * 0.85);
                 float w1 = sin(p1.x * 6.8 + sin(p1.y * 3.9 + t * 1.25) * 1.45 + t * 0.92);
                 float w2 = cos(p1.y * 6.2 + cos(p1.x * 3.5 - t * 1.05) * 1.35 - t * 0.78);
-                float ridge1 = 1.0 - abs(w1 + w2) * 0.50;
-                float c1 = pow(max(clamp(ridge1, 0.0, 1.0), 0.0001), 4.2);
+                float r1 = clamp(1.0 - abs(w1 + w2) * 0.50, 0.0, 1.0);
+                float r1Sq = r1 * r1;
+                float c1 = r1Sq * r1Sq;
 
                 float2 p2 = float2(uv.x * 0.60 + uv.y * 0.80, -uv.x * 0.80 + uv.y * 0.60);
                 float w3 = sin(p2.x * 9.4 - cos(p2.y * 4.8 - t * 1.15) * 1.25 - t * 0.86);
                 float w4 = sin(p2.y * 8.6 + sin(p2.x * 4.4 + t * 0.96) * 1.18 + t * 0.74);
-                float ridge2 = 1.0 - abs(w3 + w4) * 0.52;
-                float c2 = pow(max(clamp(ridge2, 0.0, 1.0), 0.0001), 4.8);
+                float r2 = clamp(1.0 - abs(w3 + w4) * 0.52, 0.0, 1.0);
+                float r2Sq = r2 * r2;
+                float c2 = r2Sq * r2Sq * r2;
 
                 return clamp(c1 * 0.78 + c2 * 0.55, 0.0, 1.0);
             }
@@ -119,69 +121,77 @@ class SeasideShaderView(context: Context) : View(context) {
                 float sunHalo = exp(-dot((p - sunPos) * float2(1.45, 1.85), (p - sunPos) * float2(1.45, 1.85)));
                 col = mix(col, sunGlow, clamp(sunHalo * 0.56, 0.0, 0.60));
 
-                // 3 条柔和斜向摇曳的丁达尔晨光束（肉眼可见轻缓流动）
-                float rayAngle = uv.x * 0.78 + uv.y * 0.44;
-                float ray1 = exp(-pow((rayAngle - 0.64 - sin(t * 0.48) * 0.045) * 7.5, 2.0));
-                float ray2 = exp(-pow((rayAngle - 0.80 - cos(t * 0.38) * 0.040) * 9.5, 2.0));
-                float ray3 = exp(-pow((rayAngle - 0.48 + sin(t * 0.32) * 0.035) * 8.5, 2.0));
-                float rayFade = smoothstep(0.62, 0.02, uv.y) * smoothstep(0.0, 0.14, uv.y);
-                float rays = (ray1 * 0.55 + ray2 * 0.42 + ray3 * 0.28) * rayFade;
-                col = mix(col, float3(1.0, 0.992, 0.945), clamp(rays * 0.42, 0.0, 0.45));
+                // 3 条柔和斜向摇曳的丁达尔晨光束（120Hz 优化：上半屏早算，避免 pow）
+                if (uv.y < 0.64) {
+                    float rayAngle = uv.x * 0.78 + uv.y * 0.44;
+                    float d1 = (rayAngle - 0.64 - sin(t * 0.48) * 0.045) * 7.5;
+                    float d2 = (rayAngle - 0.80 - cos(t * 0.38) * 0.040) * 9.5;
+                    float d3 = (rayAngle - 0.48 + sin(t * 0.32) * 0.035) * 8.5;
+                    float ray1 = exp(-(d1 * d1));
+                    float ray2 = exp(-(d2 * d2));
+                    float ray3 = exp(-(d3 * d3));
+                    float rayFade = smoothstep(0.62, 0.02, uv.y) * smoothstep(0.0, 0.14, uv.y);
+                    float rays = (ray1 * 0.55 + ray2 * 0.42 + ray3 * 0.28) * rayFade;
+                    col = mix(col, float3(1.0, 0.992, 0.945), clamp(rays * 0.42, 0.0, 0.45));
+                }
 
-                // ---------- 2. 透视果冻海 + 动态折射焦散 + 日光碎粼 ----------
-                // 柔和海天过渡（无生硬直线，约在屏幕 54% 下方温柔浮现）
-                float seaStart = 0.54 + (w.y - p.y) * 0.10;
-                float seaEnter = smoothstep(seaStart - 0.09, seaStart + 0.12, uv.y);
+                // ---------- 2. 透视果冻海 + 动态折射焦散 + 日光碎粼（仅下半屏执行） ----------
+                if (uv.y > 0.42) {
+                    float seaStart = 0.54 + (w.y - p.y) * 0.10;
+                    float seaEnter = smoothstep(seaStart - 0.09, seaStart + 0.12, uv.y);
 
-                // 有机呼吸海岸线（约 6.5 秒一次潮汐轻缓漫上又退下，无 2D 卡通正弦边）
-                float tidePhase = sin(t * 0.92);
-                float shoreNoise = (valueNoise(float2(uv.x * 3.2 + t * 0.22, 1.7)) - 0.5) * 0.045
-                    + sin(uv.x * 4.5 - t * 0.65) * 0.014;
-                float shoreY = 0.845 + tidePhase * 0.032 + shoreNoise;
-                float shoreMask = smoothstep(shoreY + 0.055, shoreY - 0.055, uv.y);
-                float seaMask = seaEnter * shoreMask;
+                    // 有机呼吸海岸线（约 6.5 秒一次潮汐轻缓漫上又退下，无 2D 卡通正弦边）
+                    float tidePhase = sin(t * 0.92);
+                    float shoreNoise = (valueNoise(float2(uv.x * 3.2 + t * 0.22, 1.7)) - 0.5) * 0.045
+                        + sin(uv.x * 4.5 - t * 0.65) * 0.014;
+                    float shoreY = 0.845 + tidePhase * 0.032 + shoreNoise;
+                    float shoreMask = smoothstep(shoreY + 0.055, shoreY - 0.055, uv.y);
+                    float seaMask = seaEnter * shoreMask;
 
-                // 透视深度坐标：越靠近远景越压缩，近岸更舒展
-                float seaDepth = clamp((uv.y - seaStart) / max(shoreY - seaStart, 0.12), 0.0, 1.0);
-                float perspScale = mix(2.25, 1.05, seaDepth);
-                float2 seaUv = float2(
-                    (uv.x - 0.5) * aspect * perspScale + sin(t * 0.28) * 0.08,
-                    seaDepth * 1.45 - t * 0.14
-                );
+                    if (seaMask > 0.002) {
+                        // 透视深度坐标：越靠近远景越压缩，近岸更舒展
+                        float seaDepth = clamp((uv.y - seaStart) / max(shoreY - seaStart, 0.12), 0.0, 1.0);
+                        float perspScale = mix(2.25, 1.05, seaDepth);
+                        float2 seaUv = float2(
+                            (uv.x - 0.5) * aspect * perspScale + sin(t * 0.28) * 0.08,
+                            seaDepth * 1.45 - t * 0.14
+                        );
 
-                // 果冻海多层透明度渐变（远海蔚蓝 -> 中景翡翠果冻蓝 -> 近岸清透浅绿）
-                float currentFlow = 0.5 + 0.5 * sin(w.x * 3.1 + uv.y * 4.2 + t * 0.65);
-                float3 waterBase = mix(seaFar, seaLagoon, clamp(seaDepth * 0.85 + currentFlow * 0.22, 0.0, 1.0));
-                waterBase = mix(waterBase, seaShallow, smoothstep(0.62, 1.0, seaDepth) * 0.72);
+                        // 果冻海多层透明度渐变（远海蔚蓝 -> 中景翡翠果冻蓝 -> 近岸清透浅绿）
+                        float currentFlow = 0.5 + 0.5 * sin(w.x * 3.1 + uv.y * 4.2 + t * 0.65);
+                        float3 waterBase = mix(seaFar, seaLagoon, clamp(seaDepth * 0.85 + currentFlow * 0.22, 0.0, 1.0));
+                        waterBase = mix(waterBase, seaShallow, smoothstep(0.62, 1.0, seaDepth) * 0.72);
 
-                // 在浅海中叠加清晰的日光折射焦散网（高可见度，不漂白）
-                float caustics = waterCaustics(seaUv, t);
-                float causticFade = smoothstep(0.05, 0.35, seaDepth) * smoothstep(1.0, 0.72, seaDepth);
-                waterBase = mix(waterBase, float3(0.84, 0.985, 1.0), clamp(caustics * causticFade * 0.58, 0.0, 0.62));
+                        // 在浅海中叠加清晰的日光折射焦散网（高可见度，不漂白）
+                        float caustics = waterCaustics(seaUv, t);
+                        float causticFade = smoothstep(0.05, 0.35, seaDepth) * smoothstep(1.0, 0.72, seaDepth);
+                        waterBase = mix(waterBase, float3(0.84, 0.985, 1.0), clamp(caustics * causticFade * 0.58, 0.0, 0.62));
 
-                // 海面随波轻闪的细碎日光粼光
-                float glints = waterGlints(seaUv * 1.15, t);
-                waterBase += float3(1.0, 0.99, 0.92) * glints * smoothstep(0.08, 0.50, seaDepth) * 0.36;
+                        // 海面随波轻闪的细碎日光粼光
+                        float glints = waterGlints(seaUv * 1.15, t);
+                        waterBase += float3(1.0, 0.99, 0.92) * glints * smoothstep(0.08, 0.50, seaDepth) * 0.36;
 
-                // 让海水轻盈柔和融入浅色 UI（不抢正文与按钮）
-                float seaOpacity = clamp(seaMask * mix(0.46, 0.74, seaDepth), 0.0, 0.78);
-                col = mix(col, waterBase, seaOpacity);
+                        // 让海水轻盈柔和融入浅色 UI（不抢正文与按钮）
+                        float seaOpacity = clamp(seaMask * mix(0.46, 0.74, seaDepth), 0.0, 0.78);
+                        col = mix(col, waterBase, seaOpacity);
+                    }
 
-                // ---------- 3. 暖金香槟浅沙 + 退潮湿沙镜面反光 + 珠光水膜边缘 ----------
-                float sandMask = smoothstep(shoreY - 0.025, shoreY + 0.055, uv.y);
-                // 湿沙带：紧贴潮汐上沿（退潮时透出温润湿沙反光）
-                float wetBand = smoothstep(shoreY - 0.01, shoreY + 0.045, uv.y)
-                    * smoothstep(shoreY + 0.13, shoreY + 0.035, uv.y);
-                float wetStrength = clamp(wetBand * (0.45 + 0.40 * (0.5 - 0.5 * tidePhase)), 0.0, 0.85);
-                float3 sandCol = mix(drySand, wetSand, wetStrength * 0.55);
-                // 湿沙表面反射淡淡天青微光
-                sandCol = mix(sandCol, skyMid, wetStrength * 0.24);
-                col = mix(col, sandCol, clamp(sandMask * 0.86, 0.0, 0.90));
+                    // ---------- 3. 暖金香槟浅沙 + 退潮湿沙镜面反光 + 珠光水膜边缘 ----------
+                    if (uv.y > 0.70) {
+                        float sandMask = smoothstep(shoreY - 0.025, shoreY + 0.055, uv.y);
+                        float wetBand = smoothstep(shoreY - 0.01, shoreY + 0.045, uv.y)
+                            * smoothstep(shoreY + 0.13, shoreY + 0.035, uv.y);
+                        float wetStrength = clamp(wetBand * (0.45 + 0.40 * (0.5 - 0.5 * tidePhase)), 0.0, 0.85);
+                        float3 sandCol = mix(drySand, wetSand, wetStrength * 0.55);
+                        sandCol = mix(sandCol, skyMid, wetStrength * 0.24);
+                        col = mix(col, sandCol, clamp(sandMask * 0.86, 0.0, 0.90));
 
-                // 珠光水膜前沿（极柔雾化潮汐水光，绝非卡通硬白线）
-                float foamDist = abs(uv.y - shoreY);
-                float foamMist = exp(-pow(foamDist / 0.018, 2.0)) * (0.58 + 0.42 * valueNoise(float2(uv.x * 16.0 + t * 0.5, uv.y * 24.0)));
-                col = mix(col, foamSheen, clamp(foamMist * 0.65 * seaEnter, 0.0, 0.68));
+                        // 珠光水膜前沿（极柔雾化潮汐水光，绝非卡通硬白线）
+                        float foamDist = (uv.y - shoreY) / 0.018;
+                        float foamMist = exp(-(foamDist * foamDist)) * (0.58 + 0.42 * valueNoise(float2(uv.x * 16.0 + t * 0.5, uv.y * 24.0)));
+                        col = mix(col, foamSheen, clamp(foamMist * 0.65 * seaEnter, 0.0, 0.68));
+                    }
+                }
 
                 // ---------- 4. 中央正文阅读保护带（确保对话卡片与文字极致清晰） ----------
                 float readingShield = smoothstep(0.14, 0.30, uv.y) * smoothstep(0.60, 0.42, uv.y);

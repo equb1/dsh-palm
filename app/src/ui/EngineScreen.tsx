@@ -127,7 +127,7 @@ export function EngineScreen({ onClose }: { onClose: () => void }): React.ReactE
         <ScrollView
           ref={kbScroll.scrollRef}
           onScroll={kbScroll.onScroll}
-          scrollEventThrottle={16}
+          scrollEventThrottle={8}
           contentContainerStyle={styles.scroll}
           keyboardShouldPersistTaps="handled"
         >
