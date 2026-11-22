@@ -1507,13 +1507,13 @@ function ChatScreenInner({
               onMomentumScrollBegin={handleMomentumBegin}
               onScrollEndDrag={handleScrollSettled}
               onMomentumScrollEnd={handleScrollSettled}
-              scrollEventThrottle={16}
+              scrollEventThrottle={8}
               keyboardShouldPersistTaps="handled"
               keyboardDismissMode="on-drag"
               initialNumToRender={Math.max(6, Math.min(turns.length, 10))}
               maxToRenderPerBatch={4}
               windowSize={5}
-              updateCellsBatchingPeriod={32}
+              updateCellsBatchingPeriod={16}
               removeClippedSubviews={false}
               ListFooterComponent={<View style={styles.listFooter} />}
               maintainVisibleContentPosition={initialPositioned && showJump ? { minIndexForVisible: 0 } : undefined}

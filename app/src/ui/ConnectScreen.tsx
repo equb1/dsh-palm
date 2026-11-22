@@ -129,7 +129,7 @@ export function ConnectScreen(): React.ReactElement {
         <ScrollView
           ref={kbScroll.scrollRef}
           onScroll={kbScroll.onScroll}
-          scrollEventThrottle={16}
+          scrollEventThrottle={8}
           contentContainerStyle={styles.scrollOuter}
           keyboardShouldPersistTaps="handled"
         >

@@ -24,6 +24,7 @@ class MainActivity : ReactActivity() {
     // This is required for expo-splash-screen.
     setTheme(R.style.AppTheme);
     super.onCreate(null)
+    applyPreferredHighRefreshRate()
     // 冷启动：先收下分享 Intent，等 JS 调 intakeShare 时再复制文件
     ShareInbox.offer(intent)
     // 覆盖安装或从桌面回到 App 时主动刷新桌面小组件 PendingIntent，避免失效无响应
@@ -54,7 +55,39 @@ class MainActivity : ReactActivity() {
 
   override fun onResume() {
     super.onResume()
+    applyPreferredHighRefreshRate()
     runCatching { DshWidgetProvider.refresh(this) }
+  }
+
+  /**
+   * 主动向 SurfaceFlinger / ROM（ColorOS、HyperOS、OriginOS 等）声明首选当前分辨率下的最高刷新率（120Hz+），
+   * 避免默认被系统限流在 60Hz / 90Hz 档位。每次 onResume 重新声明以防退后台后被重置。
+   */
+  private fun applyPreferredHighRefreshRate() {
+    runCatching {
+      val currentDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        display
+      } else {
+        @Suppress("DEPRECATION")
+        windowManager.defaultDisplay
+      } ?: return
+
+      val currentMode = currentDisplay.mode
+      val sameResolutionModes = currentDisplay.supportedModes.filter {
+        it.physicalWidth == currentMode.physicalWidth &&
+          it.physicalHeight == currentMode.physicalHeight
+      }
+      val bestMode = (if (sameResolutionModes.isNotEmpty()) sameResolutionModes else currentDisplay.supportedModes.toList())
+        .maxByOrNull { it.refreshRate }
+        ?: return
+
+      val attrs = window.attributes
+      if (attrs.preferredDisplayModeId != bestMode.modeId || attrs.preferredRefreshRate != bestMode.refreshRate) {
+        attrs.preferredDisplayModeId = bestMode.modeId
+        attrs.preferredRefreshRate = bestMode.refreshRate
+        window.attributes = attrs
+      }
+    }
   }
 
   override fun onNewIntent(intent: Intent) {
