@@ -1,6 +1,6 @@
 # 锦囊 · 技术文档
 
-> 状态：2026-11-19（同步至 `0.2.14` 基线）。**本文件是实现方式的唯一来源**（需求见 [REQUIREMENTS](REQUIREMENTS.md)，待办与排期见 [ROADMAP](ROADMAP.md)）。
+> 状态：2026-11-22（同步至 `0.2.22` 基线）。**本文件是实现方式的唯一来源**（需求见 [REQUIREMENTS](REQUIREMENTS.md)，待办与排期见 [ROADMAP](ROADMAP.md)，碧海晴空动态着色器见 [SEASIDE-THEME](SEASIDE-THEME.md)）。
 > 深细节保留在 archive：dsh API 原文 [archive/10-dsh-api.md](archive/10-dsh-api.md)、
 > 插件矩阵 [archive/24-plugin-compat-matrix.md](archive/24-plugin-compat-matrix.md)。
 
@@ -22,6 +22,7 @@
 14. 轻出身租约与自动回轻
 15. 插话与命令面板
 16. 版本边界与历史交接索引
+17. `0.2.19 – 0.2.22` 架构升级：原生语音与按住说话、后台自愈、120Hz 流体动效与列表稳态
 
 ## 1. 总架构
 
@@ -830,3 +831,27 @@ send(running=true)
 ### 16.3 交接
 
 操作清单、构建/无线 adb 命令、阶段剩余项已合并至 [ROADMAP](ROADMAP.md) 与 [archive/48](archive/48-handoff-2026-11-12.md)。
+
+## 17. `0.2.19 – 0.2.22` 架构升级：原生语音与按住说话、后台自愈、120Hz 流体动效与列表稳态
+
+### 17.1 原生语音 HTTP 管线与 WorkBuddy 风格按住说话
+- **原生上传与合成（`HostAudio.kt` / `HostModule.kt`）**：为规避 RN 0.88 `FormDataPart` 实现异常，DeepSeek `/v1/tools/asr` 与 OpenAI 兼容 `/audio/transcriptions` 改由原生 `uploadAudioMultipart` 流式上传本地 16kHz WAV；`/v1/tools/tts` 改由原生 `synthesizeTtsToFile` 直接将二进制音频落盘缓存后播放。轻模式「设置 → API Key」支持直接填写并复用 `DEEPSEEK_API_KEY`。
+- **按住说话 + 实时音波 + 上滑取消 + 松开直发（`0.2.22`）**：
+  - `HostAudio.kt` 在 PCM16 录制循环中每 ~48ms 计算感知曲线归一化 RMS（同时接入 `SpeechRecognizer.onRmsChanged`），通过 `dshPalmAudioAmplitude` 事件推送至 JS；新增 `cancelAudioRecord` 立即停止并清理临时音频文件；
+  - [Composer.tsx](file:///d:/dsh-palm/app/src/ui/Composer.tsx) 与 [VoiceHoldWaveform.tsx](file:///d:/dsh-palm/app/src/ui/components/VoiceHoldWaveform.tsx) 提供 `⌨ | 按住说话 | +` 交互态，保持 `PanResponder` 宿主视图不卸载以防拖动手势中断；上滑位移 `dy <= -64dp`（[voiceHold.ts](file:///d:/dsh-palm/app/src/lib/voiceHold.ts)）实时切换警戒红取消态，正常松开后转写完成即直接发送。
+
+### 17.2 后台保活、4 模式切前台自愈与长耗时审批防卡死
+- **原生局部唤醒锁（`HostService.kt`）**：前台运行保活通知激活期间持有 `PowerManager.PARTIAL_WAKE_LOCK`（带 30 分钟安全上限，并在运行结束/服务销毁时幂等释放），防止 ColorOS 等激进省电 ROM 挂起 proot/桥及 JS SSE 流。
+- **切前台全模式恢复与僵尸流自愈（`store.ts`）**：覆盖「轻 / 完整·临时 / 完整·待回轻 / 完整」4 种会话形态。回前台时立即校验 WS 连通性（必要时快速重连），拉取最新快照与未决审批；若检测到长时间停滞或流已断而服务端实际已完成，自动收敛终态或补跑回轻。`TurnView` 心跳计时改用 store 权威 `lastStreamActivityAt`，不再因组件重挂归零。
+- **450s+ 审批防卡死（`0.2.22`）**：轻引擎 `APPROVAL_TIMEOUT` 与 `QUESTION_TIMEOUT` 放宽至 24 小时；`store.resolveApproval` 先做 `verifyOrReconnect(3500)` 再下发决议，批准后刷新 `lastStreamActivityAt` 并启动停滞看门狗；若完整引擎因超长等待返回 `not_found` 失效审批，自动拉取终态、停止僵尸运行态，并在用户点击允许时自动续发继续指令。
+
+### 17.3 120Hz 高刷新率解锁与流体动效体系
+- **120Hz 窗口模式声明（`MainActivity.kt`）**：`onCreate` 与 `onResume` 均调用 `applyPreferredHighRefreshRate()`，按当前物理分辨率从 `display.supportedModes` 选取最高刷新率（120Hz+）写入 `preferredDisplayModeId` 与 `preferredRefreshRate`，避免被 ROM 锁定在 60/90Hz。
+- **AGSL 着色器与列表节流**：`SeasideShaderView.kt` 通过屏幕区域早退与乘法幂次优化实现 `< 2ms` 单帧 GPU 开销（详见 [SEASIDE-THEME](SEASIDE-THEME.md)）；`ChatScreen` 等高频滚动列表统一采用 `scrollEventThrottle={8}` 与 `updateCellsBatchingPeriod={16}`。
+- **统一流体动效（`palette.ts`）**：淘汰高刚度弹跳参数（`stiffness: 600–700`），收敛为 `motion.easing.fluid = Easing.bezier(0.22, 1, 0.36, 1)` 与自然阻尼弹簧（`page: 260/32`、`sheet: 290/31`、`snappy: 350/30`），应用于 `ScreenStack`（延后 1 帧 rAF 避开首帧挂载抢帧）、`BottomSheet`、`AnchoredPopover`、`SessionDrawer` 与 `JumpButton`。
+
+### 17.4 长会话输入稳态、零闪思考折叠、长气泡折叠与幽灵会话治理
+- **输入框防卡滞（`SmoothKeyboardAvoid.tsx` / `keyboardAvoidMath.ts`）**：引入单调递增 `syncEpochRef` 丢弃长会话布局重算导致的过期异步 `measureInWindow` 回调；Android 键盘收起时立即归零 `paddingBottom` 并做 160ms 二次校正。
+- **零闪屏思考与过程折叠（`TurnView.tsx`）**：移除 `useCollapsibleMotion` 的 `opacityAnim.setValue(0)` 首帧透明闪烁（改为 `0.82 → 1` 流体淡入）；流式 `ThinkingRow` 改为 140ms 文本节流 + 固定 204px 高度滚窗消除外层重排抖动，并在回合完成时按 `expandProcess` 设置自动收起。
+- **长用户消息气泡折叠（`TurnView.tsx` / `userBubbleCollapse.ts`）**：超过 4 行或视觉宽度超阈值的用户消息默认截断为 4 行，底部展示独立「查看完整内容 ⌄ / 收起 ⌃」按钮（不触发点击回填输入框）。
+- **0 轮未命名幽灵会话过滤**：在桥端 `sessions.list`、客户端 `mergeSessionRows` 与 `vaultSync.native.ts` 备份导出三层过滤 0 轮无标题空会话（如仅含头部帧的 `< 600B` `.zstd` 孤儿文件），并优先从首条用户消息推导回退标题。
