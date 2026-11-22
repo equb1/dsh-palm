@@ -62,6 +62,12 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
         ctx,
         onPlaybackDone = { emitJsEvent("dshPalmAudioPlaybackEnded", null) },
         onSpeechEvent = { evt -> emitJsEvent("dshPalmSpeechEvent", evt) },
+        onAudioAmplitude = { level ->
+            emitJsEvent(
+                "dshPalmAudioAmplitude",
+                Arguments.createMap().apply { putDouble("level", level.toDouble()) },
+            )
+        },
     )
     private val stopRunReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -235,6 +241,11 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
     @ReactMethod
     fun stopAudioRecord(promise: Promise) {
         hostAudio.stopRecord(promise)
+    }
+
+    @ReactMethod
+    fun cancelAudioRecord(promise: Promise) {
+        hostAudio.cancelRecord(promise)
     }
 
     @ReactMethod

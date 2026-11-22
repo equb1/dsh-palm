@@ -300,10 +300,11 @@ export function HomeScreen(): React.ReactElement {
     }
   };
 
-  const send = (): void => {
-    if (!hasText && state.pendingAttachments.length === 0) return;
+  const send = (overrideText?: string): void => {
+    const rawDraft = typeof overrideText === 'string' ? overrideText : draft;
+    const text = rawDraft.trim();
+    if (!text && state.pendingAttachments.length === 0) return;
     Keyboard.dismiss();
-    const text = draft.trim();
     const parsed = parseSlashCommand(text);
     if (parsed) {
       if (parsed.command.id === 'plan' && parsed.args) {
@@ -313,7 +314,9 @@ export function HomeScreen(): React.ReactElement {
         markNextStartPlan(true);
         void store.startWith(planText, { planOnly: state.engineKind === 'light' }).then((ok) => {
           if (ok) {
-            setDraft((current) => (current === draft ? '' : current));
+            if (typeof overrideText !== 'string') {
+              setDraft((current) => (current === draft ? '' : current));
+            }
             setPlanMode(false);
           } else {
             markNextStartPlan(false);
@@ -322,7 +325,7 @@ export function HomeScreen(): React.ReactElement {
         });
         return;
       }
-      setDraft('');
+      if (typeof overrideText !== 'string') setDraft('');
       executeHomeCommand(parsed.command);
       return;
     }
@@ -338,7 +341,9 @@ export function HomeScreen(): React.ReactElement {
     // 发送成功才清空草稿：引擎没连上/切完整引擎失败时，用户这句话不能丢
     void store.startWith(outgoing, effectivePlanMode && state.engineKind === 'light' ? { planOnly: true } : undefined).then((ok) => {
       if (ok) {
-        setDraft((current) => (current === draft ? '' : current));
+        if (typeof overrideText !== 'string') {
+          setDraft((current) => (current === draft ? '' : current));
+        }
         if (planMode) setPlanMode(false);
         setActiveCapabilityId(null);
       } else {
@@ -546,6 +551,14 @@ export function HomeScreen(): React.ReactElement {
           voiceHint={state.voiceHint}
           onToggleVoice={() => {
             void store.toggleVoiceRecording();
+          }}
+          onHoldVoiceStart={() => store.startHoldVoiceRecording()}
+          onHoldVoiceCancel={() => store.cancelHoldVoiceRecording()}
+          onHoldVoiceFinish={async () => {
+            const recognized = await store.finishHoldVoiceRecording({ commitToDraft: false });
+            if (recognized && recognized.trim().length > 0) {
+              send(recognized);
+            }
           }}
           onDismissVoiceHint={() => store.dismissVoiceHint()}
           onOpenVoiceSettings={() => store.openVoiceApiSettings()}

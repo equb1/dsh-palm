@@ -109,6 +109,7 @@ import {
 } from '../lib/speechConfig';
 import {
   audioNativeAvailable,
+  cancelAudioRecord,
   cancelSpeechRecognition,
   isNativeSpeechAvailable,
   isSpeechDialogAvailable,
@@ -5549,6 +5550,164 @@ export class Store {
       voiceResult: { seq: this.voiceResultSeq, text },
     });
     return text;
+  }
+
+  /**
+   * 按住说话：按下即开始录音（优先云端 ASR 波形录音，其次系统实时语音识别）。
+   * 返回 true 表示录音已真正启动；返回 false 时已给出温和引导，调用方无需再弹错误。
+   */
+  async startHoldVoiceRecording(): Promise<boolean> {
+    if (this.state.transcribingVoice) return false;
+    if (this.state.recordingVoice) return true;
+
+    if (!this.lightSetup) {
+      this.lightSetup = await this.engineDeps.loadLightConfig().catch(() => null);
+    }
+    if (!this.speechSetup) {
+      const saved = await loadSpeechConfig().catch(() => null);
+      if (saved) {
+        this.speechSetup = saved;
+        this.patch({
+          speechConfig: {
+            baseURL: saved.baseURL,
+            model: saved.model,
+            hasApiKey: Boolean(saved.apiKey),
+          },
+        });
+      }
+    }
+    if (!this.deepSeekSpeechKey) {
+      this.deepSeekSpeechKey = await loadDeepSeekSpeechKey().catch(() => null);
+    }
+
+    const cloudTarget = resolveCloudAsrTarget(this.mergedAsrInput());
+    if (cloudTarget) {
+      const granted = await requestAudioPermission();
+      if (!granted) {
+        this.setError('需要麦克风权限才能按住说话');
+        return false;
+      }
+      try {
+        const started = await startAudioRecord();
+        if (!started) {
+          this.setError('当前设备不支持原生录音');
+          return false;
+        }
+        this.voiceMode = 'api';
+        this.patch({ recordingVoice: true, voicePartialText: '', error: null });
+        return true;
+      } catch (err) {
+        this.fail(err);
+        return false;
+      }
+    }
+
+    const nativeAvailable = await isNativeSpeechAvailable().catch(() => false);
+    if (nativeAvailable) {
+      const granted = await requestAudioPermission();
+      if (!granted) {
+        this.setError('需要麦克风权限才能按住说话');
+        return false;
+      }
+      this.clearSpeechListener();
+      this.speechUnsub = onSpeechRecognitionEvent((evt) => {
+        if (evt.type === 'partial' && typeof evt.text === 'string' && this.state.recordingVoice) {
+          this.patch({ voicePartialText: evt.text });
+        }
+      });
+      try {
+        const started = await startSpeechRecognition('zh-CN');
+        if (started) {
+          this.voiceMode = 'native';
+          this.patch({ recordingVoice: true, voicePartialText: '', error: null });
+          return true;
+        }
+      } catch (err) {
+        this.clearSpeechListener();
+        appendHostLog(`[voice] holdNativeError=${err instanceof Error ? err.message : String(err)}`);
+      }
+      this.clearSpeechListener();
+    }
+
+    this.patch({
+      error: null,
+      voiceHint: '按住说话需要先配语音 API Key（支持 DeepSeek / 硅基流动 / Groq），点右侧「填 Key」即可开启',
+    });
+    return false;
+  }
+
+  /** 按住说话上滑取消：立即中止录音并丢弃临时音频文件 */
+  async cancelHoldVoiceRecording(): Promise<void> {
+    const mode = this.voiceMode;
+    this.voiceMode = null;
+    this.clearSpeechListener();
+    this.patch({ recordingVoice: false, transcribingVoice: false, voicePartialText: '' });
+    if (mode === 'api') {
+      await cancelAudioRecord().catch(() => false);
+    } else if (mode === 'native') {
+      await cancelSpeechRecognition().catch(() => false);
+    }
+  }
+
+  /**
+   * 按住说话松开发送：停止录音并转写，返回识别文本。
+   * 当 commitToDraft=false 时不写入草稿框，由调用方直接发送。
+   */
+  async finishHoldVoiceRecording(options?: { commitToDraft?: boolean }): Promise<string | null> {
+    if (!this.state.recordingVoice && !this.voiceMode) return null;
+    const mode = this.voiceMode;
+    this.voiceMode = null;
+    this.patch({ recordingVoice: false, transcribingVoice: true });
+    const commitToDraft = options?.commitToDraft ?? false;
+
+    if (mode === 'native') {
+      try {
+        const fallbackPartial = this.state.voicePartialText;
+        const result = await stopSpeechRecognition();
+        this.clearSpeechListener();
+        const text = (result?.text || fallbackPartial).trim();
+        if (!text) {
+          this.patch({ voicePartialText: '' });
+          this.setError('没听清刚才的话，请按住重新说');
+          return null;
+        }
+        return commitToDraft ? this.commitVoiceText(text) : text;
+      } catch (err) {
+        this.clearSpeechListener();
+        void cancelSpeechRecognition();
+        this.fail(err);
+        return null;
+      } finally {
+        this.patch({ transcribingVoice: false, voicePartialText: '' });
+      }
+    }
+
+    try {
+      const recorded = await stopAudioRecord();
+      if (!recorded || recorded.bytes <= 44 || recorded.durationMs < 250) {
+        this.setError('说话时间太短，请按住再说一次');
+        return null;
+      }
+      const asrInput = this.mergedAsrInput();
+      if (!resolveCloudAsrTarget(asrInput)) {
+        this.setError('请先填写自用语音 API Key（支持 DeepSeek / 硅基流动 / Groq）');
+        return null;
+      }
+      const text = await transcribeAudioWithCloudAsr(asrInput, recorded.uri, {
+        ...(nativeSpeechHttpAvailable ? { nativeUpload: uploadAudioMultipartNative } : {}),
+      });
+      if (!text) {
+        this.setError('未识别出语音内容，请重试');
+        return null;
+      }
+      return commitToDraft ? this.commitVoiceText(text) : text;
+    } catch (err) {
+      appendHostLog(`[voice] holdAsrError=${err instanceof Error ? err.message : String(err)}`);
+      this.fail(err);
+      return null;
+    } finally {
+      this.patch({ transcribingVoice: false, voicePartialText: '' });
+    }
   }
 
   async toggleVoiceRecording(): Promise<string | null> {
