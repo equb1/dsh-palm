@@ -2,8 +2,8 @@
   "expo": {
     "name": "Crabstack",
     "slug": "dsh-palm",
-    "version": "0.2.21",
-    "runtimeVersion": "0.2.21",
+    "version": "0.2.22",
+    "runtimeVersion": "0.2.22",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "scheme": "dshpalm",
