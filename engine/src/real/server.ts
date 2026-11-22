@@ -179,6 +179,31 @@ function summarizeToolArgs(raw: unknown): string {
   return '';
 }
 
+function isEmptyUnnamedSession(item: RealSessionListItem): boolean {
+  if (item.running) return false;
+  const v = item.projections?.values;
+  if (v?.title?.trim()) return false;
+  const turns = v?.sessionStats?.turns ?? 0;
+  const steps = v?.sessionStats?.steps ?? 0;
+  return turns <= 0 && steps <= 0;
+}
+
+function fallbackTitleFromTurns(turns: Turn[]): string | null {
+  for (const turn of turns) {
+    if (turn.role !== 'user') continue;
+    const raw = turn.blocks
+      .filter((b): b is Extract<Turn['blocks'][number], { kind: 'text' }> => b.kind === 'text')
+      .map((b) => b.text)
+      .join(' ')
+      .replace(/\[dsh-handoff:[^\]]+\][\s\S]*?(?:用户本轮问题：|\n\n)/i, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!raw) continue;
+    return raw.length > 26 ? `${raw.slice(0, 26)}…` : raw;
+  }
+  return null;
+}
+
 function toSummary(
   item: RealSessionListItem,
   workspaceId?: string,
@@ -1664,7 +1689,12 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
       const { items } = await client.listSessions();
       for (const item of items) rememberSessionCwd(item);
       const sessions = items
-        .filter((item) => !tombstones.has(item.sessionId) && !archivedSessions.has(item.sessionId))
+        .filter(
+          (item) =>
+            !tombstones.has(item.sessionId) &&
+            !archivedSessions.has(item.sessionId) &&
+            !isEmptyUnnamedSession(item),
+        )
         .map((item) => toSummary(item, workspaceIdFor(item), pinnedSessions.has(item.sessionId), hostId))
         .sort((a, b) => b.updatedAt - a.updatedAt);
       return { sessions };
@@ -1692,7 +1722,12 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
         contract: { tools: [], net: 'allow' },
       };
       if (snap?.header?.agentPreset) detail.presetId = snap.header.agentPreset;
-      if (proj.title) detail.title = proj.title;
+      if (proj.title) {
+        detail.title = proj.title;
+      } else if (detail.title === '(未命名会话)') {
+        const derived = fallbackTitleFromTurns(detail.turns);
+        if (derived) detail.title = derived;
+      }
       const currentPermission = item.projections?.values?.permissions?.currentValue;
       if (typeof currentPermission === 'string') detail.permission = currentPermission;
       const modelSel = item.projections?.values?.modelSelection;

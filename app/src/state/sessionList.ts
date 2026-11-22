@@ -115,6 +115,13 @@ export function dedupeLinkedRows(rows: SessionRow[], links: SessionLinkRef[]): S
   return result;
 }
 
+/** 过滤历史遗留的 0 轮空壳「(未命名会话)」缓存行（保留运行中或已有轮次的会话） */
+export function isStaleUnnamedRow(session: SessionSummary): boolean {
+  if (session.status === 'running' || session.status === 'waiting_approval') return false;
+  if (session.title.trim() !== '(未命名会话)') return false;
+  return !/\d+\s*[轮步]/.test(session.preview ?? '');
+}
+
 export function mergeSessionRows(
   current: SessionSummary[],
   currentSource: SessionSource,
@@ -124,6 +131,7 @@ export function mergeSessionRows(
   const seen = new Set<string>();
 
   const push = (session: SessionSummary, source: SessionSource): void => {
+    if (isStaleUnnamedRow(session)) return;
     // 同一 source 下同一个 id 只出现一次；不同 source 允许同名 id 并存
     const key = `${source}:${session.id}`;
     if (seen.has(key)) return;
