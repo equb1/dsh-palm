@@ -157,8 +157,9 @@ const PROVIDER_CATALOG: CatalogProvider[] = [
   { id: 'together', displayName: 'Together AI', defaultBaseURL: 'https://api.together.xyz/v1' },
 ];
 
-const APPROVAL_TIMEOUT = 5 * 60_000;
-const QUESTION_TIMEOUT = 10 * 60_000;
+/** 手机端用户经常切后台/锁屏后再回来审批或回答提问，超时统一放宽到 24 小时（会话停止/关闭即清理定时器） */
+export const APPROVAL_TIMEOUT = 24 * 60 * 60_000;
+export const QUESTION_TIMEOUT = 24 * 60 * 60_000;
 
 export interface LightHostOptions {
   workspace: SandboxFs;

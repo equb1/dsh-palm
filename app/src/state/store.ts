@@ -6083,6 +6083,7 @@ export class Store {
 
   async resolveApproval(approvalId: string, decision: ApprovalDecision): Promise<void> {
     if (!this.client) return;
+    const currentId = this.state.currentId;
     const sessionStatus = this.state.detail?.status;
     if (sessionStatus && sessionStatus !== 'running' && sessionStatus !== 'waiting_approval') {
       const next = { ...this.state.approvals };
@@ -6090,6 +6091,11 @@ export class Store {
       this.patch({ approvals: next });
       this.setError('这一轮已经结束，审批卡已失效；重新发一条消息继续。');
       return;
+    }
+    const approvalSnap = this.approvalSnapshot(approvalId);
+    // 长耗时等待审批期间（如 > 5 分钟）完整/远程 WS 可能已半开失效：提交前先快速探活重连
+    if (this.state.engineKind !== 'light' && this.client.verifyOrReconnect) {
+      await this.client.verifyOrReconnect(3_500).catch(() => false);
     }
     try {
       await this.client.request('approvals.resolve', { approvalId, decision });
@@ -6100,12 +6106,65 @@ export class Store {
       });
       const next = { ...this.state.approvals };
       delete next[approvalId];
-      this.patch({ approvals: next });
+      const now = this.now();
+      this.lastStreamActivityAt = now;
+      const curDetail = this.state.detail;
+      this.patch({
+        approvals: next,
+        lastStreamActivityAt: now,
+        ...(curDetail && curDetail.status === 'waiting_approval'
+          ? { detail: { ...curDetail, status: 'running' }, busy: true }
+          : {}),
+      });
+      // 若长等待期间上游 $events 已静默断流导致「正在准备下一步」不推进，复用回前台僵尸流探测自动自愈
+      if (this.state.engineKind !== 'light') {
+        this.scheduleForegroundStallCheck();
+      }
     } catch (err) {
       // 卡片先撤掉，别让用户对着一个已经失效的审批反复点
       const next = { ...this.state.approvals };
       delete next[approvalId];
       this.patch({ approvals: next });
+      const errCode = (err as { code?: unknown })?.code;
+      const isStale =
+        errCode === 'not_found' ||
+        (err instanceof Error && /已失效|已经失效|not_found|不存在/i.test(err.message));
+      if (isStale && currentId && this.state.currentId === currentId) {
+        this.markApprovalResolved(approvalId, {
+          decision,
+          by: 'user',
+          at: Date.now(),
+        });
+        appendHostLog(
+          `[approval] stale approval recovery id=${approvalId} decision=${decision} sid=${currentId}`,
+        );
+        await this.syncActiveSessionAfterRecovery().catch(() => undefined);
+        const latest = this.state.detail;
+        if (latest && latest.id === currentId && latest.status === 'running') {
+          const physicalId = this.physicalIdFor(currentId);
+          await this.client.request('sessions.stop', { sessionId: physicalId }).catch(() => undefined);
+          const finalizedTurns = latest.turns.map((t) =>
+            t.status === 'streaming' ? { ...t, status: 'done' as const } : t,
+          );
+          this.activeRun = null;
+          this.patch({
+            detail: { ...latest, status: 'idle', turns: finalizedTurns },
+            busy: false,
+          });
+        } else {
+          this.patch({ busy: false });
+        }
+        if (decision === 'approve') {
+          const subject = approvalSnap?.command || approvalSnap?.title || '刚才等待确认的命令';
+          await this.send(
+            `刚才等待确认的操作（${subject.slice(0, 80)}）我已同意，请继续执行未完成的步骤。`,
+            { skipRoute: true },
+          );
+          return;
+        }
+        this.setError('这条审批等待超时已失效，已帮你同步到最新状态。');
+        return;
+      }
       this.fail(err);
     }
   }
