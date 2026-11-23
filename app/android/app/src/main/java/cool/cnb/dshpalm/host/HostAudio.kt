@@ -4,8 +4,10 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioRecord
+import android.media.AudioTrack
 import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.net.Uri
@@ -57,6 +59,20 @@ class HostAudio(
     @Volatile private var recordStartMs: Long = 0L
     @Volatile private var dataBytesWritten: Int = 0
     @Volatile private var player: MediaPlayer? = null
+    private val pcmPlaying = AtomicBoolean(false)
+    @Volatile private var pcmTrack: AudioTrack? = null
+    @Volatile private var pcmPlayThread: Thread? = null
+    @Volatile private var activeTtsConn: HttpURLConnection? = null
+
+    private data class WavInfo(
+        val audioFormat: Int,
+        val channels: Int,
+        val sampleRate: Int,
+        val bitsPerSample: Int,
+        val dataOffset: Long,
+        val dataLength: Long,
+        val patched: Boolean,
+    )
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var speechRecognizer: SpeechRecognizer? = null
@@ -404,13 +420,22 @@ class HostAudio(
         } else {
             File(pathOrUri)
         }
-        if (!file.exists()) {
-            promise.reject("not_found", "音频文件不存在")
+        if (!file.exists() || file.length() <= 0L) {
+            promise.reject("not_found", "音频文件不存在或为空")
             return
         }
+        val wavInfo = runCatching { inspectAndRepairWavFile(file) }.getOrNull()
+        var mp: MediaPlayer? = null
         try {
-            val mp = MediaPlayer().apply {
-                setDataSource(file.absolutePath)
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+            mp = MediaPlayer().apply {
+                setAudioAttributes(attrs)
+                FileInputStream(file).use { fis ->
+                    setDataSource(fis.fd)
+                }
                 setOnCompletionListener {
                     stopPlaybackInternal(notify = true)
                 }
@@ -424,12 +449,22 @@ class HostAudio(
             player = mp
             promise.resolve(true)
         } catch (t: Throwable) {
+            runCatching { mp?.release() }
             stopPlaybackInternal(notify = false)
-            promise.reject("play_failed", t.message ?: "音频播放失败", t)
+            Log.w(TAG, "MediaPlayer failed (${t.message}), trying AudioTrack fallback wav=$wavInfo")
+            if (wavInfo != null && playWavWithAudioTrack(file, wavInfo)) {
+                promise.resolve(true)
+                return
+            }
+            val detail = t.message?.takeIf { it.isNotBlank() } ?: "无法解码该音频"
+            promise.reject("play_failed", "音频播放失败（$detail）", t)
         }
     }
 
     fun stopPlayback(promise: Promise) {
+        val conn = activeTtsConn
+        activeTtsConn = null
+        runCatching { conn?.disconnect() }
         stopPlaybackInternal(notify = false)
         promise.resolve(true)
     }
@@ -574,6 +609,7 @@ class HostAudio(
                         setRequestProperty("Authorization", authHeader)
                     }
                 }
+                activeTtsConn = conn
 
                 conn.outputStream.use { out ->
                     out.write(payload)
@@ -588,10 +624,11 @@ class HostAudio(
                     return@Thread
                 }
 
+                val contentType = conn.contentType.orEmpty()
                 val dir = File(context.cacheDir, "tts").apply { mkdirs() }
+                pruneOldTtsCache(dir)
                 val safeId = turnId.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(48).ifBlank { "turn" }
-                val ext = if (format.equals("pcm", ignoreCase = true)) "pcm" else "wav"
-                val outFile = File(dir, "$safeId-${System.currentTimeMillis()}.$ext")
+                val outFile = File(dir, "$safeId-${System.currentTimeMillis()}.wav")
                 var totalBytes = 0L
                 conn.inputStream.use { input ->
                     FileOutputStream(outFile).use { output ->
@@ -609,11 +646,52 @@ class HostAudio(
                     promise.reject("tts_empty", "语音合成返回音频为空")
                     return@Thread
                 }
+
+                val head = ByteArray(minOf(totalBytes, 64L).toInt())
+                FileInputStream(outFile).use { it.read(head) }
+                val headTrim = String(head, Charsets.UTF_8).trimStart()
+                if (
+                    contentType.contains("application/json", ignoreCase = true) ||
+                    headTrim.startsWith("{") ||
+                    headTrim.startsWith("<!DOCTYPE", ignoreCase = true) ||
+                    headTrim.startsWith("<html", ignoreCase = true)
+                ) {
+                    val errRaw = runCatching { outFile.readText(Charsets.UTF_8).take(512) }.getOrDefault(headTrim)
+                    runCatching { outFile.delete() }
+                    val detail = extractApiErrorDetail(errRaw)
+                    promise.reject("tts_invalid_body", "语音合成返回异常内容：$detail")
+                    return@Thread
+                }
+
+                val isRiff = head.size >= 12 &&
+                    head[0] == 'R'.code.toByte() &&
+                    head[1] == 'I'.code.toByte() &&
+                    head[2] == 'F'.code.toByte() &&
+                    head[3] == 'F'.code.toByte() &&
+                    head[8] == 'W'.code.toByte() &&
+                    head[9] == 'A'.code.toByte() &&
+                    head[10] == 'V'.code.toByte() &&
+                    head[11] == 'E'.code.toByte()
+
+                val wavInfo = if (isRiff) {
+                    runCatching { inspectAndRepairWavFile(outFile) }.getOrNull()
+                } else if (
+                    format.equals("pcm", ignoreCase = true) ||
+                    contentType.contains("audio/pcm", ignoreCase = true)
+                ) {
+                    wrapRawPcmAsWav(outFile, sampleRate = 24_000)
+                    runCatching { inspectAndRepairWavFile(outFile) }.getOrNull()
+                } else {
+                    null
+                }
+
+                Log.i(TAG, "synthesizeTtsToFile ok bytes=${outFile.length()} ct=$contentType wav=$wavInfo")
                 promise.resolve(Uri.fromFile(outFile).toString())
             } catch (t: Throwable) {
                 Log.w(TAG, "synthesizeTtsToFile failed: ${t.message}")
                 promise.reject("tts_network_error", t.message ?: "语音合成网络请求失败", t)
             } finally {
+                if (activeTtsConn === conn) activeTtsConn = null
                 runCatching { conn?.disconnect() }
             }
         }, "dsh-audio-tts").start()
@@ -636,6 +714,9 @@ class HostAudio(
         runCatching { recordThread?.join(500) }
         recordThread = null
         recorder = null
+        val conn = activeTtsConn
+        activeTtsConn = null
+        runCatching { conn?.disconnect() }
         mainHandler.post { destroySpeechInternal() }
         stopPlaybackInternal(notify = false)
     }
@@ -649,12 +730,321 @@ class HostAudio(
             }
             runCatching { current.release() }
         }
+        pcmPlaying.set(false)
+        val track = pcmTrack
+        pcmTrack = null
+        if (track != null) {
+            runCatching { track.pause() }
+            runCatching { track.flush() }
+            runCatching { track.stop() }
+            runCatching { track.release() }
+        }
+        val playThread = pcmPlayThread
+        pcmPlayThread = null
+        if (playThread != null && playThread !== Thread.currentThread()) {
+            runCatching { playThread.interrupt() }
+        }
         if (notify) onPlaybackDone()
     }
 
+    /**
+     * 解析 WAV 头并原地修复流式占位长度（如 0xFFFFFFFF / 0x7FFFFFFF / 0）。
+     * 逐 chunk 扫描以兼容扩展 fmt 与 LIST / fact / JUNK 等前置元数据块。
+     */
+    private fun inspectAndRepairWavFile(file: File): WavInfo? {
+        val fileLen = file.length()
+        if (fileLen < 44L) return null
+        val scanLen = minOf(fileLen, 8192L).toInt()
+        val head = ByteArray(scanLen)
+        RandomAccessFile(file, "rw").use { raf ->
+            val read = raf.read(head)
+            if (read < 44) return null
+            if (
+                head[0] != 'R'.code.toByte() ||
+                head[1] != 'I'.code.toByte() ||
+                head[2] != 'F'.code.toByte() ||
+                head[3] != 'F'.code.toByte() ||
+                head[8] != 'W'.code.toByte() ||
+                head[9] != 'A'.code.toByte() ||
+                head[10] != 'V'.code.toByte() ||
+                head[11] != 'E'.code.toByte()
+            ) {
+                return null
+            }
+
+            var audioFormat = 1
+            var channels = 1
+            var sampleRate = 24_000
+            var bitsPerSample = 16
+            var dataSizeOffset = -1L
+            var dataPayloadOffset = -1L
+            var declaredDataSize = 0L
+
+            var offset = 12
+            while (offset + 8 <= read) {
+                val id = String(head, offset, 4, Charsets.US_ASCII)
+                val chunkSize = readUInt32LE(head, offset + 4)
+                if (id == "fmt " && offset + 24 <= read && chunkSize >= 16L) {
+                    audioFormat = readUInt16LE(head, offset + 8)
+                    channels = readUInt16LE(head, offset + 10)
+                    sampleRate = readUInt32LE(head, offset + 12).toInt()
+                    bitsPerSample = readUInt16LE(head, offset + 22)
+                } else if (id == "data") {
+                    dataSizeOffset = (offset + 4).toLong()
+                    dataPayloadOffset = (offset + 8).toLong()
+                    declaredDataSize = chunkSize
+                    break
+                }
+                if (chunkSize == 0xFFFFFFFFL || chunkSize == 0x7FFFFFFFL || chunkSize > fileLen) {
+                    break
+                }
+                val step = 8L + chunkSize + (chunkSize and 1L)
+                if (step <= 8L || offset + step > Int.MAX_VALUE) break
+                offset += step.toInt()
+            }
+
+            if (dataSizeOffset < 0L || dataPayloadOffset < 0L || fileLen < dataPayloadOffset) {
+                return null
+            }
+
+            val declaredRiffSize = readUInt32LE(head, 4)
+            val expectedRiffSize = (fileLen - 8L).coerceAtLeast(0L).coerceAtMost(0xFFFFFFFEL)
+            val expectedDataSize = (fileLen - dataPayloadOffset).coerceAtLeast(0L).coerceAtMost(0xFFFFFFFEL)
+            val riffBad = declaredRiffSize == 0L ||
+                declaredRiffSize == 0xFFFFFFFFL ||
+                declaredRiffSize == 0x7FFFFFFFL ||
+                declaredRiffSize != expectedRiffSize
+            val dataBad = declaredDataSize == 0L ||
+                declaredDataSize == 0xFFFFFFFFL ||
+                declaredDataSize == 0x7FFFFFFFL ||
+                declaredDataSize != expectedDataSize
+
+            var patched = false
+            if (riffBad || dataBad) {
+                val lenBuf = ByteArray(4)
+                writeIntLE(lenBuf, 0, expectedRiffSize.toInt())
+                raf.seek(4L)
+                raf.write(lenBuf)
+                writeIntLE(lenBuf, 0, expectedDataSize.toInt())
+                raf.seek(dataSizeOffset)
+                raf.write(lenBuf)
+                patched = true
+            }
+
+            return WavInfo(
+                audioFormat = audioFormat,
+                channels = channels,
+                sampleRate = sampleRate,
+                bitsPerSample = bitsPerSample,
+                dataOffset = dataPayloadOffset,
+                dataLength = expectedDataSize,
+                patched = patched,
+            )
+        }
+    }
+
+    /** 若服务端返回裸 PCM，补齐标准 44 字节 RIFF WAV 头 */
+    private fun wrapRawPcmAsWav(file: File, sampleRate: Int = 24_000) {
+        val pcmLen = file.length()
+        if (pcmLen <= 0L || pcmLen > Int.MAX_VALUE - 44L) return
+        val tmp = File(file.parentFile, "${file.name}.wrap")
+        try {
+            RandomAccessFile(tmp, "rw").use { raf ->
+                raf.write(ByteArray(44))
+                FileInputStream(file).use { input ->
+                    val buf = ByteArray(16 * 1024)
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read <= 0) break
+                        raf.write(buf, 0, read)
+                    }
+                }
+                writeWavHeaderWithRate(raf, pcmLen.toInt(), sampleRate)
+            }
+            if (file.delete()) {
+                tmp.renameTo(file)
+            } else {
+                tmp.copyTo(file, overwrite = true)
+                tmp.delete()
+            }
+        } catch (t: Throwable) {
+            runCatching { tmp.delete() }
+            Log.w(TAG, "wrapRawPcmAsWav failed: ${t.message}")
+        }
+    }
+
+    /** MediaPlayer.prepare 失败时的 AudioTrack PCM 直出兜底播放 */
+    private fun playWavWithAudioTrack(file: File, info: WavInfo): Boolean {
+        val isPcm = info.audioFormat == 1
+        val isFloat = info.audioFormat == 3 && info.bitsPerSample == 32
+        if (!isPcm && !isFloat) return false
+        if (info.sampleRate !in 8_000..96_000) return false
+        val channelMask = when (info.channels) {
+            1 -> AudioFormat.CHANNEL_OUT_MONO
+            2 -> AudioFormat.CHANNEL_OUT_STEREO
+            else -> return false
+        }
+        val encoding = when {
+            isFloat -> AudioFormat.ENCODING_PCM_FLOAT
+            info.bitsPerSample == 8 -> AudioFormat.ENCODING_PCM_8BIT
+            info.bitsPerSample == 16 || info.bitsPerSample == 24 || info.bitsPerSample == 32 ->
+                AudioFormat.ENCODING_PCM_16BIT
+            else -> return false
+        }
+        val minBuf = AudioTrack.getMinBufferSize(info.sampleRate, channelMask, encoding)
+        if (minBuf <= 0) return false
+
+        val track = try {
+            AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build(),
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(encoding)
+                        .setSampleRate(info.sampleRate)
+                        .setChannelMask(channelMask)
+                        .build(),
+                )
+                .setBufferSizeInBytes(maxOf(minBuf * 2, 16 * 1024))
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build()
+        } catch (t: Throwable) {
+            Log.w(TAG, "AudioTrack init failed: ${t.message}")
+            return false
+        }
+
+        pcmTrack = track
+        pcmPlaying.set(true)
+        try {
+            track.play()
+        } catch (t: Throwable) {
+            pcmPlaying.set(false)
+            pcmTrack = null
+            runCatching { track.release() }
+            Log.w(TAG, "AudioTrack play failed: ${t.message}")
+            return false
+        }
+
+        val thread = Thread({
+            var completedNaturally = false
+            try {
+                FileInputStream(file).use { fis ->
+                    var skipped = 0L
+                    while (skipped < info.dataOffset) {
+                        val s = fis.skip(info.dataOffset - skipped)
+                        if (s <= 0L) break
+                        skipped += s
+                    }
+                    var remaining = info.dataLength
+                    // 12 KiB 缓冲区同时被 2/3/4/6/8/12 整除，保证单/双声道 8/16/24/32-bit 帧对齐
+                    val frameBytes = maxOf(1, (info.bitsPerSample / 8) * info.channels)
+                    val rawBuf = ByteArray(12 * 1024)
+                    var carry = 0
+                    while (pcmPlaying.get() && remaining > 0L) {
+                        val space = rawBuf.size - carry
+                        val want = minOf(space.toLong(), remaining).toInt()
+                        if (want <= 0) break
+                        val read = fis.read(rawBuf, carry, want)
+                        if (read <= 0) break
+                        remaining -= read
+                        val total = carry + read
+                        val usable = total - (total % frameBytes)
+                        if (usable > 0) {
+                            if (isFloat) {
+                                val floats = usable / 4
+                                val outFloat = FloatArray(floats)
+                                var sIdx = 0
+                                for (i in 0 until floats) {
+                                    val bits = (rawBuf[sIdx].toInt() and 0xFF) or
+                                        ((rawBuf[sIdx + 1].toInt() and 0xFF) shl 8) or
+                                        ((rawBuf[sIdx + 2].toInt() and 0xFF) shl 16) or
+                                        ((rawBuf[sIdx + 3].toInt() and 0xFF) shl 24)
+                                    outFloat[i] = Float.fromBits(bits)
+                                    sIdx += 4
+                                }
+                                track.write(outFloat, 0, floats, AudioTrack.WRITE_BLOCKING)
+                            } else if (isPcm && info.bitsPerSample == 24) {
+                                val samples = usable / 3
+                                val out16 = ByteArray(samples * 2)
+                                var sIdx = 0
+                                var oIdx = 0
+                                while (sIdx + 2 < usable) {
+                                    out16[oIdx] = rawBuf[sIdx + 1]
+                                    out16[oIdx + 1] = rawBuf[sIdx + 2]
+                                    sIdx += 3
+                                    oIdx += 2
+                                }
+                                if (oIdx > 0) track.write(out16, 0, oIdx)
+                            } else if (isPcm && info.bitsPerSample == 32) {
+                                val samples = usable / 4
+                                val out16 = ByteArray(samples * 2)
+                                var sIdx = 0
+                                var oIdx = 0
+                                while (sIdx + 3 < usable) {
+                                    out16[oIdx] = rawBuf[sIdx + 2]
+                                    out16[oIdx + 1] = rawBuf[sIdx + 3]
+                                    sIdx += 4
+                                    oIdx += 2
+                                }
+                                if (oIdx > 0) track.write(out16, 0, oIdx)
+                            } else {
+                                track.write(rawBuf, 0, usable)
+                            }
+                        }
+                        carry = total - usable
+                        if (carry > 0) {
+                            System.arraycopy(rawBuf, usable, rawBuf, 0, carry)
+                        }
+                    }
+                    completedNaturally = pcmPlaying.get()
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "AudioTrack stream error: ${t.message}")
+            } finally {
+                if (completedNaturally) {
+                    stopPlaybackInternal(notify = true)
+                }
+            }
+        }, "dsh-audio-pcm-play")
+        pcmPlayThread = thread
+        thread.start()
+        return true
+    }
+
+    private fun pruneOldTtsCache(dir: File) {
+        runCatching {
+            val files = dir.listFiles()?.filter { it.isFile }?.sortedByDescending { it.lastModified() } ?: return
+            val cutoff = System.currentTimeMillis() - 30 * 60 * 1000L
+            files.forEachIndexed { index, f ->
+                if (index >= 12 || f.lastModified() < cutoff) {
+                    runCatching { f.delete() }
+                }
+            }
+        }
+    }
+
+    private fun readUInt16LE(buf: ByteArray, offset: Int): Int {
+        return (buf[offset].toInt() and 0xFF) or ((buf[offset + 1].toInt() and 0xFF) shl 8)
+    }
+
+    private fun readUInt32LE(buf: ByteArray, offset: Int): Long {
+        return (buf[offset].toLong() and 0xFFL) or
+            ((buf[offset + 1].toLong() and 0xFFL) shl 8) or
+            ((buf[offset + 2].toLong() and 0xFFL) shl 16) or
+            ((buf[offset + 3].toLong() and 0xFFL) shl 24)
+    }
+
     private fun writeWavHeader(raf: RandomAccessFile, dataLen: Int) {
+        writeWavHeaderWithRate(raf, dataLen, SAMPLE_RATE)
+    }
+
+    private fun writeWavHeaderWithRate(raf: RandomAccessFile, dataLen: Int, sampleRate: Int) {
         val totalLen = dataLen + 36
-        val byteRate = SAMPLE_RATE * 2
+        val byteRate = sampleRate * 2
         val header = ByteArray(44)
         header[0] = 'R'.code.toByte()
         header[1] = 'I'.code.toByte()
@@ -672,7 +1062,7 @@ class HostAudio(
         writeIntLE(header, 16, 16)
         writeShortLE(header, 20, 1) // PCM
         writeShortLE(header, 22, 1) // Mono
-        writeIntLE(header, 24, SAMPLE_RATE)
+        writeIntLE(header, 24, sampleRate)
         writeIntLE(header, 28, byteRate)
         writeShortLE(header, 32, 2) // Block align
         writeShortLE(header, 34, 16) // Bits per sample

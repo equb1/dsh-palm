@@ -169,6 +169,9 @@ export function humanizeError(err: unknown): string {
   if (m.includes('timeout') || m.includes('timed out')) {
     return '请求超时了，稍等再试。';
   }
+  if (m.includes('prepare failed') || m.includes('status=0x1')) {
+    return '音频解码失败：朗读音频格式不完整，请重试一次。';
+  }
   if (m.includes('401')) return '宿主拒绝了请求（401）：可能需要重新登录或配对。';
   if (m.includes('429') || m.includes('rate limit')) return '请求太频繁被限流了，过一会儿再试。';
   if (isOffline()) return LIGHT_ERROR_HINTS.offline;

@@ -3,6 +3,9 @@ import { describe, it } from 'node:test';
 
 import {
   buildMultipartAudioBody,
+  encodeUint32LE,
+  inspectWavHeader,
+  repairWavHeaderBytes,
   resolveCloudAsrTarget,
   resolveDeepSeekTtsTarget,
   SPEECH_PROVIDER_PRESETS,
@@ -192,5 +195,88 @@ describe('全模式原生语音输入（系统弹窗默认 + 自用 API Key 转�
     assert.ok(sentBody.includes('"voice_id":"stella"'));
     assert.ok(sentBody.includes('"format":"wav"'));
     assert.equal(wav.byteLength, 6);
+  });
+
+  it('inspectWavHeader 与 repairWavHeaderBytes 自动修复流式 WAV 占位长度（规避 Android status=0x1）', () => {
+    const makeWav = (opts: {
+      riffSize: number;
+      dataSize: number;
+      payloadLen: number;
+      extraChunk?: { id: string; body: Uint8Array };
+    }): Uint8Array => {
+      const enc = new TextEncoder();
+      const extraPad = opts.extraChunk ? (opts.extraChunk.body.byteLength & 1) : 0;
+      const extraTotal = opts.extraChunk ? 8 + opts.extraChunk.body.byteLength + extraPad : 0;
+      const total = 12 + 24 + extraTotal + 8 + opts.payloadLen;
+      const buf = new Uint8Array(total);
+      let off = 0;
+      buf.set(enc.encode('RIFF'), off);
+      buf.set(encodeUint32LE(opts.riffSize), off + 4);
+      buf.set(enc.encode('WAVE'), off + 8);
+      off = 12;
+      // fmt chunk (16 bytes)
+      buf.set(enc.encode('fmt '), off);
+      buf.set(encodeUint32LE(16), off + 4);
+      buf[off + 8] = 1; // PCM
+      buf[off + 10] = 1; // mono
+      buf.set(encodeUint32LE(24_000), off + 12);
+      buf.set(encodeUint32LE(48_000), off + 16);
+      buf[off + 20] = 2;
+      buf[off + 22] = 16;
+      off += 24;
+      if (opts.extraChunk) {
+        buf.set(enc.encode(opts.extraChunk.id), off);
+        buf.set(encodeUint32LE(opts.extraChunk.body.byteLength), off + 4);
+        buf.set(opts.extraChunk.body, off + 8);
+        off += 8 + opts.extraChunk.body.byteLength + extraPad;
+      }
+      buf.set(enc.encode('data'), off);
+      buf.set(encodeUint32LE(opts.dataSize), off + 4);
+      for (let i = 0; i < opts.payloadLen; i += 1) {
+        buf[off + 8 + i] = (i * 7) & 0xff;
+      }
+      return buf;
+    };
+
+    const readU32 = (b: Uint8Array, o: number): number =>
+      ((b[o]! | (b[o + 1]! << 8) | (b[o + 2]! << 16) | (b[o + 3]! << 24)) >>> 0);
+
+    // 1. 0xFFFFFFFF 占位长度（典型 HTTP 流式 WAV）
+    const streaming = makeWav({ riffSize: 0xffffffff, dataSize: 0xffffffff, payloadLen: 320 });
+    const insp1 = inspectWavHeader(streaming, streaming.byteLength);
+    assert.equal(insp1.kind, 'wav');
+    if (insp1.kind === 'wav') {
+      assert.equal(insp1.needsPatch, true);
+      assert.equal(insp1.expectedRiffSize, streaming.byteLength - 8);
+      assert.equal(insp1.expectedDataSize, 320);
+    }
+    const fixed1 = repairWavHeaderBytes(streaming);
+    assert.equal(readU32(fixed1, 4), streaming.byteLength - 8);
+    assert.equal(readU32(fixed1, 40), 320);
+    assert.deepEqual(fixed1.slice(44), streaming.slice(44));
+
+    // 2. 0 占位 + 前置奇数长度 LIST chunk（校验 RIFF 偶字节对齐）
+    const withList = makeWav({
+      riffSize: 0,
+      dataSize: 0x7fffffff,
+      payloadLen: 128,
+      extraChunk: { id: 'LIST', body: new Uint8Array([1, 2, 3, 4, 5]) },
+    });
+    const fixed2 = repairWavHeaderBytes(withList);
+    const insp2 = inspectWavHeader(fixed2, fixed2.byteLength);
+    assert.equal(insp2.kind, 'wav');
+    if (insp2.kind === 'wav') {
+      assert.equal(insp2.needsPatch, false);
+      assert.equal(readU32(fixed2, 4), fixed2.byteLength - 8);
+      assert.equal(readU32(fixed2, insp2.dataSizeOffset), 128);
+    }
+
+    // 3. 已经合法的 WAV 保持原样不复制
+    const valid = makeWav({ riffSize: 36 + 64, dataSize: 64, payloadLen: 64 });
+    assert.equal(repairWavHeaderBytes(valid), valid);
+
+    // 4. 识别 200 响应体里误带的 JSON 错误
+    const jsonBytes = new TextEncoder().encode('  {"error":{"message":"quota exceeded"}}');
+    assert.deepEqual(inspectWavHeader(jsonBytes, jsonBytes.byteLength), { kind: 'json' });
   });
 });

@@ -1,6 +1,11 @@
 import { DeviceEventEmitter, NativeModules, Platform } from 'react-native';
-import { Directory, File, Paths } from 'expo-file-system';
+import { Directory, File, FileMode, Paths } from 'expo-file-system';
 
+import {
+  encodeUint32LE,
+  inspectWavHeader,
+  repairWavHeaderBytes,
+} from '../engine/light/speech';
 import type {
   NativeAsrUploadParams,
   NativeTtsParams,
@@ -97,8 +102,70 @@ export function onAudioAmplitude(listener: (level: number) => void): () => void 
   return () => sub.remove();
 }
 
+/**
+ * 原地修复本地流式 WAV 文件的 RIFF / data 占位长度（如 0xFFFFFFFF / 0）。
+ * 通过 FileHandle 只读写前 512 字节 + 8 字节偏移，零拷贝且可通过 JS 热更新直接生效。
+ */
+async function repairLocalWavFileIfNeeded(pathOrUri: string): Promise<void> {
+  const uri = pathOrUri.startsWith('file://') ? pathOrUri : `file://${pathOrUri}`;
+  if (!uri.toLowerCase().endsWith('.wav')) return;
+  const file = new File(uri);
+  if (!file.exists) return;
+
+  let handle: ReturnType<File['open']> | null = null;
+  try {
+    handle = file.open(FileMode.ReadWrite);
+    const totalSize = handle.size ?? 0;
+    if (totalSize < 12) return;
+    const headLen = Math.min(totalSize, 4096);
+    handle.offset = 0;
+    const head = handle.readBytesSync(headLen);
+    const inspection = inspectWavHeader(head, totalSize);
+    if (inspection.kind === 'json') {
+      const raw = new TextDecoder().decode(head).trim();
+      let detail = raw.slice(0, 180);
+      try {
+        const parsed = JSON.parse(raw) as { error?: { message?: string }; message?: string };
+        detail = parsed.error?.message || parsed.message || detail;
+      } catch {
+        /* ignore */
+      }
+      throw new Error(`语音合成返回异常内容：${detail || '非音频数据'}`);
+    }
+    if (inspection.kind === 'wav' && inspection.needsPatch) {
+      handle.offset = 4;
+      handle.writeBytesSync(encodeUint32LE(inspection.expectedRiffSize));
+      handle.offset = inspection.dataSizeOffset;
+      handle.writeBytesSync(encodeUint32LE(inspection.expectedDataSize));
+    }
+    return;
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith('语音合成返回异常内容')) {
+      throw err;
+    }
+    // 兜底：若部分机型 FileHandle 随机写不可用，退回整文件读写修复
+    try {
+      const allBytes = await file.bytes();
+      const inspection = inspectWavHeader(allBytes, allBytes.byteLength);
+      if (inspection.kind === 'wav' && inspection.needsPatch) {
+        const repaired = repairWavHeaderBytes(allBytes);
+        await file.write(repaired);
+      }
+    } catch {
+      /* 不阻断后续播放尝试 */
+    }
+  } finally {
+    try {
+      handle?.close();
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
 export async function playAudioFile(pathOrUri: string): Promise<boolean> {
   if (!native?.playAudioFile) return false;
+  await repairLocalWavFileIfNeeded(pathOrUri);
   return await native.playAudioFile(pathOrUri);
 }
 
@@ -193,7 +260,7 @@ export async function writeTempTtsWav(bytes: Uint8Array, turnId: string): Promis
   if (!dir.exists) dir.create({ intermediates: true, idempotent: true });
   const safeId = turnId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48) || 'turn';
   const file = new File(dir, `${safeId}-${Date.now()}.wav`);
-  file.write(bytes);
+  await file.write(repairWavHeaderBytes(bytes));
   return file.uri;
 }
 
@@ -220,7 +287,7 @@ export async function synthesizeTtsToFileNative(params: NativeTtsParams): Promis
   if (!native?.synthesizeTtsToFile) {
     throw new Error('原生语音合成下载通道不可用');
   }
-  return await native.synthesizeTtsToFile(
+  const uri = await native.synthesizeTtsToFile(
     params.endpoint,
     params.authHeader ?? null,
     params.text,
@@ -229,4 +296,6 @@ export async function synthesizeTtsToFileNative(params: NativeTtsParams): Promis
     params.turnId,
     params.timeoutMs ?? 45_000,
   );
+  await repairLocalWavFileIfNeeded(uri);
+  return uri;
 }

@@ -20,6 +20,7 @@ import {
   type Semantic,
   type SyntaxPalette,
   type ThemeMode,
+  type VoiceHoldPalette,
 } from './presets';
 
 export {
@@ -38,7 +39,7 @@ export {
   THEME_MODE_ORDER,
   violetColors,
 };
-export type { Palette, ResolvedTheme, Semantic, SyntaxPalette, ThemeMode };
+export type { Palette, ResolvedTheme, Semantic, SyntaxPalette, ThemeMode, VoiceHoldPalette };
 
 export const font = {
   family: Platform.select({

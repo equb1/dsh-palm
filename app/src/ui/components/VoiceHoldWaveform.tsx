@@ -6,13 +6,11 @@ import { computeWaveformBarHeights, normalizeAmplitude } from '../../lib/voiceHo
 import { radius, useTheme, useThemedStyles, type Theme } from '../theme';
 
 const BAR_COUNT = 26;
-/** WorkBuddy 同款清透翡翠绿音波色 */
-const VOICE_EMERALD = '#08B88E';
 
 /**
  * 按住说话实时音波面板：
  * - 监听原生 PCM 音量事件（dshPalmAudioAmplitude），用平滑低通滤波 + 中心对称点阵音波实时跃动；
- * - 上滑进入取消区时整体切为警戒红并提示「松开取消录音」；
+ * - 正常录音态与上滑取消态均严格跟随当前主题的 `palette.voiceHold` 专属色盘；
  * - 若系统语音识别有实时 partial 文本，在上方轻柔预览。
  */
 export function VoiceHoldWaveform({
@@ -72,10 +70,10 @@ export function VoiceHoldWaveform({
 
   if (!active) return null;
 
-  const barColor = cancelZone ? palette.danger : VOICE_EMERALD;
+  const barColor = cancelZone ? palette.voiceHold.cancelWaveBar : palette.voiceHold.waveBar;
 
   return (
-    <View style={styles.panel} pointerEvents="none">
+    <View style={[styles.panel, cancelZone && styles.panelCancel]} pointerEvents="none">
       {partialText && partialText.trim().length > 0 ? (
         <Text style={styles.partialText} numberOfLines={2}>
           {partialText.trim()}
@@ -111,10 +109,14 @@ const createStyles = ({ palette: c }: Theme) =>
       paddingHorizontal: 12,
       marginBottom: 8,
       borderRadius: radius.xl,
-      backgroundColor: c.glass,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: c.border,
+      backgroundColor: c.voiceHold.panelBg,
+      borderWidth: 1,
+      borderColor: c.voiceHold.panelBorder,
       gap: 10,
+    },
+    panelCancel: {
+      backgroundColor: c.voiceHold.cancelPanelBg,
+      borderColor: c.voiceHold.cancelPanelBorder,
     },
     partialText: {
       color: c.text,
@@ -136,13 +138,13 @@ const createStyles = ({ palette: c }: Theme) =>
       minHeight: 4,
     },
     hint: {
-      color: c.textDim,
+      color: c.voiceHold.hint,
       fontSize: 13,
       fontWeight: '500',
       letterSpacing: 0.2,
     },
     hintCancel: {
-      color: c.danger,
+      color: c.voiceHold.cancelHint,
       fontWeight: '600',
     },
   });

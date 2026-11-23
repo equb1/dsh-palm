@@ -35,4 +35,33 @@ describe('主题色板与碧海晴空校验', () => {
       assert.ok(dimOnBg >= 4.5, `${key} 次级文字在底色对比度应 >=4.5，实际 ${dimOnBg.toFixed(2)}`);
     }
   });
+
+  it('全部 6 套主题均有独立的按住说话 voiceHold 配色且提示文案可读', () => {
+    const toHex = (color: string): string => {
+      if (color.startsWith('#')) return color;
+      const m = color.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+      assert.ok(m, `unexpected color format: ${color}`);
+      const h = (s: string): string => Number(s).toString(16).padStart(2, '0');
+      return `#${h(m[1]!)}${h(m[2]!)}${h(m[3]!)}`;
+    };
+
+    const keys = Object.keys(PALETTES) as ResolvedTheme[];
+    const signatures = new Set<string>();
+    for (const key of keys) {
+      const vh = PALETTES[key].voiceHold;
+      assert.ok(vh, `${key} 缺少 voiceHold 色板`);
+      const sig = `${vh.boxBg}|${vh.waveBar}|${vh.panelBg}|${vh.hint}`;
+      assert.equal(signatures.has(sig), false, `${key} 的 voiceHold 配色与其他主题重复`);
+      signatures.add(sig);
+
+      const hintRatio = contrastRatio(vh.hint, toHex(vh.panelBg));
+      const cancelHintRatio = contrastRatio(vh.cancelHint, toHex(vh.cancelPanelBg));
+      assert.ok(hintRatio >= 4.5, `${key} voiceHold.hint 对比度应 >=4.5，实际 ${hintRatio.toFixed(2)}`);
+      assert.ok(
+        cancelHintRatio >= 4.5,
+        `${key} voiceHold.cancelHint 对比度应 >=4.5，实际 ${cancelHintRatio.toFixed(2)}`,
+      );
+    }
+    assert.equal(signatures.size, 6);
+  });
 });

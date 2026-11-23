@@ -389,6 +389,115 @@ export function normalizeTextForTts(markdown: string): string {
     .slice(0, MAX_TTS_CHARS);
 }
 
+export type WavHeaderInspection =
+  | {
+      kind: 'wav';
+      needsPatch: boolean;
+      expectedRiffSize: number;
+      dataSizeOffset: number;
+      dataPayloadOffset: number;
+      expectedDataSize: number;
+    }
+  | { kind: 'json' }
+  | { kind: 'other' };
+
+function readAscii4(bytes: Uint8Array, offset: number): string {
+  return String.fromCharCode(
+    bytes[offset] ?? 0,
+    bytes[offset + 1] ?? 0,
+    bytes[offset + 2] ?? 0,
+    bytes[offset + 3] ?? 0,
+  );
+}
+
+function readUint32LE(bytes: Uint8Array, offset: number): number {
+  return (
+    ((bytes[offset] ?? 0) |
+      ((bytes[offset + 1] ?? 0) << 8) |
+      ((bytes[offset + 2] ?? 0) << 16) |
+      ((bytes[offset + 3] ?? 0) << 24)) >>>
+    0
+  );
+}
+
+export function encodeUint32LE(value: number): Uint8Array {
+  const clamped = Math.max(0, Math.min(0xffffffff, Math.floor(value))) >>> 0;
+  return new Uint8Array([
+    clamped & 0xff,
+    (clamped >>> 8) & 0xff,
+    (clamped >>> 16) & 0xff,
+    (clamped >>> 24) & 0xff,
+  ]);
+}
+
+/**
+ * 检测 WAV 头部是否存在流式占位长度（如 0xFFFFFFFF / 0x7FFFFFFF / 0 或与真实文件大小不符）。
+ * DeepSeek `/v1/tools/tts` 在 HTTP 流式返回 WAV 时无法预先知晓总长度，Android MediaPlayer
+ * 对流式占位长度会直接抛出 `Prepare failed.: status=0x1`，必须在播放前回填准确字节数。
+ */
+export function inspectWavHeader(headerBytes: Uint8Array, totalFileSize: number): WavHeaderInspection {
+  if (headerBytes.byteLength >= 12 && readAscii4(headerBytes, 0) === 'RIFF' && readAscii4(headerBytes, 8) === 'WAVE') {
+    let offset = 12;
+    while (offset + 8 <= headerBytes.byteLength) {
+      const id = readAscii4(headerBytes, offset);
+      const chunkSize = readUint32LE(headerBytes, offset + 4);
+      if (id === 'data') {
+        const dataSizeOffset = offset + 4;
+        const dataPayloadOffset = offset + 8;
+        const declaredRiffSize = readUint32LE(headerBytes, 4);
+        const expectedRiffSize = Math.min(0xfffffffe, Math.max(0, totalFileSize - 8));
+        const expectedDataSize = Math.min(0xfffffffe, Math.max(0, totalFileSize - dataPayloadOffset));
+        const isSentinel = (n: number): boolean => n === 0 || n === 0xffffffff || n === 0x7fffffff;
+        const needsPatch =
+          totalFileSize >= dataPayloadOffset &&
+          (isSentinel(declaredRiffSize) ||
+            declaredRiffSize !== expectedRiffSize ||
+            isSentinel(chunkSize) ||
+            chunkSize !== expectedDataSize);
+        return {
+          kind: 'wav',
+          needsPatch,
+          expectedRiffSize,
+          dataSizeOffset,
+          dataPayloadOffset,
+          expectedDataSize,
+        };
+      }
+      if (chunkSize === 0xffffffff || chunkSize === 0x7fffffff || chunkSize > totalFileSize) {
+        break;
+      }
+      offset += 8 + chunkSize + (chunkSize & 1);
+    }
+    return { kind: 'other' };
+  }
+
+  // 检测服务端是否在 200 响应体中返回了 JSON 错误对象
+  let firstNonWs = 0;
+  while (
+    firstNonWs < headerBytes.byteLength &&
+    (headerBytes[firstNonWs] === 0x20 ||
+      headerBytes[firstNonWs] === 0x09 ||
+      headerBytes[firstNonWs] === 0x0a ||
+      headerBytes[firstNonWs] === 0x0d)
+  ) {
+    firstNonWs += 1;
+  }
+  if (firstNonWs < headerBytes.byteLength && headerBytes[firstNonWs] === 0x7b) {
+    return { kind: 'json' };
+  }
+  return { kind: 'other' };
+}
+
+/** 修复内存中的流式 WAV 字节流头部长度；非 WAV 或已合法则原样返回 */
+export function repairWavHeaderBytes(bytes: Uint8Array): Uint8Array {
+  const inspection = inspectWavHeader(bytes, bytes.byteLength);
+  if (inspection.kind !== 'wav' || !inspection.needsPatch) return bytes;
+  const patched = new Uint8Array(bytes);
+  patched.set(encodeUint32LE(inspection.expectedRiffSize), 4);
+  patched.set(encodeUint32LE(inspection.expectedDataSize), inspection.dataSizeOffset);
+  return patched;
+}
+
 export async function synthesizeSpeechWithDeepSeek(
   config: LightModelConfig | CloudAsrConfigInput,
   rawText: string,
@@ -439,7 +548,7 @@ export async function synthesizeSpeechWithDeepSeek(
       throw new Error(`语音合成失败（HTTP ${res.status}）：${detail}`);
     }
     const buf = await res.arrayBuffer();
-    return new Uint8Array(buf);
+    return repairWavHeaderBytes(new Uint8Array(buf));
   } finally {
     clearTimeout(timer);
     options.signal?.removeEventListener('abort', onAbort);

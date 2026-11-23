@@ -143,14 +143,24 @@ export function HomeScreen(): React.ReactElement {
   // 重跑，只改状态会让面板停在任意宽度。
   const settleDrawer = animateDrawer;
 
+  // 语音按住说话期间禁止首页侧滑抽屉抢占手势
+  const recordingVoiceRef = React.useRef(state.recordingVoice);
+  recordingVoiceRef.current = state.recordingVoice;
+
   // 左侧滑动手势唤出抽屉（采用 Capture 阶段优先拦截，不受 ScrollView 抢事件影响）
   const homePanResponder = React.useMemo(
     () =>
       PanResponder.create({
         onMoveShouldSetPanResponderCapture: (evt, gesture) =>
-          !drawer && gesture.dx > 14 && Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.3,
+          !drawer &&
+          !recordingVoiceRef.current &&
+          gesture.dx > 14 &&
+          Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.3,
         onMoveShouldSetPanResponder: (evt, gesture) =>
-          !drawer && gesture.dx > 14 && Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.3,
+          !drawer &&
+          !recordingVoiceRef.current &&
+          gesture.dx > 14 &&
+          Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.3,
         onPanResponderTerminationRequest: () => false,
         onShouldBlockNativeResponder: () => true,
         onPanResponderGrant: () => {

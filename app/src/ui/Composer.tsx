@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   Animated,
+  AppState,
   Keyboard,
   Modal,
   PanResponder,
@@ -225,20 +226,61 @@ export function Composer({
   const holdActiveRef = React.useRef(false);
   const holdStartedRef = React.useRef(false);
   const holdCancelRef = React.useRef(false);
+  const sawRecordingPropRef = React.useRef(false);
+  const endFallbackTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearEndFallbackTimer = React.useCallback((): void => {
+    if (endFallbackTimerRef.current !== null) {
+      clearTimeout(endFallbackTimerRef.current);
+      endFallbackTimerRef.current = null;
+    }
+  }, []);
+
+  const concludeHold = React.useCallback(
+    (reason: 'release' | 'cancel' | 'external'): void => {
+      clearEndFallbackTimer();
+      if (!holdActiveRef.current) return;
+      holdSessionIdRef.current += 1;
+      const wasStarted = holdStartedRef.current;
+      const shouldCancel = holdCancelRef.current;
+      holdActiveRef.current = false;
+      holdStartedRef.current = false;
+      holdCancelRef.current = false;
+      sawRecordingPropRef.current = false;
+      setVoiceHolding(false);
+      setVoiceCancelZone(false);
+      if (reason === 'external') return;
+      if (reason === 'cancel' || !wasStarted || shouldCancel) {
+        void voiceHoldCallbacksRef.current.onHoldVoiceCancel?.();
+      } else {
+        void voiceHoldCallbacksRef.current.onHoldVoiceFinish?.();
+      }
+    },
+    [clearEndFallbackTimer],
+  );
 
   const voiceHoldPanResponder = React.useMemo(
     () =>
       PanResponder.create({
         onStartShouldSetPanResponder: () => !voiceHoldCallbacksRef.current.transcribingVoice,
+        onStartShouldSetPanResponderCapture: () => !voiceHoldCallbacksRef.current.transcribingVoice,
         onMoveShouldSetPanResponder: () => holdActiveRef.current,
+        onMoveShouldSetPanResponderCapture: () => holdActiveRef.current,
         onPanResponderTerminationRequest: () => false,
+        onShouldBlockNativeResponder: () => true,
         onPanResponderGrant: () => {
           if (voiceHoldCallbacksRef.current.transcribingVoice) return;
+          clearEndFallbackTimer();
+          if (holdActiveRef.current) {
+            // 若极端情况下上次按住未正常收口，先干净取消旧会话再开启新会话
+            concludeHold('cancel');
+          }
           const sessionId = holdSessionIdRef.current + 1;
           holdSessionIdRef.current = sessionId;
           holdActiveRef.current = true;
           holdStartedRef.current = false;
           holdCancelRef.current = false;
+          sawRecordingPropRef.current = false;
           setVoiceHolding(true);
           setVoiceCancelZone(false);
           try {
@@ -257,6 +299,7 @@ export function Composer({
             if (ok === false) {
               holdActiveRef.current = false;
               holdStartedRef.current = false;
+              sawRecordingPropRef.current = false;
               setVoiceHolding(false);
               setVoiceCancelZone(false);
               return;
@@ -277,48 +320,60 @@ export function Composer({
             }
           }
         },
-        onPanResponderRelease: () => {
+        onPanResponderEnd: (evt) => {
           if (!holdActiveRef.current) return;
-          holdSessionIdRef.current += 1;
-          const wasStarted = holdStartedRef.current;
-          const shouldCancel = holdCancelRef.current;
-          holdActiveRef.current = false;
-          holdStartedRef.current = false;
-          holdCancelRef.current = false;
-          setVoiceHolding(false);
-          setVoiceCancelZone(false);
-          if (!wasStarted || shouldCancel) {
-            void voiceHoldCallbacksRef.current.onHoldVoiceCancel?.();
-          } else {
-            void voiceHoldCallbacksRef.current.onHoldVoiceFinish?.();
+          const remaining = evt.nativeEvent.touches?.length ?? 0;
+          if (remaining === 0 && endFallbackTimerRef.current === null) {
+            // 正常情况下同批次会紧接着触发 Release/Terminate 并清掉此定时；
+            // 若极端多指或 Fabric 边界下遗漏了 Release，下一 tick 自动兜底收口避免卡死。
+            endFallbackTimerRef.current = setTimeout(() => {
+              endFallbackTimerRef.current = null;
+              concludeHold('release');
+            }, 0);
           }
         },
+        onPanResponderRelease: () => {
+          concludeHold('release');
+        },
         onPanResponderTerminate: () => {
-          if (!holdActiveRef.current) return;
-          holdSessionIdRef.current += 1;
-          holdActiveRef.current = false;
-          holdStartedRef.current = false;
-          holdCancelRef.current = false;
-          setVoiceHolding(false);
-          setVoiceCancelZone(false);
-          void voiceHoldCallbacksRef.current.onHoldVoiceCancel?.();
+          concludeHold('cancel');
         },
       }),
-    [],
+    [clearEndFallbackTimer, concludeHold],
   );
 
   // 如果切出语音模式时仍在录音，自动取消清理
   React.useEffect(() => {
     if (!voiceInputMode && holdActiveRef.current) {
-      holdSessionIdRef.current += 1;
-      holdActiveRef.current = false;
-      holdStartedRef.current = false;
-      holdCancelRef.current = false;
-      setVoiceHolding(false);
-      setVoiceCancelZone(false);
-      void voiceHoldCallbacksRef.current.onHoldVoiceCancel?.();
+      concludeHold('cancel');
     }
-  }, [voiceInputMode]);
+  }, [voiceInputMode, concludeHold]);
+
+  // App 切后台 / 来电 / 权限弹窗打断触摸时，立刻取消按住态，避免回来卡在音波浮层
+  React.useEffect(() => {
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState !== 'active' && holdActiveRef.current) {
+        concludeHold('cancel');
+      }
+    });
+    return () => {
+      sub.remove();
+      clearEndFallbackTimer();
+      if (holdActiveRef.current) {
+        concludeHold('cancel');
+      }
+    };
+  }, [clearEndFallbackTimer, concludeHold]);
+
+  // 若录音已被外部/原生侧意外结束（如达到 120s 上限或语音引擎报错），同步收起按住态
+  React.useEffect(() => {
+    if (!holdActiveRef.current) return;
+    if (recordingVoice) {
+      sawRecordingPropRef.current = true;
+    } else if (sawRecordingPropRef.current) {
+      concludeHold('external');
+    }
+  }, [recordingVoice, concludeHold]);
   const riskProgress = React.useRef(new Animated.Value(0)).current;
   React.useEffect(() => {
     if (pendingPermission === null) {
@@ -621,8 +676,11 @@ export function Composer({
             voiceHolding && (voiceCancelZone ? styles.boxVoiceCancel : styles.boxVoiceActive),
           ]}
         >
-          {activeCapability && !voiceHolding ? (
-            <View style={styles.capabilityRow}>
+          {activeCapability ? (
+            <View
+              style={[styles.capabilityRow, voiceHolding && styles.voiceHiddenBtn]}
+              pointerEvents={voiceHolding ? 'none' : 'auto'}
+            >
               <View style={styles.capabilityChip}>
                 <BrandIcon name={activeCapability.icon} size={14} color={palette.text} strokeWidth={1.9} />
                 <Text style={styles.capabilityText}>{activeCapability.label}</Text>
@@ -663,6 +721,8 @@ export function Composer({
 
               <View
                 style={styles.voiceHoldZone}
+                collapsable={false}
+                pointerEvents="box-only"
                 accessible
                 accessibilityRole="button"
                 accessibilityLabel={
@@ -676,14 +736,20 @@ export function Composer({
                 }
                 {...voiceHoldPanResponder.panHandlers}
               >
-                {voiceHolding ? null : transcribingVoice ? (
-                  <View style={styles.voiceHoldLabelRow}>
-                    <BrandIcon name="loader" size={15} color={palette.blue} strokeWidth={2} />
-                    <Text style={[styles.voiceHoldText, { color: palette.blue }]}>正在识别发送…</Text>
-                  </View>
-                ) : (
-                  <Text style={styles.voiceHoldText}>按住说话</Text>
-                )}
+                {/* 保持子节点持久挂载仅切换透明度 + 外层 box-only：避免 Fabric 下按住期间卸载 <Text> 导致 ACTION_UP 丢失 */}
+                <View
+                  pointerEvents="none"
+                  style={[styles.voiceHoldLabelRow, voiceHolding && styles.voiceHiddenBtn]}
+                >
+                  {transcribingVoice ? (
+                    <>
+                      <BrandIcon name="loader" size={15} color={palette.blue} strokeWidth={2} />
+                      <Text style={[styles.voiceHoldText, { color: palette.blue }]}>正在识别发送…</Text>
+                    </>
+                  ) : (
+                    <Text style={styles.voiceHoldText}>按住说话</Text>
+                  )}
+                </View>
               </View>
 
               <Pressable
@@ -990,12 +1056,12 @@ const createStyles = ({ palette: c }: Theme) =>
     elevation: 2,
   },
   boxVoiceActive: {
-    backgroundColor: '#08B88E',
-    borderColor: '#06A27C',
+    backgroundColor: c.voiceHold.boxBg,
+    borderColor: c.voiceHold.boxBorder,
   },
   boxVoiceCancel: {
-    backgroundColor: c.danger,
-    borderColor: c.danger,
+    backgroundColor: c.voiceHold.cancelBoxBg,
+    borderColor: c.voiceHold.cancelBoxBorder,
   },
   boxRow: {
     flexDirection: 'row',
@@ -1014,6 +1080,7 @@ const createStyles = ({ palette: c }: Theme) =>
     alignItems: 'center',
     justifyContent: 'center',
     borderRadius: radius.pill,
+    backgroundColor: 'rgba(0,0,0,0.001)',
   },
   voiceHoldLabelRow: {
     flexDirection: 'row',
