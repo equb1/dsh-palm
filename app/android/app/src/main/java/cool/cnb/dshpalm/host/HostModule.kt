@@ -1700,6 +1700,11 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
             promise.resolve(granted)
         }
 
+        /** FloatPetService 在轮盘点「收起」关闭悬浮窗时同步通知 JS 层更新持久化开关。 */
+        fun notifyFloatingPetClosed() {
+            activeInstance?.get()?.emitJsEvent("dshPalmFloatingPetClosed", null)
+        }
+
         private const val TAG = "DshPalmHost"
         private const val EVENT_CHANNEL = "dsh-palm-events"
         private const val EXTRA_NOTIFY_SESSION_ID = "dsh_session_id"

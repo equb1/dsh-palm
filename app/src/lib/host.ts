@@ -261,6 +261,10 @@ export function onNativeSseEvent(_listener: (event: NativeSseEventPayload) => vo
   return () => undefined;
 }
 
+export function onFloatingPetClosed(_listener: () => void): () => void {
+  return () => undefined;
+}
+
 export async function shareFile(
   _contentUri: string,
   _mime: string | null = null,
