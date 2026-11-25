@@ -1,6 +1,6 @@
 # 锦囊 · AI 维护清单
 
-> 状态：2026-11-22（docs 已同步至 `0.2.22` 基线；当前重点按 [ROADMAP](ROADMAP.md) 推进真机验收与后续 P1 能力）。
+> 状态：2026-11-25（docs 已同步 A1–A5 修复增强与 P1-1～P1-7 全部 12 项升级；产品排期唯一入口见 [ROADMAP](ROADMAP.md)）。
 > **本文件是任务历史台账、工程规则与验证命令的唯一来源**。
 > 需求看 [REQUIREMENTS](REQUIREMENTS.md)，产品路线与待办排期看 [ROADMAP](ROADMAP.md)，实现看 [TECHNICAL](TECHNICAL.md)，海岸着色器看 [SEASIDE-THEME](SEASIDE-THEME.md)，
 > 多端与 Vault 看 [SESSION-SYNC](SESSION-SYNC.md)，存储看 [STORAGE](STORAGE.md)，踩坑看 [PITFALLS](PITFALLS.md)，
@@ -784,3 +784,18 @@ JS：`adb logcat -s ReactNativeJS`；端口：桥 8788 / dsh 8787。
   - `MainActivity` 解锁 120Hz 高刷新率模式 + AGSL 着色器 `< 2ms` 精调 + 列表 `scrollEventThrottle={8}`；
   - 长用户消息气泡默认折叠为 4 行，点击「查看完整内容 ⌄ / 收起 ⌃」展开收起。
 - **验证**：所有单项均按「一需求一分支 → `--no-ff` 合入 `develop`」推进，单测与类型检查全绿（具体条数以 `npm run verify` 输出为准）。
+
+### 8.6 `0.2.23+` A1–A5 核心修复与 P1-1 – P1-7 全量交付记录（2026-11-25）
+
+- **A4（`feat/rename-fast-full-mode`）**：全端面向用户的「轻引擎 / 轻模式」统一更名为「快速模式」，与「完整模式」成对展示；协议及缓存枚举仍保留 `'light'`，向后兼容零迁移风险。
+- **A1（`fix/full-engine-ask-user-question`）**：修复完整引擎 `ask_user_question` 在切换页面重挂或中止时选态丢失、误报 `aborted` 的问题（`engine/src/real/server.ts` / `project.ts` + `store.ts`）。
+- **A3（`feat/dsh-usage-metrics`）**：`app/src/lib/usageMetrics.ts` + `engine/src/real/project.ts` + `TurnView.tsx` 对接会话 `tok/s` 速率、缓存命中率、单回合及单步（思考/工具）Token 用量展示。
+- **P1-1（`feat/native-plan-mode`）**：`planMode.ts`、`engine/src/real/server.ts` / `project.ts`、`Composer.tsx` 与 `ApprovalCard` 对接 DSH 原生 Plan Mode 协议。
+- **P1-6（`feat/multi-workspace-and-search-index`）**：`workspaceList.ts`、`engine/src/real/searchIndex.ts`、`WorkspaceScreen.tsx` / `SessionDrawer.tsx` / `SearchScreen.tsx` 实现工作区排序/分组/置顶/改名/删库及增量 `search-index.json`。
+- **A2（`feat/collapsible-smooth-animation`）**：`collapsibleMotion.ts` + `useCollapsibleMotion.tsx` 重构思考、工具、长气泡与错误卡片双向开合动画与收起期防自动滚跳抑制。
+- **P1-3（`feat/code-table-reading-polish`）**：`syntax.ts` 扩充多语言高亮与行号标记，`MarkdownView.tsx` + `TableModal.tsx` 支持单行点击复制、全屏代码与冻结表头宽表快跳标尺。
+- **P1-5（`feat/queued-send-ui`）**：`steer.ts` + `Composer.tsx` + `TurnView.tsx` + `store.ts` 新增「插话 | 排队」切换与「排队中」徽标，运行中随时入队不阻塞发送。
+- **A5（`feat/background-keepalive-settings`）**：`NativeSseClient.kt` + `HostService.kt` + `HostModule.kt` + `transport.native.ts` 打通原生后台持续 SSE；设置页「后台持续运行（不中断）」点击固定弹出引导弹窗，支持跳系统设置或关闭应用内保活。
+- **P1-2（`feat/float-pet-radial-screenshot`）**：`FloatPetService.kt` 扩展 4 向扇形菜单；新增 `ScreenCaptureActivity.kt` + `ScreenCaptureService.kt` 对接 Android 14–16 合规 `MediaProjection` 截屏直问。
+- **P1-4（`feat/offline-asr-sherpa-onnx`）**：`scripts/fetch-sherpa-onnx.sh` 拉取 `sherpa-onnx-2.0.3.aar`，新增 `OfflineAsrEngine.kt` 管理 ~228 MB SenseVoice int8 模型下载与按需解码，`store.ts` 按「云端 ASR → 离线模型 → 系统语音」优先路由并补全 `ProvidersScreen.tsx` 管理卡。
+- **P1-7（`feat/device-regression-e5`）**：加固 `scripts/device-ui.ts`（分辨率自适应滑动与节点解析）与 `scripts/device-regression.ts`（覆盖新命名、后台弹窗、离线 ASR 卡与 `--list`/`--help`/`--skip-full-engine`）。

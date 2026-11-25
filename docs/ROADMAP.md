@@ -1,6 +1,6 @@
 # 锦囊 · 产品路线与待办总览 (Roadmap & Backlog)
 
-> 更新时间：2026-11-22（已落地并合入 `0.2.19 – 0.2.22` 全部原生语音、后台自愈、AGSL 动效壁纸、120Hz 高刷、流体动效与按住说话改造；**本文件为后续工作与发版排期的唯一入口**）  
+> 更新时间：2026-11-25（已落地并合入 A1–A5 核心修复与 P1-1 – P1-7 全部 12 项升级；**本文件为后续工作与发版排期的唯一入口**）  
 > 需求底座：[REQUIREMENTS](REQUIREMENTS.md) · 技术实现：[TECHNICAL](TECHNICAL.md) · 海岸着色器：[SEASIDE-THEME](SEASIDE-THEME.md) · 任务台账与规则：[AI-TASKS](AI-TASKS.md) · 踩坑记录：[PITFALLS](PITFALLS.md) · 多端/历史架构：[SESSION-SYNC](SESSION-SYNC.md) · 发布与热更新：[RELEASE](RELEASE.md)
 
 ---
@@ -48,32 +48,36 @@
 - **解锁 120Hz 高刷新率**：`MainActivity` `onCreate`/`onResume` 主动申请同分辨率最高刷新率模式（120Hz+），AGSL 着色器区域早退与无 `pow` 精调压至 `< 2ms/帧`，高频列表 `scrollEventThrottle={8}`。
 - **长用户消息气泡默认折叠**：超过 4 行的用户消息默认折为 4 行，点击独立「查看完整内容 ⌄ / 收起 ⌃」展开或收起，不误触回填输入框。
 
+### `0.2.23+`（A1–A5 修复增强与 P1-1 – P1-7 全量能力交付）
+- **A1 · 完整模式 `ask_user_question` 作答闭环修复**：`engine/src/real/server.ts`、`project.ts` 与 `store.ts` 修复切换页面重挂载或等待期间丢失选项/取消错乱与误报 `aborted` 问题。
+- **A2 · 全局折叠区双向流畅动画（`useCollapsibleMotion` / `collapsibleMotion.ts`）**：思考、工具调用、工具组、长用户气泡与错误卡片统一切为阶段状态机，配合收起期防自动滚跳保护消除闪烁。
+- **A3 · DSH 官方口径 Token 与速度指标（`usageMetrics.ts`）**：会前/工具栏汇总会话 `tok/s` 与缓存命中率，回合及单步支持明细 Token 与计费耗时展示。
+- **A4 · 模式命名统一为「快速模式 / 完整模式」**：全端文案从「轻引擎/轻模式」切至「快速模式」（内部保留 `'light'` 枚举兼容旧缓存与桥协议）。
+- **A5 · 后台持续运行（不中断）**：新增 [NativeSseClient.kt](../app/android/app/src/main/java/cool/cnb/dshpalm/host/NativeSseClient.kt) 原生后台 SSE（绕过切后台 JS 网络冻结）、`HostService.onTimeout` 合规收尾与 30 分钟 `PARTIAL_WAKE_LOCK`；设置页「后台持续运行（不中断）」点击固定弹出引导弹窗，支持直跳系统电池优化设置或开关应用内保活。
+- **P1-1 · 原生 DSH Plan Mode 协议对接**：`planMode.ts`、桥端 `server.ts` / `project.ts` 与 `Composer` / `ApprovalCard` 对接原生计划状态、审批放行与退出流转。
+- **P1-2 · 桌宠原生悬浮窗 4 向扇形轮盘与截屏直问**：`FloatPetService.kt` 升级 4 向菜单（回活跃会话 / 截屏直问 / 语音速记 / 收起）；新增 `ScreenCaptureActivity.kt` + `ScreenCaptureService.kt`（Android 14–16 合规 `MediaProjection`）自动避让悬浮窗截屏并直带入输入框。
+- **P1-3 · 代码块 / 宽表格移动端阅读增强**：`syntax.ts` 扩展 Rust / Go / Kotlin / Java / SQL / YAML / Diff 高亮与行号；`MarkdownView.tsx` 与 `TableModal.tsx` 支持单行点击复制、折行/横滑切换、全屏看码、冻结表头与列快跳标尺。
+- **P1-4 · 端侧完全离线 SenseVoice 语音模型（`sherpa-onnx`）**：新增 `scripts/fetch-sherpa-onnx.sh` 拉取 `sherpa-onnx-2.0.3.aar`，[OfflineAsrEngine.kt](../app/android/app/src/main/java/cool/cnb/dshpalm/host/OfflineAsrEngine.kt) 按需下载 ~228 MB 模型至 `noBackupFilesDir`；`store.ts` 按「云端 ASR Key → 本地离线模型 → 系统语音」优先级路由，`ProvidersScreen.tsx` 提供下载进度、开关与清理入口。
+- **P1-5 · 运行中消息「插话 | 排队」切换 UI（`steer.ts` / `Composer.tsx`）**：AI 工具执行或生成期间开放无阻塞队列发送，`TurnView` 标注「排队中」并在下一轮开始自动消除标记。
+- **P1-6 · 多工作区管理与增量搜索索引**：[workspaceList.ts](../app/src/lib/workspaceList.ts) 与桥端 `searchIndex.ts` 支持工作区排序、分组、置顶/改名/删库与按 `{ path, mtimeMs, size }` 增量刷新搜索索引。
+- **P1-7 · 真机 E5 回归脚本加固**：[device-ui.ts](../scripts/device-ui.ts) 与 [device-regression.ts](../scripts/device-regression.ts) 按分辨率比例滑动、自动识别「快速模式 / 完整模式」、离线 ASR 卡与后台持续运行弹窗，支持 `--list` / `--help` / `--skip-full-engine`。
+
 ---
 
 ## 三、接下来工作内容（按优先级排序）
 
-### P0 · 近期重点（`0.2.22` 真机回归验收与发版）
+### P0 · 近期重点（真机回归验收与发版打包）
 
-1. **真机全链路回归验收（随 `0.2.22` 正式签名包一起验收）**
-   - 核验 `0.2.22` 全部 8 项改造：长会话键盘收起输入框归位、思考中展开无闪烁且完成后收起、会话列表无 `(未命名会话)`、全 App 120Hz 流体动效顺滑、等待 450s+ 后审批不卡死、按住说话实时音波 + 上滑取消 + 松开直发、长用户消息 4 行折叠/展开；
-   - 发版上传：上传 `0.2.22` 签名 APK 到 GitHub Releases 并推送更新 `site/assets/release.json`。
+1. **打包与真机全链路回归验收**
+   - 纯 JS 改动（`A1`–`A4`、P1-3/5 等 JS 部分）可直接走 EAS OTA 热更新；涉及原生 Kotlin（`NativeSseClient.kt`、`ScreenCapture*`、`FloatPetService.kt`、`OfflineAsrEngine.kt`、`HostService.kt`、`HostModule.kt`）与内嵌桥 `dsh-palm-bridge.cjs` 的完整能力需重打签名 APK 生效；
+   - 运行 `node --import tsx scripts/device-regression.ts` 执行 E5 真机回归，并复测后台持续运行、桌宠截屏直问、离线 SenseVoice 模型下载转写及 450s+ 审批；
+   - 发版上传：上传签名 APK 到 GitHub Releases 并更新 `site/assets/release.json`。
 
 ---
 
-### P1 · 核心体验深化
+### P1 · 已完成（待随下一版真机/发版合入清单）
 
-1. **`/plan` 对接宿主 DSH 原生 Plan Mode 协议**
-   - **现状**：轻引擎为单轮受控计划闭环；完整引擎为 `read-only` 权限 + Prompt 约束与多计划过期互斥；已观察到上游含 `dsh-plan-mode` 包。
-   - **目标**：对接上游原生 Plan Mode 状态字段与审批动作。
-2. **桌宠原生悬浮窗扇形快捷轮盘与截屏直问（`FloatPetService`）**
-   - **现状**：悬浮窗支持拖动贴边、震动、气泡与长按速搜。
-   - **目标**：长按升级为 4 向扇形轮盘（回活跃会话 / 截当前屏幕直问 / 语音速记 / 收起），接入 `MediaProjection`。
-3. **代码块 / 宽表格移动端阅读增强**
-   - 支持代码块按行/块快捷复制、超宽表格全屏横滑标尺等细节打磨。
-4. **端侧完全离线语音模型（`sherpa-onnx` / SenseVoice，可选扩展）**
-   - 作为无系统语音服务精简 ROM 且无 API Key 时的纯离线保底识别。
-5. **真机自动化回归脚本巩固（`E5`）**
-   - 修复 `scripts/device-regression.ts` 搜索焦点 flake，并将完整模式、导出与长图回归纳入脚本。
+> `P1-1` 至 `P1-7` 全部 7 项已按「一需求一分支」完成编码与单测/编译验证并 `--no-ff` 合入 `develop`（见上方 `0.2.23+`）。
 
 ---
 
@@ -90,9 +94,9 @@
 
 | 场景 | 通过标准 |
 |---|---|
-| 首页、长会话与输入法 | 长会话反复呼出/收起键盘，输入框紧贴底栏绝不悬停卡死；长用户消息默认 4 行折叠，点「查看完整内容 ⌄」展开不误填输入框 |
-| 思考折叠与幽灵会话 | 思考流式展开流畅无白闪、完成后按设置自动收起；会话列表与备份导出均不再出现 `(未命名会话)` 0 轮孤儿条目 |
-| 按住说话与朗读 | 点击 `🎤` 进 `⌨ \| 按住说话 \| +` 模式；按住呈 26 柱实时翡翠绿音波，上滑变红松开取消，正常松开转写后直接发送；朗读稳定播放 |
-| 120Hz 高刷与流体动效 | 120Hz 屏幕下帧率解锁至 120fps；页面切换、抽屉、弹层顺滑不生硬；`seaside` 碧海晴空 AGSL 果冻海焦散流畅且不遮挡文字 |
-| 后台恢复与长耗时审批 | 4 种会话态切后台再回来能自动同步或续跑；审批弹窗静置 450s+ 后点击同意不卡死在「正在准备下一步」 |
-| 连接、保活与 Vault | 电脑 DSH 插件/原版入口免手动脚本连接成功；后台通知「停止」与断网 `seq` 恢复、Vault 重装还原均正常 |
+| 首页、长会话与输入法 | 长会话反复呼出/收起键盘，输入框紧贴底栏绝不悬停卡死；长用户消息默认 4 行折叠并流畅展开/收起；支持工具执行期切换「排队」发送 |
+| 思考折叠、指标与问答 | 思考/报错/工具折叠双向动画顺滑无闪烁；工具栏展示会话 `tok/s` 与缓存命中率；完整模式 `ask_user_question` 作答切页不丢失 |
+| 按住说话、离线语音与朗读 | 优先云端 ASR Key，无 Key 且开启离线 SenseVoice 时免系统弹窗本地转写；上滑变红松开取消；朗读稳定播放 |
+| 120Hz 高刷与桌宠悬浮窗 | 120Hz 解锁正常；`seaside` AGSL 果冻海流畅；桌面悬浮球长按弹出 4 向轮盘，点击「截屏直问」自动截当前屏幕回传输入框 |
+| 后台持续运行与长耗时审批 | 开启「后台持续运行（不中断）」并放行系统电池优化后，切后台生成不中断；450s+ 审批不卡死；工作区支持置顶/分组与增量搜索 |
+| 连接、保活与 Vault | 电脑 DSH 插件/原版入口连接成功；通知「停止」、断网 `seq` 恢复、多工作区同步与 Vault 重装还原均正常 |
