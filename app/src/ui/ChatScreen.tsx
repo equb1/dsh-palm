@@ -149,7 +149,7 @@ type ChatComposerAreaProps = Omit<
   React.ComponentProps<typeof Composer>,
   'draft' | 'onChangeDraft' | 'onSend' | 'onToggleVoice'
 > & {
-  onSendDraft: (draftText: string) => void;
+  onSendDraft: (draftText: string, delivery?: 'steer' | 'queue') => void;
   voiceResult?: { seq: number; text: string } | null;
 };
 
@@ -189,9 +189,12 @@ const ChatComposerArea = React.memo(
       [],
     );
 
-    const handleSend = React.useCallback(() => {
-      onSendDraft(draftRef.current);
-    }, [onSendDraft]);
+    const handleSend = React.useCallback(
+      (delivery?: 'steer' | 'queue') => {
+        onSendDraft(draftRef.current, delivery);
+      },
+      [onSendDraft],
+    );
 
     const handleToggleVoice = React.useCallback(() => {
       void store.toggleVoiceRecording();
@@ -1113,7 +1116,7 @@ function ChatScreenInner({
   );
 
   const send = React.useCallback(
-    (draftText: string): void => {
+    (draftText: string, delivery?: 'steer' | 'queue'): void => {
       const raw = draftText.trim();
       const hasDraftText = raw.length > 0;
       if (looksLikeCommand(raw)) {
@@ -1206,7 +1209,7 @@ function ChatScreenInner({
         return;
       }
       // 失败时把用户这句话放回去
-      void store.send(text).then((ok) => {
+      void store.send(text, delivery ? { delivery } : {}).then((ok) => {
         if (!ok) composerRef.current?.restoreDraftIfEmpty(text);
       });
     },

@@ -12,6 +12,7 @@ import { describe, it } from 'node:test';
 
 import type { ConversationLink } from '../app/src/lib/handoff';
 import {
+  clearQueuedFlags,
   markPendingSteerQueued,
   removePendingSteer,
   replacePendingSteerTurn,
@@ -624,5 +625,44 @@ describe('插话 · run.finished 收口', () => {
     assert.ok(assistants.length >= 2);
     assert.ok(assistants.every((turn) => turn.status !== 'streaming'), '不能留下 streaming');
     assert.equal(detail.status, 'idle');
+  });
+});
+
+describe('P1-5 · 运行中显式排队（delivery: queue）与权威回合衔接', () => {
+  it('delivery=queue 跳过 sessions.steer 直走 sessions.send，且权威 user 回合在下一轮开始前保留已排队标，下一轮 run.started 后清除', async () => {
+    const harness = makeHarness({ engine: 'full' });
+    harness.emit('run.started', { runId: 'r1' });
+
+    const ok = await harness.store.send('先排队这条消息', {
+      skipRoute: true,
+      delivery: 'queue',
+    });
+    assert.equal(ok, true);
+    assert.equal(harness.calls.steer.length, 0, '显式排队不应先调 sessions.steer');
+    assert.equal(harness.calls.send.length, 1);
+
+    const beforeAuth = userMessages(harness.detail());
+    assert.equal(beforeAuth.length, 1);
+    assert.equal(beforeAuth[0]?.meta?.queued, true);
+
+    // 本轮结束前（或刚落地时）权威 user turn 到达，仍保留已排队标记
+    harness.emit('block.appended', {
+      runId: 'r1',
+      turn: authoritativeUser('auth-q-1', '先排队这条消息'),
+    });
+    const afterAuth = userMessages(harness.detail());
+    assert.equal(afterAuth.length, 1);
+    assert.equal(afterAuth[0]?.id, 'auth-q-1');
+    assert.equal(afterAuth[0]?.meta?.queued, true);
+
+    // 排队中的下一轮 r2 开始执行 -> 清除已排队标记
+    harness.emit('run.started', { runId: 'r2' });
+    const afterStart = userMessages(harness.detail());
+    assert.equal(afterStart[0]?.meta?.queued, undefined);
+
+    const cleared = clearQueuedFlags([
+      { ...authoritativeUser('x', 'hi'), meta: { queued: true } },
+    ]);
+    assert.equal(cleared[0]?.meta, undefined);
   });
 });

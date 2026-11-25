@@ -137,7 +137,7 @@ export function Composer({
 }: {
   draft: string;
   onChangeDraft: (t: string) => void;
-  onSend: () => void;
+  onSend: (delivery?: 'steer' | 'queue') => void;
   onStop?: () => void;
   running?: boolean;
   placeholder: string;
@@ -196,11 +196,20 @@ export function Composer({
     }, 150);
     return () => clearTimeout(timer);
   }, [focusSignal]);
+  const [runningDelivery, setRunningDelivery] = React.useState<'steer' | 'queue'>(
+    canSteer ? 'steer' : 'queue',
+  );
+  React.useEffect(() => {
+    if (!canSteer) setRunningDelivery('queue');
+    else if (!running) setRunningDelivery('steer');
+  }, [canSteer, running]);
+  const delivery: 'steer' | 'queue' = canSteer ? runningDelivery : 'queue';
+
   const hasText = draft.trim().length > 0;
   const hasAttachments = attachments.length > 0;
   const reading = attaching || attachments.some((a) => a.status === 'reading');
   const showStop = running && !hasText && !hasAttachments && canStop;
-  const canSend = (hasText || hasAttachments) && !reading && (!running || canSteer);
+  const canSend = (hasText || hasAttachments) && !reading && (!running || canSteer || delivery === 'queue');
   const [plusOpen, setPlusOpen] = React.useState(false);
   const [presetMenuOpen, setPresetMenuOpen] = React.useState(false);
   const [permissionMenuOpen, setPermissionMenuOpen] = React.useState(false);
@@ -661,13 +670,41 @@ export function Composer({
         ) : null}
 
         {running ? (
-          <Text style={styles.steerHint}>
-            {canSteer
-              ? steerMode === 'next-step'
-                ? '插话：当前步骤结束后会带着你的话继续'
-                : '插话：发送会中断当前步骤，带着你的话继续'
-              : '生成中：本轮结束后再发'}
-          </Text>
+          <View style={styles.runningModeBar}>
+            <View style={styles.deliveryToggle}>
+              {canSteer ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="插话发送模式"
+                  accessibilityState={{ selected: delivery === 'steer' }}
+                  onPress={() => setRunningDelivery('steer')}
+                  style={[styles.deliveryPill, delivery === 'steer' && styles.deliveryPillSteer]}
+                >
+                  <Text style={[styles.deliveryPillText, delivery === 'steer' && styles.deliveryPillTextSteer]}>
+                    插话
+                  </Text>
+                </Pressable>
+              ) : null}
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="排队发送模式"
+                accessibilityState={{ selected: delivery === 'queue' }}
+                onPress={() => setRunningDelivery('queue')}
+                style={[styles.deliveryPill, delivery === 'queue' && styles.deliveryPillQueue]}
+              >
+                <Text style={[styles.deliveryPillText, delivery === 'queue' && styles.deliveryPillTextQueue]}>
+                  排队
+                </Text>
+              </Pressable>
+            </View>
+            <Text style={styles.steerHintInline} numberOfLines={1}>
+              {delivery === 'queue'
+                ? '本轮结束后自动开始这条消息'
+                : steerMode === 'next-step'
+                  ? '当前步骤结束后带着你的话继续'
+                  : '中断当前步骤带着你的话继续'}
+            </Text>
+          </View>
         ) : null}
 
         <View
@@ -846,15 +883,22 @@ export function Composer({
               ) : null}
 
               <Pressable
-                onPress={showStop ? onStop : onSend}
+                onPress={showStop ? onStop : () => onSend(running ? delivery : undefined)}
                 disabled={!showStop && !canSend}
                 accessibilityRole="button"
                 accessibilityLabel={
-                  showStop ? '停止' : running && hasText && canSteer ? '插话并继续' : '发送'
+                  showStop
+                    ? '停止'
+                    : running && (hasText || hasAttachments)
+                      ? delivery === 'queue'
+                        ? '加入排队'
+                        : '插话并继续'
+                      : '发送'
                 }
                 style={({ pressed }) => [
                   styles.send,
                   showStop && { backgroundColor: palette.glassStrong },
+                  !showStop && running && delivery === 'queue' && styles.sendQueued,
                   { opacity: showStop || canSend ? (pressed ? 0.75 : 1) : 0.3 },
                 ]}
               >
@@ -1032,6 +1076,56 @@ const createStyles = ({ palette: c }: Theme) =>
   barChevron: { color: c.textFaint, fontSize: 9 },
   inputAreaWrapper: {
     position: 'relative',
+  },
+  runningModeBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 2,
+    paddingBottom: 5,
+  },
+  deliveryToggle: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: c.glass,
+    borderRadius: radius.pill,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: c.border,
+    padding: 2,
+    gap: 2,
+  },
+  deliveryPill: {
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: radius.pill,
+  },
+  deliveryPillSteer: {
+    backgroundColor: c.blueSoft,
+  },
+  deliveryPillQueue: {
+    backgroundColor: c.warnSoft,
+  },
+  deliveryPillText: {
+    fontSize: 11,
+    fontWeight: '500',
+    color: c.textFaint,
+  },
+  deliveryPillTextSteer: {
+    color: c.blue,
+    fontWeight: '700',
+  },
+  deliveryPillTextQueue: {
+    color: c.warn,
+    fontWeight: '700',
+  },
+  steerHintInline: {
+    flex: 1,
+    color: c.textFaint,
+    fontSize: 11,
+    lineHeight: 15,
+  },
+  sendQueued: {
+    backgroundColor: c.warn,
   },
   steerHint: {
     color: c.textFaint,
