@@ -269,6 +269,8 @@ function ChatScreenInner({
   planTurnIdsRef.current = planTurnIds;
   approvedPlanTurnIdsRef.current = approvedPlanTurnIds;
   const [activePlanTurnId, setActivePlanTurnId] = React.useState<string | null>(null);
+  const [activeNativePlanApproval, setActiveNativePlanApproval] = React.useState<Approval | null>(null);
+  const autoOpenedNativePlanIdsRef = React.useRef<Set<string>>(new Set());
   const autoOpenedPlanTurnsRef = React.useRef<Set<string>>(new Set());
   const planPendingAfterCountRef = React.useRef<number | null>(null);
   const approvingPlanRef = React.useRef(false);
@@ -816,6 +818,31 @@ function ChatScreenInner({
     })();
   }, [session, shareTranscriptText, state.engineKind]);
 
+  const isNativePlanSession = Boolean(session.planMode?.native);
+  const effectivePlanMode = isNativePlanSession ? Boolean(session.planMode?.active) : planMode;
+
+  React.useEffect(() => {
+    if (session.planMode?.native) {
+      setPlanMode(session.planMode.active === true);
+      setPlanEnforced(true);
+    }
+  }, [session.planMode?.native, session.planMode?.active]);
+
+  const pendingNativePlanApproval = React.useMemo(
+    () =>
+      Object.values(state.approvals).find(
+        (a) => a.intent?.kind === 'plan-review' && !a.resolution,
+      ) ?? null,
+    [state.approvals],
+  );
+
+  React.useEffect(() => {
+    if (!pendingNativePlanApproval) return;
+    if (autoOpenedNativePlanIdsRef.current.has(pendingNativePlanApproval.id)) return;
+    autoOpenedNativePlanIdsRef.current.add(pendingNativePlanApproval.id);
+    setActiveNativePlanApproval(pendingNativePlanApproval);
+  }, [pendingNativePlanApproval]);
+
   const exitPlanMode = React.useCallback((): void => {
     const saved = planRestore.current;
     planRestore.current = null;
@@ -823,11 +850,35 @@ function ChatScreenInner({
     clearSessionPlanPending(session.id);
     setPlanMode(false);
     setPlanEnforced(true);
+    if (session.planMode?.native) {
+      void store.setPlanMode(false);
+      return;
+    }
     if (saved?.permission) void store.setPermission(saved.permission, saved.sessionId);
-  }, [session.id]);
+  }, [session.id, session.planMode?.native]);
 
   const enterPlanMode = React.useCallback((): void => {
-    // 轻引擎的 planOnly 已经真正不暴露工具，不碰权限，避免把轻会话改成只读
+    if (state.engineKind !== 'light') {
+      planRestore.current = null;
+      setPlanMode(true);
+      setPlanEnforced(true);
+      void store.setPlanMode(true).then((nativeOk) => {
+        if (nativeOk) return;
+        const plan = resolvePlanModePermissionForEngine(
+          state.engineKind,
+          state.permissions,
+          session.permission ?? state.defaultPermission ?? null,
+        );
+        planRestore.current = plan.restore
+          ? { sessionId: session.id, permission: plan.restore }
+          : null;
+        setPlanEnforced(plan.enforced);
+        if (plan.apply) void store.setPermission(plan.apply);
+        if (plan.notice) Alert.alert('计划模式', plan.notice);
+      });
+      return;
+    }
+    // 快速模式的 planOnly 已经真正不暴露工具，不碰权限
     const plan = resolvePlanModePermissionForEngine(
       state.engineKind,
       state.permissions,
@@ -852,6 +903,8 @@ function ChatScreenInner({
     setPlanTurnIds({});
     setApprovedPlanTurnIds({});
     setActivePlanTurnId(null);
+    setActiveNativePlanApproval(null);
+    autoOpenedNativePlanIdsRef.current.clear();
     autoOpenedPlanTurnsRef.current.clear();
     planPendingAfterCountRef.current =
       consumeNextStartPlan() || consumeSessionNextTurnPlan(session.id) ? 0 : null;
@@ -966,7 +1019,7 @@ function ChatScreenInner({
     (command: CommandDef): void => {
       switch (command.id) {
         case 'plan':
-          if (planMode) exitPlanMode();
+          if (effectivePlanMode) exitPlanMode();
           else enterPlanMode();
           return;
         case 'compact':
@@ -1017,11 +1070,12 @@ function ChatScreenInner({
 
   const sendPlanPrompt = React.useCallback(
     (rawText: string): void => {
+      const useNative = isNativePlanSession;
       const planText =
-        state.engineKind === 'light'
+        state.engineKind === 'light' || useNative
           ? rawText
           : buildPlanPrompt(rawText);
-      planPendingAfterCountRef.current = session.turns.length;
+      planPendingAfterCountRef.current = useNative ? null : session.turns.length;
       composerRef.current?.setDraft('');
       snapToBottomAfterSend();
       void store
@@ -1035,7 +1089,7 @@ function ChatScreenInner({
           }
         });
     },
-    [session.turns.length, snapToBottomAfterSend, state.engineKind],
+    [isNativePlanSession, session.turns.length, snapToBottomAfterSend, state.engineKind],
   );
 
   const send = React.useCallback(
@@ -1053,7 +1107,7 @@ function ChatScreenInner({
           return;
         }
         if (parsed.command.id === 'plan' && parsed.args) {
-          if (!planMode) enterPlanMode();
+          if (!effectivePlanMode) enterPlanMode();
           Keyboard.dismiss();
           sendPlanPrompt(parsed.args);
           return;
@@ -1115,7 +1169,7 @@ function ChatScreenInner({
           return;
         }
       }
-      if (planMode) {
+      if (effectivePlanMode) {
         sendPlanPrompt(text);
         return;
       }
@@ -1151,6 +1205,14 @@ function ChatScreenInner({
     ],
   );
 
+  const handleOpenNativePlanReview = React.useCallback((approval: Approval): void => {
+    setActiveNativePlanApproval(approval);
+  }, []);
+  const handleApproveNativePlan = React.useCallback((approval: Approval): void => {
+    setActiveNativePlanApproval(null);
+    void store.answerPlanReview(approval.id, 'approve');
+  }, []);
+
   const renderTurn = React.useCallback(
     ({ item, index }: { item: Turn; index: number }): React.ReactElement => {
       const meta = timelineMeta.byIndex[index];
@@ -1174,6 +1236,8 @@ function ChatScreenInner({
           planStatus={planState ?? undefined}
           onApprovePlan={planState === 'pending' ? approvePlanTurn : undefined}
           onOpenPlanReview={openPlanReview}
+          onOpenNativePlanReview={handleOpenNativePlanReview}
+          onApproveNativePlan={!readOnly ? handleApproveNativePlan : undefined}
           speechSupported={state.speechSupported}
           speakingTurnId={state.speakingTurnId}
           onToggleSpeak={handleToggleSpeak}
@@ -1462,14 +1526,16 @@ function ChatScreenInner({
             </Pressable>
           </View>
         ) : null}
-        {planMode ? (
+        {effectivePlanMode ? (
           <View style={styles.planBanner}>
             <Text style={styles.planBannerText}>
               {state.engineKind === 'light'
                 ? '计划模式 · 快速模式不暴露工具，只出计划'
-                : planEnforced
-                  ? '计划模式 · 只读权限，只出计划不执行工具'
-                  : PLAN_UNENFORCED_LABEL}
+                : isNativePlanSession
+                  ? '计划模式（DSH 原生）· 探索并起草方案，完成后弹出执行确认'
+                  : planEnforced
+                    ? '计划模式 · 只读权限，只出计划不执行工具'
+                    : PLAN_UNENFORCED_LABEL}
             </Text>
             <View style={styles.planBannerActions}>
               <Pressable
@@ -1624,25 +1690,69 @@ function ChatScreenInner({
           onClose={() => setFilesOpen(false)}
         />
         <PlanReviewSheet
-          visible={activePlanReview !== null}
-          text={activePlanReview?.text ?? ''}
-          streaming={activePlanReview?.streaming ?? false}
-          approved={activePlanReview?.approved ?? false}
-          superseded={activePlanReview?.superseded ?? false}
-          status={activePlanReview?.status}
+          visible={activeNativePlanApproval !== null || activePlanReview !== null}
+          text={
+            activeNativePlanApproval
+              ? (activeNativePlanApproval.detail ?? activeNativePlanApproval.summary ?? '')
+              : (activePlanReview?.text ?? '')
+          }
+          streaming={activeNativePlanApproval ? false : (activePlanReview?.streaming ?? false)}
+          approved={
+            activeNativePlanApproval
+              ? activeNativePlanApproval.resolution?.decision === 'approve' &&
+                !activeNativePlanApproval.resolution?.selected?.includes('Keep planning')
+              : (activePlanReview?.approved ?? false)
+          }
+          superseded={
+            activeNativePlanApproval
+              ? Boolean(
+                  activeNativePlanApproval.resolution &&
+                    (activeNativePlanApproval.resolution.decision !== 'approve' ||
+                      activeNativePlanApproval.resolution.selected?.includes('Keep planning')),
+                )
+              : (activePlanReview?.superseded ?? false)
+          }
+          status={
+            activeNativePlanApproval
+              ? activeNativePlanApproval.resolution
+                ? activeNativePlanApproval.resolution.decision === 'approve' &&
+                  !activeNativePlanApproval.resolution.selected?.includes('Keep planning')
+                  ? 'approved'
+                  : 'superseded'
+                : 'pending'
+              : activePlanReview?.status
+          }
           fontScale={state.chatFontScale}
-          onClose={() => setActivePlanTurnId(null)}
+          onClose={() => {
+            setActiveNativePlanApproval(null);
+            setActivePlanTurnId(null);
+          }}
           onApprove={
-            activePlanReview && activePlanReview.status === 'pending' && !running
+            activeNativePlanApproval && !activeNativePlanApproval.resolution && !readOnly
               ? () => {
-                  const id = activePlanReview.turnId;
-                  setActivePlanTurnId(null);
-                  approvePlanTurn(id);
+                  const target = activeNativePlanApproval;
+                  setActiveNativePlanApproval(null);
+                  void store.answerPlanReview(target.id, 'approve');
+                }
+              : activePlanReview && activePlanReview.status === 'pending' && !running
+                ? () => {
+                    const id = activePlanReview.turnId;
+                    setActivePlanTurnId(null);
+                    approvePlanTurn(id);
+                  }
+                : undefined
+          }
+          onReviseWithText={
+            activeNativePlanApproval && !activeNativePlanApproval.resolution && !readOnly
+              ? (feedback) => {
+                  const target = activeNativePlanApproval;
+                  setActiveNativePlanApproval(null);
+                  void store.answerPlanReview(target.id, 'revise', feedback);
                 }
               : undefined
           }
           onRevise={
-            activePlanReview && activePlanReview.status === 'pending' && !running
+            !activeNativePlanApproval && activePlanReview && activePlanReview.status === 'pending' && !running
               ? () => {
                   setActivePlanTurnId(null);
                   revisePlanTurn();
@@ -1661,10 +1771,10 @@ function ChatScreenInner({
           steerMode={state.engineKind === 'light' ? 'interrupt' : 'next-step'}
           onCommand={executeCommand}
           scope="chat"
-          planModeActive={planMode}
+          planModeActive={effectivePlanMode}
           petAvoidBottom={showJump ? 54 : 0}
           placeholder={
-            planMode
+            effectivePlanMode
               ? '计划模式：描述任务，我只出计划、不动手…'
               : running
                 ? state.caps?.actions.includes('steer')

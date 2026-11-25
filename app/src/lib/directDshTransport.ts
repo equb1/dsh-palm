@@ -340,6 +340,25 @@ export class DirectDshTransport implements EngineTransport {
         const session = await this.fetchSessionDetail(sessionId);
         return { session } as RequestResults[M];
       }
+      case 'sessions.setPlanMode': {
+        const { sessionId, active, prompt } = params as RequestParams['sessions.setPlanMode'];
+        const cleanPrompt = prompt?.trim() ?? '';
+        const res = await this.rpc<Record<string, unknown> | boolean | undefined>('commands/execute', {
+          agentId: sessionId,
+          line: active ? (cleanPrompt ? `/plan ${cleanPrompt}` : '/plan') : '/plan off',
+          submittedAttachments: [],
+        });
+        if (res === undefined || (typeof res === 'object' && res !== null && res.ok === false)) {
+          throw Object.assign(new Error('当前直连宿主不支持原生计划模式'), {
+            code: 'unsupported' satisfies ProtocolError['code'],
+          });
+        }
+        const session = await this.fetchSessionDetail(sessionId);
+        return {
+          session: { ...session, planMode: { active, native: true } },
+          native: true,
+        } as RequestResults[M];
+      }
       case 'workspaces.list': {
         if (this.workspacesCache.length === 0) {
           const init = await this.rpc<{ workspace?: { workspaceId?: string; title?: string; path?: string } }>(
@@ -755,6 +774,19 @@ export class DirectDshTransport implements EngineTransport {
       this.eventClientId = frame.clientId;
       return;
     }
+    if (frame.type === 'emit' && frame.event === 'plan/mode') {
+      const args = (frame.args ?? frame.payload ?? {}) as Record<string, unknown>;
+      const sid = String(frame.agentId ?? args.agentId ?? args.sessionId ?? '');
+      if (sid) {
+        this.emit('session.planMode', {
+          sessionId: sid,
+          active: args.active === true || args.enabled === true || args.inPlanMode === true,
+          ...(typeof args.pending === 'boolean' ? { pending: args.pending } : {}),
+          native: true,
+        });
+      }
+      return;
+    }
     if (frame.type === 'waterfall' && typeof frame.eventId === 'string') {
       const event = String(frame.event ?? '');
       const request = (frame.request ?? {}) as Record<string, unknown>;
@@ -786,6 +818,15 @@ export class DirectDshTransport implements EngineTransport {
           options,
           multiSelect: q.multiSelect === true,
           questionId: String(q.id ?? ''),
+          ...(q.intent && typeof q.intent === 'object'
+            ? {
+                intent: {
+                  kind: String((q.intent as Record<string, unknown>).kind ?? ''),
+                  approve: String((q.intent as Record<string, unknown>).approve ?? ''),
+                  ...(waitCallId ? { callId: waitCallId } : {}),
+                },
+              }
+            : {}),
           ...(typeof q.detail === 'string' ? { detail: q.detail } : {}),
         };
         this.emit('approval.requested', { approval });

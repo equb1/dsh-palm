@@ -6,6 +6,7 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   View,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
@@ -36,6 +37,7 @@ export function PlanReviewSheet({
   onClose,
   onApprove,
   onRevise,
+  onReviseWithText,
 }: {
   visible: boolean;
   text: string;
@@ -47,6 +49,7 @@ export function PlanReviewSheet({
   onClose: () => void;
   onApprove?: () => void;
   onRevise?: () => void;
+  onReviseWithText?: (feedback: string) => void;
 }): React.ReactElement {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
@@ -56,6 +59,8 @@ export function PlanReviewSheet({
   const isApproved = resolvedStatus === 'approved';
   const isSuperseded = resolvedStatus === 'superseded';
   const [copied, setCopied] = React.useState(false);
+  const [reviseInputOpen, setReviseInputOpen] = React.useState(false);
+  const [reviseDraft, setReviseDraft] = React.useState('');
   const [bottomInset, setBottomInset] = React.useState<number>(() =>
     cachedBottomInset ?? (Platform.OS === 'android' ? 24 : 0),
   );
@@ -87,6 +92,8 @@ export function PlanReviewSheet({
   React.useEffect(() => {
     if (!visible) {
       setCopied(false);
+      setReviseInputOpen(false);
+      setReviseDraft('');
       if (throttleTimerRef.current) {
         clearTimeout(throttleTimerRef.current);
         throttleTimerRef.current = null;
@@ -281,13 +288,52 @@ export function PlanReviewSheet({
         ) : null}
       </View>
 
-      {resolvedStatus === 'pending' ? (
+      {resolvedStatus === 'pending' && reviseInputOpen && onReviseWithText ? (
+        <View style={styles.reviseBox}>
+          <TextInput
+            style={styles.reviseInput}
+            value={reviseDraft}
+            onChangeText={setReviseDraft}
+            placeholder="输入修改意见，模型将在计划模式下原位修订…"
+            placeholderTextColor={palette.textFaint}
+            multiline
+          />
+          <View style={styles.reviseActions}>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => setReviseInputOpen(false)}
+              style={({ pressed }) => [styles.secondaryBtn, pressed && { opacity: 0.72 }]}
+            >
+              <Text style={styles.secondaryText}>取消</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                const msg = reviseDraft.trim();
+                if (!msg) return;
+                setReviseInputOpen(false);
+                setReviseDraft('');
+                onReviseWithText(msg);
+              }}
+              style={({ pressed }) => [styles.primaryBtn, pressed && { opacity: 0.82 }]}
+            >
+              <Text style={styles.primaryText}>提交修订意见</Text>
+            </Pressable>
+          </View>
+        </View>
+      ) : resolvedStatus === 'pending' ? (
         <View style={styles.footer}>
-          {onRevise ? (
+          {onReviseWithText || onRevise ? (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="补充修改意见"
-              onPress={onRevise}
+              onPress={() => {
+                if (onReviseWithText) {
+                  setReviseInputOpen(true);
+                } else {
+                  onRevise?.();
+                }
+              }}
               style={({ pressed }) => [styles.secondaryBtn, pressed && { opacity: 0.72 }]}
             >
               <BrandIcon name="pen" size={14} color={palette.text} />
@@ -452,6 +498,28 @@ const createStyles = ({ palette: c }: Theme) =>
       color: '#FFFFFF',
       fontSize: 14,
       fontWeight: '700',
+    },
+    reviseBox: {
+      gap: 8,
+      paddingTop: space.sm,
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: c.border,
+    },
+    reviseInput: {
+      minHeight: 68,
+      maxHeight: 140,
+      padding: space.sm,
+      borderRadius: radius.md,
+      backgroundColor: c.glass,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: c.borderStrong,
+      color: c.text,
+      fontSize: 13.5,
+      textAlignVertical: 'top',
+    },
+    reviseActions: {
+      flexDirection: 'row',
+      gap: 10,
     },
   });
 

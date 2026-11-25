@@ -445,6 +445,7 @@ function questionSnapshot(
     : [];
   return {
     id: callId,
+    callId,
     sessionId: '',
     runId: runId ?? '',
     createdAt,
@@ -456,6 +457,54 @@ function questionSnapshot(
     ...(options.length > 0 ? { options } : {}),
     ...(q.multi_select === true ? { multiSelect: true } : {}),
     questionId: str(q.id),
+  };
+}
+
+/** exit_plan_mode 工具参数 → 带完整 plan Markdown 的 plan-review 审批快照 */
+function planReviewSnapshot(
+  callId: string,
+  argsRaw: unknown,
+  runId: string | undefined,
+  createdAt: number,
+): Approval | null {
+  let args: Record<string, unknown> = {};
+  if (typeof argsRaw === 'string') {
+    try {
+      const parsed = JSON.parse(argsRaw) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        args = parsed as Record<string, unknown>;
+      }
+    } catch {
+      args = { plan: argsRaw };
+    }
+  } else if (argsRaw && typeof argsRaw === 'object') {
+    args = argsRaw as Record<string, unknown>;
+  }
+  const detail =
+    str(args.plan) ||
+    str(args.markdown) ||
+    str(args.content) ||
+    str(args.text) ||
+    str(args.summary);
+  if (!detail.trim()) return null;
+  return {
+    id: callId,
+    callId,
+    sessionId: '',
+    runId: runId ?? '',
+    createdAt,
+    kind: 'question',
+    title: '执行计划确认',
+    summary: '请审阅执行计划并确认是否开始执行',
+    risk: 'low',
+    actions: [],
+    options: [
+      { label: 'Approve', description: '批准此计划并开始执行' },
+      { label: 'Keep planning', description: '提出修改意见，继续调整计划' },
+    ],
+    questionId: 'plan-review',
+    intent: { kind: 'plan-review', approve: 'Approve', callId },
+    detail,
   };
 }
 
@@ -603,13 +652,15 @@ export function projectRecords(records: RealRecord[], options: ProjectOptions = 
           break;
         }
 
-        // ask_user_question 不是普通工具行，它要渲染成一张"请选择"卡片。
-        // 快照直接落进 turn：历史里 approvals 已经清空，也能还原问题与回答。
-        if (callName === 'ask_user_question' && callId) {
-          const snapshot = questionSnapshot(callId, d.arguments, current.runId, time);
+        // ask_user_question / exit_plan_mode 不是普通工具行，要渲染成交互卡（并保留完整计划 Markdown）。
+        if ((callName === 'ask_user_question' || callName === 'exit_plan_mode') && callId) {
+          const snapshot =
+            callName === 'exit_plan_mode'
+              ? planReviewSnapshot(callId, d.arguments, current.runId, time)
+              : questionSnapshot(callId, d.arguments, current.runId, time);
           const block: Extract<Block, { kind: 'approval' }> = {
             kind: 'approval',
-            id: `${current.runId ?? current.id}:ask-${blockSeq}`,
+            id: `${current.runId ?? current.id}:${callName === 'exit_plan_mode' ? 'plan' : 'ask'}-${blockSeq}`,
             approvalId: callId,
             ...(snapshot ? { snapshot } : {}),
           };
@@ -677,6 +728,58 @@ export function projectRecords(records: RealRecord[], options: ProjectOptions = 
                   at: time,
                 }),
               };
+            }
+          }
+        } else if (callId && text) {
+          // exit_plan_mode 的 tool/result 可能是文本或 { approved, decision, feedback }
+          let planDecision: 'approve' | 'reject' | null = null;
+          let custom: string | undefined;
+          let selectedLabel: string | undefined;
+          const trimmed = text.trim();
+          if (/^Approve\b|已批准/i.test(trimmed)) {
+            planDecision = 'approve';
+            selectedLabel = 'Approve';
+          } else if (/Keep planning|修改|revise/i.test(trimmed)) {
+            planDecision = 'reject';
+            selectedLabel = 'Keep planning';
+          } else {
+            try {
+              const parsed = JSON.parse(trimmed) as {
+                approved?: boolean;
+                decision?: string;
+                feedback?: string;
+                custom?: string;
+              };
+              if (typeof parsed.approved === 'boolean') {
+                planDecision = parsed.approved ? 'approve' : 'reject';
+                selectedLabel = parsed.approved ? 'Approve' : 'Keep planning';
+                if (typeof parsed.feedback === 'string' && parsed.feedback.trim()) {
+                  custom = parsed.feedback.trim();
+                } else if (typeof parsed.custom === 'string' && parsed.custom.trim()) {
+                  custom = parsed.custom.trim();
+                }
+              }
+            } catch {
+              /* ignore */
+            }
+          }
+          if (planDecision) {
+            for (const turn of turns) {
+              for (let i = 0; i < turn.blocks.length; i += 1) {
+                const candidate = turn.blocks[i]!;
+                if (candidate.kind !== 'approval' || candidate.approvalId !== callId) continue;
+                if (!candidate.snapshot || candidate.snapshot.intent?.kind !== 'plan-review') continue;
+                turn.blocks[i] = {
+                  ...candidate,
+                  snapshot: withApprovalResolution(candidate.snapshot, {
+                    decision: planDecision,
+                    ...(selectedLabel ? { selected: [selectedLabel] } : {}),
+                    ...(custom ? { custom } : {}),
+                    by: 'user',
+                    at: time,
+                  }),
+                };
+              }
             }
           }
         }

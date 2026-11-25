@@ -137,6 +137,10 @@ import {
 } from './sessionList';
 import { reconcileTurns } from './turnReconcile';
 import { isThemeMode, type ThemeMode } from '../ui/theme/presets';
+import {
+  buildPlanPrompt,
+  resolvePlanModePermissionForEngine,
+} from '../lib/planMode';
 import type { AttachmentEngine, AttachmentKind, IntakeSource } from '../lib/attachments/types';
 import {
   appendImportIdFor,
@@ -3744,7 +3748,10 @@ export class Store {
     return id ? this.state.sessionPins[id] ?? null : null;
   }
 
-  async startWith(text: string, options?: { planOnly?: boolean }): Promise<boolean> {
+  async startWith(
+    text: string,
+    options?: { planOnly?: boolean; planMode?: boolean },
+  ): Promise<boolean> {
     const trimmed = text.trim();
     const hasAttachments = this.state.pendingAttachments.length > 0;
     if (!trimmed && !hasAttachments) return false;
@@ -3810,7 +3817,7 @@ export class Store {
       if (!guard.ok || !this.engineDeps.hostAvailable) {
         this.setError(
           !this.engineDeps.hostAvailable
-            ? '这台设备不支持完整引擎（需要原生构建，Expo Go 不行）'
+            ? '这台设备不支持完整模式（需要原生构建，Expo Go 不行）'
             : (guard.reason ?? '现在不能切换到完整模式'),
         );
         return false;
@@ -3874,7 +3881,20 @@ export class Store {
       ) {
         await this.setPermission('danger-full-access').catch(() => undefined);
       }
-      return await this.send(outgoing, {
+      let sendText = outgoing;
+      if (options?.planMode && this.state.engineKind !== 'light') {
+        const nativeEntered = await this.setPlanMode(true);
+        if (!nativeEntered) {
+          const planPerm = resolvePlanModePermissionForEngine(
+            this.state.engineKind,
+            this.state.permissions,
+            this.state.detail?.permission ?? this.state.defaultPermission ?? null,
+          );
+          if (planPerm.apply) await this.setPermission(planPerm.apply).catch(() => undefined);
+          sendText = buildPlanPrompt(outgoing);
+        }
+      }
+      return await this.send(sendText, {
         skipRoute: true,
         ...(options?.planOnly ? { planOnly: true } : {}),
       });
@@ -4101,6 +4121,59 @@ export class Store {
       return await this.send(options.executePrompt, { planOnly: false });
     } finally {
       this.approvingPlan = false;
+    }
+  }
+
+  /** P1-1: 切换 DSH 原生 Plan Mode (`@deepseek-ai/dsh-plan-mode`); 不支持时返回 false 让调用方退回 legacy */
+  async setPlanMode(active: boolean, prompt?: string): Promise<boolean> {
+    const currentId = this.state.currentId;
+    if (!this.client || !currentId || this.state.engineKind === 'light') return false;
+    const link = this.linkForSession(currentId);
+    if (
+      this.state.detailReadOnlyEngine ||
+      (link && isConversationReadOnly(link, this.state.engine.mode))
+    ) {
+      return false;
+    }
+    try {
+      const physicalId = this.physicalIdFor(currentId);
+      const res = await this.client.request('sessions.setPlanMode', {
+        sessionId: physicalId,
+        active,
+        ...(prompt ? { prompt } : {}),
+      });
+      if (!res?.native) return false;
+      const detail = this.state.detail;
+      if (detail && detail.id === currentId) {
+        const nextDetail: SessionDetail = {
+          ...detail,
+          planMode: res.session?.planMode ?? { active, native: true },
+        };
+        this.rememberDetail(currentId, nextDetail);
+        this.patch({ detail: nextDetail });
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** P1-1: 回答 DSH 原生 exit_plan_mode 确认卡片（批准 'Approve' 或带反馈退回 'Keep planning'） */
+  async answerPlanReview(
+    approvalId: string,
+    decision: 'approve' | 'revise',
+    feedback?: string,
+  ): Promise<void> {
+    const snapshot = this.state.approvals[approvalId] ?? this.approvalSnapshot(approvalId);
+    const approveLabel = snapshot?.intent?.approve || 'Approve';
+    const selected = decision === 'approve' ? [approveLabel] : ['Keep planning'];
+    const custom = decision === 'revise' && feedback?.trim() ? feedback.trim() : undefined;
+    await this.answerQuestion(approvalId, snapshot?.questionId ?? 'plan-review', selected, custom);
+    if (decision === 'approve') {
+      const d = this.state.detail;
+      if (d?.planMode?.native) {
+        this.patch({ detail: { ...d, planMode: { ...d.planMode, active: false, pending: false } } });
+      }
     }
   }
 
@@ -7862,6 +7935,24 @@ export class Store {
       case 'account.updated': {
         const account = (data as { account?: AccountState }).account;
         if (account) this.applyAccount(account);
+        return;
+      }
+
+      case 'session.planMode': {
+        const ev = data as { sessionId: string; active: boolean; pending?: boolean; native?: boolean };
+        const detailNow = this.state.detail;
+        if (detailNow && (detailNow.id === ev.sessionId || this.physicalIdFor(detailNow.id) === ev.sessionId)) {
+          const nextDetail: SessionDetail = {
+            ...detailNow,
+            planMode: {
+              active: ev.active,
+              ...(ev.pending !== undefined ? { pending: ev.pending } : {}),
+              native: ev.native !== false,
+            },
+          };
+          this.rememberDetail(detailNow.id, nextDetail);
+          this.patch({ detail: nextDetail });
+        }
         return;
       }
 

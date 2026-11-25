@@ -43,6 +43,7 @@ export interface RealSessionListItem {
       title?: string | null;
       agentPreset?: string;
       permissions?: { currentValue?: string };
+      plan?: { active?: boolean; pending?: boolean };
       workingDirectory?: string;
       sessionStats?: {
         turns?: number;
