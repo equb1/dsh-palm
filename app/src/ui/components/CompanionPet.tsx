@@ -23,6 +23,7 @@ import { PetCanvas } from './PetCanvas';
 import {
   getFloatingPetStatus,
   isOverlayPermissionGranted,
+  onFloatingPetClosed,
   requestOverlayPermission,
   setFloatingPetEnabled,
 } from '../../lib/host';
@@ -305,6 +306,14 @@ export function CompanionPet({
       }
     });
   }, [pan]);
+
+  // 悬浮窗轮盘点「收起」关闭服务时，同步取消持久化开关
+  React.useEffect(() => {
+    return onFloatingPetClosed(() => {
+      setFloatingActive(false);
+      void SecureStore.setItemAsync(KEY_FLOATING_ENABLED, '0').catch(() => undefined);
+    });
+  }, []);
 
   // 从系统悬浮窗权限设置页返回时自动同步并完成开启
   React.useEffect(() => {

@@ -104,6 +104,8 @@ function selectChatScreenState(state: StoreAppState) {
     voicePartialText: state.voicePartialText,
     voiceResult: state.voiceResult,
     voiceHint: state.voiceHint,
+    composerFocusNonce: state.composerFocusNonce,
+    composerVoiceNonce: state.composerVoiceNonce,
   };
 }
 
@@ -135,7 +137,9 @@ function chatScreenStateEqual(a: ChatScreenSlice, b: ChatScreenSlice): boolean {
     a.transcribingVoice === b.transcribingVoice &&
     a.voicePartialText === b.voicePartialText &&
     a.voiceResult === b.voiceResult &&
-    a.voiceHint === b.voiceHint
+    a.voiceHint === b.voiceHint &&
+    a.composerFocusNonce === b.composerFocusNonce &&
+    a.composerVoiceNonce === b.composerVoiceNonce
   );
 }
 
@@ -1820,6 +1824,8 @@ function ChatScreenInner({
           scope="chat"
           planModeActive={effectivePlanMode}
           petAvoidBottom={showJump ? 54 : 0}
+          focusSignal={state.composerFocusNonce}
+          voiceTriggerSignal={state.composerVoiceNonce}
           placeholder={
             effectivePlanMode
               ? '计划模式：描述任务，我只出计划、不动手…'

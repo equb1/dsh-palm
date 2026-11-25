@@ -473,6 +473,8 @@ export interface AppState {
   inAppNotice: InAppNotice | null;
   /** 桌面小组件 / 快捷入口唤起首页并要求自动聚焦输入框时递增 */
   composerFocusNonce: number;
+  /** 桌宠轮盘触发「语音速记」时递增 */
+  composerVoiceNonce: number;
   /** 电脑宿主托管的手机 Vault 会话条目数 */
   remoteVaultCount: number;
   /** 语音输入能力是否就绪（Android 原生全模式可用，不再卡 API Key） */
@@ -715,6 +717,7 @@ export class Store {
     themeMode: 'system',
     inAppNotice: null,
     composerFocusNonce: 0,
+    composerVoiceNonce: 0,
     remoteVaultCount: 0,
     speechSupported: resolveSpeechSupported(audioNativeAvailable),
     recordingVoice: false,
@@ -3372,16 +3375,50 @@ export class Store {
     const draftText = (params.get('draft') ?? '').trim();
     const autoSend = params.get('autoSend') === 'true';
     const wantNewChat = params.get('newChat') === 'true';
-    const wantFocus = params.get('focus') === 'true' || wantNewChat;
+    const action = (params.get('action') ?? '').trim();
+    const fileParam = (params.get('file') ?? '').trim();
+    const wantFocus =
+      params.get('focus') === 'true' || wantNewChat || action === 'screenshot';
 
-    // 切回主视图，避免用户停在设置/文件页时点小组件看似无反应
+    // 切回主视图，避免用户停在设置/文件页时点小组件/桌宠看似无反应
     this.patch({
       view: 'main',
       settingsRoute: null,
       lightSetupOpen: false,
       connectModalOpen: false,
     });
-    if (wantNewChat || this.state.currentId || draftText) {
+
+    if (action === 'resume') {
+      // 「回活跃会话」保留当前会话不关闭；如果当前在首页但已有运行中的会话则自动打开
+      if (!this.state.currentId) {
+        const running = this.state.sessions.find(
+          (s) => s.status === 'running' || s.status === 'waiting_approval',
+        );
+        if (running) {
+          void this.openSession(running.id);
+        }
+      }
+      return;
+    }
+
+    if (action === 'screenshot') {
+      if (fileParam) {
+        const cleanUri = fileParam.startsWith('file://') || fileParam.startsWith('content://')
+          ? fileParam
+          : `file://${fileParam}`;
+        const fileName = cleanUri.split('/').pop()?.split('?')[0] || `pet-shot-${Date.now()}.png`;
+        void this.attachFiles([{ uri: cleanUri, name: fileName, mime: 'image/png' }]);
+      }
+      this.patch({ composerFocusNonce: this.state.composerFocusNonce + 1 });
+      return;
+    }
+
+    if (action === 'voice') {
+      this.patch({ composerVoiceNonce: this.state.composerVoiceNonce + 1 });
+      return;
+    }
+
+    if (wantNewChat || (draftText && this.state.currentId)) {
       this.closeSession();
     }
     if (wantFocus && !autoSend) {

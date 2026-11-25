@@ -121,6 +121,7 @@ export function Composer({
   petMode,
   petAvoidBottom = 0,
   focusSignal,
+  voiceTriggerSignal,
   speechSupported = false,
   recordingVoice = false,
   transcribingVoice = false,
@@ -167,6 +168,7 @@ export function Composer({
   petMode?: 'home' | 'chat';
   petAvoidBottom?: number;
   focusSignal?: number;
+  voiceTriggerSignal?: number;
   speechSupported?: boolean;
   recordingVoice?: boolean;
   transcribingVoice?: boolean;
@@ -196,6 +198,26 @@ export function Composer({
     }, 150);
     return () => clearTimeout(timer);
   }, [focusSignal]);
+  const lastVoiceTriggerRef = React.useRef(voiceTriggerSignal ?? 0);
+  React.useEffect(() => {
+    if (!voiceTriggerSignal || voiceTriggerSignal === lastVoiceTriggerRef.current) return;
+    lastVoiceTriggerRef.current = voiceTriggerSignal;
+    if (!speechSupported) return;
+    if (onHoldVoiceStart && onHoldVoiceFinish && onHoldVoiceCancel) {
+      Keyboard.dismiss();
+      setPlusOpen(false);
+      setVoiceInputMode(true);
+    } else {
+      onToggleVoice?.();
+    }
+  }, [
+    voiceTriggerSignal,
+    speechSupported,
+    onHoldVoiceStart,
+    onHoldVoiceFinish,
+    onHoldVoiceCancel,
+    onToggleVoice,
+  ]);
   const [runningDelivery, setRunningDelivery] = React.useState<'steer' | 'queue'>(
     canSteer ? 'steer' : 'queue',
   );

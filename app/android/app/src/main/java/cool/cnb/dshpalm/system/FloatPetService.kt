@@ -7,8 +7,10 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -17,6 +19,7 @@ import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.MotionEvent
@@ -24,27 +27,32 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
+import android.view.animation.OvershootInterpolator
+import android.widget.FrameLayout
 import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.TextView
 import cool.cnb.dshpalm.MainActivity
 import cool.cnb.dshpalm.R
+import cool.cnb.dshpalm.host.HostModule
 import java.lang.ref.WeakReference
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
 
 /**
- * 桌面常驻桌宠悬浮窗服务（全面参考 ccch1mneyyy/dsh-go 规范）。
- *
- * 核心特性：
+ * 桌面常驻桌宠悬浮窗服务：
  * 1. EdgeSnap 边缘平滑吸附 + 惯性动画
- * 2. 像素艺术 Nearest-Neighbor 锐利渲染（禁用模糊滤波）
- * 3. 触觉与微震动反馈（拖拽、贴边）
- * 4. 任务状态与交互气泡（Speech Bubble）
- * 5. 长按快捷菜单 / 点击回 App
+ * 2. 像素艺术 Nearest-Neighbor 锐利渲染
+ * 3. 触觉震动与状态气泡
+ * 4. 长按 4 向扇形快捷轮盘（回活跃会话 / 截屏直问 / 语音速记 / 收起）
  */
 class FloatPetService : Service() {
 
     private var windowManager: WindowManager? = null
     private var floatView: View? = null
+    private var petLayoutParams: WindowManager.LayoutParams? = null
+    private var menuOverlayView: FrameLayout? = null
     private var petImageView: ImageView? = null
     private var bubbleTextView: TextView? = null
     private var vibrator: Vibrator? = null
@@ -63,7 +71,6 @@ class FloatPetService : Service() {
     override fun onCreate() {
         super.onCreate()
         activeInstance = WeakReference(this)
-        // 权限检查交给 addView：部分 ROM Settings.canDrawOverlays 为 false 但 AppOps 已放行
         initVibrator()
         initFloatingWindow()
     }
@@ -91,11 +98,7 @@ class FloatPetService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_VISIBLE) {
-            floatView?.visibility = if (intent.getBooleanExtra(EXTRA_VISIBLE, true)) {
-                View.VISIBLE
-            } else {
-                View.GONE
-            }
+            syncPetVisibility(intent.getBooleanExtra(EXTRA_VISIBLE, true))
             return START_STICKY
         }
         val role = intent?.getStringExtra(EXTRA_ROLE) ?: currentRole
@@ -104,6 +107,165 @@ class FloatPetService : Service() {
         currentState = state
         applyState(role, state)
         return START_STICKY
+    }
+
+    private fun syncPetVisibility(explicitVisible: Boolean? = null) {
+        val allowedVisible = explicitVisible ?: !cool.cnb.dshpalm.AppVisibility.foreground
+        if (!allowedVisible || suppressedForCapture) {
+            closeFanMenu()
+            floatView?.visibility = View.GONE
+        } else {
+            floatView?.visibility = View.VISIBLE
+        }
+    }
+
+    private fun launchDeepLink(action: String) {
+        val appIntent = Intent(this, MainActivity::class.java).apply {
+            this.action = Intent.ACTION_VIEW
+            data = Uri.parse("dshpalm://session?source=pet_float&action=$action")
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        runCatching { startActivity(appIntent) }
+    }
+
+    private fun openFanMenu() {
+        val wm = windowManager ?: return
+        val params = petLayoutParams ?: return
+        closeFanMenu()
+
+        val dm = resources.displayMetrics
+        val density = dm.density.coerceAtLeast(1f)
+        val screenW = dm.widthPixels
+        val screenH = dm.heightPixels
+        val vw = (floatView?.width ?: (58 * density).toInt()).coerceAtLeast(1)
+        val vh = (floatView?.height ?: (50 * density).toInt()).coerceAtLeast(1)
+        val centerX = params.x + vw / 2f
+        val centerY = params.y + vh / 2f
+        val onLeftHalf = centerX < screenW / 2f
+
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(Color.argb(88, 9, 14, 24))
+            isClickable = true
+            setOnClickListener { closeFanMenu() }
+        }
+
+        data class MenuAction(
+            val id: String,
+            val glyph: String,
+            val label: String,
+            val accentHex: Int,
+            val angleDeg: Double,
+        )
+
+        val baseAngles = listOf(-64.0, -21.0, 21.0, 64.0)
+        val actions = listOf(
+            MenuAction("resume", "💬", "回会话", Color.parseColor("#2563EB"), baseAngles[0]),
+            MenuAction("screenshot", "📸", "截屏问", Color.parseColor("#0EA5E9"), baseAngles[1]),
+            MenuAction("voice", "🎙", "语音", Color.parseColor("#10B981"), baseAngles[2]),
+            MenuAction("hide", "✕", "收起", Color.parseColor("#64748B"), baseAngles[3]),
+        )
+
+        val radiusPx = 94f * density
+        val btnW = (62f * density).toInt()
+        val btnH = (62f * density).toInt()
+
+        actions.forEachIndexed { idx, item ->
+            val deg = if (onLeftHalf) item.angleDeg else (180.0 - item.angleDeg)
+            val rad = Math.toRadians(deg)
+            val targetCenterX = centerX + radiusPx * cos(rad).toFloat()
+            val targetCenterY = centerY + radiusPx * sin(rad).toFloat()
+            val left = (targetCenterX - btnW / 2f).toInt().coerceIn((10 * density).toInt(), screenW - btnW - (10 * density).toInt())
+            val top = (targetCenterY - btnH / 2f).toInt().coerceIn((36 * density).toInt(), screenH - btnH - (36 * density).toInt())
+
+            val pill = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(Color.argb(242, 20, 28, 42))
+                    setStroke((1.5f * density).toInt().coerceAtLeast(1), item.accentHex)
+                }
+                elevation = 10f * density
+                isClickable = true
+                alpha = 0f
+                scaleX = 0.35f
+                scaleY = 0.35f
+                setOnClickListener {
+                    triggerHaptic(16)
+                    closeFanMenu()
+                    when (item.id) {
+                        "resume" -> launchDeepLink("resume")
+                        "screenshot" -> {
+                            setSuppressedForCapture(this@FloatPetService, true)
+                            val capIntent = Intent(this@FloatPetService, ScreenCaptureActivity::class.java).apply {
+                                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION
+                            }
+                            runCatching { startActivity(capIntent) }
+                        }
+                        "voice" -> launchDeepLink("voice")
+                        "hide" -> {
+                            HostModule.notifyFloatingPetClosed()
+                            stop(this@FloatPetService)
+                        }
+                    }
+                }
+            }
+
+            val glyphView = TextView(this).apply {
+                text = item.glyph
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+                gravity = Gravity.CENTER
+            }
+            val labelView = TextView(this).apply {
+                text = item.label
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+                gravity = Gravity.CENTER
+            }
+            pill.addView(glyphView)
+            pill.addView(labelView)
+
+            val lp = FrameLayout.LayoutParams(btnW, btnH).apply {
+                leftMargin = left
+                topMargin = top
+            }
+            root.addView(pill, lp)
+
+            pill.animate()
+                .alpha(1f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .setStartDelay((idx * 35).toLong())
+                .setDuration(190L)
+                .setInterpolator(OvershootInterpolator(1.15f))
+                .start()
+        }
+
+        val layoutType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
+        val overlayParams = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            layoutType,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        )
+        runCatching {
+            wm.addView(root, overlayParams)
+            menuOverlayView = root
+        }
+    }
+
+    private fun closeFanMenu() {
+        val overlay = menuOverlayView ?: return
+        menuOverlayView = null
+        runCatching { windowManager?.removeView(overlay) }
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -126,12 +288,13 @@ class FloatPetService : Service() {
             WindowManager.LayoutParams.WRAP_CONTENT,
             layoutType,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-            PixelFormat.TRANSLUCENT
+            PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             x = 24
             y = 400
         }
+        petLayoutParams = params
 
         val density = resources.displayMetrics.density
         fun clampParams(targetX: Int, targetY: Int): Pair<Int, Int> {
@@ -156,11 +319,7 @@ class FloatPetService : Service() {
         val longPressRunnable = Runnable {
             longPressTriggered = true
             triggerHaptic(30)
-            showBubble("正在呼出跨应用快捷提问…", 1500)
-            val quickIntent = Intent(this, QuickSearchActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            }
-            runCatching { startActivity(quickIntent) }
+            openFanMenu()
         }
 
         floatView?.setOnTouchListener { _, event ->
@@ -182,6 +341,7 @@ class FloatPetService : Service() {
                         if (!isDragging) {
                             isDragging = true
                             mainHandler.removeCallbacks(longPressRunnable)
+                            closeFanMenu()
                             triggerHaptic(12)
                         }
                         val (cx, cy) = clampParams(initialX + deltaX, initialY + deltaY)
@@ -196,19 +356,10 @@ class FloatPetService : Service() {
                 MotionEvent.ACTION_UP -> {
                     mainHandler.removeCallbacks(longPressRunnable)
                     if (!isDragging && !longPressTriggered) {
-                        // 单击：唤起 App 或展示气泡
                         triggerHaptic(15)
                         showBubble("这就带你回当前对话～", 1500)
-                        val appIntent = Intent(this, MainActivity::class.java).apply {
-                            action = Intent.ACTION_VIEW
-                            data = Uri.parse("dshpalm://session?source=pet_float")
-                            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
-                                Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                                Intent.FLAG_ACTIVITY_CLEAR_TOP
-                        }
-                        startActivity(appIntent)
+                        launchDeepLink("resume")
                     } else if (isDragging) {
-                        // 拖拽松手：EdgeSnap 边缘物理吸附
                         snapToEdge(params)
                     }
                     true
@@ -225,11 +376,10 @@ class FloatPetService : Service() {
             windowManager?.addView(floatView, params)
             isShowing = true
             lastStartError = null
-            // App 在前台时隐藏桌面悬浮窗，退到后台或桌面时再自动浮出
-            floatView?.visibility = if (cool.cnb.dshpalm.AppVisibility.foreground) View.GONE else View.VISIBLE
+            syncPetVisibility()
             cool.cnb.dshpalm.AppVisibility.setListener { fg ->
                 mainHandler.post {
-                    floatView?.visibility = if (fg) View.GONE else View.VISIBLE
+                    syncPetVisibility(!fg)
                 }
             }
             applyState(currentRole, currentState)
@@ -282,10 +432,6 @@ class FloatPetService : Service() {
         }
     }
 
-    /**
-     * JS 只推 state，原生按 pack.json 自己跑帧循环。
-     * 这样 App 退到后台时，悬浮窗仍然能呼吸/眨眼/播完当前动作。
-     */
     private fun applyState(role: String, state: String) {
         stopAnimation()
         val loaded = PetPackLoader.load(assets, role)
@@ -430,9 +576,11 @@ class FloatPetService : Service() {
     override fun onDestroy() {
         super.onDestroy()
         isShowing = false
+        suppressedForCapture = false
         if (activeInstance?.get() === this) activeInstance = null
         cool.cnb.dshpalm.AppVisibility.setListener(null)
         stopAnimation()
+        closeFanMenu()
         hideBubbleRunnable?.let { mainHandler.removeCallbacks(it) }
         sheetBitmap?.recycle()
         sheetBitmap = null
@@ -442,6 +590,7 @@ class FloatPetService : Service() {
             } catch (_: Throwable) {}
             floatView = null
         }
+        petLayoutParams = null
     }
 
     companion object {
@@ -456,13 +605,23 @@ class FloatPetService : Service() {
             private set
         var lastStartError: String? = null
             private set
+        @Volatile var suppressedForCapture: Boolean = false
+            private set
         var currentRole: String = "xiaoji"
         var currentState: String = "sleeping"
 
         fun setVisible(@Suppress("UNUSED_PARAMETER") context: Context, visible: Boolean) {
             val inst = activeInstance?.get() ?: return
             inst.mainHandler.post {
-                inst.floatView?.visibility = if (visible) View.VISIBLE else View.GONE
+                inst.syncPetVisibility(visible)
+            }
+        }
+
+        fun setSuppressedForCapture(@Suppress("UNUSED_PARAMETER") context: Context, suppressed: Boolean) {
+            suppressedForCapture = suppressed
+            val inst = activeInstance?.get() ?: return
+            inst.mainHandler.post {
+                inst.syncPetVisibility()
             }
         }
 

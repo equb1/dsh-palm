@@ -484,3 +484,9 @@ export function onNativeSseEvent(listener: (event: NativeSseEventPayload) => voi
   });
   return () => sub.remove();
 }
+
+export function onFloatingPetClosed(listener: () => void): () => void {
+  if (Platform.OS !== 'android') return () => undefined;
+  const sub = DeviceEventEmitter.addListener('dshPalmFloatingPetClosed', () => listener());
+  return () => sub.remove();
+}
