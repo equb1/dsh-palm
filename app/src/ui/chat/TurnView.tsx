@@ -40,54 +40,8 @@ import {
   turnTokensPerSec,
 } from '../../lib/usageMetrics';
 
-/**
- * 共享折叠动效：全部走 useNativeDriver: true，且绝不把刚挂载的展开体先置成 opacity: 0
- * （此前 setValue(0) 再淡入在 Android Fabric FlatList 动态项高重算帧里会造成明显白闪）。
- */
-function useCollapsibleMotion(open: boolean, _defaultMaxHeight: number) {
-  const chevronAnim = React.useRef(new Animated.Value(open ? 1 : 0)).current;
-  const opacityAnim = React.useRef(new Animated.Value(1)).current;
-  const prevOpenRef = React.useRef(open);
-
-  React.useEffect(() => {
-    const toggled = prevOpenRef.current !== open;
-    prevOpenRef.current = open;
-    Animated.timing(chevronAnim, {
-      toValue: open ? 1 : 0,
-      duration: 220,
-      easing: Easing.bezier(0.22, 1, 0.36, 1),
-      useNativeDriver: true,
-    }).start();
-    if (!open) {
-      opacityAnim.setValue(1);
-      return;
-    }
-    if (toggled) {
-      // 从 0.82 轻柔过渡到 1，彻底消除首帧透明闪烁，同时保留呼吸感
-      opacityAnim.setValue(0.82);
-      Animated.timing(opacityAnim, {
-        toValue: 1,
-        duration: 180,
-        easing: Easing.bezier(0.22, 1, 0.36, 1),
-        useNativeDriver: true,
-      }).start();
-    } else {
-      opacityAnim.setValue(1);
-    }
-  }, [chevronAnim, opacityAnim, open]);
-
-  const onBodyLayout = React.useCallback((_height: number) => {}, []);
-
-  const chevronRotate = chevronAnim.interpolate({
-    inputRange: [0, 1],
-    outputRange: ['-90deg', '90deg'],
-  });
-  const bodyAnimatedStyle = {
-    opacity: opacityAnim,
-  };
-
-  return { renderBody: open, chevronRotate, bodyAnimatedStyle, onBodyLayout };
-}
+import { shouldSyncLiveContent } from './collapsibleMotion';
+import { CollapsibleReveal, useCollapsibleMotion } from './useCollapsibleMotion';
 
 function toolIconName(name: string): BrandIconName {
   const key = name.toLowerCase();
@@ -214,10 +168,11 @@ const ThinkingRow = React.memo(function ThinkingRow({
   }, [live, open, text]);
 
   const previewText = React.useMemo(() => (open ? '' : thinkingPreviewLines(text, live)), [open, text, live]);
-  const displaySource = open && live ? throttledLiveText : text;
+  const motion = useCollapsibleMotion(open, 240);
+  const canSyncLive = shouldSyncLiveContent(open, motion.phase);
+  const displaySource = canSyncLive && live ? throttledLiveText : text;
   const liveTruncated = live && displaySource.length > 2400;
   const visibleThinking = liveTruncated ? `……\n${displaySource.slice(-2400)}` : displaySource;
-  const { renderBody, chevronRotate, bodyAnimatedStyle } = useCollapsibleMotion(open, 328);
 
   const handleTogglePress = React.useCallback((): void => {
     onToggle();
@@ -253,7 +208,7 @@ const ThinkingRow = React.memo(function ThinkingRow({
           {metricBadge ? <Text style={styles.stepMetricText}>{metricBadge}</Text> : null}
           <Animated.View
             style={{
-              transform: [{ rotate: chevronRotate }],
+              transform: [{ rotate: motion.chevronRotate }],
               marginLeft: 2,
             }}
           >
@@ -277,47 +232,44 @@ const ThinkingRow = React.memo(function ThinkingRow({
         ) : null}
       </View>
 
-      {renderBody ? (
-        <Animated.View style={[styles.thinkingBodyContainer, bodyAnimatedStyle]}>
-          <ScrollView
-            ref={scrollRef}
-            style={live ? styles.thinkingScrollLive : styles.thinkingScroll}
-            nestedScrollEnabled
-            showsVerticalScrollIndicator
-            onContentSizeChange={
-              live ? () => scrollRef.current?.scrollToEnd({ animated: false }) : undefined
-            }
-          >
-            <Text selectable={!live} style={styles.thinkingBody}>
-              {visibleThinking}
+      <CollapsibleReveal motion={motion} containerStyle={styles.thinkingBodyContainer}>
+        <ScrollView
+          ref={scrollRef}
+          style={live ? styles.thinkingScrollLive : styles.thinkingScroll}
+          nestedScrollEnabled
+          showsVerticalScrollIndicator
+          onContentSizeChange={
+            live ? () => scrollRef.current?.scrollToEnd({ animated: false }) : undefined
+          }
+        >
+          <Text selectable={!live} style={styles.thinkingBody}>
+            {visibleThinking}
+          </Text>
+          {live ? (
+            <Text style={styles.thinkingMore}>
+              {liveTruncated
+                ? '思考实时预览最近片段，完成后可展开全文 / 复制'
+                : '思考仍在输出…'}
             </Text>
-            {live ? (
-              <Text style={styles.thinkingMore}>
-                {liveTruncated
-                  ? '思考实时预览最近片段，完成后可展开全文 / 复制'
-                  : '思考仍在输出…'}
-              </Text>
-            ) : null}
-          </ScrollView>
-        </Animated.View>
-      ) : null}
+          ) : null}
+        </ScrollView>
+      </CollapsibleReveal>
     </View>
   );
 });
 
 const ToolRow = React.memo(function ToolRow({
   block,
+  onToggleExpand,
 }: {
   block: Extract<Block, { kind: 'tool' }>;
+  onToggleExpand?: () => void;
 }): React.ReactElement {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
   const [open, setOpen] = React.useState(false);
   const detail = block.detail?.slice(0, 4000);
-  const { renderBody, chevronRotate, bodyAnimatedStyle, onBodyLayout } = useCollapsibleMotion(
-    open && Boolean(detail),
-    260,
-  );
+  const motion = useCollapsibleMotion(open && Boolean(detail), 220);
   const color =
     block.state === 'running' ? palette.blue : block.state === 'error' ? palette.danger : palette.textFaint;
   const metricBadge = React.useMemo(() => {
@@ -332,7 +284,14 @@ const ToolRow = React.memo(function ToolRow({
   return (
     <View>
       <Pressable
-        onPress={detail ? () => setOpen((v) => !v) : undefined}
+        onPress={
+          detail
+            ? () => {
+                onToggleExpand?.();
+                setOpen((v) => !v);
+              }
+            : undefined
+        }
         accessibilityRole={detail ? 'button' : undefined}
         accessibilityLabel={detail ? `${block.name} 详情` : undefined}
         style={styles.row}
@@ -344,7 +303,7 @@ const ToolRow = React.memo(function ToolRow({
         </Text>
         {metricBadge ? <Text style={styles.stepMetricText}>{metricBadge}</Text> : null}
         {detail ? (
-          <Animated.View style={{ transform: [{ rotate: chevronRotate }] }}>
+          <Animated.View style={{ transform: [{ rotate: motion.chevronRotate }] }}>
             <BrandIcon name="back" size={14} color={palette.textFaint} />
           </Animated.View>
         ) : null}
@@ -352,17 +311,12 @@ const ToolRow = React.memo(function ToolRow({
           {block.state === 'running' ? '·' : block.state === 'error' ? '×' : '✓'}
         </Text>
       </Pressable>
-      {renderBody && detail ? (
-        <Animated.View style={bodyAnimatedStyle}>
-          <View
-            style={styles.toolDetail}
-            onLayout={(e) => onBodyLayout(e.nativeEvent.layout.height)}
-          >
-            <Text style={styles.toolDetailText} selectable>
-              {detail}
-            </Text>
-          </View>
-        </Animated.View>
+      {detail ? (
+        <CollapsibleReveal motion={motion} innerStyle={styles.toolDetail}>
+          <Text style={styles.toolDetailText} selectable>
+            {detail}
+          </Text>
+        </CollapsibleReveal>
       ) : null}
     </View>
   );
@@ -376,22 +330,24 @@ type ToolBlock = Extract<Block, { kind: 'tool' }>;
  */
 const ToolGroupRow = React.memo(function ToolGroupRow({
   tools,
+  onToggleExpand,
 }: {
   tools: ToolBlock[];
+  onToggleExpand?: () => void;
 }): React.ReactElement {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
   const [open, setOpen] = React.useState(false);
-  const { renderBody, chevronRotate, bodyAnimatedStyle, onBodyLayout } = useCollapsibleMotion(
-    open,
-    Math.max(180, tools.length * 42 + 40),
-  );
+  const motion = useCollapsibleMotion(open, Math.max(160, tools.length * 42 + 24));
   const names = Array.from(new Set(tools.map((tool) => tool.name)));
   const errors = tools.filter((tool) => tool.state === 'error').length;
   return (
     <View>
       <Pressable
-        onPress={() => setOpen((v) => !v)}
+        onPress={() => {
+          onToggleExpand?.();
+          setOpen((v) => !v);
+        }}
         accessibilityRole="button"
         accessibilityLabel={open ? '收起工具组' : '展开工具组'}
         style={styles.row}
@@ -402,19 +358,15 @@ const ToolGroupRow = React.memo(function ToolGroupRow({
           {names.join(' · ')}
         </Text>
         {errors > 0 ? <Text style={[styles.rowState, { color: palette.danger }]}>×{errors}</Text> : null}
-        <Animated.View style={{ transform: [{ rotate: chevronRotate }] }}>
+        <Animated.View style={{ transform: [{ rotate: motion.chevronRotate }] }}>
           <BrandIcon name="back" size={14} color={palette.textFaint} />
         </Animated.View>
       </Pressable>
-      {renderBody ? (
-        <Animated.View style={bodyAnimatedStyle}>
-          <View onLayout={(e) => onBodyLayout(e.nativeEvent.layout.height)}>
-            {tools.map((tool) => (
-              <ToolRow key={tool.id} block={tool} />
-            ))}
-          </View>
-        </Animated.View>
-      ) : null}
+      <CollapsibleReveal motion={motion}>
+        {tools.map((tool) => (
+          <ToolRow key={tool.id} block={tool} onToggleExpand={onToggleExpand} />
+        ))}
+      </CollapsibleReveal>
     </View>
   );
 });
@@ -456,6 +408,7 @@ function renderBlock(
   interactiveDisabled = false,
   onOpenNativePlanReview?: (approval: Approval) => void,
   onApproveNativePlan?: (approval: Approval) => void,
+  onToggleExpand?: () => void,
 ): React.ReactElement | null {
   switch (block.kind) {
     case 'thinking':
@@ -476,7 +429,7 @@ function renderBlock(
       return qa ? (
         <ReadonlyQaCard key={block.id} qa={qa} />
       ) : (
-        <ToolRow key={block.id} block={block} />
+        <ToolRow key={block.id} block={block} onToggleExpand={onToggleExpand} />
       );
     }
     case 'text':
@@ -901,12 +854,7 @@ const AssistantTurn = React.memo(function AssistantTurn({
     () => (onToggleSpeak ? () => onToggleSpeak(turn.id, answerText) : undefined),
     [answerText, onToggleSpeak, turn.id],
   );
-  const {
-    renderBody: renderProcessBody,
-    chevronRotate: processChevronRotate,
-    bodyAnimatedStyle: processBodyAnimatedStyle,
-    onBodyLayout: onProcessBodyLayout,
-  } = useCollapsibleMotion(completed && open && processEntries.length > 0, 420);
+  const processMotion = useCollapsibleMotion(completed && open && processEntries.length > 0, 320);
 
   return (
     <View style={styles.assistant}>
@@ -914,7 +862,10 @@ const AssistantTurn = React.memo(function AssistantTurn({
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={open ? '收起过程' : '展开过程'}
-          onPress={() => setOpen((v) => !v)}
+          onPress={() => {
+            onToggleThinking?.();
+            setOpen((v) => !v);
+          }}
           style={styles.summary}
         >
           <View style={styles.summaryHead}>
@@ -929,7 +880,7 @@ const AssistantTurn = React.memo(function AssistantTurn({
             </Text>
             {duration ? <Text style={styles.summaryDuration}>，用时 {duration}</Text> : null}
             <View style={{ flex: 1 }} />
-            <Animated.View style={{ transform: [{ rotate: processChevronRotate }] }}>
+            <Animated.View style={{ transform: [{ rotate: processMotion.chevronRotate }] }}>
               <BrandIcon name="back" size={14} color={palette.textFaint} />
             </Animated.View>
           </View>
@@ -937,33 +888,35 @@ const AssistantTurn = React.memo(function AssistantTurn({
         </Pressable>
       ) : null}
 
-      {completed && renderProcessBody ? (
-        <Animated.View style={processBodyAnimatedStyle}>
-          <View
-            style={{ gap: 8 }}
-            onLayout={(e) => onProcessBodyLayout(e.nativeEvent.layout.height)}
-          >
-            {processEntries.map((entry) =>
-              entry.kind === 'tools' ? (
-                <ToolGroupRow key={entry.key} tools={entry.tools} />
-              ) : (
-                <React.Fragment key={entry.key}>
-                  {renderBlock(
-                    entry.block,
-                    approvals,
-                    expandedThinking,
-                    toggleThinkingId,
-                    false,
-                    fontScale,
-                    selectionResetKey,
-                    isPastTurn,
-                    interactiveDisabled,
-                  )}
-                </React.Fragment>
-              ),
-            )}
-          </View>
-        </Animated.View>
+      {completed ? (
+        <CollapsibleReveal motion={processMotion} innerStyle={{ gap: 8 }}>
+          {processEntries.map((entry) =>
+            entry.kind === 'tools' ? (
+              <ToolGroupRow
+                key={entry.key}
+                tools={entry.tools}
+                onToggleExpand={onToggleThinking}
+              />
+            ) : (
+              <React.Fragment key={entry.key}>
+                {renderBlock(
+                  entry.block,
+                  approvals,
+                  expandedThinking,
+                  toggleThinkingId,
+                  false,
+                  fontScale,
+                  selectionResetKey,
+                  isPastTurn,
+                  interactiveDisabled,
+                  undefined,
+                  undefined,
+                  onToggleThinking,
+                )}
+              </React.Fragment>
+            ),
+          )}
+        </CollapsibleReveal>
       ) : null}
 
       {completed
@@ -1180,17 +1133,38 @@ const UserBubble = React.memo(function UserBubble({
   steerTag,
   fontScale,
   onPressUserTurn,
+  onToggleExpand,
 }: {
   turn: Turn;
   text: string;
   steerTag: string | null;
   fontScale: number;
   onPressUserTurn?: (turn: Turn, text: string) => void;
+  onToggleExpand?: () => void;
 }): React.ReactElement {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
   const [expanded, setExpanded] = React.useState(false);
   const [layoutOverflow, setLayoutOverflow] = React.useState(false);
+  const chevronAnim = React.useRef(new Animated.Value(0)).current;
+
+  React.useEffect(() => {
+    Animated.timing(chevronAnim, {
+      toValue: expanded ? 1 : 0,
+      duration: 200,
+      easing: Easing.bezier(0.22, 1, 0.36, 1),
+      useNativeDriver: true,
+    }).start();
+  }, [chevronAnim, expanded]);
+
+  const chevronRotate = React.useMemo(
+    () =>
+      chevronAnim.interpolate({
+        inputRange: [0, 1],
+        outputRange: ['0deg', '180deg'],
+      }),
+    [chevronAnim],
+  );
 
   const heuristicLong = React.useMemo(() => shouldCollapseUserText(text), [text]);
   const collapsible = heuristicLong || layoutOverflow;
@@ -1243,13 +1217,16 @@ const UserBubble = React.memo(function UserBubble({
             accessibilityRole="button"
             accessibilityLabel={expanded ? '收起用户消息' : '查看完整用户消息'}
             hitSlop={6}
-            onPress={() => setExpanded((v) => !v)}
+            onPress={() => {
+              onToggleExpand?.();
+              setExpanded((v) => !v);
+            }}
             style={({ pressed }) => [styles.userExpandBtn, pressed && { opacity: 0.68 }]}
           >
             <Text style={styles.userExpandText}>{expanded ? '收起' : '查看完整内容'}</Text>
-            <View style={expanded ? { transform: [{ rotate: '180deg' }] } : undefined}>
+            <Animated.View style={{ transform: [{ rotate: chevronRotate }] }}>
               <BrandIcon name="chevronDown" size={13} color={palette.blue} strokeWidth={2.2} />
-            </View>
+            </Animated.View>
           </Pressable>
         ) : null}
       </View>
@@ -1303,6 +1280,7 @@ function TurnViewImpl({
         steerTag={steerTag}
         fontScale={fontScale}
         onPressUserTurn={onPressUserTurn}
+        onToggleExpand={onToggleThinking}
       />
     );
   }
