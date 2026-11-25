@@ -59,6 +59,30 @@ const RULES: Record<string, Rule> = {
     re: /(<!--[\s\S]*?-->)|(<\/?[A-Za-z][\w:-]*)|("[^"]*"|'[^']*')|([A-Za-z-]+)(?==)|(\/?>)/g,
     kinds: ['comment', 'tag', 'string', 'property', 'operator'],
   },
+  rust: {
+    re: /(\/\/[^\n]*|\/\*[\s\S]*?\*\/)|("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')|(\b(?:fn|let|mut|const|pub|struct|enum|impl|trait|for|while|loop|if|else|match|return|use|mod|crate|super|self|Self|async|await|where|type|as|in|ref|move|unsafe|dyn)\b)|(\b(?:true|false|Some|None|Ok|Err)\b)|(\b\d+(?:_\d+)*(?:\.\d+)?\b)|([A-Za-z_]\w*)(?=\s*[!(])|([=+\-*/%<>!&|?:.,;(){}\[\]])/g,
+    kinds: ['comment', 'string', 'keyword', 'literal', 'number', 'function', 'operator'],
+  },
+  go: {
+    re: /(\/\/[^\n]*|\/\*[\s\S]*?\*\/)|("(?:[^"\\\n]|\\.)*"|`[^`]*`)|(\b(?:func|var|const|type|struct|interface|package|import|return|if|else|for|range|switch|case|default|break|continue|go|defer|chan|select|map|fallthrough)\b)|(\b(?:true|false|nil|iota)\b)|(\b\d+(?:\.\d+)?\b)|([A-Za-z_]\w*)(?=\s*\()|([=+\-*/%<>!&|?:.,;(){}\[\]])/g,
+    kinds: ['comment', 'string', 'keyword', 'literal', 'number', 'function', 'operator'],
+  },
+  jvm: {
+    re: /(\/\/[^\n]*|\/\*[\s\S]*?\*\/)|("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')|(@[A-Za-z_]\w*)|(\b(?:fun|val|var|class|object|interface|data|sealed|enum|override|open|private|public|protected|internal|companion|return|if|else|when|for|while|do|try|catch|finally|throw|import|package|suspend|inline|void|static|final|extends|implements|new)\b)|(\b(?:true|false|null)\b)|(\b\d+(?:\.\d+)?[LfFdD]?\b)|([A-Za-z_]\w*)(?=\s*\()|([=+\-*/%<>!&|?:.,;(){}\[\]])/g,
+    kinds: ['comment', 'string', 'tag', 'keyword', 'literal', 'number', 'function', 'operator'],
+  },
+  sql: {
+    re: /(--[^\n]*|\/\*[\s\S]*?\*\/)|('(?:[^'\\]|\\.|'')*')|(\b(?:SELECT|FROM|WHERE|INSERT|INTO|VALUES|UPDATE|SET|DELETE|CREATE|ALTER|DROP|TABLE|INDEX|JOIN|LEFT|RIGHT|INNER|OUTER|ON|GROUP|BY|ORDER|HAVING|LIMIT|OFFSET|UNION|AS|AND|OR|NOT|IN|IS|NULL|PRIMARY|KEY|DISTINCT|COUNT|SUM|AVG|MIN|MAX)\b)|(\b(?:TRUE|FALSE|NULL)\b)|(\b\d+(?:\.\d+)?\b)|([A-Za-z_]\w*)(?=\s*\()|([=<>!+\-*/,.;()])/gi,
+    kinds: ['comment', 'string', 'keyword', 'literal', 'number', 'function', 'operator'],
+  },
+  yaml: {
+    re: /(#[^\n]*)|("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')|(^[ \t-]*[A-Za-z0-9_.-]+)(?=\s*:)|(\b(?:true|false|null|yes|no)\b)|(-?\b\d+(?:\.\d+)?\b)/gm,
+    kinds: ['comment', 'string', 'property', 'literal', 'number'],
+  },
+  diff: {
+    re: /^(@@[^\n]*@@.*)|^(diff --git[^\n]*|index [^\n]*|--- [^\n]*|\+\+\+ [^\n]*)|^(\+[^\n]*)|^(-[^\n]*)/gm,
+    kinds: ['keyword', 'property', 'tag', 'comment'],
+  },
 };
 
 function family(lang: string): string | null {
@@ -68,6 +92,12 @@ function family(lang: string): string | null {
   if (['sh', 'bash', 'shell', 'zsh', 'console'].includes(l)) return 'sh';
   if (['json', 'jsonc'].includes(l)) return 'json';
   if (['html', 'xml', 'svg', 'vue'].includes(l)) return 'html';
+  if (['rs', 'rust'].includes(l)) return 'rust';
+  if (['go', 'golang'].includes(l)) return 'go';
+  if (['kt', 'kts', 'kotlin', 'java'].includes(l)) return 'jvm';
+  if (['sql', 'sqlite', 'postgres', 'postgresql', 'mysql'].includes(l)) return 'sql';
+  if (['yaml', 'yml', 'toml'].includes(l)) return 'yaml';
+  if (['diff', 'patch'].includes(l)) return 'diff';
   return null;
 }
 
@@ -99,4 +129,27 @@ export function highlight(code: string, lang: string): SyntaxToken[] {
 
   if (last < code.length) out.push({ text: code.slice(last), kind: 'plain' });
   return out;
+}
+
+/**
+ * 将高亮 token 流按换行拆成逐行 token 数组，保留跨行注释/多行字符串的语法高亮连续性。
+ */
+export function highlightLines(code: string, lang: string): SyntaxToken[][] {
+  const tokens = highlight(code, lang);
+  const lines: SyntaxToken[][] = [[]];
+  for (const token of tokens) {
+    if (!token.text.includes('\n')) {
+      lines[lines.length - 1]!.push(token);
+      continue;
+    }
+    const parts = token.text.split('\n');
+    for (let i = 0; i < parts.length; i += 1) {
+      if (i > 0) lines.push([]);
+      const part = parts[i] ?? '';
+      if (part.length > 0) {
+        lines[lines.length - 1]!.push({ text: part, kind: token.kind });
+      }
+    }
+  }
+  return lines;
 }

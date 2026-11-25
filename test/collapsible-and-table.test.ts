@@ -13,6 +13,12 @@ import {
   shouldSuppressAutoScroll,
   shouldSyncLiveContent,
 } from '../app/src/ui/chat/collapsibleMotion';
+import { highlight, highlightLines } from '../app/src/ui/syntax';
+import {
+  computeColumnOffsets,
+  computeColumnWidths,
+  computeVisibleColumnRange,
+} from '../app/src/ui/markdown/tableLayout';
 
 describe('A2 · 折叠动画状态机与防追底抢滚动节流', () => {
   it('覆盖 closed -> measuring -> expanding -> open -> collapsing -> closed 及快速打断反向切换', () => {
@@ -57,5 +63,54 @@ describe('A2 · 折叠动画状态机与防追底抢滚动节流', () => {
     assert.equal(shouldSuppressAutoScroll(t0 + 100, suppressUntil, false), true);
     assert.equal(shouldSuppressAutoScroll(t0 + 100, suppressUntil, true), false);
     assert.equal(shouldSuppressAutoScroll(suppressUntil + 1, suppressUntil, false), false);
+  });
+});
+
+describe('P1-3 · 代码逐行高亮拆行与宽表列宽/标尺布局', () => {
+  it('highlight 与 highlightLines 支持 rust/kotlin/sql/diff 并保持跨行注释语法连续', () => {
+    const rustToks = highlight('pub fn main() { let x = Some(42); }', 'rust');
+    assert.ok(rustToks.some((t) => t.kind === 'keyword' && t.text === 'pub'));
+    assert.ok(rustToks.some((t) => t.kind === 'literal' && t.text === 'Some'));
+
+    const sqlToks = highlight("SELECT id FROM users WHERE name = 'alice'", 'sql');
+    assert.ok(sqlToks.some((t) => t.kind === 'keyword' && t.text === 'SELECT'));
+    assert.ok(sqlToks.some((t) => t.kind === 'string' && t.text === "'alice'"));
+
+    const diffToks = highlight('@@ -1,2 +1,2 @@\n-old\n+new', 'diff');
+    assert.ok(diffToks.some((t) => t.kind === 'tag' && t.text.startsWith('+new')));
+
+    const multiline = highlightLines('/* line 1\nline 2 */\nconst ok = true;', 'ts');
+    assert.equal(multiline.length, 3);
+    assert.equal(multiline[0]?.[0]?.kind, 'comment');
+    assert.equal(multiline[1]?.[0]?.kind, 'comment');
+    assert.ok(multiline[2]?.some((t) => t.kind === 'keyword' && t.text === 'const'));
+  });
+
+  it('computeColumnWidths 与 computeVisibleColumnRange 按内容配比并精确追踪横向可视列段', () => {
+    const header = ['状态', '模块说明', '耗时', '缓存命中率', '详细错误堆栈说明'];
+    const rows = [
+      ['成功', '轻量本地引擎消息分发层', '1.2s', '84.5%', '正常执行完成，无任何堆栈异常'],
+      ['失败', '网关鉴权', '0.4s', '0%', 'Error: connection refused at 127.0.0.1:8788 /api/sessions/prompt'],
+    ];
+    const widths = computeColumnWidths(header, rows, 12);
+    assert.equal(widths.length, 5);
+    assert.ok(widths[4]! > widths[0]!);
+    assert.ok(widths[0]! >= 76 && widths[4]! <= 256);
+
+    const offsets = computeColumnOffsets(widths);
+    assert.equal(offsets[0], 0);
+    assert.equal(offsets[1], widths[0]);
+
+    const startRange = computeVisibleColumnRange(0, 260, widths);
+    assert.equal(startRange.startCol, 1);
+    assert.equal(startRange.leftHidden, false);
+    assert.equal(startRange.rightHidden, true);
+
+    const endScroll = widths.reduce((a, b) => a + b, 0) - 260;
+    const endRange = computeVisibleColumnRange(endScroll, 260, widths);
+    assert.equal(endRange.endCol, 5);
+    assert.equal(endRange.leftHidden, true);
+    assert.equal(endRange.rightHidden, false);
+    assert.equal(endRange.ratio, 1);
   });
 });

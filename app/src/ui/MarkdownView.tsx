@@ -5,12 +5,15 @@ import {
   findNodeHandle,
   Image,
   Linking,
+  Modal,
   Platform,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
   View,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
   type StyleProp,
   type TextStyle,
   type ViewStyle,
@@ -20,12 +23,13 @@ import {
   font,
   radius,
   space,
+  topInset,
   useTheme,
   useThemedStyles,
   type Palette,
   type Theme,
 } from './theme';
-import { highlight, type SyntaxKind } from './syntax';
+import { highlight, highlightLines, type SyntaxKind } from './syntax';
 import { TableModal } from './chat/TableModal';
 import { BrandIcon } from './components';
 import { openWorkspaceFile } from '../lib/fileActions';
@@ -33,7 +37,11 @@ import { looksLikeWorkspaceFileRef, normalizeWorkspaceRelPath } from '../lib/gen
 import { captureAndShareView, captureAndSaveView } from '../lib/host';
 import { store } from './useStore';
 import { splitStableMarkdown } from './markdown/split';
-import { computeShareTableWeights } from './markdown/tableLayout';
+import {
+  computeColumnWidths,
+  computeShareTableWeights,
+  computeVisibleColumnRange,
+} from './markdown/tableLayout';
 import { useSmoothedText } from './streaming/useSmoothedText';
 
 type SyntaxStyles = Record<SyntaxKind, TextStyle>;
@@ -577,9 +585,16 @@ function parseMarkdownBlocks(rawText: string): BlockItem[] {
  * ------------------------------------------------------------------ */
 
 function CodeBlockView({ lang, code }: { lang: string; code: string }): React.ReactElement {
+  const { palette } = useTheme();
   const { styles, syntax, forShareCard } = useMarkdownStyles();
   const [copied, setCopied] = React.useState(false);
+  const [copiedLine, setCopiedLine] = React.useState<number | null>(null);
+  const [wrap, setWrap] = React.useState(false);
+  const [fullscreen, setFullscreen] = React.useState(false);
+  const [modalFontSize, setModalFontSize] = React.useState(12);
+  const [scrolledHoriz, setScrolledHoriz] = React.useState(false);
   const timerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lineTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const handleCopy = React.useCallback(async () => {
     const ok = await copyToClipboard(code);
@@ -592,16 +607,96 @@ function CodeBlockView({ lang, code }: { lang: string; code: string }): React.Re
     }
   }, [code]);
 
+  const handleCopyLine = React.useCallback(async (lineNo: number, lineText: string) => {
+    const ok = await copyToClipboard(lineText);
+    if (ok) {
+      setCopiedLine(lineNo);
+      if (lineTimerRef.current) clearTimeout(lineTimerRef.current);
+      lineTimerRef.current = setTimeout(() => {
+        setCopiedLine(null);
+      }, 1400);
+    }
+  }, []);
+
   React.useEffect(() => {
     return () => {
       if (timerRef.current) clearTimeout(timerRef.current);
+      if (lineTimerRef.current) clearTimeout(lineTimerRef.current);
     };
   }, []);
 
   const displayLang = lang ? lang.toUpperCase() : 'TEXT';
-  const tokens = React.useMemo(() => highlight(code, lang), [code, lang]);
-  const codeText = (
-    <Text style={[styles.codeBlockText, forShareCard && styles.codeBlockTextShare]} selectable={!forShareCard}>
+  const rawLines = React.useMemo(() => code.split('\n'), [code]);
+  const lineTokens = React.useMemo(
+    () => (forShareCard ? [] : highlightLines(code, lang)),
+    [code, forShareCard, lang],
+  );
+  const tokens = React.useMemo(
+    () => (forShareCard ? highlight(code, lang) : []),
+    [code, forShareCard, lang],
+  );
+  const maxLineLen = React.useMemo(
+    () => rawLines.reduce((max, l) => Math.max(max, l.length), 0),
+    [rawLines],
+  );
+  const showLineGutter = !forShareCard && rawLines.length <= 400;
+  const gutterWidth = Math.max(22, String(rawLines.length).length * 8 + 10);
+
+  const renderNumberedLines = (fontSizeOverride?: number, allowWrap = wrap): React.ReactElement => {
+    const lineHeightOverride = fontSizeOverride ? Math.round(fontSizeOverride * 1.48) : undefined;
+    return (
+      <View style={allowWrap ? styles.codeLinesWrap : styles.codeLinesCol}>
+        {lineTokens.map((toks, idx) => {
+          const lineNo = idx + 1;
+          const isLineCopied = copiedLine === lineNo;
+          return (
+            <View key={idx} style={styles.codeLineRow}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`复制第 ${lineNo} 行代码`}
+                onPress={() => void handleCopyLine(lineNo, rawLines[idx] ?? '')}
+                style={[
+                  styles.codeLineNumBtn,
+                  { width: gutterWidth },
+                  isLineCopied && styles.codeLineNumBtnCopied,
+                ]}
+              >
+                <Text style={[styles.codeLineNumText, isLineCopied && styles.codeLineNumTextCopied]}>
+                  {isLineCopied ? '✓' : lineNo}
+                </Text>
+              </Pressable>
+              <Text
+                selectable
+                style={[
+                  styles.codeBlockText,
+                  allowWrap && styles.codeLineTextWrap,
+                  fontSizeOverride !== undefined && {
+                    fontSize: fontSizeOverride,
+                    lineHeight: lineHeightOverride,
+                  },
+                ]}
+              >
+                {toks.length === 0
+                  ? ' '
+                  : toks.map((token, ti) =>
+                      token.kind === 'plain' ? (
+                        token.text
+                      ) : (
+                        <Text key={ti} style={syntax[token.kind]}>
+                          {token.text}
+                        </Text>
+                      ),
+                    )}
+              </Text>
+            </View>
+          );
+        })}
+      </View>
+    );
+  };
+
+  const shareCodeText = (
+    <Text style={[styles.codeBlockText, styles.codeBlockTextShare]}>
       {tokens.map((token, i) =>
         token.kind === 'plain' ? (
           token.text
@@ -614,39 +709,160 @@ function CodeBlockView({ lang, code }: { lang: string; code: string }): React.Re
     </Text>
   );
 
+  const inlinePlainCode = !showLineGutter ? (
+    <Text style={[styles.codeBlockText, wrap && styles.codeLineTextWrap]} selectable>
+      {code}
+    </Text>
+  ) : null;
+
   return (
     <View style={styles.codeBlockWrap}>
       <View style={styles.codeBlockHeader}>
-        <Text style={styles.codeBlockLang}>{displayLang}</Text>
-        {!forShareCard ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="复制代码"
-            onPress={handleCopy}
-            hitSlop={6}
-            style={({ pressed }) => [
-              styles.codeCopyBtn,
-              copied && styles.codeCopyBtnCopied,
-              pressed && styles.codeCopyBtnPressed,
-            ]}
-          >
-            <Text style={[styles.codeCopyText, copied && styles.codeCopyTextCopied]}>
-              {copied ? '✓ 已复制' : '❐ 复制'}
+        <View style={styles.codeHeaderLeft}>
+          <Text style={styles.codeBlockLang}>{displayLang}</Text>
+          {!forShareCard ? (
+            <Text style={styles.codeMetaText}>
+              {rawLines.length} 行{copiedLine !== null ? ` · ✓ L${copiedLine} 已复制` : ''}
             </Text>
-          </Pressable>
+          ) : null}
+        </View>
+        {!forShareCard ? (
+          <View style={styles.codeHeaderActions}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={wrap ? '切换横向滚动' : '切换自动换行'}
+              onPress={() => setWrap((v) => !v)}
+              hitSlop={4}
+              style={({ pressed }) => [
+                styles.codeMiniBtn,
+                wrap && styles.codeMiniBtnActive,
+                pressed && styles.codeCopyBtnPressed,
+              ]}
+            >
+              <Text style={[styles.codeMiniText, wrap && styles.codeMiniTextActive]}>
+                {wrap ? '换行' : '滚动'}
+              </Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="全屏查看代码"
+              onPress={() => setFullscreen(true)}
+              hitSlop={4}
+              style={({ pressed }) => [styles.codeMiniBtn, pressed && styles.codeCopyBtnPressed]}
+            >
+              <BrandIcon name="external" size={12} color={palette.textDim} />
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="复制代码"
+              onPress={handleCopy}
+              hitSlop={6}
+              style={({ pressed }) => [
+                styles.codeCopyBtn,
+                copied && styles.codeCopyBtnCopied,
+                pressed && styles.codeCopyBtnPressed,
+              ]}
+            >
+              <Text style={[styles.codeCopyText, copied && styles.codeCopyTextCopied]}>
+                {copied ? '✓ 已复制' : '❐ 复制'}
+              </Text>
+            </Pressable>
+          </View>
         ) : null}
       </View>
+
       {forShareCard ? (
-        <View style={styles.codeScroll}>{codeText}</View>
+        <View style={styles.codeScroll}>{shareCodeText}</View>
+      ) : wrap ? (
+        <View style={styles.codeScroll}>
+          {showLineGutter ? renderNumberedLines(undefined, true) : inlinePlainCode}
+        </View>
       ) : (
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.codeScroll}
-        >
-          {codeText}
-        </ScrollView>
+        <View>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={maxLineLen > 42}
+            onScroll={(e) => {
+              if (!scrolledHoriz && e.nativeEvent.contentOffset.x > 12) {
+                setScrolledHoriz(true);
+              }
+            }}
+            scrollEventThrottle={32}
+            contentContainerStyle={styles.codeScroll}
+          >
+            {showLineGutter ? renderNumberedLines(undefined, false) : inlinePlainCode}
+          </ScrollView>
+          {maxLineLen > 42 && !scrolledHoriz ? (
+            <View style={styles.codeScrollHintRow} pointerEvents="none">
+              <Text style={styles.codeScrollHint}>点行号可复制单行 · 左右滑看长行 ›</Text>
+            </View>
+          ) : null}
+        </View>
       )}
+
+      {fullscreen ? (
+        <Modal visible={fullscreen} animationType="slide" onRequestClose={() => setFullscreen(false)}>
+          <View style={styles.codeModalRoot}>
+            <View style={styles.codeModalHeader}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="关闭全屏代码"
+                onPress={() => setFullscreen(false)}
+                style={styles.codeModalCloseBtn}
+              >
+                <BrandIcon name="close" size={18} color={palette.text} />
+              </Pressable>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={styles.codeModalTitle}>{displayLang} · {rawLines.length} 行</Text>
+                <Text style={styles.codeModalSub}>
+                  {copiedLine !== null ? `✓ 已复制第 ${copiedLine} 行` : '轻触左侧行号复制单行'}
+                </Text>
+              </View>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => setModalFontSize((s) => Math.max(10, s - 1))}
+                style={styles.codeMiniBtn}
+              >
+                <Text style={styles.codeMiniText}>A-</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => setModalFontSize((s) => Math.min(18, s + 1))}
+                style={styles.codeMiniBtn}
+              >
+                <Text style={styles.codeMiniText}>A+</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => setWrap((v) => !v)}
+                style={[styles.codeMiniBtn, wrap && styles.codeMiniBtnActive]}
+              >
+                <Text style={[styles.codeMiniText, wrap && styles.codeMiniTextActive]}>
+                  {wrap ? '换行' : '滚动'}
+                </Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                onPress={handleCopy}
+                style={[styles.codeCopyBtn, copied && styles.codeCopyBtnCopied]}
+              >
+                <Text style={[styles.codeCopyText, copied && styles.codeCopyTextCopied]}>
+                  {copied ? '✓ 已复制' : '❐ 复制'}
+                </Text>
+              </Pressable>
+            </View>
+            <ScrollView style={{ flex: 1 }} contentContainerStyle={styles.codeModalBody}>
+              {wrap ? (
+                renderNumberedLines(modalFontSize, true)
+              ) : (
+                <ScrollView horizontal showsHorizontalScrollIndicator>
+                  {renderNumberedLines(modalFontSize, false)}
+                </ScrollView>
+              )}
+            </ScrollView>
+          </View>
+        </Modal>
+      ) : null}
     </View>
   );
 }
@@ -703,15 +919,32 @@ function TableView({
   align: Array<'left' | 'center' | 'right'>;
   rows: string[][];
 }): React.ReactElement {
+  const { palette } = useTheme();
   const { styles, forShareCard } = useMarkdownStyles();
   const [modalOpen, setModalOpen] = React.useState(false);
   const [copied, setCopied] = React.useState(false);
+  const [copiedCell, setCopiedCell] = React.useState(false);
   const [saved, setSaved] = React.useState(false);
+  const [scrollX, setScrollX] = React.useState(0);
+  const [viewportWidth, setViewportWidth] = React.useState(0);
   const tableRef = React.useRef<React.ComponentRef<typeof View>>(null);
+  const horizRef = React.useRef<React.ElementRef<typeof ScrollView>>(null);
   const wide = header.length >= 4;
   const shareWeights = React.useMemo(
     () => (forShareCard ? computeShareTableWeights(header, rows) : []),
     [forShareCard, header, rows],
+  );
+  const colWidths = React.useMemo(
+    () => (forShareCard ? [] : computeColumnWidths(header, rows)),
+    [forShareCard, header, rows],
+  );
+  const totalWidth = React.useMemo(
+    () => colWidths.reduce((sum, w) => sum + w, 0),
+    [colWidths],
+  );
+  const visibleRange = React.useMemo(
+    () => computeVisibleColumnRange(scrollX, viewportWidth || totalWidth, colWidths),
+    [colWidths, scrollX, totalWidth, viewportWidth],
   );
   const cellAlign = (col: number): TextStyleAlign => {
     return align[col] ?? 'left';
@@ -733,6 +966,13 @@ function TableView({
     setTimeout(() => setCopied(false), 2000);
   };
 
+  const handleCopyCell = (cell: string) => {
+    if (!cell || forShareCard) return;
+    Clipboard.setString(cell);
+    setCopiedCell(true);
+    setTimeout(() => setCopiedCell(false), 1400);
+  };
+
   const handleSaveImage = () => {
     if (!tableRef.current) return;
     const node = findNodeHandle(tableRef.current);
@@ -752,11 +992,16 @@ function TableView({
     void captureAndShareView(node, '表格分享');
   };
 
+  const hasOverflow = !forShareCard && viewportWidth > 0 && totalWidth > viewportWidth + 8;
+
   const tableGrid = (
     <View
       ref={tableRef}
       collapsable={false}
-      style={[styles.tableGrid, forShareCard && styles.tableGridShare]}
+      style={[
+        styles.tableGrid,
+        forShareCard ? styles.tableGridShare : { width: Math.max(viewportWidth, totalWidth) || undefined },
+      ]}
     >
       <View style={[styles.tableRow, styles.tableHeaderRow, forShareCard && styles.tableRowShare]}>
         {header.map((cell, col) => (
@@ -770,8 +1015,8 @@ function TableView({
                     wide ? styles.tableCellShareNarrow : null,
                     { flex: shareWeights[col] ?? 1, minWidth: 0 },
                   ]
-                : wide
-                  ? styles.tableCellWide
+                : colWidths[col] !== undefined
+                  ? { width: colWidths[col] }
                   : { flex: 1 },
             ]}
           >
@@ -793,27 +1038,39 @@ function TableView({
         >
           {header.map((_, col) => {
             const cell = row[col] ?? '';
+            const cellStyle = [
+              styles.tableCell,
+              col === 0 ? styles.tableCellFirst : null,
+              forShareCard
+                ? [
+                    wide ? styles.tableCellShareNarrow : null,
+                    { flex: shareWeights[col] ?? 1, minWidth: 0 },
+                  ]
+                : colWidths[col] !== undefined
+                  ? { width: colWidths[col] }
+                  : { flex: 1 },
+            ];
+            if (forShareCard) {
+              return (
+                <View key={col} style={cellStyle}>
+                  <InlineText
+                    text={cell}
+                    baseStyle={{ ...styles.tableCellText, textAlign: cellAlign(col) }}
+                  />
+                </View>
+              );
+            }
             return (
-              <View
+              <Pressable
                 key={col}
-                style={[
-                  styles.tableCell,
-                  col === 0 ? styles.tableCellFirst : null,
-                  forShareCard
-                    ? [
-                        wide ? styles.tableCellShareNarrow : null,
-                        { flex: shareWeights[col] ?? 1, minWidth: 0 },
-                      ]
-                    : wide
-                      ? styles.tableCellWide
-                      : { flex: 1 },
-                ]}
+                onPress={() => handleCopyCell(cell)}
+                style={({ pressed }) => [cellStyle, pressed && styles.tableCellPressed]}
               >
                 <InlineText
                   text={cell}
                   baseStyle={{ ...styles.tableCellText, textAlign: cellAlign(col) }}
                 />
-              </View>
+              </Pressable>
             );
           })}
         </View>
@@ -827,9 +1084,14 @@ function TableView({
 
   return (
     <View style={styles.tableCardContainer}>
-      {/* 顶部固定操作栏（严格对齐 WorkBuddy：左侧「表格」，右侧 4 个固定操作图标：复制、存图、全屏、分享） */}
       <View style={styles.tableTopBar}>
-        <Text style={styles.tableTopTitle}>表格</Text>
+        <View style={styles.tableTopTitleRow}>
+          <Text style={styles.tableTopTitle}>表格</Text>
+          <Text style={styles.tableCountText}>
+            {header.length}×{rows.length}
+            {copiedCell ? ' · ✓ 已复制单元格' : hasOverflow ? ` · 第 ${visibleRange.startCol}-${visibleRange.endCol} 列` : ''}
+          </Text>
+        </View>
         <View style={styles.tableTopActions}>
           <Pressable
             accessibilityRole="button"
@@ -838,7 +1100,7 @@ function TableView({
             style={({ pressed }) => [styles.tableIconBtn, pressed && styles.tableIconBtnPressed]}
             hitSlop={6}
           >
-            <BrandIcon name={copied ? 'check' : 'copy'} size={15} color={copied ? '#10B981' : '#64748B'} />
+            <BrandIcon name={copied ? 'check' : 'copy'} size={15} color={copied ? palette.ok : palette.textFaint} />
           </Pressable>
           <Pressable
             accessibilityRole="button"
@@ -847,7 +1109,7 @@ function TableView({
             style={({ pressed }) => [styles.tableIconBtn, pressed && styles.tableIconBtnPressed]}
             hitSlop={6}
           >
-            <BrandIcon name={saved ? 'check' : 'image'} size={15} color={saved ? '#10B981' : '#64748B'} />
+            <BrandIcon name={saved ? 'check' : 'image'} size={15} color={saved ? palette.ok : palette.textFaint} />
           </Pressable>
           <Pressable
             accessibilityRole="button"
@@ -856,7 +1118,7 @@ function TableView({
             style={({ pressed }) => [styles.tableIconBtn, pressed && styles.tableIconBtnPressed]}
             hitSlop={6}
           >
-            <BrandIcon name="external" size={15} color="#64748B" />
+            <BrandIcon name="external" size={15} color={palette.textFaint} />
           </Pressable>
           <Pressable
             accessibilityRole="button"
@@ -865,15 +1127,41 @@ function TableView({
             style={({ pressed }) => [styles.tableIconBtn, pressed && styles.tableIconBtnPressed]}
             hitSlop={6}
           >
-            <BrandIcon name="share" size={15} color="#64748B" />
+            <BrandIcon name="share" size={15} color={palette.textFaint} />
           </Pressable>
         </View>
       </View>
 
       {/* 横向滚动表格正文：截图 Ref 仅挂载在包含所有列完整宽度的 tableGrid 上，不包含上方操作栏 */}
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tableScrollContent}>
+      <ScrollView
+        ref={horizRef}
+        horizontal
+        showsHorizontalScrollIndicator={hasOverflow}
+        onLayout={(e) => setViewportWidth(e.nativeEvent.layout.width)}
+        onScroll={(e: NativeSyntheticEvent<NativeScrollEvent>) => {
+          setScrollX(e.nativeEvent.contentOffset.x);
+        }}
+        scrollEventThrottle={16}
+        contentContainerStyle={styles.tableScrollContent}
+      >
         {tableGrid}
       </ScrollView>
+
+      {hasOverflow ? (
+        <View style={styles.tableRulerTrack}>
+          <View
+            style={[
+              styles.tableRulerThumb,
+              {
+                width: `${Math.max(16, Math.min(100, Math.round((viewportWidth / totalWidth) * 100)))}%`,
+                marginLeft: `${Math.round(
+                  visibleRange.ratio * Math.max(0, 84 - Math.round((viewportWidth / totalWidth) * 100)),
+                )}%`,
+              },
+            ]}
+          />
+        </View>
+      ) : null}
 
       {modalOpen ? (
         <TableModal
@@ -1418,12 +1706,53 @@ const createStyles = ({ palette: c, semantic: s }: Theme) =>
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: c.border,
   },
+  codeHeaderLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    flex: 1,
+    minWidth: 0,
+  },
+  codeHeaderActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
   codeBlockLang: {
     fontFamily: font.mono,
     fontSize: 11,
     color: c.textFaint,
     fontWeight: '600',
     letterSpacing: 0.5,
+  },
+  codeMetaText: {
+    fontFamily: font.mono,
+    fontSize: 10.5,
+    color: c.textFaint,
+  },
+  codeMiniBtn: {
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: radius.sm,
+    backgroundColor: c.glass,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: c.border,
+    minHeight: 22,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  codeMiniBtnActive: {
+    backgroundColor: c.blueSoft,
+    borderColor: c.blue,
+  },
+  codeMiniText: {
+    fontSize: 10.5,
+    color: c.textDim,
+    fontWeight: '500',
+  },
+  codeMiniTextActive: {
+    color: c.blue,
+    fontWeight: '600',
   },
   codeCopyBtn: {
     paddingHorizontal: 8,
@@ -1448,15 +1777,90 @@ const createStyles = ({ palette: c, semantic: s }: Theme) =>
     color: c.ok,
     fontWeight: '600',
   },
-  codeScroll: { padding: 12 },
+  codeScroll: { padding: 10 },
+  codeLinesCol: { gap: 1 },
+  codeLinesWrap: { gap: 2, width: '100%' },
+  codeLineRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+  },
+  codeLineNumBtn: {
+    paddingRight: 8,
+    paddingVertical: 0.5,
+    alignItems: 'flex-end',
+  },
+  codeLineNumBtnCopied: {
+    backgroundColor: c.okSoft,
+    borderRadius: radius.xs,
+  },
+  codeLineNumText: {
+    fontFamily: font.mono,
+    fontSize: 10.5,
+    lineHeight: 17,
+    color: c.textFaint,
+    opacity: 0.72,
+  },
+  codeLineNumTextCopied: {
+    color: c.ok,
+    opacity: 1,
+    fontWeight: '700',
+  },
   codeBlockText: {
     fontFamily: font.mono,
     fontSize: 11.5,
     lineHeight: 17,
     color: c.codeText,
   },
+  codeLineTextWrap: {
+    flex: 1,
+    flexShrink: 1,
+  },
   codeBlockTextShare: {
     flexShrink: 1,
+  },
+  codeScrollHintRow: {
+    paddingHorizontal: 10,
+    paddingBottom: 6,
+    alignItems: 'flex-end',
+  },
+  codeScrollHint: {
+    color: c.textFaint,
+    fontSize: 10,
+  },
+  codeModalRoot: {
+    flex: 1,
+    backgroundColor: c.bg,
+    paddingTop: topInset,
+  },
+  codeModalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: space.lg,
+    paddingVertical: space.sm,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: c.border,
+  },
+  codeModalCloseBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: c.glassStrong,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  codeModalTitle: {
+    color: c.text,
+    fontSize: 14,
+    fontWeight: '700',
+    fontFamily: font.mono,
+  },
+  codeModalSub: {
+    color: c.textFaint,
+    fontSize: 11,
+  },
+  codeModalBody: {
+    padding: space.md,
   },
   /* 图片 */
   imageCard: {
@@ -1510,15 +1914,10 @@ const createStyles = ({ palette: c, semantic: s }: Theme) =>
   tableCardContainer: {
     marginVertical: 8,
     borderRadius: radius.md,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    backgroundColor: '#FFFFFF',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: c.borderStrong,
+    backgroundColor: c.bgElevated,
     overflow: 'hidden',
-    shadowColor: '#000000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.04,
-    shadowRadius: 6,
-    elevation: 2,
   },
   tableTopBar: {
     flexDirection: 'row',
@@ -1526,12 +1925,19 @@ const createStyles = ({ palette: c, semantic: s }: Theme) =>
     justifyContent: 'space-between',
     paddingHorizontal: 12,
     paddingVertical: 8,
-    backgroundColor: '#F8FAFC',
-    borderBottomWidth: 1,
-    borderBottomColor: '#E2E8F0',
+    backgroundColor: c.glassStrong,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: c.border,
+  },
+  tableTopTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    flex: 1,
+    minWidth: 0,
   },
   tableTopTitle: {
-    color: '#0F172A',
+    color: c.text,
     fontSize: 13,
     fontWeight: '700',
   },
@@ -1552,9 +1958,20 @@ const createStyles = ({ palette: c, semantic: s }: Theme) =>
   },
   tableGrid: {
     alignSelf: 'flex-start',
-    backgroundColor: '#FFFFFF',
+    backgroundColor: c.bgElevated,
     borderRadius: radius.sm,
     overflow: 'hidden',
+  },
+  tableCellPressed: {
+    backgroundColor: c.blueSoft,
+  },
+  tableRulerTrack: {
+    height: 2,
+    backgroundColor: c.glassStrong,
+  },
+  tableRulerThumb: {
+    height: 2,
+    backgroundColor: c.blue,
   },
   tableGridShare: {
     alignSelf: 'stretch',

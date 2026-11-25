@@ -55,3 +55,110 @@ export function computeShareTableWeights(header: string[], rows: string[][]): nu
 
   return weights;
 }
+
+/**
+ * 计算互动表格（消息内 & 全屏弹窗）各列的真实像素宽度：
+ * - 短列紧凑（最低 76px）
+ * - 长列适度放宽（最高 260px，随 fontSize 微调），避免短列过宽、长列过窄
+ */
+export function computeColumnWidths(
+  header: string[],
+  rows: string[][],
+  fontSize = 12,
+): number[] {
+  const colCount = header.length;
+  if (colCount <= 0) return [];
+  const scale = Math.max(0.85, fontSize / 12);
+  const minW = Math.round(76 * scale);
+  const maxW = Math.round(256 * scale);
+  const sampleRows = rows.slice(0, 60);
+  const widths: number[] = [];
+
+  for (let c = 0; c < colCount; c += 1) {
+    const headerW = visualTextWidth(header[c] ?? '');
+    let maxBodyW = 0;
+    let sumBodyW = 0;
+    let bodyCount = 0;
+    for (const row of sampleRows) {
+      const w = visualTextWidth(row[c] ?? '');
+      if (w > 0) {
+        sumBodyW += w;
+        bodyCount += 1;
+        if (w > maxBodyW) maxBodyW = w;
+      }
+    }
+    const avgBodyW = bodyCount > 0 ? sumBodyW / bodyCount : 0;
+    const effectiveChars = Math.max(headerW, avgBodyW * 0.5 + maxBodyW * 0.5);
+    const px = Math.round((effectiveChars * 7.8 + 26) * scale);
+    widths.push(Math.max(minW, Math.min(maxW, px)));
+  }
+  return widths;
+}
+
+export function computeColumnOffsets(widths: number[]): number[] {
+  const offsets: number[] = [];
+  let acc = 0;
+  for (const w of widths) {
+    offsets.push(acc);
+    acc += w;
+  }
+  return offsets;
+}
+
+export interface VisibleColumnRange {
+  startCol: number;
+  endCol: number;
+  totalCols: number;
+  leftHidden: boolean;
+  rightHidden: boolean;
+  ratio: number;
+}
+
+export function computeVisibleColumnRange(
+  scrollX: number,
+  viewportWidth: number,
+  widths: number[],
+): VisibleColumnRange {
+  const totalCols = widths.length;
+  if (totalCols === 0) {
+    return {
+      startCol: 0,
+      endCol: 0,
+      totalCols: 0,
+      leftHidden: false,
+      rightHidden: false,
+      ratio: 0,
+    };
+  }
+  const totalWidth = widths.reduce((sum, w) => sum + w, 0);
+  const safeViewport = Math.max(1, viewportWidth);
+  const maxScroll = Math.max(0, totalWidth - safeViewport);
+  const clampedX = Math.max(0, Math.min(scrollX, maxScroll));
+
+  let acc = 0;
+  let startCol = 1;
+  let endCol = totalCols;
+  let foundStart = false;
+  for (let i = 0; i < totalCols; i += 1) {
+    const colStart = acc;
+    const colEnd = acc + widths[i]!;
+    acc = colEnd;
+    if (!foundStart && colEnd > clampedX + 12) {
+      startCol = i + 1;
+      foundStart = true;
+    }
+    if (colStart < clampedX + safeViewport - 12) {
+      endCol = i + 1;
+    }
+  }
+  if (endCol < startCol) endCol = startCol;
+
+  return {
+    startCol,
+    endCol,
+    totalCols,
+    leftHidden: clampedX > 8,
+    rightHidden: clampedX < maxScroll - 8,
+    ratio: maxScroll > 0 ? Math.min(1, clampedX / maxScroll) : 0,
+  };
+}
