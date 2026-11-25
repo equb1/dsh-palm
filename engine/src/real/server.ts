@@ -223,6 +223,15 @@ function toSummary(
   if (stats?.steps) bits.push(`${stats.steps} 步`);
   const preview = bits.length > 0 ? bits.join(' · ') : basename(v?.workingDirectory ?? item.cwd);
   const metrics = metricsFromDshProjections(v);
+  const planProj = v?.plan;
+  const planMode =
+    planProj && typeof planProj === 'object'
+      ? {
+          active: planProj.active === true,
+          ...(typeof planProj.pending === 'boolean' ? { pending: planProj.pending } : {}),
+          native: true,
+        }
+      : undefined;
   return {
     id: item.sessionId,
     title: title && title.length > 0 ? title : '(未命名会话)',
@@ -235,6 +244,7 @@ function toSummary(
     preview,
     ...(pinned ? { pinned: true } : {}),
     ...(metrics ? { metrics } : {}),
+    ...(planMode ? { planMode } : {}),
   };
 }
 
@@ -483,6 +493,25 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
           return;
         }
 
+        if (type === 'emit') {
+          const emitEvent = String(frame.event ?? '');
+          if (emitEvent === 'plan/mode') {
+            const args = (frame.args ?? frame.payload ?? {}) as Record<string, unknown>;
+            const sid = String(frame.agentId ?? args.agentId ?? args.sessionId ?? '');
+            if (sid) {
+              const active = args.active === true || args.enabled === true || args.inPlanMode === true;
+              const pending = typeof args.pending === 'boolean' ? args.pending : undefined;
+              broadcast('session.planMode', {
+                sessionId: sid,
+                active,
+                ...(pending !== undefined ? { pending } : {}),
+                native: true,
+              });
+            }
+          }
+          return;
+        }
+
         if (type !== 'waterfall') return;
 
         const eventId = String(frame.eventId ?? '');
@@ -532,6 +561,11 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
                   intent: {
                     kind: String((q.intent as Record<string, unknown>).kind ?? ''),
                     approve: String((q.intent as Record<string, unknown>).approve ?? ''),
+                    ...(typeof (q.intent as Record<string, unknown>).callId === 'string'
+                      ? { callId: String((q.intent as Record<string, unknown>).callId) }
+                      : waitCallId
+                        ? { callId: waitCallId }
+                        : {}),
                   },
                 }
               : {}),
@@ -2687,6 +2721,52 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
       };
       detail.model = { provider, model, ...(reasoningEffort ? { reasoningEffort } : {}) };
       return { session: detail };
+    },
+    'sessions.setPlanMode': async ({ sessionId, active, prompt }) => {
+      const cleanPrompt = prompt?.trim() ?? '';
+      const line = active ? (cleanPrompt ? `/plan ${cleanPrompt}` : '/plan') : '/plan off';
+      const cmdResult = await client.rpc<Record<string, unknown> | boolean | undefined>('commands/execute', {
+        agentId: sessionId,
+        line,
+        submittedAttachments: [],
+      });
+      if (
+        cmdResult === undefined ||
+        (typeof cmdResult === 'object' && cmdResult !== null && cmdResult.ok === false)
+      ) {
+        throw Object.assign(new Error('当前宿主不支持原生计划模式（commands/execute）'), {
+          code: 'unsupported' satisfies ProtocolError['code'],
+        });
+      }
+      const { items } = await client.listSessions();
+      const item = items.find((s) => s.sessionId === sessionId);
+      if (!item) {
+        throw Object.assign(new Error('会话不存在'), { code: 'not_found' satisfies ProtocolError['code'] });
+      }
+      const snap = await client.snapshot(sessionId);
+      const proj = projectRecords((snap?.records ?? []) as RealRecord[], {
+        finalizeUnfinished: !item.running,
+      });
+      const live = liveTurns.get(sessionId);
+      const detail: SessionDetail = {
+        ...toSummary(item, workspaceIdFor(item), pinnedSessions.has(sessionId), hostId),
+        turns: live ? mergeLiveTurn(proj.turns, live) : proj.turns,
+        contract: { tools: [], net: 'allow' },
+        planMode: {
+          active: item.projections?.values?.plan?.active ?? active,
+          ...(typeof item.projections?.values?.plan?.pending === 'boolean'
+            ? { pending: item.projections.values.plan.pending }
+            : {}),
+          native: true,
+        },
+      };
+      broadcast('session.planMode', {
+        sessionId,
+        active: detail.planMode!.active,
+        ...(detail.planMode!.pending !== undefined ? { pending: detail.planMode!.pending } : {}),
+        native: true,
+      });
+      return { session: detail, native: true };
     },
     'approvals.list': async ({ sessionId }: { sessionId?: string }) => {
       const out: Approval[] = [];

@@ -740,6 +740,10 @@ const handlers: { [M in Method]: Handler<M> } = {
     return { session: detail };
   },
 
+  'sessions.setPlanMode': () => {
+    throw Object.assign(new Error('sessions.setPlanMode 在模拟宿主上未实现'), { code: 'unsupported' });
+  },
+
   'models.list': () => ({
     models: [
       {

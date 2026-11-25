@@ -162,6 +162,8 @@ export interface SessionSummary {
   pinned?: boolean;
   /** 宿主上报或本地聚合的会话性能与 Token 指标 */
   metrics?: SessionMetrics;
+  /** DSH 原生 Plan Mode 状态 */
+  planMode?: { active: boolean; pending?: boolean; native?: boolean };
 }
 
 /** 会话正文搜索命中（E3 / 整页搜索） */
@@ -452,7 +454,7 @@ export interface Approval {
    * 确认型提问（引擎带 intent）才有：approve 是"批准"那个选项的文案。
    * 普通提问没有这个字段，界面就不该标推荐。
    */
-  intent?: { kind: string; approve: string };
+  intent?: { kind: string; approve: string; callId?: string };
   /** 这次要审阅的内容（确认型提问会带） */
   detail?: string;
   /**
@@ -522,6 +524,8 @@ export interface EventPayloads {
   };
   /** 账号状态变化（登录流程每个阶段都会推一次） */
   'account.updated': { account: AccountState };
+  /** DSH 原生 Plan Mode 状态变更 */
+  'session.planMode': { sessionId: string; active: boolean; pending?: boolean; native?: boolean };
   'job.progress': { jobId: string; pct: number; note?: string };
   'job.done': {
     jobId: string;
@@ -795,6 +799,8 @@ export interface RequestParams {
   'permissions.list': Record<string, never>;
   /** 切会话的权限预设（沙箱 + 审批策略一起换） */
   'sessions.setPermission': { sessionId: string; preset: string };
+  /** 开关原生 DSH Plan Mode（dsh-plan-mode commands/execute） */
+  'sessions.setPlanMode': { sessionId: string; active: boolean; prompt?: string };
   /** 切会话的模型（写进会话事件，持久） */
   'sessions.setModel': { sessionId: string; provider: string; model: string; reasoningEffort?: string };
   'approvals.list': { sessionId?: string };
@@ -923,6 +929,7 @@ export interface RequestResults {
   'attachments.upload': { receiptId: string; name?: string };
   'workspaces.create': { workspace: Workspace };
   'sessions.setPermission': { session: SessionDetail };
+  'sessions.setPlanMode': { session: SessionDetail; native: boolean };
   'approvals.list': { approvals: Approval[] };
   'approvals.resolve': { accepted: true };
   'questions.answer': { accepted: true };

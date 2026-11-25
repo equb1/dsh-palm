@@ -319,20 +319,23 @@ export function HomeScreen(): React.ReactElement {
     if (parsed) {
       if (parsed.command.id === 'plan' && parsed.args) {
         setPlanMode(true);
-        const planText =
-          state.engineKind === 'light' ? parsed.args : buildPlanPrompt(parsed.args);
         markNextStartPlan(true);
-        void store.startWith(planText, { planOnly: state.engineKind === 'light' }).then((ok) => {
-          if (ok) {
-            if (typeof overrideText !== 'string') {
-              setDraft((current) => (current === draft ? '' : current));
+        void store
+          .startWith(parsed.args, {
+            planOnly: state.engineKind === 'light',
+            planMode: true,
+          })
+          .then((ok) => {
+            if (ok) {
+              if (typeof overrideText !== 'string') {
+                setDraft((current) => (current === draft ? '' : current));
+              }
+              setPlanMode(false);
+            } else {
+              markNextStartPlan(false);
+              setDraft((current) => (current.trim().length > 0 ? current : parsed.args));
             }
-            setPlanMode(false);
-          } else {
-            markNextStartPlan(false);
-            setDraft((current) => (current.trim().length > 0 ? current : parsed.args));
-          }
-        });
+          });
         return;
       }
       if (typeof overrideText !== 'string') setDraft('');
@@ -345,22 +348,25 @@ export function HomeScreen(): React.ReactElement {
     }
     const activeCapability = findHomeCapability(activeCapabilityId);
     const effectivePlanMode = planMode || Boolean(activeCapability?.planMode);
-    const outgoing =
-      effectivePlanMode && state.engineKind !== 'light' ? buildPlanPrompt(text) : text;
     if (effectivePlanMode) markNextStartPlan(true);
     // 发送成功才清空草稿：引擎没连上/切完整引擎失败时，用户这句话不能丢
-    void store.startWith(outgoing, effectivePlanMode && state.engineKind === 'light' ? { planOnly: true } : undefined).then((ok) => {
-      if (ok) {
-        if (typeof overrideText !== 'string') {
-          setDraft((current) => (current === draft ? '' : current));
+    void store
+      .startWith(text, {
+        ...(effectivePlanMode && state.engineKind === 'light' ? { planOnly: true } : {}),
+        ...(effectivePlanMode ? { planMode: true } : {}),
+      })
+      .then((ok) => {
+        if (ok) {
+          if (typeof overrideText !== 'string') {
+            setDraft((current) => (current === draft ? '' : current));
+          }
+          if (planMode) setPlanMode(false);
+          setActiveCapabilityId(null);
+        } else {
+          if (effectivePlanMode) markNextStartPlan(false);
+          setDraft((current) => (current.trim().length > 0 ? current : text));
         }
-        if (planMode) setPlanMode(false);
-        setActiveCapabilityId(null);
-      } else {
-        if (effectivePlanMode) markNextStartPlan(false);
-        setDraft((current) => (current.trim().length > 0 ? current : text));
-      }
-    });
+      });
   };
 
   const handlePickAttachment = (kind: AttachmentKind): void => {

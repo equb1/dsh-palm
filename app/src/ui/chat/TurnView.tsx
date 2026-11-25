@@ -454,6 +454,8 @@ function renderBlock(
   selectionResetKey?: number,
   isPastTurn = false,
   interactiveDisabled = false,
+  onOpenNativePlanReview?: (approval: Approval) => void,
+  onApproveNativePlan?: (approval: Approval) => void,
 ): React.ReactElement | null {
   switch (block.kind) {
     case 'thinking':
@@ -490,6 +492,38 @@ function renderBlock(
     case 'approval': {
       const view = approvalBlockView(block, approvals, { isPastTurn });
       if (!view) return null;
+      if (view.mode === 'interactive' && view.approval.intent?.kind === 'plan-review') {
+        return (
+          <PlanCard
+            key={block.id}
+            text={view.approval.detail ?? view.approval.summary}
+            status="pending"
+            fontScale={fontScale}
+            onOpenReview={() => onOpenNativePlanReview?.(view.approval)}
+            onApprove={!interactiveDisabled && onApproveNativePlan ? () => onApproveNativePlan(view.approval) : undefined}
+          />
+        );
+      }
+      if (view.mode === 'readonly' && block.snapshot?.intent?.kind === 'plan-review') {
+        const snap = block.snapshot;
+        const approveLabel = snap.intent?.approve || 'Approve';
+        const isApproved =
+          view.qa.status === 'approved' ||
+          (view.qa.status === 'answered' &&
+            !view.qa.selected.includes('Keep planning') &&
+            (view.qa.selected.includes(approveLabel) || snap.resolution?.decision === 'approve'));
+        return (
+          <PlanCard
+            key={block.id}
+            text={snap.detail ?? snap.summary}
+            approved={isApproved}
+            superseded={!isApproved}
+            status={isApproved ? 'approved' : 'superseded'}
+            fontScale={fontScale}
+            onOpenReview={() => onOpenNativePlanReview?.(snap)}
+          />
+        );
+      }
       return view.mode === 'interactive' ? (
         <ApprovalCard key={block.id} approval={view.approval} disabled={interactiveDisabled} />
       ) : (
@@ -734,6 +768,8 @@ const AssistantTurn = React.memo(function AssistantTurn({
   isPastTurn = false,
   interactiveDisabled = false,
   lastStreamActivityAt,
+  onOpenNativePlanReview,
+  onApproveNativePlan,
 }: {
   turn: Turn;
   approvals: Record<string, Approval>;
@@ -759,6 +795,8 @@ const AssistantTurn = React.memo(function AssistantTurn({
   isPastTurn?: boolean;
   interactiveDisabled?: boolean;
   lastStreamActivityAt?: number;
+  onOpenNativePlanReview?: (approval: Approval) => void;
+  onApproveNativePlan?: (approval: Approval) => void;
 }): React.ReactElement {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
@@ -942,6 +980,8 @@ const AssistantTurn = React.memo(function AssistantTurn({
                   selectionResetKey,
                   isPastTurn,
                   interactiveDisabled,
+                  onOpenNativePlanReview,
+                  onApproveNativePlan,
                 )}
               </React.Fragment>
             )),
@@ -986,6 +1026,8 @@ const AssistantTurn = React.memo(function AssistantTurn({
                   selectionResetKey,
                   isPastTurn,
                   interactiveDisabled,
+                  onOpenNativePlanReview,
+                  onApproveNativePlan,
                 )}
               </React.Fragment>
             )),
@@ -1128,6 +1170,8 @@ interface TurnViewProps {
   isPastTurn?: boolean;
   interactiveDisabled?: boolean;
   lastStreamActivityAt?: number;
+  onOpenNativePlanReview?: (approval: Approval) => void;
+  onApproveNativePlan?: (approval: Approval) => void;
 }
 
 const UserBubble = React.memo(function UserBubble({
@@ -1237,6 +1281,8 @@ function TurnViewImpl({
   isPastTurn = false,
   interactiveDisabled = false,
   lastStreamActivityAt,
+  onOpenNativePlanReview,
+  onApproveNativePlan,
 }: TurnViewProps): React.ReactElement {
   if (turn.role === 'user') {
     const text = turn.blocks
@@ -1285,6 +1331,8 @@ function TurnViewImpl({
       speechSupported={speechSupported}
       speakingTurnId={speakingTurnId}
       onToggleSpeak={onToggleSpeak}
+      onOpenNativePlanReview={onOpenNativePlanReview}
+      onApproveNativePlan={onApproveNativePlan}
     />
   );
 }
