@@ -56,7 +56,7 @@ export function HostScreen({ onClose }: { onClose: () => void }): React.ReactEle
               <Text style={styles.k}>引擎</Text>
               <Text style={styles.v}>
                 {state.engineKind === 'light'
-                  ? '轻引擎（本机）'
+                  ? '快速模式（本机）'
                   : state.engineKind === 'remote'
                     ? '远程宿主'
                     : '—'}

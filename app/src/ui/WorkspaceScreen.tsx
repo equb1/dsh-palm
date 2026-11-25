@@ -109,7 +109,7 @@ export function WorkspaceScreen(): React.ReactElement {
         )}
 
         <Text style={styles.footnote}>
-          轻引擎只有固定的 `/workspace` 一个工作区；多工作区创建/置顶/分组在 M2。
+          快速模式只有固定的 `/workspace` 一个工作区；多工作区创建/置顶/分组在 M2。
         </Text>
       </ScrollView>
     </View>

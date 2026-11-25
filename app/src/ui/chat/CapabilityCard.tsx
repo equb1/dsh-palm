@@ -57,28 +57,28 @@ export function CapabilityCard({ block }: { block: CapabilityBlock }): React.Rea
   })();
 
   const hint = (() => {
-    if (settled === 'stay') return '已留在轻引擎；需要时重新点「用完整模式继续」。';
+    if (settled === 'stay') return '已留在快速模式；需要时重新点「用完整模式继续」。';
     if (settled === 'handed' || block.status === 'handed_off') {
-      return '已交接，接下来由完整引擎继续；已完成的步骤不会重做。';
+      return '已交接，接下来由完整模式继续；已完成的步骤不会重做。';
     }
     if (!disabled) return undefined;
-    if (!hostAvailable) return '这台设备不支持完整引擎（需要原生构建）';
+    if (!hostAvailable) return '这台设备不支持完整模式（需要原生构建）';
     if (busy) return '正在执行回合，等这一轮结束再试';
     if (approvals > 0) return '还有审批/提问等着处理，处理完再试';
-    if (starting) return '完整引擎正在启动，请稍候';
+    if (starting) return '完整模式正在启动，请稍候';
     return '交接进行中…';
   })();
 
   return (
     <ChatCard
-      title="这个操作需要完整引擎"
+      title="这个操作需要完整模式"
       tone="warn"
       badge={{ label: '缺能力', tone: 'warn' }}
       actions={
         settled === 'idle' ? (
           <>
             <Btn
-              label="留在轻引擎"
+              label="留在快速模式"
               kind="ghost"
               disabled={pending}
               onPress={() => {
@@ -115,7 +115,7 @@ export function CapabilityCard({ block }: { block: CapabilityBlock }): React.Rea
 
       {isBash ? (
         <View style={styles.warning}>
-          <Text style={styles.warningTitle}>完整引擎执行命令需要完全权限（danger-full-access）</Text>
+          <Text style={styles.warningTitle}>完整模式执行命令需要完全权限（danger-full-access）</Text>
           <Text style={styles.warningBody}>
             确认后会把这条会话切到 danger-full-access；命令只会在 proot 的 /root/work 里执行。
           </Text>

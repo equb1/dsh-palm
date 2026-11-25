@@ -344,7 +344,7 @@ export function checkToolCapability(input: CapabilityInput): CapabilityResult {
       code: 'capability_missing',
       tool: name,
       summary: `调用 ${name}`,
-      reason: `轻引擎没有「${name}」这个工具；它属于完整引擎（proot）的能力。`,
+      reason: `快速模式没有「${name}」这个工具；它属于完整模式的能力。`,
       missing: [name],
     };
   }
@@ -360,7 +360,7 @@ export function checkToolCapability(input: CapabilityInput): CapabilityResult {
         tool: 'bash',
         summary: shellSummary(command),
         reason:
-          '轻引擎的 bash 是受限 shell，没有 Python/Node/git/ffmpeg/apt/make/编译器；' +
+          '快速模式的 bash 是受限 shell，没有 Python/Node/git/ffmpeg/apt/make/编译器；' +
           '这条命令整条都不会执行（不会只跑前半段）。',
         missing: inspected.missing,
         command,
@@ -378,7 +378,7 @@ export function checkToolCapability(input: CapabilityInput): CapabilityResult {
         code: 'capability_missing',
         tool: 'read_file',
         summary: `读取 ${path}`,
-        reason: `文件约 ${(size / 1024 / 1024).toFixed(1)}MB，超过轻引擎单次读取上限 10MB；完整引擎可以直接读。`,
+        reason: `文件约 ${(size / 1024 / 1024).toFixed(1)}MB，超过快速模式单次读取上限 10MB；完整模式可以直接读。`,
         missing: ['read_file:>10MB'],
         command: path,
       };

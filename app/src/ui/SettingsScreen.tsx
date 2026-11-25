@@ -362,15 +362,15 @@ export function SettingsScreen(): React.ReactElement {
       rows: [
         {
           id: 'light-engine',
-          title: '轻引擎渠道',
+          title: '快速模式渠道',
           value: lightModel,
-          icon: '轻',
+          icon: '快',
           tone: 'green',
           onPress: () => setRoute('light'),
         },
         {
           id: 'full-engine',
-          title: '完整引擎',
+          title: '完整模式',
           value: hostAvailable ? hostLabel : '不支持',
           icon: '全',
           tone: 'green',
@@ -424,7 +424,7 @@ export function SettingsScreen(): React.ReactElement {
           value: state.autoApproveCommands ? '开' : '关',
           icon: '盾',
           tone: 'amber',
-          hint: '默认关；只影响本机完整引擎',
+          hint: '默认关；只影响本机完整模式',
           onPress: () => store.setAutoApproveCommands(!state.autoApproveCommands),
         },
       ],

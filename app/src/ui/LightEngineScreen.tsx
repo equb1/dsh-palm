@@ -113,7 +113,7 @@ export function LightEngineScreen({ onClose }: { onClose: () => void }): React.R
     const snapshot = store.getSnapshot();
     if (snapshot.conn === 'connected' && snapshot.engineKind === 'light') {
       await saveLightConfig(setup);
-      setNote('已连上轻引擎，回到主界面开始聊。');
+      setNote('已连上快速模式，回到主界面开始聊。');
       onClose();
     } else {
       setNote(snapshot.error ?? '连接失败');
@@ -142,7 +142,7 @@ export function LightEngineScreen({ onClose }: { onClose: () => void }): React.R
         providerName: 'DeepSeek 账号',
         authMode: 'account',
       });
-      setNote('已用 DeepSeek 账号连上轻引擎。');
+      setNote('已用 DeepSeek 账号连上快速模式。');
       onClose();
     } else {
       setNote(snapshot.error ?? '连接失败');
@@ -160,7 +160,7 @@ export function LightEngineScreen({ onClose }: { onClose: () => void }): React.R
     <View style={styles.root}>
       <View style={styles.header}>
         <IconButton glyph="‹" label="返回" onPress={onClose} />
-        <Text style={styles.title}>轻引擎渠道</Text>
+        <Text style={styles.title}>快速模式渠道</Text>
         <Pill style={{ marginLeft: 'auto' }}>
           <Text style={[styles.status, connected && { color: palette.ok }]}>
             {connected ? '已连接' : state.conn === 'connecting' ? '连接中' : '未连接'}
@@ -192,8 +192,8 @@ export function LightEngineScreen({ onClose }: { onClose: () => void }): React.R
               </View>
               <Text style={styles.hint}>
                 {accountToken
-                  ? '检测到 dsh 账号已登录，轻引擎可以直接复用账号 token，不需要再填 API Key。'
-                  : '轻引擎不依赖 dsh 账号，需要一个 OpenAI 兼容渠道：Base URL、模型、API Key。没有 Key 也可以先用完整模式。'}
+                  ? '检测到 dsh 账号已登录，快速模式可以直接复用账号 token，不需要再填 API Key。'
+                  : '快速模式不依赖 dsh 账号，需要一个 OpenAI 兼容渠道：Base URL、模型、API Key。没有 Key 也可以先用完整模式。'}
               </Text>
               <View style={styles.actions}>
                 {accountToken ? (
@@ -271,7 +271,7 @@ export function LightEngineScreen({ onClose }: { onClose: () => void }): React.R
               </Pill>
             </View>
             <Text style={styles.hint}>
-              轻引擎自带 agent loop：会话 / 流式 / 审批 / 提问，工具是 bash + 读写文件 + 提问。
+              快速模式自带 agent loop：会话 / 流式 / 审批 / 提问，工具是 bash + 读写文件 + 提问。
               Key 只存本机 SecureStore，不经过宿主。
             </Text>
 
@@ -413,7 +413,7 @@ export function LightEngineScreen({ onClose }: { onClose: () => void }): React.R
           <View style={styles.actions}>
             <Btn label="填入 DeepSeek 默认" kind="ghost" onPress={fillDefault} style={{ flex: 1 }} />
             <Btn
-              label={connecting ? '连接中…' : '连接轻引擎'}
+              label={connecting ? '连接中…' : '连接快速模式'}
               onPress={() => void connect()}
               disabled={connecting || Platform.OS === 'web'}
               style={{ flex: 1.2 }}

@@ -167,7 +167,7 @@ export function PluginsScreen(): React.ReactElement {
         <Pressable
           accessibilityRole="button"
           onPress={() => {
-            setImportNotice('已就绪：支持通过轻引擎预设或 Proot npm 目录自动发现扩展。');
+            setImportNotice('已就绪：支持通过快速模式预设或 Proot npm 目录自动发现扩展。');
             setTimeout(() => setImportNotice(null), 3000);
           }}
           style={styles.importBtn}
@@ -228,7 +228,7 @@ export function PluginsScreen(): React.ReactElement {
 
         <Text style={styles.summary}>{tierSummary()}</Text>
         <Text style={styles.note}>
-          等级按「含依赖」算：L0 WebView / L1 轻引擎 / L2 Node 内建 / L3 proot / L4 电脑端。
+          等级按「含依赖」算：L0 WebView / L1 快速模式 / L2 Node 内建 / L3 proot / L4 电脑端。
           点任意包看判定理由、Node 内建和依赖。
         </Text>
 

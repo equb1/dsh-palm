@@ -78,7 +78,7 @@ export function CredentialsScreen({ onClose }: { onClose: () => void }): React.R
               <>
                 <Text style={styles.hint}>
                   {isLight
-                    ? '轻引擎下 API Key 加密存在本机，保存后直接生效于对话模型以及 DeepSeek 语音输入/朗读。'
+                    ? '快速模式下 API Key 加密存在本机，保存后直接生效于对话模型以及 DeepSeek 语音输入/朗读。'
                     : '完整模式下 Key 存在宿主上（连电脑时存在电脑，本机模式下存在这台手机），并同步解锁 DeepSeek 语音输入与朗读。'}
                 </Text>
                 <TextInput

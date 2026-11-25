@@ -233,7 +233,7 @@ export function HomeScreen(): React.ReactElement {
   const bootPct = engine.progress > 0 ? engine.progress : (bootHost?.progress ?? 0);
   const bootLabel = bootHost?.phase
     ? bootHost.phase + (bootPct > 0 && bootPct < 100 ? ` ${bootPct}%` : '')
-    : '完整引擎启动中';
+    : '完整模式启动中';
   // 连电脑宿主也走 mode=full（REMOTE_ATTACHED），顶栏要按 link 区分「电脑 / 完整」
   const remoteLink = engine.link === 'remote';
   const modeLabel = booting
@@ -244,7 +244,7 @@ export function HomeScreen(): React.ReactElement {
       ? '电脑'
       : engine.mode === 'full'
         ? '完整'
-        : '轻';
+        : '快速';
   const modeIsFull = !remoteLink && engine.mode === 'full';
   const readiness = modelReadiness({
     accountStatus: state.account?.status,
@@ -598,7 +598,7 @@ export function HomeScreen(): React.ReactElement {
 
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="轻模式"
+          accessibilityLabel="快速模式"
           accessibilityState={{ selected: engine.mode === 'light' }}
           onPress={() => {
             setModeSheetOpen(false);
@@ -610,7 +610,7 @@ export function HomeScreen(): React.ReactElement {
             <BrandIcon name="zap" size={18} color={palette.blue} />
           </View>
           <View style={{ flex: 1, gap: 2 }}>
-            <Text style={styles.modeName}>轻模式</Text>
+            <Text style={styles.modeName}>快速模式</Text>
             <Text style={styles.modeHint}>秒开、省电；问答、轻文档和附件引用</Text>
           </View>
           {engine.mode === 'light' ? <BrandIcon name="check" size={16} color={palette.blue} /> : null}

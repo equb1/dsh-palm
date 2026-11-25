@@ -206,8 +206,8 @@ test('RECLAIM：空闲到期才停宿主；忙/审批/完整链路都挡住；RE
   assert.deepEqual(manual.effects, ['stop-host']);
 });
 
-test('badgeFor：轻 / 完整 42% / 完整', () => {
-  assert.deepEqual(badgeFor(initialEngineState), { kind: 'light', label: '轻' });
+test('badgeFor：快速 / 完整 42% / 完整', () => {
+  assert.deepEqual(badgeFor(initialEngineState), { kind: 'light', label: '快速' });
   assert.deepEqual(badgeFor({ ...initialEngineState, mode: 'starting-proot', progress: 42 }), {
     kind: 'remote',
     label: '完整 42%',

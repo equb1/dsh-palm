@@ -61,7 +61,7 @@ class DshWidgetProvider : AppWidgetProvider() {
             status.engine == "failed" || status.bridge == "failed" -> status.error ?: "引擎出错"
             status.engine == "ready" && status.bridge == "ready" -> "已就绪 · 点一下打开"
             status.phase.isNotBlank() -> status.phase
-            else -> "轻引擎"
+            else -> "快速模式"
         }
 
         private fun views(context: Context, text: String): RemoteViews =

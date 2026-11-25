@@ -191,7 +191,7 @@ export function ProvidersCard(): React.ReactElement {
       </View>
       <Text style={styles.hint}>
         {light
-          ? '轻引擎也支持第三方模型：选目录填 Key，或自定义 Base URL；保存后自动切到该渠道，账号登录的 token 会继续复用。'
+          ? '快速模式也支持第三方模型：选目录填 Key，或自定义 Base URL；保存后自动切到该渠道，账号登录的 token 会继续复用。'
           : '除 DeepSeek 外的模型都从这里加：第三方提供商选目录，自定义 API 自己填协议和地址。'}
       </Text>
 

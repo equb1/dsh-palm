@@ -167,7 +167,7 @@ describe('Vault 桥同步与宿主身份识别', () => {
     );
 
     await store.connect('ws://127.0.0.1:8788/ws');
-    assert.match(store.getSnapshot().error ?? '', /本机完整引擎的地址/);
+    assert.match(store.getSnapshot().error ?? '', /本机完整模式的地址/);
 
     await store.connect(`ws://127.0.0.1:${phoneBridge.port}/ws`, { allowLoopbackRemote: true });
     assert.notEqual(store.getSnapshot().engineKind, 'remote');

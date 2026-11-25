@@ -319,16 +319,16 @@ function ChatScreenInner({
   const linkTag = engineTagForLink(link);
   const pendingReturn = link?.pendingReturn;
   const readOnlyText = pendingReturn
-    ? '自动回轻没有完成，这一轮还留在完整会话里；点这里切到完整模式继续或重试回轻 ›'
+    ? '自动切回快速没有完成，这一轮还留在完整会话里；点这里切到完整模式继续或重试切回 ›'
     : link?.activeSide === 'full' && state.engine.mode !== 'full'
-      ? '完整引擎已停止，这个会话只读；点这里切到完整模式继续 ›'
+      ? '完整模式已停止，这个会话只读；点这里切到完整模式继续 ›'
       : foreignEngine === 'light'
-        ? '这个会话在轻引擎里，完整引擎只能只读查看；点这里切回轻引擎，或点下方「用完整模式继续」 ›'
+        ? '这个会话在快速模式里，完整模式只能只读查看；点这里切回快速模式，或点下方「用完整模式继续」 ›'
         : foreignEngine === 'full'
           ? state.engine.target === 'full'
-            ? '完整模式引擎正在启动恢复，就绪后会自动接管当前会话…'
-            : '这个会话属于完整模式，当前轻引擎只能只读查看；点这里切回完整引擎继续 ›'
-          : '已切换引擎，这个会话只读；点这里切回原引擎继续 ›';
+            ? '完整模式正在启动恢复，就绪后会自动接管当前会话…'
+            : '这个会话属于完整模式，当前快速模式只能只读查看；点这里切到完整模式继续 ›'
+          : '已切换模式，这个会话只读；点这里切回原模式继续 ›';
   // M2.6：只读横幅一键回到会话所在的引擎并重开（完整侧会先起 proot）
   const resumeOnActiveSide = React.useCallback((): void => {
     if (!link) {
@@ -1224,15 +1224,15 @@ function ChatScreenInner({
         {state.detailLoading ? null : foreignEngine ? (
           <>
             <Text style={styles.emptyChatTitle}>
-              {foreignEngine === 'full' ? '该会话保存在完整引擎中' : '该会话保存在轻引擎中'}
+              {foreignEngine === 'full' ? '该会话保存在完整模式中' : '该会话保存在快速模式中'}
             </Text>
             <Text style={styles.emptyChatText}>
-              当前暂无本地历史快照，切换到对应引擎即可拉取全部上下文并继续对话
+              当前暂无本地历史快照，切换到对应模式即可拉取全部上下文并继续对话
             </Text>
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={
-                foreignEngine === 'full' ? '切换到完整引擎并查看' : '切换回轻引擎并查看'
+                foreignEngine === 'full' ? '切换到完整模式并查看' : '切换回快速模式并查看'
               }
               onPress={resumeOnActiveSide}
               style={({ pressed }) => [
@@ -1242,7 +1242,7 @@ function ChatScreenInner({
               ]}
             >
               <Text style={styles.readOnlyActionText}>
-                {foreignEngine === 'full' ? '切换到完整引擎并加载 ›' : '切换回轻引擎并加载 ›'}
+                {foreignEngine === 'full' ? '切换到完整模式并加载 ›' : '切换回快速模式并加载 ›'}
               </Text>
             </Pressable>
           </>
@@ -1314,7 +1314,7 @@ function ChatScreenInner({
                       if (link && linkTag && !linkTag.temporary) {
                         Alert.alert(
                           '完整会话',
-                          '这个会话一开始就是完整模式，按规则不允许切到轻引擎。需要轻会话请先返回列表新建；完整会话会继续留在完整引擎。',
+                          '这个会话一开始就是完整模式，按规则不允许切到快速模式。需要快速会话请先返回列表新建；完整会话会继续留在完整模式。',
                           [{ text: '知道了' }],
                         );
                         return;
@@ -1322,32 +1322,32 @@ function ChatScreenInner({
                       if (!link || !linkTag) {
                         Alert.alert(
                           '完整会话',
-                          '这个会话一开始就是完整模式，按规则不允许切到轻引擎。需要轻会话请先返回列表新建；完整会话会继续留在完整引擎。',
+                          '这个会话一开始就是完整模式，按规则不允许切到快速模式。需要快速会话请先返回列表新建；完整会话会继续留在完整模式。',
                           [{ text: '知道了' }],
                         );
                         return;
                       }
                       const fullId = link.fullSessionId ?? session.id;
                       Alert.alert(
-                        '切回轻引擎',
+                        '切回快速模式',
                         link.pendingReturn
-                          ? '当前是轻会话临时使用完整引擎，上次自动回轻没有完成。现在重试回轻（幂等，不会重复追加），或只切回轻引擎。'
-                          : '当前是轻会话临时使用完整引擎。跑完这一轮会自动回轻；也可以现在只切回轻引擎（这条会话之后只读），或把上下文复制到轻引擎继续。',
+                          ? '当前是快速会话临时使用完整模式，上次自动切回没有完成。现在重试切回（幂等，不会重复追加），或只切回快速模式。'
+                          : '当前是快速会话临时使用完整模式。跑完这一轮会自动切回；也可以现在只切回快速模式（这条会话之后只读），或把上下文复制到快速模式继续。',
                         [
                           ...(link.pendingReturn
                             ? [
                                 {
-                                  text: '重试回轻',
+                                  text: '重试切回',
                                   onPress: () => void store.retryPendingReturn(link.id),
                                 },
                               ]
                             : []),
                           {
-                            text: '在轻引擎继续（复制上下文）',
+                            text: '在快速模式继续（复制上下文）',
                             onPress: () => void store.continueFullInLight(fullId),
                           },
                           {
-                            text: '仅切回轻引擎',
+                            text: '仅切回快速模式',
                             onPress: () => void store.switchEngine('light'),
                           },
                           { text: '取消', style: 'cancel' as const },
@@ -1393,20 +1393,20 @@ function ChatScreenInner({
               link.pendingReturn ? (
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel="重试自动回轻"
+                  accessibilityLabel="重试自动切回快速"
                   onPress={() => void store.retryPendingReturn(link.id)}
                   style={({ pressed }) => [styles.readOnlyAction, pressed && { opacity: 0.7 }]}
                 >
-                  <Text style={styles.readOnlyActionText}>重试回轻（不会重复追加）›</Text>
+                  <Text style={styles.readOnlyActionText}>重试切回快速（不会重复追加）›</Text>
                 </Pressable>
               ) : (
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel="用轻引擎继续这个会话"
+                  accessibilityLabel="用快速模式继续这个会话"
                   onPress={() => void store.continueFullInLightFromLight(link.fullSessionId ?? link.id)}
                   style={({ pressed }) => [styles.readOnlyAction, pressed && { opacity: 0.7 }]}
                 >
-                  <Text style={styles.readOnlyActionText}>用轻引擎继续这个会话（复制上下文）›</Text>
+                  <Text style={styles.readOnlyActionText}>用快速模式继续这个会话（复制上下文）›</Text>
                 </Pressable>
               )
             ) : null}
@@ -1415,15 +1415,15 @@ function ChatScreenInner({
         {!readOnly && pendingReturn ? (
           <View style={styles.readOnlyWrap}>
             <Text style={styles.readOnly}>
-              自动回轻未完成：{pendingReturn.error ?? '未知原因'}。这一轮正文仍在完整会话里，重试不会重复追加。
+              自动切回快速未完成：{pendingReturn.error ?? '未知原因'}。这一轮正文仍在完整会话里，重试不会重复追加。
             </Text>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="重试自动回轻"
+              accessibilityLabel="重试自动切回快速"
               onPress={() => void store.retryPendingReturn(link?.id)}
               style={({ pressed }) => [styles.readOnlyAction, pressed && { opacity: 0.7 }]}
             >
-              <Text style={styles.readOnlyActionText}>重试回轻 ›</Text>
+              <Text style={styles.readOnlyActionText}>重试切回快速 ›</Text>
             </Pressable>
           </View>
         ) : null}
@@ -1431,7 +1431,7 @@ function ChatScreenInner({
           <View style={styles.planBanner}>
             <Text style={styles.planBannerText}>
               {state.engineKind === 'light'
-                ? '计划模式 · 轻引擎不暴露工具，只出计划'
+                ? '计划模式 · 快速模式不暴露工具，只出计划'
                 : planEnforced
                   ? '计划模式 · 只读权限，只出计划不执行工具'
                   : PLAN_UNENFORCED_LABEL}

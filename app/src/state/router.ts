@@ -64,12 +64,17 @@ const ZIP_EXTS = new Set(['zip', 'rar', '7z', 'tar', 'gz', 'tgz', 'bz2', 'xz']);
 const VIDEO_EXTS = new Set(['mp4', 'mov', 'mkv', 'webm', 'avi', 'm4v']);
 
 const FULL_PREFIXES: RegExp[] = [
+  /^用完整模式[\s，,：:、-]*/u,
   /^用完整引擎[\s，,：:、-]*/u,
   /^完整模式[\s，,：:、-]*/u,
   /^完整[\s，,：:、-]+/u,
   /^全[\s，,：:、-]+/u,
 ];
 const LIGHT_PREFIXES: RegExp[] = [
+  /^留在快速模式[\s，,：:、-]*/u,
+  /^用快速模式[\s，,：:、-]*/u,
+  /^快速模式[\s，,：:、-]*/u,
+  /^快速[\s，,：:、-]+/u,
   /^留在轻引擎[\s，,：:、-]*/u,
   /^轻模式[\s，,：:、-]*/u,
   /^轻[\s，,：:、-]+/u,
@@ -148,22 +153,22 @@ function attachmentFullReason(attachments: RouteAttachment[]): { reason: string;
     if (ext === 'pptx') {
       if (!missing.includes('pptx')) missing.push('pptx');
       signals.push('attachment:pptx');
-      reason ||= 'pptx 需要完整引擎里的 python-pptx';
+      reason ||= 'pptx 需要完整模式里的 python-pptx';
     }
     if (ZIP_EXTS.has(ext)) {
       if (!missing.includes('zip')) missing.push('zip');
       signals.push('attachment:archive');
-      reason ||= '压缩包需要完整引擎解压';
+      reason ||= '压缩包需要完整模式解压';
     }
     if (kind === 'video' || mime.startsWith('video/') || VIDEO_EXTS.has(ext)) {
       if (!missing.includes('video')) missing.push('video');
       signals.push('attachment:video');
-      reason ||= '视频需要完整引擎里的 ffmpeg';
+      reason ||= '视频需要完整模式里的 ffmpeg';
     }
     if (typeof file.bytes === 'number' && file.bytes > ROUTE_FULL_ATTACHMENT_BYTES) {
       if (!missing.includes('>10MB')) missing.push('>10MB');
       signals.push('attachment:large');
-      reason ||= '附件超过 10MB，轻引擎单次读不了';
+      reason ||= '附件超过 10MB，快速模式单次读不了';
     }
   }
   return reason ? { reason, missing, signals } : null;
@@ -206,10 +211,10 @@ function officeEditConflict(text: string, attachments: RouteAttachment[]): boole
 function busyDowngrade(engine?: RouteEngineState): string | null {
   if (!engine) return null;
   if (engine.mode === 'full') return null;
-  if (engine.busy) return '正在执行回合，先留在轻引擎，等这一轮结束再切换';
-  if ((engine.pendingApprovals ?? 0) > 0) return '还有审批/提问等着处理，先留在轻引擎';
-  if (engine.mode === 'starting-proot' || engine.starting) return '完整引擎正在启动，先留在轻引擎';
-  if (engine.link === 'remote') return '当前连着另一台电脑的宿主，不能自动切到本机完整引擎';
+  if (engine.busy) return '正在执行回合，先留在快速模式，等这一轮结束再切换';
+  if ((engine.pendingApprovals ?? 0) > 0) return '还有审批/提问等着处理，先留在快速模式';
+  if (engine.mode === 'starting-proot' || engine.starting) return '完整模式正在启动，先留在快速模式';
+  if (engine.link === 'remote') return '当前连着另一台电脑的宿主，不能自动切到本机完整模式';
   return null;
 }
 
@@ -237,11 +242,11 @@ export function routeTurn(input: RouteTurnInput): RouteTurnResult {
   /* 1. 手动 pin / 消息前缀：用户说了算 */
   if (manualPin === 'light' || parsed.override === 'light') {
     signals.push(manualPin === 'light' ? 'manual_pin:light' : 'override:light');
-    return result('light', '用户指定留在轻引擎', 0.98);
+    return result('light', '用户指定留在快速模式', 0.98);
   }
   if (manualPin === 'full' || parsed.override === 'full') {
     signals.push(manualPin === 'full' ? 'manual_pin:full' : 'override:full');
-    return result('full', '用户指定使用完整引擎', 0.98);
+    return result('full', '用户指定使用完整模式', 0.98);
   }
 
   /* 2. 明确不支持的操作：不路由，直接说明 */
@@ -251,7 +256,7 @@ export function routeTurn(input: RouteTurnInput): RouteTurnResult {
     return result('blocked-unsupported', unsupported.reason, 0.95, { missing: unsupported.missing });
   }
 
-  /* 3. 已在完整引擎：短追问/任何追问都粘住，绝不自动回轻 */
+  /* 3. 已在完整模式：短追问/任何追问都粘住，绝不自动切回快速 */
   if (input.activeFull) {
     signals.push('sticky_full');
     const busy = busyDowngrade(input.engine);
@@ -259,13 +264,13 @@ export function routeTurn(input: RouteTurnInput): RouteTurnResult {
       signals.push('engine_busy');
       return result('light', busy, 0.7);
     }
-    return result('full', '当前逻辑会话已在完整引擎，继续用完整引擎', 0.9);
+    return result('full', '当前逻辑会话已在完整模式，继续用完整模式', 0.9);
   }
 
-  /* 3.5 自动路由关闭：先留在轻引擎，缺能力时由能力门提示 */
+  /* 3.5 自动路由关闭：先留在快速模式，缺能力时由能力门提示 */
   if (input.autoRoute === false) {
     signals.push('auto_route_off');
-    return result('light', '自动路由已关闭，先走轻引擎', 0.7);
+    return result('light', '自动路由已关闭，先走快速模式', 0.7);
   }
 
   /* 4. 完整专属附件 */
@@ -288,7 +293,7 @@ export function routeTurn(input: RouteTurnInput): RouteTurnResult {
       signals.push('engine_busy');
       return result('light', busy, 0.6);
     }
-    return result('full', '需要后台/锁屏继续运行，轻引擎会被系统冻结', 0.85);
+    return result('full', '需要后台/锁屏继续运行，快速模式容易被系统限制', 0.85);
   }
 
   /* 6. 代码执行：动作词 + 解释器/编译器（避免把「python 是什么」和裸代码块送去 proot） */
@@ -306,7 +311,7 @@ export function routeTurn(input: RouteTurnInput): RouteTurnResult {
     });
   }
 
-  /* 7. Office 编辑（创建/读取 docx/xlsx 仍走轻引擎；pptx 全部走完整） */
+  /* 7. Office 编辑（创建/读取 docx/xlsx 仍走快速模式；pptx 全部走完整模式） */
   if (officeEditConflict(text, input.attachments ?? [])) {
     signals.push('office_edit');
     const busy = busyDowngrade(input.engine);
@@ -314,11 +319,11 @@ export function routeTurn(input: RouteTurnInput): RouteTurnResult {
       signals.push('engine_busy');
       return result('light', busy, 0.55);
     }
-    return result('full', '编辑现有 Office 文档 / 处理 pptx 需要完整引擎的 Python 三件套', 0.82);
+    return result('full', '编辑现有 Office 文档 / 处理 pptx 需要完整模式的 Python 三件套', 0.82);
   }
 
   signals.push('default');
-  return result('light', '默认走轻引擎', 0.5);
+  return result('light', '默认走快速模式', 0.5);
 }
 
 /** 预路由切完整时是否需要 danger-full-access（proot 里 bash 的 F8 限制） */

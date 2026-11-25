@@ -182,7 +182,7 @@ export function classifyWithCapabilities(
       kind: base.kind,
       engine: 'light',
       saveOnly: false,
-      hint: '将通过 DeepSeek Files API 解析，无需启动完整引擎',
+      hint: '将通过 DeepSeek Files API 解析，无需启动完整模式',
     };
   }
 

@@ -84,7 +84,7 @@ export function VaultScreen({ onClose }: { onClose: () => void }): React.ReactEl
 
   const handleRestore = async () => {
     setBusy(true);
-    setMsg('正在从外部持久化目录还原（含轻引擎与完整引擎）…');
+    setMsg('正在从外部持久化目录还原（含快速模式与完整模式）…');
     try {
       const res = await restoreFromSaf();
       if (res.error) {
@@ -194,7 +194,7 @@ export function VaultScreen({ onClose }: { onClose: () => void }): React.ReactEl
 
             <Text style={styles.hint}>
               授权一个公共目录（如手机 Documents/CrabstackVault）。绑定后每次对话结束、改名或删除，
-              都会自动增量备份轻引擎与完整引擎会话，卸载重装后选回该目录即可一键还原。
+              都会自动增量备份快速模式与完整模式会话，卸载重装后选回该目录即可一键还原。
             </Text>
 
             <View style={styles.actions}>
@@ -246,7 +246,7 @@ export function VaultScreen({ onClose }: { onClose: () => void }): React.ReactEl
             </View>
 
             <Text style={styles.hint}>
-              完整打包轻引擎、完整引擎会话及置顶/文件夹配置为 .zip；重装或换手机时可直接导入还原。
+              完整打包快速模式、完整模式会话及置顶/文件夹配置为 .zip；重装或换手机时可直接导入还原。
             </Text>
 
             <View style={styles.btnRow}>
