@@ -815,6 +815,9 @@ export interface RequestParams {
   };
   'presets.list': Record<string, never>;
   'workspaces.list': Record<string, never>;
+  'workspaces.rename': { workspaceId: string; title: string };
+  'workspaces.delete': { workspaceId: string };
+  'workspaces.reorder': { workspaceId: string; beforeWorkspaceId?: string };
   /** 模型凭据：查状态 / 写入（存在宿主上，手机不留） */
   'credentials.describe': { refs: string[] };
   'credentials.set': { ref: string; value: string };
@@ -935,6 +938,9 @@ export interface RequestResults {
   'questions.answer': { accepted: true };
   'presets.list': { presets: Preset[] };
   'workspaces.list': { workspaces: Workspace[] };
+  'workspaces.rename': { workspace: Workspace };
+  'workspaces.delete': { deleted: true };
+  'workspaces.reorder': { workspaceIds: string[] };
   'credentials.describe': { credentials: Record<string, { configured: boolean; writable: boolean }> };
   'credentials.set': { ok: true };
   'credentials.unset': { ok: true };

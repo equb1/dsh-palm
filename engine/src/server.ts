@@ -713,9 +713,44 @@ const handlers: { [M in Method]: Handler<M> } = {
     return { session: detail };
   },
 
-  'workspaces.create': ({ path }) => ({
-    workspace: { id: 'ws-' + Math.random().toString(36).slice(2, 8), name: path.split(/[\\/]/).pop() ?? path, root: path, presetIds: [] },
-  }),
+  'workspaces.create': ({ path }) => {
+    const workspace: Workspace = {
+      id: 'ws-' + Math.random().toString(36).slice(2, 8),
+      name: path.split(/[\\/]/).pop() ?? path,
+      root: path,
+      presetIds: [],
+    };
+    currentWorkspaces = [...currentWorkspaces, workspace];
+    return { workspace };
+  },
+
+  'workspaces.rename': ({ workspaceId, title }) => {
+    const cleanTitle = title.trim();
+    const existing = currentWorkspaces.find((w) => w.id === workspaceId);
+    if (!existing) {
+      throw Object.assign(new Error('工作区不存在'), { code: 'not_found' satisfies ProtocolError['code'] });
+    }
+    const updated: Workspace = { ...existing, name: cleanTitle || existing.name };
+    currentWorkspaces = currentWorkspaces.map((w) => (w.id === workspaceId ? updated : w));
+    return { workspace: updated };
+  },
+
+  'workspaces.delete': ({ workspaceId }) => {
+    currentWorkspaces = currentWorkspaces.filter((w) => w.id !== workspaceId);
+    return { deleted: true as const };
+  },
+
+  'workspaces.reorder': ({ workspaceId, beforeWorkspaceId }) => {
+    const next = currentWorkspaces.filter((w) => w.id !== workspaceId);
+    const moving = currentWorkspaces.find((w) => w.id === workspaceId);
+    if (moving) {
+      const idx = beforeWorkspaceId ? next.findIndex((w) => w.id === beforeWorkspaceId) : -1;
+      if (idx >= 0) next.splice(idx, 0, moving);
+      else next.push(moving);
+      currentWorkspaces = next;
+    }
+    return { workspaceIds: currentWorkspaces.map((w) => w.id) };
+  },
 
   'attachments.upload': ({ data, name }) => ({
     receiptId: 'receipt-' + Math.random().toString(36).slice(2, 10),

@@ -5,9 +5,12 @@ export interface VaultStats {
   lastBackupAt: number | null;
 }
 
+import type { WorkspaceMetaState } from './workspaceList';
+
 export interface VaultUiMeta {
   sessionPins?: Record<string, 'light' | 'full'>;
   sessionFolders?: Record<string, string>;
+  workspaceMeta?: WorkspaceMetaState;
   links?: unknown[];
   exportedAt?: number;
 }

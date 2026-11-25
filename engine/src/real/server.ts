@@ -49,6 +49,7 @@ import {
 import { promptWithProotFiles, PROOT_WORKSPACE_ROOT } from './promptParts';
 import { deleteWorkspace, listWorkspace, renameWorkspace } from './workspaceFs';
 import { readSessionLogBuffer } from './logReader';
+import { SessionSearchIndex } from './searchIndex';
 import { buildSessionSearchText, matchSessionText } from './sessionSearch';
 import {
   deleteSessionDir,
@@ -296,6 +297,7 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
 
   /** 已经删掉、但上游内存里可能还留着的会话：列表/详情/搜索都过滤掉 */
   const tombstones = new Set<string>();
+  const searchIndex = new SessionSearchIndex(dshHome);
   /** workspace/follow 的最新快照；列表和建会话都要用它做 session → workspace 映射 */
   let workspaceViews: WorkspaceView[] = [];
   let workspaceList: Workspace[] = [];
@@ -2452,46 +2454,32 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
       }
       const max = Math.min(Math.max(Math.trunc(limit ?? 20), 1), 50);
       const { items } = await client.listSessions();
-      const results: Array<{
-        sessionId: string;
-        title: string;
-        snippet: string;
-        updatedAt: number;
-        matches: number;
-      }> = [];
-
-      for (const item of items) {
-        if (tombstones.has(item.sessionId)) continue;
-        const cwd = item.projections?.values?.workingDirectory ?? item.cwd ?? '';
-        const dir =
-          (await sessionDirFor(dshHome, cwd, item.sessionId)) ?? (await findSessionDir(dshHome, item.sessionId));
-        if (!dir) continue;
-        const log = await latestSessionLog(dir).catch(() => null);
-        if (!log) continue;
-        let records: RealRecord[];
-        try {
-          records = readSessionLogBuffer(await readSessionLogFile(log.path));
-        } catch {
-          continue;
-        }
-        const projected = projectRecords(records, { finalizeUnfinished: !item.running });
-        const summary = toSummary(item, workspaceIdFor(item), pinnedSessions.has(item.sessionId), hostId);
-        const text = buildSessionSearchText(
-          [summary.title, projected.title ?? ''].filter(Boolean).join('\n'),
-          projected.turns,
-        );
-        const match = matchSessionText(text, q);
-        if (!match) continue;
-        results.push({
-          sessionId: item.sessionId,
-          title: summary.title,
-          snippet: match.snippet,
-          updatedAt: item.updatedAt,
-          matches: match.matches,
-        });
-      }
-      results.sort((a, b) => b.updatedAt - a.updatedAt);
-      return { results: results.slice(0, max) };
+      const rawMap = new Map(items.map((item) => [item.sessionId, item]));
+      const results = await searchIndex.search({
+        query: q,
+        limit: max,
+        tombstones,
+        items: items.map((item) => {
+          const summary = toSummary(item, workspaceIdFor(item), pinnedSessions.has(item.sessionId), hostId);
+          return {
+            sessionId: item.sessionId,
+            title: summary.title,
+            updatedAt: item.updatedAt,
+            running: Boolean(item.running),
+          };
+        }),
+        resolveLog: async (searchable) => {
+          const raw = rawMap.get(searchable.sessionId);
+          if (!raw) return null;
+          const cwd = raw.projections?.values?.workingDirectory ?? raw.cwd ?? '';
+          const dir =
+            (await sessionDirFor(dshHome, cwd, raw.sessionId)) ?? (await findSessionDir(dshHome, raw.sessionId));
+          if (!dir) return null;
+          return latestSessionLog(dir);
+        },
+        readLogBuffer: readSessionLogFile,
+      });
+      return { results };
     },
 
     'sessions.rewind': async ({ sessionId, turnId }) => {
@@ -2584,6 +2572,63 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
         workspaceList = [...workspaceList.filter((item) => item.id !== workspace.id), workspace];
       }
       return { workspace };
+    },
+    'workspaces.rename': async ({ workspaceId, title }) => {
+      const cleanTitle = String(title ?? '').trim();
+      if (!workspaceId || !cleanTitle) {
+        throw Object.assign(new Error('工作区 ID 和新名称不能为空'), {
+          code: 'bad_request' satisfies ProtocolError['code'],
+        });
+      }
+      const res = await client.rpc<{ workspace?: WorkspaceView } | undefined>('workspace/rename', {
+        request: { workspaceId, title: cleanTitle },
+      });
+      const view = res?.workspace ?? {};
+      const id = String(view.workspaceId ?? workspaceId);
+      const workspace: Workspace = {
+        id,
+        name: String(view.title ?? cleanTitle),
+        root: String(view.path ?? workspaceList.find((w) => w.id === id)?.root ?? ''),
+        presetIds: [],
+      };
+      workspaceViews = workspaceViews.map((item) => (item.workspaceId === id ? { ...item, ...view, title: workspace.name } : item));
+      rebuildWorkspaceIndex(workspaceViews);
+      workspaceList = workspaceList.map((item) => (item.id === id ? workspace : item));
+      return { workspace };
+    },
+    'workspaces.delete': async ({ workspaceId }) => {
+      if (!workspaceId) {
+        throw Object.assign(new Error('工作区 ID 不能为空'), {
+          code: 'bad_request' satisfies ProtocolError['code'],
+        });
+      }
+      await client.rpc<{ deleted?: boolean }>('workspace/delete', {
+        request: { workspaceId },
+      });
+      workspaceViews = workspaceViews.filter((item) => item.workspaceId !== workspaceId);
+      rebuildWorkspaceIndex(workspaceViews);
+      workspaceList = workspaceList.filter((item) => item.id !== workspaceId);
+      return { deleted: true as const };
+    },
+    'workspaces.reorder': async ({ workspaceId, beforeWorkspaceId }) => {
+      if (!workspaceId) {
+        throw Object.assign(new Error('工作区 ID 不能为空'), {
+          code: 'bad_request' satisfies ProtocolError['code'],
+        });
+      }
+      const res = await client.rpc<{ workspaceIds?: string[] } | undefined>('workspace/insertBefore', {
+        request: { workspaceId, ...(beforeWorkspaceId ? { beforeWorkspaceId } : {}) },
+      });
+      const workspaceIds = Array.isArray(res?.workspaceIds)
+        ? res.workspaceIds.filter((id): id is string => typeof id === 'string')
+        : workspaceList.map((w) => w.id);
+      if (workspaceIds.length > 0) {
+        const rank = new Map(workspaceIds.map((id, idx) => [id, idx]));
+        workspaceList = [...workspaceList].sort(
+          (a, b) => (rank.get(a.id) ?? 9999) - (rank.get(b.id) ?? 9999),
+        );
+      }
+      return { workspaceIds };
     },
     'attachments.upload': async ({ sessionId, data, name }) => {
       const cleanBase64 = data.replace(/^data:[^;]+;base64,/i, '').replace(/\s+/g, '');

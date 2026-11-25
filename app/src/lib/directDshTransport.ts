@@ -359,6 +359,58 @@ export class DirectDshTransport implements EngineTransport {
           native: true,
         } as RequestResults[M];
       }
+      case 'sessions.search': {
+        const { query, limit } = params as RequestParams['sessions.search'];
+        const q = query.trim();
+        if (!q) return { results: [] } as unknown as RequestResults[M];
+        const max = Math.min(Math.max(Math.trunc(limit ?? 20), 1), 50);
+        const { items } = await this.rpc<{ items?: DshSessionRow[] }>('session/list', { _request: {} }).catch(
+          () => ({ items: [] as DshSessionRow[] }),
+        );
+        const byId = new Map((items ?? []).map((item) => [item.sessionId, item]));
+        const searchRes = await this.rpc<{
+          items?: Array<{ sessionId?: string; snippet?: string }>;
+        }>('session/search', { request: { query: q } }).catch(() => null);
+        if (searchRes?.items) {
+          const results = searchRes.items
+            .map((hit) => {
+              const sid = String(hit.sessionId ?? '');
+              if (!sid) return null;
+              const row = byId.get(sid);
+              const title = row?.projections?.values?.title?.trim() || '新会话';
+              const snippet = String(hit.snippet ?? '').trim() || title;
+              return {
+                sessionId: sid,
+                title,
+                snippet,
+                updatedAt: row?.updatedAt ?? Date.now(),
+                matches: 1,
+              };
+            })
+            .filter((x): x is NonNullable<typeof x> => x !== null)
+            .slice(0, max);
+          return { results } as unknown as RequestResults[M];
+        }
+        const qLower = q.toLowerCase();
+        const fallback = (items ?? [])
+          .map((item) => {
+            const title = item.projections?.values?.title?.trim() || '新会话';
+            const cwd = item.projections?.values?.workingDirectory ?? item.cwd ?? '';
+            const hay = `${title}\n${cwd}`.toLowerCase();
+            if (!hay.includes(qLower)) return null;
+            return {
+              sessionId: item.sessionId,
+              title,
+              snippet: title,
+              updatedAt: item.updatedAt ?? Date.now(),
+              matches: 1,
+            };
+          })
+          .filter((x): x is NonNullable<typeof x> => x !== null)
+          .sort((a, b) => b.updatedAt - a.updatedAt)
+          .slice(0, max);
+        return { results: fallback } as unknown as RequestResults[M];
+      }
       case 'workspaces.list': {
         if (this.workspacesCache.length === 0) {
           const init = await this.rpc<{ workspace?: { workspaceId?: string; title?: string; path?: string } }>(
@@ -377,6 +429,63 @@ export class DirectDshTransport implements EngineTransport {
           }
         }
         return { workspaces: this.workspacesCache } as RequestResults[M];
+      }
+      case 'workspaces.create': {
+        const { path } = params as RequestParams['workspaces.create'];
+        const res = await this.rpc<{ workspace?: { workspaceId?: string; title?: string; path?: string } }>(
+          'workspace/create',
+          { request: { path: path.trim() } },
+        );
+        const view = res?.workspace;
+        if (!view?.workspaceId) {
+          throw new Error('电脑端宿主未返回工作区信息');
+        }
+        const workspace: Workspace = {
+          id: view.workspaceId,
+          name: view.title || view.path || path.trim(),
+          root: view.path || path.trim(),
+          presetIds: [],
+        };
+        this.workspacesCache = [...this.workspacesCache.filter((w) => w.id !== workspace.id), workspace];
+        return { workspace } as RequestResults[M];
+      }
+      case 'workspaces.rename': {
+        const { workspaceId, title } = params as RequestParams['workspaces.rename'];
+        const cleanTitle = title.trim();
+        const res = await this.rpc<{ workspace?: { workspaceId?: string; title?: string; path?: string } }>(
+          'workspace/rename',
+          { request: { workspaceId, title: cleanTitle } },
+        );
+        const view = res?.workspace;
+        const prev = this.workspacesCache.find((w) => w.id === workspaceId);
+        const workspace: Workspace = {
+          id: view?.workspaceId || workspaceId,
+          name: view?.title || cleanTitle,
+          root: view?.path || prev?.root || '',
+          presetIds: prev?.presetIds ?? [],
+        };
+        this.workspacesCache = this.workspacesCache.map((w) => (w.id === workspaceId ? workspace : w));
+        return { workspace } as RequestResults[M];
+      }
+      case 'workspaces.delete': {
+        const { workspaceId } = params as RequestParams['workspaces.delete'];
+        await this.rpc('workspace/delete', { request: { workspaceId } });
+        this.workspacesCache = this.workspacesCache.filter((w) => w.id !== workspaceId);
+        return { deleted: true } as RequestResults[M];
+      }
+      case 'workspaces.reorder': {
+        const { workspaceId, beforeWorkspaceId } = params as RequestParams['workspaces.reorder'];
+        const res = await this.rpc<{ workspaceIds?: string[] }>('workspace/insertBefore', {
+          request: { workspaceId, ...(beforeWorkspaceId ? { beforeWorkspaceId } : {}) },
+        });
+        const workspaceIds = Array.isArray(res?.workspaceIds) ? res.workspaceIds : [];
+        if (workspaceIds.length > 0) {
+          const rank = new Map(workspaceIds.map((id, idx) => [id, idx]));
+          this.workspacesCache = [...this.workspacesCache].sort(
+            (a, b) => (rank.get(a.id) ?? 9999) - (rank.get(b.id) ?? 9999),
+          );
+        }
+        return { workspaceIds } as RequestResults[M];
       }
       case 'approvals.list':
         return { approvals: [] } as unknown as RequestResults[M];

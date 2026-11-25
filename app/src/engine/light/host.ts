@@ -964,7 +964,25 @@ export class LightHost {
         throw new EngineProtocolError({
           code: 'unsupported',
           message: '快速模式只有一个固定工作区',
-          hint: '工作区目录是 App 私有目录里的 <filesDir>/workspace；多工作区在 M2 做',
+          hint: '工作区目录是 App 私有目录里的 <filesDir>/workspace；切换到完整模式可管理多工作区',
+        });
+      },
+      'workspaces.rename': async () => {
+        throw new EngineProtocolError({
+          code: 'unsupported',
+          message: '快速模式固定工作区不支持重命名',
+        });
+      },
+      'workspaces.delete': async () => {
+        throw new EngineProtocolError({
+          code: 'unsupported',
+          message: '快速模式固定工作区不支持删除',
+        });
+      },
+      'workspaces.reorder': async () => {
+        throw new EngineProtocolError({
+          code: 'unsupported',
+          message: '快速模式只有一个固定工作区',
         });
       },
       'fs.list': async ({ path }: { path?: string }) => {

@@ -65,6 +65,14 @@ import {
 } from './engineManager';
 import { routeNeedsFullPermission, routeTurn, type RouteTurnResult } from './router';
 import { isResolvedPlanTurn } from '../lib/planMode';
+import {
+  DEFAULT_WORKSPACE_META,
+  mergeWorkspaceMeta,
+  normalizeWorkspaceMeta,
+  reorderWorkspaceIds,
+  type WorkspaceMetaState,
+  type WorkspaceSortMode,
+} from '../lib/workspaceList';
 import type { WebFrontendTarget } from '../lib/webFrontend';
 import { LocalEngineClient } from '../engine/light/localClient';
 import type { LightHost } from '../engine/light/host';
@@ -437,6 +445,8 @@ export interface AppState {
   detailReadOnlyEngine: 'light' | 'full' | null;
   /** 新会话要用的工作区（抽屉里选择） */
   draftWorkspaceId: string | null;
+  /** 工作区置顶 / 分组 / 排序 / 手动顺序（UI cache + Vault meta） */
+  workspaceMeta: WorkspaceMetaState;
   /**
    * 一条逻辑会话 → 两个物理会话的映射（1.4）。
    * 列表只显示 lightSessionId；fullSessionId 的会话被隐藏。
@@ -690,6 +700,7 @@ export class Store {
     settingsDirectEntry: false,
     detailReadOnlyEngine: null,
     draftWorkspaceId: null,
+    workspaceMeta: DEFAULT_WORKSPACE_META,
     links: [],
     sessionPins: {},
     sessionFolders: {},
@@ -1279,6 +1290,7 @@ export class Store {
         workspaceCache: this.state.workspaceCache,
         draftPresetId: this.state.draftPresetId,
         draftWorkspaceId: this.state.draftWorkspaceId,
+        workspaceMeta: this.state.workspaceMeta,
         defaultModel: this.state.defaultModel,
         fullModelPreference: this.state.fullModelPreference,
         prewarmTier: this.state.prewarmTier,
@@ -1414,6 +1426,7 @@ export class Store {
           workspaceCache?: Partial<Record<SessionSource, Workspace[]>>;
           draftPresetId?: string | null;
           draftWorkspaceId?: string | null;
+          workspaceMeta?: WorkspaceMetaState;
           defaultModel?: ModelChoice;
           fullModelPreference?: ModelChoice;
           prewarmTier?: PrewarmTier;
@@ -1518,6 +1531,9 @@ export class Store {
         }
         if (typeof parsed.draftWorkspaceId === 'string') {
           nextPatch.draftWorkspaceId = parsed.draftWorkspaceId;
+        }
+        if (parsed.workspaceMeta && typeof parsed.workspaceMeta === 'object') {
+          nextPatch.workspaceMeta = normalizeWorkspaceMeta(parsed.workspaceMeta);
         }
         if (parsed.defaultModel && !this.state.defaultModel) {
           nextPatch.defaultModel = parsed.defaultModel;
@@ -5309,6 +5325,7 @@ export class Store {
     return {
       sessionPins: this.state.sessionPins,
       sessionFolders: this.state.sessionFolders,
+      workspaceMeta: this.state.workspaceMeta,
       links: this.state.links,
       exportedAt: Date.now(),
     };
@@ -5322,6 +5339,12 @@ export class Store {
     }
     if (meta.sessionFolders && typeof meta.sessionFolders === 'object') {
       nextPatch.sessionFolders = { ...meta.sessionFolders, ...this.state.sessionFolders };
+    }
+    if (meta.workspaceMeta && typeof meta.workspaceMeta === 'object') {
+      nextPatch.workspaceMeta = mergeWorkspaceMeta(
+        normalizeWorkspaceMeta(meta.workspaceMeta),
+        this.state.workspaceMeta,
+      );
     }
     if (Array.isArray(meta.links) && meta.links.length > 0) {
       const merged = [...this.state.links];
@@ -6162,6 +6185,122 @@ export class Store {
           : {}),
         error: null,
       });
+      this.persistUiCache();
+      return true;
+    } catch (error) {
+      this.setError(humanizeError(error));
+      return false;
+    }
+  }
+
+  toggleWorkspacePin(workspaceId: string): void {
+    const pins = { ...this.state.workspaceMeta.pins };
+    if (pins[workspaceId]) delete pins[workspaceId];
+    else pins[workspaceId] = true;
+    this.patch({ workspaceMeta: { ...this.state.workspaceMeta, pins } });
+    this.persistUiCache();
+    this.scheduleAutoVaultBackup();
+  }
+
+  setWorkspaceGroup(workspaceId: string, group: string): void {
+    const clean = group.trim().slice(0, 24);
+    const groups = { ...this.state.workspaceMeta.groups };
+    if (clean) groups[workspaceId] = clean;
+    else delete groups[workspaceId];
+    this.patch({ workspaceMeta: { ...this.state.workspaceMeta, groups } });
+    this.persistUiCache();
+    this.scheduleAutoVaultBackup();
+  }
+
+  setWorkspaceSortMode(sortMode: WorkspaceSortMode): void {
+    this.patch({ workspaceMeta: { ...this.state.workspaceMeta, sortMode } });
+    this.persistUiCache();
+    this.scheduleAutoVaultBackup();
+  }
+
+  async reorderWorkspace(workspaceId: string, direction: 'up' | 'down'): Promise<void> {
+    const { order, beforeWorkspaceId } = reorderWorkspaceIds(
+      this.state.workspaceMeta.order,
+      this.state.workspaces,
+      workspaceId,
+      direction,
+    );
+    this.patch({
+      workspaceMeta: {
+        ...this.state.workspaceMeta,
+        sortMode: 'manual',
+        order,
+      },
+    });
+    this.persistUiCache();
+    this.scheduleAutoVaultBackup();
+    if (!this.client || this.state.engineKind === 'light') return;
+    try {
+      const res = await this.client.request('workspaces.reorder', {
+        workspaceId,
+        ...(beforeWorkspaceId ? { beforeWorkspaceId } : {}),
+      });
+      if (Array.isArray(res.workspaceIds) && res.workspaceIds.length > 0) {
+        this.patch({
+          workspaceMeta: { ...this.state.workspaceMeta, sortMode: 'manual', order: res.workspaceIds },
+        });
+        this.persistUiCache();
+      }
+    } catch {
+      /* 本地顺序已保存，宿主不支持时静默忽略 */
+    }
+  }
+
+  async renameWorkspaceEntry(workspaceId: string, title: string): Promise<boolean> {
+    if (!this.client) return false;
+    const clean = title.trim();
+    if (!clean) return false;
+    try {
+      const { workspace } = await this.client.request('workspaces.rename', {
+        workspaceId,
+        title: clean,
+      });
+      const workspaces = this.state.workspaces.map((item) =>
+        item.id === workspaceId ? workspace : item,
+      );
+      const source = this.sessionSource();
+      this.patch({
+        workspaces,
+        ...(source
+          ? { workspaceCache: { ...this.state.workspaceCache, [source]: workspaces } }
+          : {}),
+        error: null,
+      });
+      this.persistUiCache();
+      return true;
+    } catch (error) {
+      this.setError(humanizeError(error));
+      return false;
+    }
+  }
+
+  async deleteWorkspaceEntry(workspaceId: string): Promise<boolean> {
+    if (!this.client) return false;
+    try {
+      await this.client.request('workspaces.delete', { workspaceId });
+      const workspaces = this.state.workspaces.filter((item) => item.id !== workspaceId);
+      const pins = { ...this.state.workspaceMeta.pins };
+      delete pins[workspaceId];
+      const groups = { ...this.state.workspaceMeta.groups };
+      delete groups[workspaceId];
+      const order = this.state.workspaceMeta.order.filter((id) => id !== workspaceId);
+      const source = this.sessionSource();
+      this.patch({
+        workspaces,
+        ...(source
+          ? { workspaceCache: { ...this.state.workspaceCache, [source]: workspaces } }
+          : {}),
+        ...(this.state.draftWorkspaceId === workspaceId ? { draftWorkspaceId: workspaces[0]?.id ?? null } : {}),
+        workspaceMeta: { ...this.state.workspaceMeta, pins, groups, order },
+        error: null,
+      });
+      this.persistUiCache();
+      this.scheduleAutoVaultBackup();
       return true;
     } catch (error) {
       this.setError(humanizeError(error));
