@@ -53,8 +53,19 @@ export function PlanReviewSheet({
 }): React.ReactElement {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
-  const resolvedStatus: PlanTurnLifecycle =
+  const rawStatus: PlanTurnLifecycle =
     status ?? (streaming ? 'streaming' : approved ? 'approved' : superseded ? 'superseded' : 'pending');
+  // 退场动画期间（visible=false）父级往往已清空 activePlanTurnId，导致 text/status 瞬间归零闪白；
+  // 冻结退场前最后一帧快照直到下一次打开，保证下滑退场全程内容完整连贯。
+  const frozenRef = React.useRef<{ text: string; status: PlanTurnLifecycle }>({
+    text,
+    status: rawStatus,
+  });
+  if (visible) {
+    frozenRef.current = { text, status: rawStatus };
+  }
+  const activeText = visible ? text : frozenRef.current.text;
+  const resolvedStatus = visible ? rawStatus : frozenRef.current.status;
   const isStreaming = resolvedStatus === 'streaming';
   const isApproved = resolvedStatus === 'approved';
   const isSuperseded = resolvedStatus === 'superseded';
@@ -65,15 +76,16 @@ export function PlanReviewSheet({
     cachedBottomInset ?? (Platform.OS === 'android' ? 24 : 0),
   );
   // 流式输出时对传给 MarkdownView 的文本做 110ms 合批节流，避免原生 Modal 内部每 token 全量重建块树引发 Fabric 崩溃
-  const [renderedText, setRenderedText] = React.useState(text);
+  const [renderedText, setRenderedText] = React.useState(activeText);
   const throttleTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastFlushRef = React.useRef<number>(0);
-  const latestTextRef = React.useRef(text);
-  latestTextRef.current = text;
+  const latestTextRef = React.useRef(activeText);
+  latestTextRef.current = activeText;
 
   const scrollRef = React.useRef<React.ComponentRef<typeof ScrollView>>(null);
   const stickToBottomRef = React.useRef(true);
   const [showScrollBottom, setShowScrollBottom] = React.useState(false);
+  const prevVisibleRef = React.useRef(visible);
 
   React.useEffect(() => {
     if (cachedBottomInset !== null) return;
@@ -90,26 +102,29 @@ export function PlanReviewSheet({
   }, []);
 
   React.useEffect(() => {
-    if (!visible) {
+    const justOpened = !prevVisibleRef.current && visible;
+    prevVisibleRef.current = visible;
+    if (justOpened) {
       setCopied(false);
       setReviseInputOpen(false);
       setReviseDraft('');
+      stickToBottomRef.current = true;
+      setShowScrollBottom(false);
+    }
+    if (!visible) {
       if (throttleTimerRef.current) {
         clearTimeout(throttleTimerRef.current);
         throttleTimerRef.current = null;
       }
-      stickToBottomRef.current = true;
-      setShowScrollBottom(false);
-      setRenderedText(text);
       return;
     }
-    if (!streaming || text.trim().length === 0) {
+    if (!streaming || activeText.trim().length === 0) {
       if (throttleTimerRef.current) {
         clearTimeout(throttleTimerRef.current);
         throttleTimerRef.current = null;
       }
       lastFlushRef.current = Date.now();
-      setRenderedText(text);
+      setRenderedText(activeText);
       return;
     }
     const now = Date.now();
@@ -120,7 +135,7 @@ export function PlanReviewSheet({
         throttleTimerRef.current = null;
       }
       lastFlushRef.current = now;
-      setRenderedText(text);
+      setRenderedText(activeText);
       return;
     }
     if (!throttleTimerRef.current) {
@@ -130,7 +145,7 @@ export function PlanReviewSheet({
         setRenderedText(latestTextRef.current);
       }, 110 - elapsed);
     }
-  }, [text, streaming, visible]);
+  }, [activeText, streaming, visible]);
 
   React.useEffect(() => {
     return () => {
@@ -139,7 +154,7 @@ export function PlanReviewSheet({
   }, []);
 
   const copyPlan = (): void => {
-    Clipboard.setString(text);
+    Clipboard.setString(activeText);
     setCopied(true);
     setTimeout(() => setCopied(false), 1500);
   };

@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   Animated,
+  Easing,
   Keyboard,
   Modal,
   Platform,
@@ -40,6 +41,7 @@ export function BottomSheet({
   const [render, setRender] = React.useState(visible);
   const [bottomInset, setBottomInset] = React.useState(0);
   const [keyboardHeight, setKeyboardHeight] = React.useState(0);
+  const [measuredHeight, setMeasuredHeight] = React.useState(0);
   const renderRef = React.useRef(render);
   renderRef.current = render;
   const progress = React.useRef(new Animated.Value(visible ? 1 : 0)).current;
@@ -47,9 +49,9 @@ export function BottomSheet({
 
   React.useEffect(() => {
     if (!visible) {
-      setKeyboardHeight(0);
       return;
     }
+    setKeyboardHeight(0);
     const onShow = (e: KeyboardEvent): void => {
       setKeyboardHeight(Math.max(0, Math.round(e.endCoordinates.height)));
     };
@@ -91,19 +93,25 @@ export function BottomSheet({
     }
     if (!renderRef.current) return;
     animationRef.current?.stop();
+    // 使用匀加速退场曲线 + 全屏完整滑出距离，确保 86% 高面板完全离开底边后才卸载 Modal
     animationRef.current = Animated.timing(progress, {
       toValue: 0,
-      duration: 220,
-      easing: motion.easing.fluid,
+      duration: 240,
+      easing: Easing.bezier(0.32, 0, 0.2, 1),
       useNativeDriver: true,
     });
     animationRef.current.start(({ finished }) => {
-      if (finished) setRender(false);
+      if (finished) {
+        setRender(false);
+        setKeyboardHeight(0);
+      }
     });
     return () => animationRef.current?.stop();
   }, [visible, progress]);
 
   if (!render) return null;
+
+  const offscreenTravel = Math.max(560, height + 32, measuredHeight > 0 ? measuredHeight + 32 : 0);
 
   return (
     <Modal visible transparent animationType="none" onRequestClose={onClose}>
@@ -111,7 +119,13 @@ export function BottomSheet({
         <Animated.View
           style={[
             StyleSheet.absoluteFill,
-            { backgroundColor: palette.backdrop, opacity: progress },
+            {
+              backgroundColor: palette.backdrop,
+              opacity: progress.interpolate({
+                inputRange: [0, 0.25, 1],
+                outputRange: [0, 0.35, 1],
+              }),
+            },
           ]}
         >
           <Pressable
@@ -121,6 +135,12 @@ export function BottomSheet({
           />
         </Animated.View>
         <Animated.View
+          onLayout={(e) => {
+            const h = Math.round(e.nativeEvent.layout.height);
+            if (h > 0 && Math.abs(h - measuredHeight) > 8) {
+              setMeasuredHeight(h);
+            }
+          }}
           style={[
             styles.sheet,
             {
@@ -139,7 +159,7 @@ export function BottomSheet({
                 {
                   translateY: progress.interpolate({
                     inputRange: [0, 1],
-                    outputRange: [Math.max(420, height * 0.7), 0],
+                    outputRange: [offscreenTravel, 0],
                   }),
                 },
               ],
