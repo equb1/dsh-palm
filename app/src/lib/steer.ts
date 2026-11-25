@@ -60,14 +60,41 @@ export function findPendingSteerIndex(turns: Turn[], authoritativeText: string):
 export function replacePendingSteerTurn(turns: Turn[], authoritative: Turn): Turn[] {
   const index = findPendingSteerIndex(turns, userTurnText(authoritative));
   if (index < 0) return turns;
+  const prev = turns[index]!;
+  const resolved: Turn =
+    prev.meta?.queued === true
+      ? { ...authoritative, meta: { ...authoritative.meta, queued: true } }
+      : authoritative;
   const existing = turns.findIndex((turn) => turn.id === authoritative.id);
   const next = turns.slice();
   if (existing >= 0 && existing !== index) {
+    if (prev.meta?.queued === true) {
+      const existingTurn = next[existing]!;
+      next[existing] = {
+        ...existingTurn,
+        meta: { ...existingTurn.meta, queued: true },
+      };
+    }
     next.splice(index, 1);
     return next;
   }
-  next[index] = authoritative;
+  next[index] = resolved;
   return next;
+}
+
+/** 排队中的下一轮真正开始（或终止）后，清掉用户消息上的「已排队」视觉标 */
+export function clearQueuedFlags(turns: Turn[]): Turn[] {
+  let changed = false;
+  const next = turns.map((turn) => {
+    if (turn.meta?.queued !== true) return turn;
+    changed = true;
+    const { queued: _q, ...restMeta } = turn.meta;
+    return {
+      ...turn,
+      meta: Object.keys(restMeta).length > 0 ? restMeta : undefined,
+    };
+  });
+  return changed ? next : turns;
 }
 
 /** steer 失败回退到 sessions.send 排队成功：保留气泡，标成「已排队」 */

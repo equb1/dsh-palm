@@ -1266,13 +1266,13 @@ function TurnViewImpl({
       .map((b) => (b.kind === 'text' ? b.text : ''))
       .join('')
       .trim();
-    // 运行中插话的本地乐观回合：插话中 → 已排队（steer 失败回退 sessions.send）
+    // 运行中插话 / 排队（含已落库但下一轮尚未开始的排队消息）
     const steerTag =
-      turn.meta?.pending === true && turn.meta.steer === true
-        ? turn.meta.queued === true
-          ? '已排队'
-          : '插话'
-        : null;
+      turn.meta?.queued === true
+        ? '已排队'
+        : turn.meta?.pending === true && turn.meta.steer === true
+          ? '插话'
+          : null;
     return (
       <UserBubble
         turn={turn}

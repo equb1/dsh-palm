@@ -216,6 +216,7 @@ import {
   sameBlock,
 } from '../protocol/turns';
 import {
+  clearQueuedFlags,
   hasPendingSteers,
   markPendingSteerQueued,
   removePendingSteer,
@@ -3922,7 +3923,7 @@ export class Store {
 
   async send(
     text: string,
-    options: { skipRoute?: boolean; route?: RouteTurnResult; planOnly?: boolean } = {},
+    options: { skipRoute?: boolean; route?: RouteTurnResult; planOnly?: boolean; delivery?: 'steer' | 'queue' } = {},
   ): Promise<boolean> {
     const { currentId, detail } = this.state;
     const trimmed = text.trim();
@@ -4010,9 +4011,23 @@ export class Store {
     const sendPayload = options.planOnly ? { ...payload, planOnly: true } : payload;
     // 乐观气泡必须在请求**之前**插入：桥可能在 response 返回前就广播权威 user turn，
     // 先发请求再插气泡会让权威 turn 排在前面，替换逻辑找不到它，界面出现两条。
-    const optimisticId = running ? this.appendOptimisticSteer(currentId, outgoing) : null;
+    const explicitQueue = running && options.delivery === 'queue';
+    const optimisticId = running ? this.appendOptimisticSteer(currentId, outgoing, explicitQueue) : null;
     this.lastStreamActivityAt = this.now();
     if (!running) this.runStartedAt = this.now();
+    if (explicitQueue) {
+      try {
+        await this.client.request('sessions.send', sendPayload);
+        this.markQueuedNextRound(currentId);
+        this.finishSendAccepted(currentId);
+        return true;
+      } catch (queueError) {
+        if (optimisticId) this.removeOptimisticSteer(optimisticId);
+        this.patch({ busy: false });
+        this.fail(queueError);
+        return false;
+      }
+    }
     try {
       if (running) {
         await this.client.request('sessions.steer', payload);
@@ -4252,8 +4267,8 @@ export class Store {
     return { sessions, sessionCache };
   }
 
-  /** 本地乐观插话回合；返回 id 供排队/失败回滚定位 */
-  private appendOptimisticSteer(logicalId: string, text: string): string | null {
+  /** 本地乐观插话/排队回合；返回 id 供排队/失败回滚定位 */
+  private appendOptimisticSteer(logicalId: string, text: string, queued = false): string | null {
     const { detail, currentId } = this.state;
     if (!detail || !currentId || detail.id !== logicalId || currentId !== logicalId) return null;
     this.steerSeq += 1;
@@ -4264,7 +4279,7 @@ export class Store {
       createdAt: this.now(),
       status: 'done',
       blocks: [{ kind: 'text', id: `${id}:text`, text, done: true }],
-      meta: { pending: true, steer: true },
+      meta: { pending: true, steer: true, ...(queued ? { queued: true } : {}) },
     };
     this.patch({ detail: { ...detail, turns: [...detail.turns, turn] } });
     return id;
@@ -8128,6 +8143,12 @@ export class Store {
         // 原生 onTrimMemory 回收 proot 前会先问这里：有活跃回合就先不动
         this.reportRunActive(true);
         const d = this.state.detail;
+        const clearedDetail =
+          d && data.sessionId === currentId && isDifferentRun
+            ? { ...d, status: 'running' as const, turns: clearQueuedFlags(d.turns) }
+            : d && data.sessionId === currentId
+              ? { ...d, status: 'running' as const }
+              : undefined;
         const { sessions, sessionCache } = this.syncSessionStatusInCaches(
           data.sessionId,
           'running',
@@ -8136,7 +8157,7 @@ export class Store {
         this.patch({
           sessions,
           sessionCache,
-          ...(d && data.sessionId === currentId ? { detail: { ...d, status: 'running' }, busy: true } : {}),
+          ...(clearedDetail ? { detail: clearedDetail, busy: true } : {}),
         });
         this.schedulePersistUiCache(150);
         // 轻出身会话临时在完整侧跑：租约进入 running（full 出身不动）
