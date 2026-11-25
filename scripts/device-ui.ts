@@ -22,6 +22,9 @@ export const OUT = 'artifacts';
 export interface UiNode {
   text: string;
   desc: string;
+  resourceId: string;
+  clickable: boolean;
+  enabled: boolean;
   cls: string;
   bounds: { x1: number; y1: number; x2: number; y2: number };
 }
@@ -78,9 +81,7 @@ export function dumpNodes(): UiNode[] {
   throw lastError;
 }
 
-function dumpNodesOnce(): UiNode[] {
-  adb(['shell', 'uiautomator', 'dump', '/sdcard/ui.xml']);
-  const xml = String(adb(['exec-out', 'cat', '/sdcard/ui.xml']));
+export function parseUiNodes(xml: string): UiNode[] {
   if (!xml.includes('<hierarchy')) throw new Error('uiautomator dump 没有返回 hierarchy');
   const nodes: UiNode[] = [];
   for (const match of xml.matchAll(/<node\b([^>]*)>/g)) {
@@ -91,19 +92,32 @@ function dumpNodesOnce(): UiNode[] {
     };
     const bounds = /\[(\d+),(\d+)\]\[(\d+),(\d+)\]/.exec(get('bounds'));
     if (!bounds) continue;
+    const x1 = Number(bounds[1]);
+    const y1 = Number(bounds[2]);
+    const x2 = Number(bounds[3]);
+    const y2 = Number(bounds[4]);
+    if (x2 <= x1 || y2 <= y1) continue;
     nodes.push({
       text: get('text'),
       desc: get('content-desc'),
+      resourceId: get('resource-id'),
+      clickable: get('clickable') === 'true',
+      enabled: get('enabled') !== 'false',
       cls: get('class'),
-      bounds: {
-        x1: Number(bounds[1]),
-        y1: Number(bounds[2]),
-        x2: Number(bounds[3]),
-        y2: Number(bounds[4]),
-      },
+      bounds: { x1, y1, x2, y2 },
     });
   }
   return nodes;
+}
+
+function dumpNodesOnce(): UiNode[] {
+  adb(['shell', 'uiautomator', 'dump', '/sdcard/ui.xml']);
+  const xml = String(adb(['exec-out', 'cat', '/sdcard/ui.xml']));
+  return parseUiNodes(xml);
+}
+
+export function findAllNodes(nodes: UiNode[], needle: string): UiNode[] {
+  return nodes.filter((node) => node.text.includes(needle) || node.desc.includes(needle));
 }
 
 export function findNode(nodes: UiNode[], needle: string): UiNode | undefined {
@@ -128,11 +142,40 @@ export function tryTap(needle: string): boolean {
   return true;
 }
 
+export function tryTapAny(needles: string[]): string | null {
+  const nodes = dumpNodes();
+  for (const needle of needles) {
+    const hit = findNode(nodes, needle);
+    if (hit) {
+      tapNode(hit);
+      return needle;
+    }
+  }
+  return null;
+}
+
 export async function waitFor(needle: string, timeoutSec = 15, intervalMs = 700): Promise<UiNode | undefined> {
   const deadline = Date.now() + timeoutSec * 1000;
   for (;;) {
     const node = findNode(dumpNodes(), needle);
     if (node) return node;
+    if (Date.now() > deadline) return undefined;
+    await delay(intervalMs);
+  }
+}
+
+export async function waitForAny(
+  needles: string[],
+  timeoutSec = 15,
+  intervalMs = 700,
+): Promise<{ needle: string; node: UiNode } | undefined> {
+  const deadline = Date.now() + timeoutSec * 1000;
+  for (;;) {
+    const nodes = dumpNodes();
+    for (const needle of needles) {
+      const node = findNode(nodes, needle);
+      if (node) return { needle, node };
+    }
     if (Date.now() > deadline) return undefined;
     await delay(intervalMs);
   }
@@ -156,11 +199,46 @@ export function keyevent(code: string): void {
   adb(['shell', 'input', 'keyevent', code.toUpperCase()]);
 }
 
+export function screenSize(): { width: number; height: number } {
+  try {
+    const out = String(adb(['shell', 'wm', 'size']));
+    const match = /(\d+)x(\d+)/.exec(out);
+    if (match) {
+      return { width: Number(match[1]), height: Number(match[2]) };
+    }
+  } catch {
+    /* fallback below */
+  }
+  return { width: 1080, height: 2400 };
+}
+
+export function swipeRatio(fromYRatio: number, toYRatio: number, durationMs = 350): void {
+  const { width, height } = screenSize();
+  const x = Math.round(width * 0.5);
+  const fromY = Math.round(height * fromYRatio);
+  const toY = Math.round(height * toYRatio);
+  adb(['shell', 'input', 'swipe', String(x), String(fromY), String(x), String(toY), String(durationMs)]);
+}
+
+export async function scrollUntilText(
+  needle: string,
+  direction: 'up' | 'down' = 'up',
+  maxSwipes = 6,
+): Promise<UiNode | undefined> {
+  for (let i = 0; i <= maxSwipes; i += 1) {
+    const hit = findNode(dumpNodes(), needle);
+    if (hit) return hit;
+    if (i < maxSwipes) {
+      swipeRatio(direction === 'up' ? 0.78 : 0.28, direction === 'up' ? 0.28 : 0.78, 350);
+      await delay(300);
+    }
+  }
+  return undefined;
+}
+
 export function swipe(direction: 'up' | 'down' = 'up'): void {
   const up = direction === 'up';
-  const from = up ? 1800 : 600;
-  const to = up ? 600 : 1800;
-  adb(['shell', 'input', 'swipe', '540', String(from), '540', String(to), '250']);
+  swipeRatio(up ? 0.75 : 0.25, up ? 0.25 : 0.75, 250);
 }
 
 export function screenshot(name: string): string {
@@ -233,6 +311,11 @@ async function main(): Promise<void> {
       return;
     case 'logcat':
       console.log(logcat(arg || 'ReactNativeJS').join('\n'));
+      return;
+    case '--help':
+    case '-h':
+    case 'help':
+      console.log('用法: node --import tsx scripts/device-ui.ts <dump|tap|type|key|swipe|shot|wait|logcat> [参数]');
       return;
     default:
       console.log('未知命令；支持 dump/tap/type/key/swipe/shot/wait/logcat');
