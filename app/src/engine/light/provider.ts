@@ -18,6 +18,8 @@ import {
   waitForForeground,
   wasBackgroundedSince,
 } from '../../lib/backgroundRecovery';
+import type { TokenUsage } from '../../protocol';
+import { normalizeOpenAiUsage } from '../../lib/usageMetrics';
 import {
   supportsDeepSeekBuiltinWebTools,
   supportsDeepSeekTitle,
@@ -84,7 +86,7 @@ export interface StreamResult {
   thinking: string;
   toolCalls: ToolCall[];
   finishReason?: string;
-  usage?: { inputTokens?: number; outputTokens?: number };
+  usage?: TokenUsage;
   title?: string;
   annotations?: DeepSeekUrlCitation[];
   serverToolGroups?: DeepSeekServerToolGroup[];
@@ -334,11 +336,8 @@ export async function streamChat(
     }
 
     if (json.usage && typeof json.usage === 'object') {
-      const u = json.usage as { prompt_tokens?: number; completion_tokens?: number };
-      usage = {
-        ...(typeof u.prompt_tokens === 'number' ? { inputTokens: u.prompt_tokens } : {}),
-        ...(typeof u.completion_tokens === 'number' ? { outputTokens: u.completion_tokens } : {}),
-      };
+      const normalized = normalizeOpenAiUsage(json.usage);
+      if (normalized) usage = normalized;
     }
 
     const choices = Array.isArray(json.choices) ? json.choices : [];

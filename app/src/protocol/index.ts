@@ -109,6 +109,43 @@ export interface WebFrontendEndpoint {
 
 export type SessionStatus = 'idle' | 'running' | 'waiting_approval' | 'error' | 'offline';
 
+export interface TokenUsage {
+  /** 未命中缓存的输入 tokens */
+  inputTokens?: number;
+  /** 生成的输出 tokens（含思考/工具参数） */
+  outputTokens?: number;
+  /** 命中的 KV cache 输入 tokens */
+  cacheReadTokens?: number;
+  /** 写入缓存的 tokens（部分提供商/Anthropic 会上报） */
+  cacheWriteTokens?: number;
+  /** 精确思考推理 tokens（部分 OpenAI/DeepSeek SSE 上报） */
+  reasoningTokens?: number;
+  /** 本次调用总 tokens */
+  totalTokens?: number;
+}
+
+export interface SessionMetrics {
+  tokenUsage?: TokenUsage;
+  turns?: number;
+  steps?: number;
+  llmMs?: number;
+  toolMs?: number;
+  ttftMs?: number;
+  ttftSteps?: number;
+  decodeMs?: number;
+  decodeTokens?: number;
+  /** 生成速度 tok/s */
+  tokensPerSec?: number;
+  /** 缓存命中率 0..1 */
+  cacheHitRate?: number;
+  contextPressure?: {
+    contextTokens?: number;
+    maxContextTokens?: number;
+    usageRatio?: number;
+    triggerRatio?: number;
+  };
+}
+
 export interface SessionSummary {
   id: string;
   title: string;
@@ -123,6 +160,8 @@ export interface SessionSummary {
   runningSince?: number;
   /** 是否置顶（轻引擎；抽屉里单独一组） */
   pinned?: boolean;
+  /** 宿主上报或本地聚合的会话性能与 Token 指标 */
+  metrics?: SessionMetrics;
 }
 
 /** 会话正文搜索命中（E3 / 整页搜索） */
@@ -139,7 +178,15 @@ export type ToolState = 'running' | 'done' | 'error';
 
 export type Block =
   | { kind: 'text'; id: string; text: string; done?: boolean }
-  | { kind: 'thinking'; id: string; text: string; done?: boolean }
+  | {
+      kind: 'thinking';
+      id: string;
+      text: string;
+      done?: boolean;
+      durationMs?: number;
+      tokens?: number;
+      estimatedTokens?: boolean;
+    }
   | {
       kind: 'tool';
       id: string;
@@ -150,6 +197,9 @@ export type Block =
       summary: string;
       state: ToolState;
       detail?: string;
+      durationMs?: number;
+      tokens?: number;
+      estimatedTokens?: boolean;
     }
   | {
       kind: 'approval';
@@ -193,7 +243,7 @@ export interface Turn {
   createdAt: number;
   blocks: Block[];
   status: TurnStatus;
-  usage?: { inputTokens?: number; outputTokens?: number };
+  usage?: TokenUsage;
   meta?: TurnMeta;
 }
 
@@ -206,6 +256,16 @@ export interface Turn {
 export interface TurnMeta {
   durationMs?: number;
   steps?: number;
+  /** 首字延迟 ms */
+  ttftMs?: number;
+  /** 纯解码生成耗时 ms */
+  decodeMs?: number;
+  /** 模型耗时 ms */
+  llmMs?: number;
+  /** 工具耗时 ms */
+  toolMs?: number;
+  /** 用于计算本轮 tok/s 的解码 token 数 */
+  decodeTokens?: number;
   /** 计划模式（/plan）生成的计划回合：用于持久化还原独立计划卡片 */
   plan?: boolean;
   /** 该计划回合已被后续新版计划替代（仅作历史只读展示，不可再点执行） */
@@ -427,8 +487,10 @@ export interface EventPayloads {
     sessionId: string;
     runId: string;
     reason: 'done' | 'stopped' | 'error' | 'capability_missing';
-    usage?: { inputTokens?: number; outputTokens?: number };
+    usage?: TokenUsage;
     durationMs?: number;
+    meta?: Partial<TurnMeta>;
+    sessionMetrics?: SessionMetrics;
     error?: string;
     preview?: string;
   };

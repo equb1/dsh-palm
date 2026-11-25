@@ -186,9 +186,12 @@ import type {
   ApprovalDecision,
   ApprovalResolution,
   SessionDetail,
+  SessionMetrics,
   SessionSearchHit,
   SessionSummary,
+  TokenUsage,
   Turn,
+  TurnMeta,
   Workspace,
   WorkspaceEntry,
 } from '../protocol';
@@ -7959,6 +7962,8 @@ export class Store {
         let hadPendingSteer = false;
         if (anyDetail && data.sessionId === currentId) {
           let turns = anyDetail.turns;
+          const finishUsage = (data as { usage?: TokenUsage }).usage;
+          const finishMeta = (data as { meta?: Partial<TurnMeta> }).meta;
           if (!staleFinish) {
             // 本轮已收口：还没等到权威 user turn 的乐观插话清掉，避免永远挂「插话中」；
             // queued 的下一轮保留，等它自己的 run.finished 再判断自动回轻。
@@ -7986,16 +7991,21 @@ export class Store {
             const next = turns.slice();
             for (const index of indexes) {
               const target = next[index]!;
+              const isLast = index === lastIndex;
               const needsStatus = target.status !== finalStatus;
               const needsDuration =
-                index === lastIndex && durationMs !== null && !target.meta?.durationMs;
-              if (!needsStatus && !needsDuration) continue;
+                isLast && durationMs !== null && !target.meta?.durationMs;
+              const needsUsage = Boolean(isLast && finishUsage && !target.usage);
+              const needsExtraMeta = Boolean(isLast && finishMeta);
+              if (!needsStatus && !needsDuration && !needsUsage && !needsExtraMeta) continue;
               changed = true;
               next[index] = {
                 ...target,
                 status: needsStatus ? finalStatus : target.status,
+                ...(needsUsage && finishUsage ? { usage: finishUsage } : {}),
                 meta: {
                   ...target.meta,
+                  ...(isLast && finishMeta ? finishMeta : {}),
                   ...(needsDuration && durationMs !== null
                     ? { durationMs, steps: target.meta?.steps ?? target.blocks.length }
                     : {}),
@@ -8007,6 +8017,9 @@ export class Store {
           nextDetail = {
             ...anyDetail,
             turns,
+            ...((data as { sessionMetrics?: SessionMetrics }).sessionMetrics
+              ? { metrics: (data as { sessionMetrics?: SessionMetrics }).sessionMetrics }
+              : {}),
             status: staleFinish ? anyDetail.status : 'idle',
           };
         }

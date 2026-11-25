@@ -28,6 +28,17 @@ import { PlanCard } from './PlanCard';
 import { ReadonlyQaCard } from './ReadonlyQaCard';
 import { ShareTurnSheet } from './ShareTurnSheet';
 import { shouldCollapseUserText, USER_BUBBLE_COLLAPSE_LINES } from './userBubbleCollapse';
+import {
+  computeCacheHitRate,
+  estimateTokens,
+  estimateToolBlockTokens,
+  formatCompactNumber,
+  formatCompactTokens,
+  formatDurationCompact,
+  formatHitRate,
+  formatSpeed,
+  turnTokensPerSec,
+} from '../../lib/usageMetrics';
 
 /**
  * 共享折叠动效：全部走 useNativeDriver: true，且绝不把刚挂载的展开体先置成 opacity: 0
@@ -155,16 +166,30 @@ const ThinkingRow = React.memo(function ThinkingRow({
   open,
   onToggle,
   live,
+  durationMs,
+  tokens,
+  estimatedTokens,
 }: {
   text: string;
   open: boolean;
   onToggle: () => void;
   live?: boolean;
+  durationMs?: number;
+  tokens?: number;
+  estimatedTokens?: boolean;
 }): React.ReactElement {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
   const [copied, setCopied] = React.useState(false);
   const scrollRef = React.useRef<React.ElementRef<typeof ScrollView>>(null);
+  const metricBadge = React.useMemo(() => {
+    if (live) return '';
+    const dur = formatDurationCompact(durationMs);
+    const resolvedTokens = tokens && tokens > 0 ? tokens : text.trim() ? estimateTokens(text) : 0;
+    const isEst = tokens && tokens > 0 ? estimatedTokens !== false : true;
+    const tokStr = formatCompactTokens(resolvedTokens, isEst);
+    return [dur, tokStr].filter(Boolean).join(' · ');
+  }, [durationMs, estimatedTokens, live, text, tokens]);
 
   // 流式展开态下对超长思考文本做 140ms 节流，避免每 50ms 重排整段文字导致掉帧与闪烁
   const [throttledLiveText, setThrottledLiveText] = React.useState(text);
@@ -225,6 +250,7 @@ const ThinkingRow = React.memo(function ThinkingRow({
           ) : (
             <View style={{ flex: 1 }} />
           )}
+          {metricBadge ? <Text style={styles.stepMetricText}>{metricBadge}</Text> : null}
           <Animated.View
             style={{
               transform: [{ rotate: chevronRotate }],
@@ -294,6 +320,14 @@ const ToolRow = React.memo(function ToolRow({
   );
   const color =
     block.state === 'running' ? palette.blue : block.state === 'error' ? palette.danger : palette.textFaint;
+  const metricBadge = React.useMemo(() => {
+    if (block.state === 'running') return '';
+    const dur = formatDurationCompact(block.durationMs);
+    const resolvedTokens =
+      block.tokens && block.tokens > 0 ? block.tokens : estimateToolBlockTokens(block);
+    const tokStr = formatCompactTokens(resolvedTokens, block.estimatedTokens !== false);
+    return [dur, tokStr].filter(Boolean).join(' · ');
+  }, [block]);
 
   return (
     <View>
@@ -308,6 +342,7 @@ const ToolRow = React.memo(function ToolRow({
         <Text style={styles.rowText} numberOfLines={1}>
           {block.summary}
         </Text>
+        {metricBadge ? <Text style={styles.stepMetricText}>{metricBadge}</Text> : null}
         {detail ? (
           <Animated.View style={{ transform: [{ rotate: chevronRotate }] }}>
             <BrandIcon name="back" size={14} color={palette.textFaint} />
@@ -429,6 +464,9 @@ function renderBlock(
           open={Boolean(expandedThinking[block.id])}
           onToggle={() => onToggleThinkingId(block.id)}
           live={live}
+          durationMs={block.durationMs}
+          tokens={block.tokens}
+          estimatedTokens={block.estimatedTokens}
         />
       );
     case 'tool': {
@@ -971,15 +1009,96 @@ const AssistantTurn = React.memo(function AssistantTurn({
       ) : null}
 
       {completed ? (
-        <AssistantActions
-          text={answerText}
-          userText={previousUserText}
-          sessionTitle={sessionTitle}
-          onRegenerate={handleRegenerate}
-          speechSupported={speechSupported}
-          speaking={speakingTurnId === turn.id}
-          onToggleSpeak={handleToggleSpeak}
-        />
+        <>
+          <AssistantActions
+            text={answerText}
+            userText={previousUserText}
+            sessionTitle={sessionTitle}
+            onRegenerate={handleRegenerate}
+            speechSupported={speechSupported}
+            speaking={speakingTurnId === turn.id}
+            onToggleSpeak={handleToggleSpeak}
+          />
+          <TurnMetricsFooter turn={turn} fallbackDurationMs={fallbackDurationMs} />
+        </>
+      ) : null}
+    </View>
+  );
+});
+
+const TurnMetricsFooter = React.memo(function TurnMetricsFooter({
+  turn,
+  fallbackDurationMs,
+}: {
+  turn: Turn;
+  fallbackDurationMs?: number;
+}): React.ReactElement | null {
+  const styles = useThemedStyles(createStyles);
+  const [expanded, setExpanded] = React.useState(false);
+
+  const u = turn.usage;
+  const meta = turn.meta;
+  const speed = formatSpeed(turnTokensPerSec(turn));
+  const hitRate = formatHitRate(computeCacheHitRate(u));
+  const ttft = formatDurationCompact(meta?.ttftMs);
+  const totalIn =
+    u && (u.inputTokens !== undefined || u.cacheReadTokens !== undefined || u.cacheWriteTokens !== undefined)
+      ? (u.inputTokens ?? 0) + (u.cacheReadTokens ?? 0) + (u.cacheWriteTokens ?? 0)
+      : undefined;
+
+  const summaryParts = React.useMemo(() => {
+    const out: string[] = [];
+    if (speed) out.push(speed);
+    if (hitRate) out.push(`缓存 ${hitRate}`);
+    if (ttft) out.push(`TTFT ${ttft}`);
+    if (totalIn !== undefined) {
+      out.push(`入 ${formatCompactNumber(totalIn)}${u?.cacheReadTokens ? `(命中 ${formatCompactNumber(u.cacheReadTokens)})` : ''}`);
+    }
+    if (u?.outputTokens !== undefined) {
+      out.push(`出 ${formatCompactNumber(u.outputTokens)}`);
+    }
+    return out;
+  }, [hitRate, speed, totalIn, ttft, u?.cacheReadTokens, u?.outputTokens]);
+
+  if (summaryParts.length === 0) return null;
+
+  const llmTime = formatDurationCompact(meta?.llmMs);
+  const toolTime = formatDurationCompact(meta?.toolMs);
+  const totalTime = formatDurationCompact(meta?.durationMs ?? fallbackDurationMs);
+
+  return (
+    <View style={styles.turnMetricsWrap}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={expanded ? '收起本轮消耗明细' : '展开本轮消耗明细'}
+        onPress={() => setExpanded((v) => !v)}
+        style={({ pressed }) => [styles.turnMetricsRow, pressed && { opacity: 0.7 }]}
+      >
+        <Text style={styles.turnMetricsText} numberOfLines={2}>
+          {summaryParts.join(' · ')}
+        </Text>
+      </Pressable>
+      {expanded ? (
+        <View style={styles.turnMetricsCard}>
+          {totalTime ? <Text style={styles.turnMetricsDetail}>总耗时 {totalTime}</Text> : null}
+          {llmTime ? <Text style={styles.turnMetricsDetail}>LLM {llmTime}</Text> : null}
+          {toolTime ? <Text style={styles.turnMetricsDetail}>工具 {toolTime}</Text> : null}
+          {u?.inputTokens !== undefined ? (
+            <Text style={styles.turnMetricsDetail}>未缓存输入 {formatCompactNumber(u.inputTokens)}</Text>
+          ) : null}
+          {u?.cacheReadTokens !== undefined ? (
+            <Text style={styles.turnMetricsDetail}>缓存读取 {formatCompactNumber(u.cacheReadTokens)}</Text>
+          ) : null}
+          {u?.cacheWriteTokens !== undefined && u.cacheWriteTokens > 0 ? (
+            <Text style={styles.turnMetricsDetail}>缓存写入 {formatCompactNumber(u.cacheWriteTokens)}</Text>
+          ) : null}
+          {u?.reasoningTokens !== undefined && u.reasoningTokens > 0 ? (
+            <Text style={styles.turnMetricsDetail}>推理 {formatCompactNumber(u.reasoningTokens)}</Text>
+          ) : null}
+          {u?.outputTokens !== undefined ? (
+            <Text style={styles.turnMetricsDetail}>输出 {formatCompactNumber(u.outputTokens)}</Text>
+          ) : null}
+        </View>
       ) : null}
     </View>
   );
@@ -1288,6 +1407,36 @@ const createStyles = ({ palette: c }: Theme) =>
   thinkingLabel: { color: c.textFaint, fontSize: 12, lineHeight: 16 },
   toolName: { color: c.textFaint, fontSize: 11, fontFamily: font.mono },
   rowState: { fontSize: 11 },
+  stepMetricText: {
+    color: c.textFaint,
+    fontSize: 10.5,
+    fontFamily: font.mono,
+    marginRight: 2,
+  },
+  turnMetricsWrap: { marginTop: 2, gap: 4 },
+  turnMetricsRow: { alignSelf: 'flex-start', paddingVertical: 2 },
+  turnMetricsText: {
+    color: c.textFaint,
+    fontSize: 11,
+    lineHeight: 16,
+    fontFamily: font.mono,
+  },
+  turnMetricsCard: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: radius.md,
+    backgroundColor: c.glass,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: c.border,
+  },
+  turnMetricsDetail: {
+    color: c.textDim,
+    fontSize: 11,
+    fontFamily: font.mono,
+  },
   chevron: { color: c.textFaint, fontSize: 11 },
 
   thinkingBox: {

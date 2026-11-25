@@ -24,6 +24,7 @@ import {
   readContent,
   type RealRecord,
 } from './dshProject';
+import { metricsFromDshProjections } from './usageMetrics';
 
 type Listener<K extends EventName> = (data: EventPayloads[K], event: EngineEvent<K>) => void;
 
@@ -491,6 +492,7 @@ export class DirectDshTransport implements EngineTransport {
     const v = item.projections?.values;
     const ms = v?.modelSelection;
     const picked = ms?.next ?? ms?.lastUsed ?? undefined;
+    const metrics = metricsFromDshProjections(v);
     return {
       id: item.sessionId,
       title: v?.title?.trim() || '新会话',
@@ -501,6 +503,7 @@ export class DirectDshTransport implements EngineTransport {
       updatedAt: item.updatedAt ?? Date.now(),
       unread: 0,
       preview: '',
+      ...(metrics ? { metrics } : {}),
       ...(v?.permissions?.currentValue ? { permission: v.permissions.currentValue } : {}),
       ...(picked?.provider && picked?.model
         ? {

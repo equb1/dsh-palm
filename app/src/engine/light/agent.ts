@@ -16,9 +16,16 @@ import type {
   EventPayloads,
   RiskLevel,
   SessionStatus,
+  TokenUsage,
   Turn,
+  TurnMeta,
   TurnStatus,
 } from '../../protocol';
+import {
+  estimateTokens,
+  estimateToolBlockTokens,
+  mergeTokenUsage,
+} from '../../lib/usageMetrics';
 import {
   streamChat,
   type DeepSeekServerToolCall,
@@ -97,7 +104,8 @@ export interface AgentDeps {
 export interface RunOutcome {
   reason: 'done' | 'stopped' | 'error' | 'capability_missing';
   error?: string;
-  usage?: { inputTokens?: number; outputTokens?: number };
+  usage?: TokenUsage;
+  meta?: Partial<TurnMeta>;
 }
 
 interface TextBlock {
@@ -286,6 +294,10 @@ export class Agent {
     const toolMap = new Map(tools.map((tool) => [tool.name, tool]));
     const maxSteps = planOnly ? 1 : (this.deps.maxSteps ?? MAX_STEPS);
     let usage: RunOutcome['usage'];
+    let totalTtftMs: number | undefined;
+    let totalLlmMs = 0;
+    let totalDecodeMs = 0;
+    let totalToolMs = 0;
     const visionCache = new Map<string, string>();
     let bgResumeCount = 0;
     const MAX_BG_RESUMES = 2;
@@ -365,6 +377,8 @@ export class Agent {
         const streamStartedAt = this.now();
         let firstDeltaAt: number | null = null;
         let firstKind: 'content' | 'tool' = 'content';
+        let thinkingStartedAt: number | null = null;
+        let thinkingEndedAt: number | null = null;
         const markFirst = (kind: 'content' | 'tool'): void => {
           if (firstDeltaAt !== null) return;
           firstDeltaAt = this.now();
@@ -435,6 +449,9 @@ export class Agent {
             {
               onText: (delta) => {
                 markFirst('content');
+                if (thinkingStartedAt !== null && thinkingEndedAt === null) {
+                  thinkingEndedAt = this.now();
+                }
                 const block = ensureTextBlock('text');
                 block.text += delta;
                 block.block.text += delta;
@@ -449,6 +466,7 @@ export class Agent {
               },
               onThinking: (delta) => {
                 markFirst('content');
+                if (thinkingStartedAt === null) thinkingStartedAt = this.now();
                 const block = ensureTextBlock('thinking');
                 block.text += delta;
                 block.block.text += delta;
@@ -553,15 +571,48 @@ export class Agent {
           throw error;
         }
 
-        if (result.usage) {
-          usage = {
-            inputTokens: (usage?.inputTokens ?? 0) + (result.usage.inputTokens ?? 0),
-            outputTokens: (usage?.outputTokens ?? 0) + (result.usage.outputTokens ?? 0),
-          };
+        const streamEndedAt = this.now();
+        if (thinkingStartedAt !== null && thinkingEndedAt === null) {
+          thinkingEndedAt = streamEndedAt;
         }
+        const streamMs = Math.max(1, streamEndedAt - streamStartedAt);
+        const ttftMs = firstDeltaAt === null ? -1 : Math.max(0, firstDeltaAt - streamStartedAt);
+        const stepTtft = ttftMs >= 0 ? ttftMs : undefined;
+        const stepDecodeMs =
+          firstDeltaAt !== null && streamEndedAt > firstDeltaAt
+            ? streamEndedAt - firstDeltaAt
+            : streamMs;
+        totalLlmMs += streamMs;
+        totalDecodeMs += stepDecodeMs;
+        if (totalTtftMs === undefined && stepTtft !== undefined) totalTtftMs = stepTtft;
+
+        if (result.usage) {
+          usage = mergeTokenUsage(usage, result.usage);
+          turn.usage = result.usage;
+        }
+        const thinkingBlock = [...textBlocks.values()].find((b) => b.kind === 'thinking')?.block;
+        if (thinkingBlock && thinkingBlock.kind === 'thinking') {
+          if (thinkingStartedAt !== null && thinkingEndedAt !== null && thinkingEndedAt >= thinkingStartedAt) {
+            thinkingBlock.durationMs = Math.max(1, thinkingEndedAt - thinkingStartedAt);
+          }
+          const exactReasoning = result.usage?.reasoningTokens;
+          if (typeof exactReasoning === 'number' && exactReasoning > 0) {
+            thinkingBlock.tokens = exactReasoning;
+            thinkingBlock.estimatedTokens = false;
+          } else if (thinkingBlock.text.trim()) {
+            thinkingBlock.tokens = estimateTokens(thinkingBlock.text);
+            thinkingBlock.estimatedTokens = true;
+          }
+        }
+        turn.meta = {
+          ...turn.meta,
+          steps: step + 1,
+          llmMs: streamMs,
+          decodeMs: stepDecodeMs,
+          ...(stepTtft !== undefined ? { ttftMs: stepTtft } : {}),
+          ...(result.usage?.outputTokens ? { decodeTokens: result.usage.outputTokens } : {}),
+        };
         // 一次模型调用只打一行：TTFT（首个非空分片，含 tool_calls）+ 总流时长 + 用量
-        const streamMs = this.now() - streamStartedAt;
-        const ttftMs = firstDeltaAt === null ? -1 : firstDeltaAt - streamStartedAt;
         this.log?.(
           `ttft=${ttftMs}ms stream=${streamMs}ms model=${modelConfig.model} step=${step + 1} ` +
             `first=${firstKind} tools=${result.toolCalls.length} ` +
@@ -616,12 +667,23 @@ export class Agent {
 
         if (toolCalls.length === 0) {
           turn.status = 'done';
-          turn.meta = { ...turn.meta, steps: step + 1 };
+          turn.meta = { ...turn.meta, steps: step + 1, durationMs: streamMs };
           sink.emit('block.appended', { sessionId: session.id, runId: run.runId, turn: cloneTurn(turn) });
-          return this.finish(run, { reason: 'done', ...(usage ? { usage } : {}) });
+          return this.finish(run, {
+            reason: 'done',
+            ...(usage ? { usage } : {}),
+            meta: {
+              ...(totalTtftMs !== undefined ? { ttftMs: totalTtftMs } : {}),
+              llmMs: totalLlmMs,
+              decodeMs: totalDecodeMs,
+              ...(totalToolMs > 0 ? { toolMs: totalToolMs } : {}),
+              ...(usage?.outputTokens ? { decodeTokens: usage.outputTokens } : {}),
+            },
+          });
         }
 
         /* ----------------------------- 工具调用 ----------------------------- */
+        let stepToolMs = 0;
         for (const call of toolCalls) {
           if (signal.aborted) break;
 
@@ -717,18 +779,29 @@ export class Agent {
           turn.blocks.push(block);
           sink.emit('block.appended', { sessionId: session.id, runId: run.runId, turn: cloneTurn(turn) });
 
-          const updateBlock = (state: 'running' | 'done' | 'error', detail?: string): void => {
+          const toolStartedAt = this.now();
+          const updateBlock = (
+            state: 'running' | 'done' | 'error',
+            detail?: string,
+            toolDurationMs?: number,
+          ): void => {
+            const trimmedDetail = detail
+              ? call.function.name === 'ask_user_question'
+                ? detail.slice(0, 4000)
+                : clip(detail, 200)
+              : undefined;
+            const candidateForTokens = {
+              name: block.name,
+              summary: block.summary,
+              ...(trimmedDetail ? { detail: trimmedDetail } : {}),
+            };
+            const estTokens = state !== 'running' ? estimateToolBlockTokens(candidateForTokens) : 0;
             const next = {
               ...block,
               state,
-              ...(detail
-                ? {
-                    detail:
-                      call.function.name === 'ask_user_question'
-                        ? detail.slice(0, 4000)
-                        : clip(detail, 200),
-                  }
-                : {}),
+              ...(trimmedDetail ? { detail: trimmedDetail } : {}),
+              ...(toolDurationMs && toolDurationMs > 0 ? { durationMs: toolDurationMs } : {}),
+              ...(estTokens > 0 ? { tokens: estTokens, estimatedTokens: true } : {}),
             };
             const index = turn.blocks.findIndex((candidate) => candidate.id === block.id);
             if (index >= 0) turn.blocks[index] = next;
@@ -749,8 +822,11 @@ export class Agent {
             output = await this.executeTool(tool, args, session, run, sink, call.id);
           }
 
+          const toolDurationMs = Math.max(1, this.now() - toolStartedAt);
+          stepToolMs += toolDurationMs;
+          totalToolMs += toolDurationMs;
           const failed = output.startsWith('[错误]') || output.startsWith('[已拒绝]');
-          updateBlock(failed ? 'error' : 'done', output);
+          updateBlock(failed ? 'error' : 'done', output, toolDurationMs);
           session.history.push({
             role: 'tool',
             tool_call_id: call.id,
@@ -760,7 +836,12 @@ export class Agent {
         }
 
         turn.status = 'done';
-        turn.meta = { ...turn.meta, steps: step + 1 };
+        turn.meta = {
+          ...turn.meta,
+          steps: step + 1,
+          durationMs: streamMs + stepToolMs,
+          ...(stepToolMs > 0 ? { toolMs: stepToolMs } : {}),
+        };
         sink.emit('block.appended', { sessionId: session.id, runId: run.runId, turn: cloneTurn(turn) });
         await sink.persist();
 

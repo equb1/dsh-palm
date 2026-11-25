@@ -4,9 +4,15 @@
  * 依据：docs/10-dsh-api.md 第五节（从会话日志读出来的真实形状）。
  * 真引擎没有"消息列表"，只有事件；这里把事件折成界面能渲染的回合。
  */
-import type { Approval, Block, Turn } from '../protocol';
+import type { Approval, Block, TokenUsage, Turn } from '../protocol';
 import { parseQuestionAnswer, withApprovalResolution } from '../protocol/qa';
 import { canonicalRunId, canonicalTurnId } from '../protocol/turns';
+import {
+  estimateTokens,
+  estimateToolBlockTokens,
+  mergeTokenUsage,
+  normalizeDshTokenUsage,
+} from './usageMetrics';
 
 export interface RealEventData {
   turn?: number;
@@ -190,30 +196,14 @@ export function contentText(content: unknown): string {
 }
 
 /** 真引擎的 usage 是每个 assistant 步骤一份；也兼容 OpenAI 风格字段名 */
-export function usageFrom(value: unknown): Turn['usage'] | undefined {
-  if (!value || typeof value !== 'object') return undefined;
-  const u = value as Record<string, unknown>;
-  const inputTokens = num(u.inputTokens) ?? num(u.promptTokens) ?? num(u.prompt_tokens);
-  const outputTokens = num(u.outputTokens) ?? num(u.completionTokens) ?? num(u.completion_tokens);
-  if (inputTokens === undefined && outputTokens === undefined) return undefined;
-  return {
-    ...(inputTokens !== undefined ? { inputTokens } : {}),
-    ...(outputTokens !== undefined ? { outputTokens } : {}),
-  };
+export function usageFrom(value: unknown): TokenUsage | undefined {
+  return normalizeDshTokenUsage(value);
 }
 
 /** 一个回合里多个 assistant 步骤的 usage 累加，避免只用最后一步 */
-export function addUsage(turn: Turn, usage: Turn['usage'] | undefined): void {
-  if (!usage) return;
-  const prev = turn.usage ?? {};
-  const inputTokens =
-    usage.inputTokens !== undefined ? (prev.inputTokens ?? 0) + usage.inputTokens : prev.inputTokens;
-  const outputTokens =
-    usage.outputTokens !== undefined ? (prev.outputTokens ?? 0) + usage.outputTokens : prev.outputTokens;
-  turn.usage = {
-    ...(inputTokens !== undefined ? { inputTokens } : {}),
-    ...(outputTokens !== undefined ? { outputTokens } : {}),
-  };
+export function addUsage(turn: Turn, usage: TokenUsage | undefined): void {
+  const merged = mergeTokenUsage(turn.usage, usage);
+  if (merged) turn.usage = merged;
 }
 
 export interface AssistantMessageInfo {
@@ -346,6 +336,11 @@ export function mergeAssistantContent(
         existing.text = entry.text;
         changed = true;
       }
+      if (existing.kind === 'thinking' && existing.text && !existing.tokens) {
+        existing.tokens = estimateTokens(existing.text);
+        existing.estimatedTokens = true;
+        changed = true;
+      }
       if (options.markDone && !existing.done) {
         existing.done = true;
         changed = true;
@@ -354,11 +349,13 @@ export function mergeAssistantContent(
       continue;
     }
 
+    const tokens = entry.kind === 'thinking' && entry.text ? estimateTokens(entry.text) : undefined;
     const block = {
       kind: entry.kind,
       id: options.textBlockId(entry.index),
       text: entry.text ?? '',
       ...(options.markDone ? { done: true } : {}),
+      ...(tokens ? { tokens, estimatedTokens: true } : {}),
     } as Block;
     turn.blocks.push(block);
     appended.push(block);
@@ -471,8 +468,12 @@ export function projectRecords(records: RealRecord[], options: ProjectOptions = 
   let current: Turn | null = null;
   let currentTurnNo = -1;
   let lastTurnBoundaryTime: number | null = null;
+  let stepStartTime: number | null = null;
+  let turnLlmMs = 0;
+  let turnToolMs = 0;
 
   const toolIndex = new Map<string, Extract<Block, { kind: 'tool' }>>();
+  const toolStartAt = new Map<string, number>();
   const seenAssistant = new Set<string>();
   /**
    * 一个 DSH turn 可能被 steer 切成多段 assistant/message（工具段 + 文字段），
@@ -518,6 +519,9 @@ export function projectRecords(records: RealRecord[], options: ProjectOptions = 
         current = newTurn('user', time, typeof d.id === 'string' ? d.id : undefined);
         currentTurnNo = -1;
         lastTurnBoundaryTime = time;
+        stepStartTime = time;
+        turnLlmMs = 0;
+        turnToolMs = 0;
         const userId = current.id;
         current.blocks = contentToBlocks(d.content, userId);
         current.status = 'done';
@@ -553,6 +557,11 @@ export function projectRecords(records: RealRecord[], options: ProjectOptions = 
         }
         if (!current) break;
 
+        const stepDurationMs =
+          stepStartTime !== null && time > stepStartTime ? time - stepStartTime : undefined;
+        if (stepDurationMs) turnLlmMs += stepDurationMs;
+        stepStartTime = time;
+
         const blockPrefix = current.runId ?? current.id;
         const offset = current.blocks.length;
         const merged = mergeAssistantContent(current, info.message.content, {
@@ -562,6 +571,9 @@ export function projectRecords(records: RealRecord[], options: ProjectOptions = 
         });
         for (const block of merged.appended) {
           if (block.kind === 'tool' && block.callId) toolIndex.set(block.callId, block);
+          if (block.kind === 'thinking' && stepDurationMs && !block.durationMs) {
+            block.durationMs = stepDurationMs;
+          }
         }
         addUsage(current, info.usage);
         const src = (info.message.source ?? {}) as Record<string, unknown>;
@@ -582,6 +594,7 @@ export function projectRecords(records: RealRecord[], options: ProjectOptions = 
         blockSeq += 1;
         const callName = str(d.name) || 'tool';
         const callId = typeof d.callId === 'string' ? d.callId : '';
+        if (callId && !toolStartAt.has(callId)) toolStartAt.set(callId, time);
 
         const existing = callId ? toolIndex.get(callId) : undefined;
         if (existing) {
@@ -629,9 +642,20 @@ export function projectRecords(records: RealRecord[], options: ProjectOptions = 
               )
             : undefined);
         const text = contentText(msg.content);
+        const started = callId ? toolStartAt.get(callId) : undefined;
+        const toolDurationMs =
+          started !== undefined && time > started ? time - started : undefined;
+        if (toolDurationMs) turnToolMs += toolDurationMs;
+        stepStartTime = time;
         if (block) {
           block.state = msg.isError === true ? 'error' : 'done';
           if (text) block.detail = clip(text, 200);
+          if (toolDurationMs && !block.durationMs) block.durationMs = toolDurationMs;
+          const tok = estimateToolBlockTokens(block);
+          if (tok > 0) {
+            block.tokens = tok;
+            block.estimatedTokens = true;
+          }
           if (callId) toolIndex.set(callId, block);
         }
         // 提问工具的结果是 {"answers":[...]}：补进对应 approval 快照，
@@ -703,10 +727,15 @@ export function projectRecords(records: RealRecord[], options: ProjectOptions = 
           target.meta = {
             steps: target.blocks.length,
             ...(i === targets.length - 1 ? { durationMs: turnDurationMs } : {}),
+            ...(i === targets.length - 1 && turnLlmMs > 0 ? { llmMs: turnLlmMs, decodeMs: turnLlmMs } : {}),
+            ...(i === targets.length - 1 && turnToolMs > 0 ? { toolMs: turnToolMs } : {}),
           };
           addUsage(target, usageFrom(d.usage));
         }
         lastTurnBoundaryTime = time;
+        stepStartTime = time;
+        turnLlmMs = 0;
+        turnToolMs = 0;
         if (current && targets.includes(current)) {
           current = null;
           currentTurnNo = -1;
