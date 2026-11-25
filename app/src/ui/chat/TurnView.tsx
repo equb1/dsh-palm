@@ -232,7 +232,7 @@ const ThinkingRow = React.memo(function ThinkingRow({
         ) : null}
       </View>
 
-      <CollapsibleReveal motion={motion} containerStyle={styles.thinkingBodyContainer}>
+      <CollapsibleReveal motion={motion} innerStyle={styles.thinkingBodyInner}>
         <ScrollView
           ref={scrollRef}
           style={live ? styles.thinkingScrollLive : styles.thinkingScroll}
@@ -242,7 +242,7 @@ const ThinkingRow = React.memo(function ThinkingRow({
             live ? () => scrollRef.current?.scrollToEnd({ animated: false }) : undefined
           }
         >
-          <Text selectable={!live} style={styles.thinkingBody}>
+          <Text selectable={!live && motion.phase === 'open'} style={styles.thinkingBody}>
             {visibleThinking}
           </Text>
           {live ? (
@@ -312,10 +312,20 @@ const ToolRow = React.memo(function ToolRow({
         </Text>
       </Pressable>
       {detail ? (
-        <CollapsibleReveal motion={motion} innerStyle={styles.toolDetail}>
-          <Text style={styles.toolDetailText} selectable>
-            {detail}
-          </Text>
+        <CollapsibleReveal motion={motion} innerStyle={styles.toolDetailSlot}>
+          <View style={styles.toolDetail}>
+            {detail.length > 420 || detail.includes('\n') ? (
+              <ScrollView nestedScrollEnabled style={styles.toolDetailScroll} showsVerticalScrollIndicator>
+                <Text style={styles.toolDetailText} selectable={motion.phase === 'open'}>
+                  {detail}
+                </Text>
+              </ScrollView>
+            ) : (
+              <Text style={styles.toolDetailText} selectable={motion.phase === 'open'}>
+                {detail}
+              </Text>
+            )}
+          </View>
         </CollapsibleReveal>
       ) : null}
     </View>
@@ -935,6 +945,7 @@ const AssistantTurn = React.memo(function AssistantTurn({
                   interactiveDisabled,
                   onOpenNativePlanReview,
                   onApproveNativePlan,
+                  onToggleThinking,
                 )}
               </React.Fragment>
             )),
@@ -981,6 +992,7 @@ const AssistantTurn = React.memo(function AssistantTurn({
                   interactiveDisabled,
                   onOpenNativePlanReview,
                   onApproveNativePlan,
+                  onToggleThinking,
                 )}
               </React.Fragment>
             )),
@@ -1468,8 +1480,8 @@ const createStyles = ({ palette: c }: Theme) =>
   thinkingBox: {
     paddingVertical: 2,
   },
-  thinkingBodyContainer: {
-    marginTop: 6,
+  thinkingBodyInner: {
+    paddingTop: 6,
   },
   thinkingHeaderRow: {
     flexDirection: 'row',
@@ -1521,15 +1533,20 @@ const createStyles = ({ palette: c }: Theme) =>
   },
   thinkingBody: { color: c.textDim, fontSize: 12.5, lineHeight: 19 },
   thinkingMore: { color: c.textFaint, fontSize: 11, lineHeight: 16, paddingTop: 6 },
+  toolDetailSlot: {
+    paddingLeft: 18,
+    paddingTop: 4,
+    paddingBottom: 4,
+  },
   toolDetail: {
-    marginLeft: 18,
-    marginTop: 2,
-    marginBottom: 4,
     padding: 8,
     borderRadius: radius.sm,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: c.border,
     backgroundColor: c.bgElevated,
+  },
+  toolDetailScroll: {
+    maxHeight: 240,
   },
   toolDetailText: { color: c.textDim, fontFamily: font.mono, fontSize: 11.5, lineHeight: 17 },
 });
