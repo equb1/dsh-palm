@@ -96,7 +96,7 @@ function SessionEngineBadge({
   const icon: BrandIconName = isComputer ? 'laptop' : isFull ? 'box' : 'zap';
   const label = isComputer
     ? '电脑'
-    : (tag?.label ?? (isFull ? (hasLinkedPair ? '完整·互通' : '完整') : hasLinkedPair ? '轻·互通' : '轻'));
+    : (tag?.label ?? (isFull ? (hasLinkedPair ? '完整·互通' : '完整') : hasLinkedPair ? '快速·互通' : '快速'));
 
   return (
     <View style={[styles.tag, { backgroundColor: bg, flexDirection: 'row', alignItems: 'center', gap: 3 }]}>
@@ -466,7 +466,7 @@ export function SessionDrawer({
                 }
               }}
             >
-              <Text style={styles.menuItem}>在轻引擎继续（摘要交接）</Text>
+              <Text style={styles.menuItem}>在快速模式继续（摘要交接）</Text>
             </Pressable>
           ) : null}
           {currentSource === 'computer' ? (
@@ -476,7 +476,7 @@ export function SessionDrawer({
                 onClose();
                 Alert.alert(
                   '在手机继续',
-                  '把电脑会话的历史摘要复制到手机轻引擎，之后两边各自独立；电脑侧不再回写。',
+                  '把电脑会话的历史摘要复制到手机快速模式，之后两边各自独立；电脑侧不再回写。',
                   [
                     { text: '取消', style: 'cancel' },
                     {
@@ -596,7 +596,7 @@ export function SessionDrawer({
             onPress={() => {
               Alert.alert(
                 '断开电脑连接',
-                `当前已连接至电脑 (${state.remoteHost?.name || '电脑主机'})\n是否断开并切回手机轻引擎？`,
+                `当前已连接至电脑 (${state.remoteHost?.name || '电脑主机'})\n是否断开并切回手机快速模式？`,
                 [
                   { text: '取消', style: 'cancel' },
                   {
@@ -622,7 +622,7 @@ export function SessionDrawer({
                 <View style={styles.onlineDot} />
               </View>
               <Text style={styles.hostBannerSubConnected} numberOfLines={1}>
-                点击断开电脑 · 切回手机轻引擎
+                点击断开电脑 · 切回手机快速模式
               </Text>
             </View>
             <BrandIcon name="close" size={14} color={palette.textFaint} />
@@ -954,7 +954,7 @@ export function SessionDrawer({
         >
           <View style={{ flex: 1 }}>
             <Text style={styles.autoRouteLabel}>自动选择引擎</Text>
-            <Text style={styles.autoRouteHint}>代码 / 后台 / pptx 自动走完整引擎</Text>
+            <Text style={styles.autoRouteHint}>代码 / 后台 / pptx 自动走完整模式</Text>
           </View>
           <View style={[styles.autoRoutePill, state.autoRoute && styles.autoRoutePillOn]}>
             <Text style={[styles.autoRouteValue, state.autoRoute && styles.autoRouteValueOn]}>

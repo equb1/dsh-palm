@@ -117,7 +117,7 @@ export function ConnectScreen(): React.ReactElement {
   const pct = engine.progress;
   const bootText =
     engine.error ||
-    ((engine.host ?? host)?.phase || '完整引擎启动中') + (pct > 0 && pct < 100 ? ` · ${pct}%` : '');
+    ((engine.host ?? host)?.phase || '完整模式启动中') + (pct > 0 && pct < 100 ? ` · ${pct}%` : '');
 
   return (
     <View style={styles.root}>
@@ -151,7 +151,7 @@ export function ConnectScreen(): React.ReactElement {
               <View style={styles.bootBox}>
                 <Text style={styles.bootText}>{bootText}</Text>
                 <Text style={styles.bootHint}>
-                  手机本地完整引擎正在冷启动中，启动完成后也可直接使用。
+                  手机本地完整模式正在冷启动中，启动完成后也可直接使用。
                 </Text>
               </View>
             ) : null}

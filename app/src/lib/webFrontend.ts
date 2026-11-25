@@ -100,7 +100,7 @@ export function buildWebFrontendEndpoint(baseUrl: string, token: string): WebFro
     throw new WebFrontendError(
       'unsupported',
       '官方 Web 入口只在本机 loopback 提供；远程宿主请直接在电脑浏览器里打开',
-      '手机 App 不接收远程宿主的 Web token。要在这里打开，请切换到本机完整引擎。',
+      '手机 App 不接收远程宿主的 Web token。要在这里打开，请切换到本机完整模式。',
     );
   }
 

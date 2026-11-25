@@ -1123,7 +1123,7 @@ export class Store {
   /** 「留在轻引擎」按钮：这个会话以后不自动切；能力门仍会在下次缺能力时提示 */
   stayOnLight(_block?: Extract<Block, { kind: 'capability' }>): void {
     this.setSessionPin('light', this.state.currentId);
-    this.setError('已留在轻引擎；需要时再点能力卡完成交接。');
+    this.setError('已留在快速模式；需要时再点能力卡完成交接。');
   }
 
   /* ------------------------------------------------------------ */
@@ -1668,7 +1668,7 @@ export class Store {
       !options?.allowLoopbackRemote &&
       (hostPart === '127.0.0.1' || hostPart === 'localhost' || hostPart === '::1')
     ) {
-      this.setError('这是本机完整引擎的地址，不是电脑宿主。请填电脑的局域网 IP（如 ws://192.168.1.3:8788/ws）。');
+      this.setError('这是本机完整模式的地址，不是电脑宿主。请填电脑的局域网 IP（如 ws://192.168.1.3:8788/ws）。');
       this.patch({ conn: 'closed', connectModalOpen: true });
       return;
     }
@@ -1709,7 +1709,7 @@ export class Store {
 
   private async connectLocalInner(): Promise<boolean> {
     if (!this.engineDeps.hostAvailable) {
-      this.setError('这台设备不支持完整引擎（需要原生构建，Expo Go 不行）');
+      this.setError('这台设备不支持完整模式（需要原生构建，Expo Go 不行）');
       return false;
     }
     const localPairCode = await this.ensurePairCode();
@@ -1725,7 +1725,7 @@ export class Store {
       const caps = await withTimeout(
         client.connect(),
         PROOT_CONNECT_TIMEOUT_MS,
-        '完整引擎连接超时（20 秒）',
+        '完整模式连接超时（20 秒）',
       ); // 第一阶段：目标就绪
       if (this.state.engine.attemptId !== attemptId) {
         // 用户又点了一次切换/回退，这一枪作废
@@ -1742,7 +1742,7 @@ export class Store {
       this.closeEngines({ keepLightHost: true });
       const attached = await this.attach(client, 'proot', 'proot', caps);
       this.suppressAutoOpen = false;
-      if (!attached) throw new Error(this.state.error ?? '完整引擎握手失败');
+      if (!attached) throw new Error(this.state.error ?? '完整模式握手失败');
       // 不再清空 currentId：切换引擎后会话页要能继续显示原会话，
       // 由 detailReadOnlyEngine / link.activeSide 决定是否只读。
       if (this.state.currentId && !this.handoffInFlight) {
@@ -2415,7 +2415,7 @@ export class Store {
     if (this.state.engineKind !== 'remote' && this.state.engineKind !== 'proot') {
       const ok = await this.switchEngine('full');
       if (!ok) {
-        throw new Error(this.state.error ?? '完整引擎没起来，打不开官方 Web 界面');
+        throw new Error(this.state.error ?? '完整模式没起来，打不开官方 Web 界面');
       }
     }
     const endpoint = await this.requestFull('web.session', {});
@@ -2432,12 +2432,12 @@ export class Store {
     const link = this.linkForSession(logicalId);
     if (link) {
       if (link.activeSide === 'full' && link.fullSessionId) return { id: link.fullSessionId };
-      return { note: '当前是轻引擎会话，官方 Web 前端只能打开完整引擎页面；已打开首页。' };
+      return { note: '当前是快速模式会话，官方 Web 前端只能打开完整模式页面；已打开首页。' };
     }
     if (this.state.engineKind === 'remote' || this.state.engineKind === 'proot') {
       return { id: logicalId };
     }
-    return { note: '当前会话不在完整引擎，已打开官方 Web 前端首页。' };
+    return { note: '当前会话不在完整模式，已打开官方 Web 前端首页。' };
   }
 
   /**
@@ -2465,8 +2465,8 @@ export class Store {
       if (!ok) {
         const error =
           target === 'full'
-            ? '这个 WebView 会话属于完整引擎，但完整引擎没起来；没有切回来。'
-            : '这个会话属于轻引擎，但轻引擎没连上；没有切回来。';
+            ? '这个 WebView 会话属于完整模式，但完整模式没起来；没有切回来。'
+            : '这个会话属于快速模式，但快速模式没连上；没有切回来。';
         this.setError(error);
         return { ok: false, error };
       }
@@ -2601,7 +2601,7 @@ export class Store {
     const seed = buildReverseSeedText(handoff);
 
     if (!(await this.switchToLightForHandoff())) {
-      this.setError('轻引擎没连上，反向交接已取消');
+      this.setError('快速模式没连上，反向交接已取消');
       return false;
     }
     try {
@@ -2634,7 +2634,7 @@ export class Store {
   /** M2.6：完整会话 → 轻引擎继续（摘要 + 最近 8 轮 + 工具结果，原完整会话之后只读） */
   async continueFullInLight(fullSessionId: string): Promise<boolean> {
     if (this.state.engine.mode !== 'full') {
-      this.setError('请先切到完整引擎，再发起「在轻引擎继续」');
+      this.setError('请先切到完整模式，再发起「在快速模式继续」');
       return false;
     }
     this.noteUserActivity();
@@ -3199,12 +3199,12 @@ export class Store {
     if (this.state.engine.mode !== 'full') {
       const ok = await this.switchEngine('full');
       if (!ok) {
-        this.setError('完整引擎没起来；也可以在设置里给轻引擎配置独立 API Key。');
+        this.setError('完整模式没起来；也可以在设置里给快速模式配置独立 API Key。');
         return;
       }
     }
     await this.openSettings();
-    this.setError('已切到完整模式：在「DeepSeek 账号」卡点「重新登录」，成功后再切回轻引擎。');
+    this.setError('已切到完整模式：在「DeepSeek 账号」卡点「重新登录」，成功后再切回快速模式。');
   }
 
   /** 账号已登录但 token 过期时，先退出再重新走 OAuth（M2.7） */
@@ -3733,7 +3733,7 @@ export class Store {
     this.noteUserActivity();
     if (!this.client || this.state.conn !== 'connected') {
       if (this.state.engine.mode === 'starting-proot') {
-        this.setError('完整引擎正在启动，请稍候片刻再发送');
+        this.setError('完整模式正在启动，请稍候片刻再发送');
       } else if (!this.state.engine.lightReady) {
         this.setError('还没有可用模型：先在「设置 → DeepSeek 账号 / 模型提供商」登录或配置渠道，再发送。');
       } else {
@@ -3784,7 +3784,7 @@ export class Store {
       route.override === 'light' &&
       this.state.engine.mode === 'full'
     ) {
-      this.setError('反向交接（完整 → 轻）暂未支持；请点顶栏切回轻引擎后再发。');
+      this.setError('反向交接（完整 → 快速）暂未支持；请点顶栏切回快速模式后再发。');
       return false;
     }
     if (route.target === 'full' && this.state.engine.mode !== 'full') {
@@ -3793,7 +3793,7 @@ export class Store {
         this.setError(
           !this.engineDeps.hostAvailable
             ? '这台设备不支持完整引擎（需要原生构建，Expo Go 不行）'
-            : (guard.reason ?? '现在不能切换到完整引擎'),
+            : (guard.reason ?? '现在不能切换到完整模式'),
         );
         return false;
       }
@@ -3881,7 +3881,7 @@ export class Store {
     const link = this.linkForSession(currentId);
     // 完整侧链路断了：逻辑会话只读，绝不在轻引擎里自动重放
     if (link && isConversationReadOnly(link, this.state.engine.mode)) {
-      this.setError('完整引擎已停止，这个会话只读；需要继续请在顶栏重新切到完整模式。');
+      this.setError('完整模式已停止，这个会话只读；需要继续请在顶栏重新切到完整模式。');
       return false;
     }
     this.noteUserActivity();
@@ -3908,7 +3908,7 @@ export class Store {
         this.state.engine.mode === 'full' &&
         (route.override === 'light' || this.currentPin() === 'light')
       ) {
-        this.setError('反向交接（完整 → 轻）暂未支持；请点顶栏切回轻引擎后再发。');
+        this.setError('反向交接（完整 → 快速）暂未支持；请点顶栏切回快速模式后再发。');
         return false;
       }
       // 预路由命中完整引擎且当前链路还是轻：走 Handoff（seed 带用户这句话）
@@ -4266,7 +4266,7 @@ export class Store {
         body: result.compacted
           ? engineKind === 'light'
             ? `已把较早的 ${result.removed} 条历史压成摘要；界面历史保留，模型只读摘要和最近消息。`
-            : '已触发完整引擎压缩上下文，后续对话会保留摘要与近期上下文。'
+            : '已触发完整模式压缩上下文，后续对话会保留摘要与近期上下文。'
           : '当前历史还不够长，暂时不需要压缩。',
         sessionId: currentId,
         engine: engineKind === 'light' ? 'light' : 'full',
@@ -4278,7 +4278,7 @@ export class Store {
         this.patch({ error: null });
         this.showInAppNotice({
           kind: 'done',
-          title: '完整引擎自动压缩',
+          title: '完整模式自动压缩',
           body: '当前宿主由 DSH 自动管理上下文窗口，无需手动压缩。',
           sessionId: currentId,
           engine: 'full',
@@ -4395,7 +4395,7 @@ export class Store {
     // 切到完整引擎后轻引擎 host 仍然活着（见 closeEngines 的 keepLightHost）：
     // 自动回轻的 appendImport、幂等探针都直接走它，不依赖当前链路。
     if (this.lightHost) return this.lightHost.request(method, params);
-    if (!this.client) return Promise.reject(new Error('轻引擎还没连上'));
+    if (!this.client) return Promise.reject(new Error('快速模式还没连上'));
     return this.client.request(method, params);
   }
 
@@ -4431,7 +4431,7 @@ export class Store {
     const injected = this.handoffDeps.requestLight;
     if (injected) return injected(method, params);
     const host = await this.ensureLightHostReady();
-    if (!host) throw new Error('轻引擎实例还没起来，暂时不能回轻；稍后重试');
+    if (!host) throw new Error('快速模式实例还没起来，暂时不能回快；稍后重试');
     return host.request(method, params);
   }
 
@@ -4442,7 +4442,7 @@ export class Store {
   private requestFull<M extends Method>(method: M, params: RequestParams[M]): Promise<RequestResults[M]> {
     const injected = this.handoffDeps.requestFull;
     if (injected) return injected(method, params);
-    if (!this.client) return Promise.reject(new Error('完整引擎还没连上'));
+    if (!this.client) return Promise.reject(new Error('完整模式还没连上'));
     return this.client.request(method, params);
   }
 
@@ -4652,7 +4652,7 @@ export class Store {
         } finally {
           this.autoReturnSwitching = false;
         }
-        if (!switched) throw new Error('自动回轻失败：切回轻引擎没有成功');
+        if (!switched) throw new Error('自动回快失败：切回快速模式没有成功');
       }
       const latest = liveLink();
       if (!latest || conversationOriginOf(latest) !== 'light') return false;
@@ -4829,7 +4829,7 @@ export class Store {
     const sourceId = this.state.currentId;
     const sourceDetail = this.state.detail;
     if (!sourceId || !sourceDetail || sourceId !== logicalId) {
-      this.setError('交接失败：当前会话不在轻引擎里');
+      this.setError('交接失败：当前会话不在快速模式里');
       return false;
     }
     // 切到完整引擎后 refreshModels 可能把 defaultModel 回退成 chat；
@@ -4839,12 +4839,12 @@ export class Store {
     if (!alreadyFull) {
       const guard = canSwitch(this.state.engine, 'full');
       if (!guard.ok) {
-        this.setError(guard.reason ?? '现在不能切换到完整引擎');
+        this.setError(guard.reason ?? '现在不能切换到完整模式');
         return false;
       }
     }
     if (!this.engineDeps.hostAvailable) {
-      this.setError('这台设备不支持完整引擎（需要原生构建，Expo Go 不行）');
+      this.setError('这台设备不支持完整模式（需要原生构建，Expo Go 不行）');
       return false;
     }
     this.noteUserActivity();
@@ -4907,7 +4907,7 @@ export class Store {
     const switched = alreadyFull ? true : await this.switchToFullForHandoff();
     if (!switched) {
       this.patch({ currentId: sourceId, detail: sourceDetail, busy: false });
-      this.setError('完整引擎没启动起来，已留在轻引擎；草稿还在');
+      this.setError('完整模式没启动起来，已留在快速模式；草稿还在');
       return false;
     }
     // 切换过程中 currentId 可能被引擎状态收口，这里把逻辑会话接回来
@@ -4919,7 +4919,7 @@ export class Store {
       /* 建会话之前先确认完整引擎有模型；没有就回滚，不留下不可用的会话 */
       const models = await this.requestFull('models.list', {});
       if (models.models.length === 0) {
-        throw new Error('完整引擎还没有可用模型：先在「设置 → DeepSeek 账号 / 模型提供商」登录或配置 Key，再切过来');
+        throw new Error('完整模式还没有可用模型：先在「设置 → DeepSeek 账号 / 模型提供商」登录或配置 Key，再切过来');
       }
 
       const sessionModel = handoff.model.source;
@@ -4978,7 +4978,7 @@ export class Store {
           ...(targetModel ? { target: targetModel } : {}),
           matched: Boolean(matched),
           ...(!matched && targetModel
-            ? { notice: `模型已切换为 ${targetModel.model}（完整引擎没有 ${chosenSource?.model ?? '原模型'}）` }
+            ? { notice: `模型已切换为 ${targetModel.model}（完整模式没有 ${chosenSource?.model ?? '原模型'}）` }
             : {}),
         },
       };
@@ -6432,7 +6432,7 @@ export class Store {
             this.closeLightSetup();
             this.closeSettings();
           } else {
-            this.setError('完整引擎没启动起来；可以稍后重试，或在设置里登录账号 / 配置模型渠道。');
+            this.setError('完整模式没启动起来；可以稍后重试，或在设置里登录账号 / 配置模型渠道。');
           }
           return;
         }
@@ -6516,12 +6516,12 @@ export class Store {
     this.patch({ error: null });
     await saveLightSetupSkipped(true);
     if (!this.engineDeps.hostAvailable) {
-      this.setError('这台设备不支持完整引擎（需要原生构建，Expo Go 不行）');
+      this.setError('这台设备不支持完整模式（需要原生构建，Expo Go 不行）');
       return;
     }
     const ok = await this.switchEngine('full');
     if (!ok) {
-      this.setError('完整引擎没启动起来，稍后可以再试，或重新配置轻引擎。');
+      this.setError('完整模式没启动起来，稍后可以再试，或重新配置快速模式。');
     }
   }
 
@@ -6531,10 +6531,10 @@ export class Store {
    */
   async warmLocalHost(timeoutMs = PROOT_BOOT_TIMEOUT_MS): Promise<boolean> {
     if (!this.engineDeps.hostAvailable) {
-      this.setError('这台设备不支持完整引擎（需要原生构建，Expo Go 不行）');
+      this.setError('这台设备不支持完整模式（需要原生构建，Expo Go 不行）');
       if (this.state.engine.mode === 'starting-proot') {
         await this.runEngineEffects(
-          this.emitEngine({ type: 'PROOT_FAILED', error: '这台设备不支持完整引擎', now: this.now() }),
+          this.emitEngine({ type: 'PROOT_FAILED', error: '这台设备不支持完整模式', now: this.now() }),
         );
       }
       return false;
@@ -6569,11 +6569,11 @@ export class Store {
       })
       .catch(() => false);
     if (!started) {
-      this.patch({ error: '本机完整引擎没启动起来' });
+      this.patch({ error: '本机完整模式没启动起来' });
       await this.runEngineEffects(
         this.emitEngine({
           type: 'PROOT_FAILED',
-          error: '本机完整引擎没启动起来',
+          error: '本机完整模式没启动起来',
           attemptId,
           now: this.now(),
         }),
@@ -6616,7 +6616,7 @@ export class Store {
         return true;
       }
     }
-    const timeoutError = `完整引擎 ${Math.round(timeoutMs / 1000)} 秒内没就绪，已回到轻引擎`;
+    const timeoutError = `完整模式 ${Math.round(timeoutMs / 1000)} 秒内没就绪，已回到快速模式`;
     this.patch({ error: timeoutError });
     await this.runEngineEffects(
       this.emitEngine({
@@ -6675,7 +6675,7 @@ export class Store {
       return false;
     }
     if (target === 'full' && !this.engineDeps.hostAvailable) {
-      this.setError('这台设备不支持完整引擎（需要原生构建，Expo Go 不行）');
+      this.setError('这台设备不支持完整模式（需要原生构建，Expo Go 不行）');
       return false;
     }
     this.noteUserActivity();
@@ -6700,7 +6700,7 @@ export class Store {
               await this.runEngineEffects(
                 this.emitEngine({
                   type: 'PROOT_FAILED',
-                  error: '完整引擎没启动起来',
+                  error: '完整模式没启动起来',
                   attemptId: this.state.engine.attemptId,
                   now: this.now(),
                 }),
@@ -6724,8 +6724,8 @@ export class Store {
             this.emitEngine({ type: 'PROOT_CONNECTED' });
             this.setError(
               this.state.lightSetupOpen
-                ? '先配置轻引擎渠道（或登录 DeepSeek 账号），再切回轻引擎'
-                : '切回轻引擎失败，仍停留在完整引擎',
+                ? '先配置快速模式渠道（或登录 DeepSeek 账号），再切回快速模式'
+                : '切回快速模式失败，仍停留在完整模式',
             );
             return false;
           }
@@ -6852,7 +6852,7 @@ export class Store {
       await this.runEngineEffects(
         this.emitEngine({
           type: 'PROOT_FAILED',
-          error: '已取消完整引擎启动',
+          error: '已取消完整模式启动',
           attemptId: this.state.engine.attemptId,
           now: this.now(),
         }),
@@ -6925,7 +6925,7 @@ export class Store {
         if (!activeLink) this.patch({ currentId: null });
         try {
           await this.runEngineEffects(
-            this.emitEngine({ type: 'LINK_LOST', error: '完整引擎已停止，已回到轻引擎', now: this.now() }),
+            this.emitEngine({ type: 'LINK_LOST', error: '完整模式已停止，已回到快速模式', now: this.now() }),
           );
         } finally {
           this.suppressAutoOpen = false;

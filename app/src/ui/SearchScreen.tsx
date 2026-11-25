@@ -47,7 +47,7 @@ export function SearchScreen(): React.ReactElement {
           if (seq.current !== current) return;
           setResults([]);
           setError(
-            `搜索失败：${err instanceof Error ? err.message : String(err)}。完整引擎暂不支持全文搜索。`,
+            `搜索失败：${err instanceof Error ? err.message : String(err)}。请确认完整模式已启动后重试。`,
           );
         })
         .finally(() => {

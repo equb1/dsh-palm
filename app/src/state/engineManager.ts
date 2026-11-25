@@ -135,16 +135,16 @@ function idleStart(state: EngineSnapshot, now?: number): number {
 export function canSwitch(state: EngineSnapshot, target?: EngineTarget): { ok: boolean; reason?: string } {
   if (state.busy) return { ok: false, reason: '正在执行回合，等这一轮结束再切换引擎' };
   if (state.pendingApprovals > 0) return { ok: false, reason: '还有审批/提问等着处理，处理完再切换引擎' };
-  if (state.mode === 'starting-proot') return { ok: false, reason: '完整引擎正在启动，请稍候' };
+  if (state.mode === 'starting-proot') return { ok: false, reason: '完整模式正在启动，请稍候' };
   if (state.link === 'remote' && target !== 'light') {
-    return { ok: false, reason: '当前连着另一台电脑的宿主，先断开再切换引擎' };
+    return { ok: false, reason: '当前连着另一台电脑的宿主，先断开再切换模式' };
   }
   const wanted = target ?? (state.mode === 'full' ? 'light' : 'full');
   if (wanted === 'full' && state.mode === 'full' && (state.link === 'remote' || state.link === 'proot')) {
-    return { ok: false, reason: '已经是完整引擎' };
+    return { ok: false, reason: '已经是完整模式' };
   }
   if (wanted === 'light' && state.mode === 'light' && state.link === 'light') {
-    return { ok: false, reason: '已经是轻引擎' };
+    return { ok: false, reason: '已经是快速模式' };
   }
   return { ok: true };
 }
@@ -155,7 +155,7 @@ export interface EngineBadgeInfo {
 }
 
 /**
- * 顶栏角标文案：`轻` / `完整 42%` / `完整`。
+ * 顶栏角标文案：`快速` / `完整 42%` / `完整`。
  * 和 `ui/EngineBadge.tsx` 的 props 对齐（kind 只有 light/remote）。
  */
 export function badgeFor(state: EngineSnapshot): EngineBadgeInfo {
@@ -165,10 +165,10 @@ export function badgeFor(state: EngineSnapshot): EngineBadgeInfo {
     if (pct > 0) return { kind: 'remote', label: `完整 ${pct}%` };
     return { kind: 'remote', label: '完整 启动中' };
   }
-  // 连电脑宿主和本机完整引擎都是 mode=full；角标必须按 link 区分，否则电脑被标成「完整」
+  // 连电脑宿主和本机完整模式都是 mode=full；角标必须按 link 区分，否则电脑被标成「完整」
   if (state.link === 'remote') return { kind: 'remote', label: '电脑' };
   if (state.mode === 'full') return { kind: 'remote', label: '完整' };
-  return { kind: 'light', label: '轻' };
+  return { kind: 'light', label: '快速' };
 }
 
 export function reduceEngine(state: EngineSnapshot, event: EngineEvent): EngineStep {
@@ -215,7 +215,7 @@ export function reduceEngine(state: EngineSnapshot, event: EngineEvent): EngineS
         {
           lightReady: false,
           link: state.link === 'light' ? null : state.link,
-          error: event.error ?? state.error ?? '轻引擎没连上',
+          error: event.error ?? state.error ?? '快速模式没连上',
           mode: state.mode === 'starting-proot' ? 'starting-proot' : 'light',
         },
         ['report'],
@@ -303,7 +303,7 @@ export function reduceEngine(state: EngineSnapshot, event: EngineEvent): EngineS
           target: 'light',
           link: state.lightReady ? 'light' : null,
           progress: 0,
-          error: event.error ?? state.error ?? '完整引擎没启动起来',
+          error: event.error ?? state.error ?? '完整模式没启动起来',
           idleSince: idleStart(state, event.now),
         },
         ['stop-host', 'report'],

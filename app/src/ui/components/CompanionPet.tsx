@@ -956,8 +956,8 @@ export function CompanionPet({
                 {snap.engineKind === 'remote'
                   ? '电脑宿主 (远程连接)'
                   : snap.engineKind === 'proot'
-                    ? '完整引擎 (Proot 本地容器)'
-                    : '轻引擎 (云端 API 直连)'}
+                    ? '完整模式 (Proot 本地容器)'
+                    : '快速模式 (云端 API 直连)'}
               </Text>
             </View>
             <View style={styles.usageRow}>

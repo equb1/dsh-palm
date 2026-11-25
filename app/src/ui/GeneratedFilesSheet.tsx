@@ -89,7 +89,7 @@ export function GeneratedFilesSheet({
             {files.length === 0 ? (
               <Text style={styles.empty}>
                 这个会话还没有解析到生成文件。文件在工作区里的话，可以直接在「文件/工作区」里浏览；
-                轻引擎生成文件会写到 /workspace，完整引擎写到 /root/work。
+                快速模式生成文件会写到 /workspace，完整模式写到 /root/work。
               </Text>
             ) : (
               <>

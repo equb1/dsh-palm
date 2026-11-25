@@ -33,9 +33,9 @@ export interface TierMeta {
 
 export const TIER_META: Record<PluginTier, TierMeta> = {
   L0: { short: 'L0', label: 'Web UI', hint: '官方 WebView 直接跑', tone: 'blue' },
-  L1: { short: 'L1', label: '轻引擎', hint: '轻引擎 + shim', tone: 'green' },
-  L2: { short: 'L2', label: 'Node 内建', hint: '需 Node 内建；实际走 proot 或由轻引擎重写', tone: 'amber' },
-  L3: { short: 'L3', label: '完整引擎', hint: '需真实二进制，走 proot', tone: 'violet' },
+  L1: { short: 'L1', label: '快速模式', hint: '快速模式 + shim', tone: 'green' },
+  L2: { short: 'L2', label: 'Node 内建', hint: '需 Node 内建；实际走 proot 或由快速模式重写', tone: 'amber' },
+  L3: { short: 'L3', label: '完整模式', hint: '需真实二进制，走 proot', tone: 'violet' },
   L4: { short: 'L4', label: '电脑端', hint: '需要桌面能力', tone: 'danger' },
   'no-code': { short: '无代码', label: '无代码', hint: '没有 JS 代码，不参与运行时分级', tone: 'slate' },
 };

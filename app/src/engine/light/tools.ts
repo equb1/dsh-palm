@@ -539,7 +539,7 @@ const generateImageTool: Tool = {
   name: 'generate_image',
   description:
     '调用生图渠道生成一张图片并保存到工作区。只有用户配置了生图渠道（Base URL / 模型 / Key）时才可用；' +
-    '没配就如实告诉用户去「设置 → 实验室 → 轻引擎」配。',
+    '没配就如实告诉用户去「设置 → 实验室 → 快速模式」配。',
   parameters: {
     type: 'object',
     properties: {
@@ -572,7 +572,7 @@ const generateImageTool: Tool = {
   },
   async execute(args, ctx) {
     if (!ctx.image) {
-      return '[错误] 没有配置生图渠道。告诉用户去「设置 → 实验室 → 轻引擎 → 生图（可选）」填 Base URL / 模型 / Key。';
+      return '[错误] 没有配置生图渠道。告诉用户去「设置 → 实验室 → 快速模式 → 生图（可选）」填 Base URL / 模型 / Key。';
     }
     const prompt = asString(args.prompt).trim();
     if (!prompt) return '[错误] prompt 为空';

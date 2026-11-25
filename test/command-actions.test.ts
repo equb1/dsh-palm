@@ -129,7 +129,7 @@ describe('/compact', () => {
     assert.equal(await unsupportedStore.compactSession(), false);
     const snapshot = unsupportedStore.getSnapshot();
     assert.equal(snapshot.error, null);
-    assert.equal(snapshot.inAppNotice?.title, '完整引擎自动压缩');
+    assert.equal(snapshot.inAppNotice?.title, '完整模式自动压缩');
     assert.match(snapshot.inAppNotice?.body ?? '', /自动/);
     assert.equal(snapshot.inAppNotice?.engine, 'full');
   });

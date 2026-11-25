@@ -63,7 +63,7 @@ export class LocalEngineClient implements EngineTransport {
   request<M extends Method>(method: M, params: RequestParams[M]): Promise<RequestResults[M]> {
     if (!this.capabilities) {
       return Promise.reject(
-        new EngineProtocolError({ code: 'internal', message: '轻引擎还没连上', hint: '先调用 connect()' }),
+        new EngineProtocolError({ code: 'internal', message: '快速模式还没连上', hint: '先调用 connect()' }),
       );
     }
     return this.host.request(method, params);

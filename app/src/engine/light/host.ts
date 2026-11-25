@@ -92,7 +92,7 @@ export const LIGHT_WORKSPACE_ID = 'local';
 const PRESETS: Preset[] = [
   {
     id: 'light',
-    name: '轻引擎',
+    name: '快速模式',
     glyph: '✦',
     tagline: '手机默认：秒开，能读写 /workspace、生成文档',
     version: '0.1.0',
@@ -229,7 +229,7 @@ export class LightHost {
       host: {
         id: LIGHT_HOST_ID,
         kind: 'phone',
-        name: options.hostName ?? 'Crabstack 轻引擎',
+        name: options.hostName ?? 'Crabstack 快速模式',
         platform: 'hermes',
         engineVersion: '0.1.0-light',
       },
@@ -336,8 +336,8 @@ export class LightHost {
     if (!handler) {
       throw new EngineProtocolError({
         code: 'unsupported',
-        message: `轻引擎还没有实现 ${method}`,
-        hint: '这一步属于完整引擎（proot）或 M2 之后的能力',
+        message: `快速模式还没有实现 ${method}`,
+        hint: '这一步属于完整模式或 M2 之后的能力',
       });
     }
     try {
@@ -560,7 +560,7 @@ export class LightHost {
         if (attachments && attachments.length > 0) {
           throw new EngineProtocolError({
             code: 'unsupported',
-            message: '轻引擎不收回执式附件',
+            message: '快速模式不收回执式附件',
             hint: '附件已由 App 收件到 /workspace/uploads，请用 files 传路径引用',
           });
         }
@@ -639,7 +639,7 @@ export class LightHost {
         if (attachments && attachments.length > 0) {
           throw new EngineProtocolError({
             code: 'unsupported',
-            message: '轻引擎不收回执式附件',
+            message: '快速模式不收回执式附件',
             hint: '附件已由 App 收件到 /workspace/uploads，请用 files 传路径引用',
           });
         }
@@ -928,7 +928,7 @@ export class LightHost {
           } else if (!models.some((item) => item.id === currentId)) {
             models.push({
               provider: this.providerId(),
-              providerName: this.options.model.providerName ?? '轻引擎',
+              providerName: this.options.model.providerName ?? '快速模式',
               id: currentId,
               name: currentId,
               description: '当前自定义模型',
@@ -938,10 +938,10 @@ export class LightHost {
           models = [
             {
               provider: this.providerId(),
-              providerName: this.options.model.providerName ?? '轻引擎',
+              providerName: this.options.model.providerName ?? '快速模式',
               id: currentId,
               name: currentId,
-              description: '轻引擎当前使用的模型',
+              description: '快速模式当前使用的模型',
             },
           ];
         }
@@ -962,7 +962,7 @@ export class LightHost {
       'workspaces.create': async () => {
         throw new EngineProtocolError({
           code: 'unsupported',
-          message: '轻引擎只有一个固定工作区',
+          message: '快速模式只有一个固定工作区',
           hint: '工作区目录是 App 私有目录里的 <filesDir>/workspace；多工作区在 M2 做',
         });
       },
@@ -1041,13 +1041,13 @@ export class LightHost {
         }
       },
       'vault.manifest': async () => {
-        throw new EngineProtocolError({ code: 'unsupported', message: '轻引擎不支持远端 Vault 托管' });
+        throw new EngineProtocolError({ code: 'unsupported', message: '快速模式不支持远端 Vault 托管' });
       },
       'vault.push': async () => {
-        throw new EngineProtocolError({ code: 'unsupported', message: '轻引擎不支持远端 Vault 托管' });
+        throw new EngineProtocolError({ code: 'unsupported', message: '快速模式不支持远端 Vault 托管' });
       },
       'vault.pull': async () => {
-        throw new EngineProtocolError({ code: 'unsupported', message: '轻引擎不支持远端 Vault 托管' });
+        throw new EngineProtocolError({ code: 'unsupported', message: '快速模式不支持远端 Vault 托管' });
       },
       'approvals.list': async ({ sessionId }: { sessionId?: string }) => ({
         approvals: [...this.approvals.values()]
@@ -1116,7 +1116,7 @@ export class LightHost {
         throw new EngineProtocolError({
           code: 'unsupported',
           message: '附件已落在 /workspace/uploads，直接给路径',
-          hint: '轻引擎不再接收 base64 附件；用 sessions.send 的 files 字段传路径引用',
+          hint: '快速模式不再接收 base64 附件；用 sessions.send 的 files 字段传路径引用',
         });
       },
       'credentials.describe': async ({ refs }: { refs: string[] }) => ({
@@ -1136,7 +1136,7 @@ export class LightHost {
         if (ref !== 'DEEPSEEK_API_KEY') {
           throw new EngineProtocolError({
             code: 'unsupported',
-            message: '轻引擎仅支持在这里配置 DeepSeek API Key，其他模型请在「设置 → 模型提供商」添加',
+            message: '快速模式仅支持在这里配置 DeepSeek API Key，其他模型请在「设置 → 模型提供商」添加',
           });
         }
         const trimmed = value.trim();
@@ -1178,8 +1178,8 @@ export class LightHost {
       'account.signIn': async () => {
         throw new EngineProtocolError({
           code: 'unsupported',
-          message: '轻引擎不接账号登录',
-          hint: '可在「设置 → API Key」或「设置 → 模型提供商」填写 API Key；账号登录请切完整引擎',
+          message: '快速模式不接账号登录',
+          hint: '可在「设置 → API Key」或「设置 → 模型提供商」填写 API Key；账号登录请切完整模式',
         });
       },
       'account.cancelSignIn': async () => ({ account: { status: 'signed-out' as const, attempt: null, links: { usageUrl: '', topUpUrl: '' } } }),
@@ -1188,7 +1188,7 @@ export class LightHost {
         providers: [
           {
             id: this.providerId(),
-            displayName: this.options.model.providerName ?? '轻引擎模型',
+            displayName: this.options.model.providerName ?? '快速模式模型',
             api: 'openai-completions' as const,
             baseURL: this.options.model.baseURL,
             models: [{ id: this.options.model.model, name: this.options.model.model }],
@@ -1211,8 +1211,8 @@ export class LightHost {
         if (api !== 'openai-completions') {
           throw new EngineProtocolError({
             code: 'unsupported',
-            message: '轻引擎只支持 OpenAI 兼容协议',
-            hint: 'Anthropic / OpenAI Responses 渠道请切完整引擎配置',
+            message: '快速模式只支持 OpenAI 兼容协议',
+            hint: 'Anthropic / OpenAI Responses 渠道请切完整模式配置',
           });
         }
         const base = baseURL.trim().replace(/\/+$/, '');
@@ -1247,12 +1247,12 @@ export class LightHost {
       'providers.save': async () => {
         throw new EngineProtocolError({
           code: 'unsupported',
-          message: '轻引擎的模型渠道在设置页的「模型提供商」卡片里保存',
-          hint: '宿主侧的 providers.save 不是轻引擎的入口',
+          message: '快速模式的模型渠道在设置页的「模型提供商」卡片里保存',
+          hint: '宿主侧的 providers.save 不是快速模式的入口',
         });
       },
       'providers.remove': async () => {
-        throw new EngineProtocolError({ code: 'unsupported', message: '轻引擎没有可删除的提供商' });
+        throw new EngineProtocolError({ code: 'unsupported', message: '快速模式没有可删除的提供商' });
       },
     };
   }

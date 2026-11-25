@@ -86,11 +86,11 @@ export function LabScreen({ onClose }: { onClose: () => void }): React.ReactElem
             <Text style={styles.cardTitle}>实验室 · 调试与进阶工具</Text>
             <Text style={styles.hint}>
               L0 = 官方 web 界面（WebView，全部 web 插件原样）；L1 = just-bash 在 Hermes 上跑；
-              轻引擎 = 进程内 agent loop（会话 / 流式 / 审批 / 提问 + 真实工作区）。
+              快速模式 = 进程内 agent loop（会话 / 流式 / 审批 / 提问 + 真实工作区）。
               WebView 里点会话会切回 App；「当前会话」会尽量定位到同一条完整会话。
             </Text>
             {Platform.OS === 'web' ? (
-              <Text style={styles.hint}>web 上不跑 WebView / just-bash / 轻引擎，请在 Android 真机试。</Text>
+              <Text style={styles.hint}>web 上不跑 WebView / just-bash / 快速模式，请在 Android 真机试。</Text>
             ) : (
               <>
                 <View style={styles.actions}>
@@ -117,7 +117,7 @@ export function LabScreen({ onClose }: { onClose: () => void }): React.ReactElem
                     style={{ flex: 1 }}
                   />
                   <Btn
-                    label="轻引擎（工作区 + 模型）"
+                    label="快速模式（工作区 + 模型）"
                     onPress={() => setLab('light')}
                     disabled={openingWeb}
                     style={{ flex: 1 }}

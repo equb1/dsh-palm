@@ -27,7 +27,7 @@ export interface WorkspaceSelfCheck {
 }
 
 export async function createLightHost(_setup: LightEngineSetup): Promise<LightHost> {
-  throw new Error('轻引擎需要 Android / iOS 原生构建（Expo Go 和 web 上没有真实工作区）');
+  throw new Error('快速模式需要 Android / iOS 原生构建（Expo Go 和 web 上没有真实工作区）');
 }
 
 export async function loadLightConfig(): Promise<LightEngineSetup | null> {

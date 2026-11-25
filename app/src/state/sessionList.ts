@@ -56,13 +56,13 @@ export function engineTagForLink(link?: SessionLinkRef): SessionEngineTag | null
   if (!link) return null;
   const side: 'light' | 'full' = link.activeSide === 'full' ? 'full' : 'light';
   if (side === 'light') {
-    return { side, label: '轻', temporary: false, pendingReturn: false };
+    return { side, label: '快速', temporary: false, pendingReturn: false };
   }
   if (conversationOriginOf(link) === 'light') {
     const pendingReturn = Boolean(link.pendingReturn);
     return {
       side,
-      label: pendingReturn ? '完整·待回轻' : '完整·临时',
+      label: pendingReturn ? '完整·待回快速' : '完整·临时',
       temporary: true,
       pendingReturn,
     };

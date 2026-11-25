@@ -436,7 +436,7 @@ describe('auto-return · 轻出身租约', () => {
     assert.equal(link.activeSide, 'light');
     assert.equal(link.lease, undefined);
     assert.equal(link.pendingReturn, undefined);
-    assert.equal(engineTagForLink(link)?.label, '轻');
+    assert.equal(engineTagForLink(link)?.label, '快速');
     assert.equal(engineTagForLink(link)?.temporary, false);
 
     assert.equal(harness.calls.append.length, 1);
@@ -475,7 +475,7 @@ describe('auto-return · 轻出身租约', () => {
     assert.match(failed.pendingReturn?.appendId ?? '', /^ap_/);
     assert.match(failed.pendingReturn?.error ?? '', /append 失败/);
     assert.equal(failed.pendingReturn?.attempts, 1);
-    assert.equal(engineTagForLink(failed)?.label, '完整·待回轻');
+    assert.equal(engineTagForLink(failed)?.label, '完整·待回快速');
     assert.equal(engineTagForLink(failed)?.pendingReturn, true);
     assert.equal(harness.calls.switchLight, 0, 'append 失败不能切引擎');
     assert.equal(harness.store.getSnapshot().busy, false, 'UI 不能被卡在运行中');
@@ -505,7 +505,7 @@ describe('auto-return · 轻出身租约', () => {
 
     const failed = harness.link();
     assert.equal(failed.activeSide, 'full');
-    assert.match(failed.pendingReturn?.error ?? '', /回轻/);
+    assert.match(failed.pendingReturn?.error ?? '', /快速模式/);
     assert.equal(harness.calls.append.length, 1);
 
     const ok = await harness.store.retryPendingReturn(LIGHT_ID);
@@ -608,7 +608,7 @@ describe('auto-return · 轻出身租约', () => {
       appendId: 'ap_known',
       attempts: 1,
       at: 1,
-      error: '切回轻引擎没有成功',
+      error: '切回快速模式没有成功',
     };
     harness.setLink({ ...harness.link(), pendingReturn: pending });
     (harness.store as unknown as { patch: (value: unknown) => void }).patch({
@@ -746,16 +746,16 @@ describe('auto-return · 出身/租约纯函数', () => {
     assert.equal(full.lease, undefined);
   });
 
-  it('engineTagForLink：轻 / 完整·临时 / 完整·待回轻 / 完整出身', () => {
+  it('engineTagForLink：快速 / 完整·临时 / 完整·待回快速 / 完整出身', () => {
     assert.equal(engineTagForLink(undefined), null);
-    assert.equal(engineTagForLink({ ...base, activeSide: 'light' })?.label, '轻');
+    assert.equal(engineTagForLink({ ...base, activeSide: 'light' })?.label, '快速');
     assert.equal(engineTagForLink(base)?.label, '完整·临时');
     assert.equal(engineTagForLink(base)?.temporary, true);
     const pending = engineTagForLink({
       ...base,
       pendingReturn: { fullSessionId: 'f1', appendId: 'ap_1', attempts: 1, at: 1 },
     });
-    assert.equal(pending?.label, '完整·待回轻');
+    assert.equal(pending?.label, '完整·待回快速');
     assert.equal(pending?.pendingReturn, true);
     assert.equal(engineTagForLink({ ...base, origin: 'full' })?.label, '完整');
     assert.equal(engineTagForLink({ ...base, origin: 'full' })?.temporary, false);

@@ -50,7 +50,7 @@ export function TerminalScreen(): React.ReactElement {
       setCommand('');
     } catch (err) {
       setError(
-        `终端不可用：${err instanceof Error ? err.message : String(err)}。完整引擎暂不支持，切回轻引擎再试。`,
+        `终端不可用：${err instanceof Error ? err.message : String(err)}。完整模式暂不支持，切回快速模式再试。`,
       );
     } finally {
       setRunning(false);

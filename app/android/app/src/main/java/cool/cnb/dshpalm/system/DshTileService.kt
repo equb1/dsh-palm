@@ -21,7 +21,7 @@ class DshTileService : TileService() {
             tile.subtitle = when {
                 status.engine == "failed" || status.bridge == "failed" -> "引擎出错"
                 ready -> "已就绪"
-                else -> status.phase.ifBlank { "轻引擎" }
+                else -> status.phase.ifBlank { "快速模式" }
             }
         }
         tile.updateTile()

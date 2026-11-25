@@ -2,6 +2,6 @@
   <string name="app_name">Crabstack</string>
   <string name="dsh_widget_label">Crabstack 搜索</string>
   <string name="dsh_widget_desc">在桌面直接问 Crabstack</string>
-  <string name="dsh_widget_status">轻引擎</string>
+  <string name="dsh_widget_status">快速模式</string>
   <string name="expo_runtime_version">0.2.22</string>
 </resources>

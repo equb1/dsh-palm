@@ -71,7 +71,7 @@ export async function createLightHost(setup: LightEngineSetup): Promise<LightHos
       ...(normalized.reasoningEffort ? { reasoningEffort: normalized.reasoningEffort } : {}),
     },
     ...(image ? { image } : {}),
-    hostName: 'Crabstack 轻引擎（本机）',
+    hostName: 'Crabstack 快速模式（本机）',
     onWarn: (message) => console.warn('[light]', message),
     onLog: (message) => console.log('[light] ' + message),
   });

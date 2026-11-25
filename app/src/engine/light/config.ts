@@ -135,9 +135,9 @@ function hostLabel(baseURL: string): string | undefined {
  *  - 换了 Base URL 又没填 Key 直接拒绝，避免把账号 token 发到别的域名。
  */
 export function applyProviderSave(setup: LightEngineSetup, draft: ProviderSaveDraft): LightEngineSetup {
-  if (draft.mode !== 'custom') throw new Error('轻引擎只有一条自定义模型渠道');
+  if (draft.mode !== 'custom') throw new Error('快速模式只有一条自定义模型渠道');
   if (draft.api !== 'openai-completions') {
-    throw new Error('轻引擎只支持 OpenAI 兼容协议（chat/completions）');
+    throw new Error('快速模式只支持 OpenAI 兼容协议（chat/completions）');
   }
   const baseURL = draft.baseURL.trim().replace(/\/+$/, '');
   if (!/^https?:\/\//i.test(baseURL)) throw new Error('Base URL 要以 http:// 或 https:// 开头');
@@ -157,7 +157,7 @@ export function applyProviderSave(setup: LightEngineSetup, draft: ProviderSaveDr
     delete next.authMode;
     delete next.authToken;
   } else if (next.authMode === 'account' && !next.authToken) {
-    throw new Error('账号 token 已失效，请先在完整引擎重新登录');
+    throw new Error('账号 token 已失效，请先在完整模式重新登录');
   }
   return normalizeSetup(next);
 }

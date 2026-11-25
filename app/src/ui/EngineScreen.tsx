@@ -42,12 +42,12 @@ export function EngineScreen({ onClose }: { onClose: () => void }): React.ReactE
 
   const engineLabel =
     engine.mode === 'starting-proot'
-      ? `完整引擎启动中 ${progress > 0 ? progress + '%' : ''}`.trim()
+      ? `完整模式启动中 ${progress > 0 ? progress + '%' : ''}`.trim()
       : engine.mode === 'full'
         ? engine.link === 'proot'
-          ? '完整引擎（本机）'
+          ? '完整模式（本机）'
           : '远程宿主'
-        : '轻引擎（默认）';
+        : '快速模式（默认）';
 
   React.useEffect(() => {
     if (!hostAvailable) return;
@@ -60,13 +60,13 @@ export function EngineScreen({ onClose }: { onClose: () => void }): React.ReactE
 
   const primary = (() => {
     if (engine.mode === 'full') {
-      return { label: '切回轻引擎', action: () => void store.switchEngine('light') };
+      return { label: '切回快速模式', action: () => void store.switchEngine('light') };
     }
     if (hostReady || engine.prootWarm) {
-      return { label: '切到完整引擎', action: () => void store.switchEngine('full') };
+      return { label: '切到完整模式', action: () => void store.switchEngine('full') };
     }
     return {
-      label: hostStarting ? `启动中${progress > 0 ? ` ${progress}%` : ''}…` : '预热完整引擎',
+      label: hostStarting ? `启动中${progress > 0 ? ` ${progress}%` : ''}…` : '预热完整模式',
       action: () => void store.warmLocalHost(),
     };
   })();
@@ -109,7 +109,7 @@ export function EngineScreen({ onClose }: { onClose: () => void }): React.ReactE
       : hostStarting || engine.mode === 'starting-proot'
         ? '启动中'
         : '已停止';
-  const ringSub = hostStarting && progress > 0 ? `${progress}%` : engine.mode === 'full' ? '完整模式' : '轻模式';
+  const ringSub = hostStarting && progress > 0 ? `${progress}%` : engine.mode === 'full' ? '完整模式' : '快速模式';
 
   return (
     <View style={styles.root}>
@@ -162,7 +162,7 @@ export function EngineScreen({ onClose }: { onClose: () => void }): React.ReactE
 
           {hostFailed ? (
             <View style={styles.failCard}>
-              <Text style={styles.failTitle}>完整引擎没起来</Text>
+              <Text style={styles.failTitle}>完整模式没起来</Text>
               <Text style={styles.failBody}>
                 {host?.error ?? host?.phase ?? '看日志确认是 rootfs、桥端口还是启动命令的问题。'}
               </Text>
@@ -182,7 +182,7 @@ export function EngineScreen({ onClose }: { onClose: () => void }): React.ReactE
           <View style={styles.card}>
             <Text style={styles.cardTitle}>操作</Text>
             <Text style={styles.hint}>
-              默认轻引擎；完整引擎只在手动切换或预热档位允许时启动。预热只 startHost，不会连接。
+              默认快速模式；完整模式只在手动切换或预热档位允许时启动。预热只 startHost，不会连接。
             </Text>
             <Btn label={primary.label} onPress={primary.action} disabled={!hostAvailable} />
             <View style={styles.actions}>
