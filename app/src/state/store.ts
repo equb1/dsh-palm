@@ -1329,7 +1329,9 @@ export class Store {
       for (let bi = 0; bi < nextBlocks.length; bi += 1) {
         const block = nextBlocks[bi]!;
         if (block.kind !== 'approval' || !block.snapshot) continue;
-        const cachedRes = this.resolvedApprovalCache[block.approvalId];
+        const cachedRes =
+          this.resolvedApprovalCache[block.approvalId] ??
+          (block.snapshot.callId ? this.resolvedApprovalCache[block.snapshot.callId] : undefined);
         if (!cachedRes) continue;
         const merged = withApprovalResolution(block.snapshot, cachedRes);
         if (merged === block.snapshot) continue;
@@ -1342,6 +1344,25 @@ export class Store {
       }
     }
     return out;
+  }
+
+  private filterUnresolvedApprovals(
+    approvals: Approval[],
+    logicalSessionId?: string,
+    targetPhysicalId?: string,
+  ): Record<string, Approval> {
+    const map: Record<string, Approval> = {};
+    for (const a of approvals) {
+      if (targetPhysicalId && a.sessionId !== targetPhysicalId && (!logicalSessionId || a.sessionId !== logicalSessionId)) {
+        continue;
+      }
+      const cached =
+        this.resolvedApprovalCache[a.id] ??
+        (a.callId ? this.resolvedApprovalCache[a.callId] : undefined);
+      if (cached) continue;
+      map[a.id] = logicalSessionId ? { ...a, sessionId: logicalSessionId } : a;
+    }
+    return map;
   }
 
   private recordSessionEngine(sessionId: string, kind: EngineOrigin | null | undefined): void {
@@ -2890,10 +2911,7 @@ export class Store {
       // 重新打开会话时把还没回答的提问捞回来（真引擎那边由桥维护）
       const { approvals } = await this.client.request('approvals.list', { sessionId: id });
       if (this.openSessionSeq !== seq) return;
-      const map: Record<string, Approval> = {};
-      for (const a of approvals) {
-        if (a.sessionId === id) map[a.id] = a;
-      }
+      const map = this.filterUnresolvedApprovals(approvals, undefined, id);
       this.patch({ approvals: map });
       this.maybeAutoContinueInterruptedRun(nextDetail, map);
     } catch (err) {
@@ -2962,7 +2980,7 @@ export class Store {
             this.state.currentId === logicalId ? (this.state.detail?.turns ?? []) : [];
           const resolved = {
             ...rawResolved,
-            turns: reconcileTurns(prevTurns, rawResolved.turns),
+            turns: this.applyResolvedApprovalsToTurns(reconcileTurns(prevTurns, rawResolved.turns)),
           };
           const stillRunning =
             resolved.status === 'running' || resolved.status === 'waiting_approval';
@@ -2978,10 +2996,7 @@ export class Store {
               sessionId: link.fullSessionId,
             });
             if (seq !== undefined && this.openSessionSeq !== seq) return;
-            const map: Record<string, Approval> = {};
-            for (const approval of approvals) {
-              map[approval.id] = { ...approval, sessionId: logicalId };
-            }
+            const map = this.filterUnresolvedApprovals(approvals, logicalId);
             this.patch({ approvals: map });
           }
           if (!stillRunning) {
@@ -6210,11 +6225,14 @@ export class Store {
 
   /** 把处理结果写进时间线快照与持久化缓存；后续即使重启重载，也只画只读卡 */
   private markApprovalResolved(approvalId: string, resolution: ApprovalResolution): void {
+    const base = this.state.approvals[approvalId] ?? this.approvalSnapshot(approvalId);
     this.resolvedApprovalCache[approvalId] = resolution;
+    if (base?.callId && base.callId !== approvalId) {
+      this.resolvedApprovalCache[base.callId] = resolution;
+    }
     this.schedulePersistUiCache(60);
     const detail = this.state.detail;
     if (!detail) return;
-    const base = this.state.approvals[approvalId] ?? this.approvalSnapshot(approvalId);
     let turns = detail.turns;
     let changed = false;
     for (let turnIndex = 0; turnIndex < turns.length; turnIndex += 1) {
@@ -6222,7 +6240,12 @@ export class Store {
       let blocks = turn.blocks;
       for (let blockIndex = 0; blockIndex < blocks.length; blockIndex += 1) {
         const block = blocks[blockIndex]!;
-        if (block.kind !== 'approval' || block.approvalId !== approvalId) continue;
+        if (block.kind !== 'approval') continue;
+        const matches =
+          block.approvalId === approvalId ||
+          (base?.callId ? block.approvalId === base.callId : false) ||
+          block.snapshot?.callId === approvalId;
+        if (!matches) continue;
         const snapshot = base ?? block.snapshot;
         if (!snapshot) continue;
         if (blocks === turn.blocks) blocks = turn.blocks.slice();
@@ -6344,28 +6367,45 @@ export class Store {
       return;
     }
 
+    const snapshot = this.state.approvals[callId] ?? this.approvalSnapshot(callId);
+    const physicalId = this.physicalIdFor(currentId);
+    const resolvedPayload: ApprovalResolution = {
+      decision: 'approve',
+      selected,
+      ...(custom ? { custom } : {}),
+      by: 'user',
+      at: Date.now(),
+    };
+
+    const removeApprovals = (prev: Record<string, Approval>): Record<string, Approval> => {
+      const next = { ...prev };
+      delete next[callId];
+      if (snapshot?.callId) delete next[snapshot.callId];
+      return next;
+    };
+
     const sendFallbackAnswer = async (): Promise<void> => {
-      const snapshot = this.approvalSnapshot(callId);
       const answer = custom?.trim() || selected.join('、');
       const subject = snapshot?.summary || snapshot?.title || '刚才的问题';
       const text = answer
         ? `关于「${subject}」，我选择：${answer}。请继续。`
         : `关于「${subject}」，我先跳过，你按自己的判断继续。`;
-      if (this.state.detail && this.state.detail.id === currentId && this.state.detail.status === 'waiting_approval') {
-        this.patch({ detail: { ...this.state.detail, status: 'idle' } });
+      const curDetail = this.state.detail;
+      if (curDetail && curDetail.id === currentId && (curDetail.status === 'waiting_approval' || curDetail.status === 'running')) {
+        await this.client?.request('sessions.stop', { sessionId: physicalId }).catch(() => undefined);
+        const finalizedTurns = curDetail.turns.map((t) =>
+          t.status === 'streaming' ? { ...t, status: 'done' as const } : t,
+        );
+        this.activeRun = null;
+        this.patch({
+          detail: { ...curDetail, status: 'idle', turns: finalizedTurns },
+          busy: false,
+        });
       }
-      const ok = await this.send(text);
+      this.markApprovalResolved(callId, resolvedPayload);
+      this.patch({ approvals: removeApprovals(this.state.approvals) });
+      const ok = await this.send(text, { skipRoute: true });
       if (!ok) return;
-      this.markApprovalResolved(callId, {
-        decision: 'approve',
-        selected,
-        ...(custom ? { custom } : {}),
-        by: 'user',
-        at: Date.now(),
-      });
-      const next = { ...this.state.approvals };
-      delete next[callId];
-      this.patch({ approvals: next });
     };
 
     const sessionStatus = this.state.detail?.status;
@@ -6373,25 +6413,38 @@ export class Store {
       await sendFallbackAnswer();
       return;
     }
+    // 长耗时等待期间完整/远程 WS 可能已半开失效：提交回答前先快速探活重连
+    if (this.state.engineKind !== 'light' && this.client.verifyOrReconnect) {
+      await this.client.verifyOrReconnect(3_500).catch(() => false);
+    }
     try {
       await this.client.request('questions.answer', {
-        sessionId: this.physicalIdFor(currentId),
+        sessionId: physicalId,
         callId,
         answers: [{ id: questionId, selected, ...(custom ? { custom } : {}) }],
       });
-      this.markApprovalResolved(callId, {
-        decision: 'approve',
-        selected,
-        ...(custom ? { custom } : {}),
-        by: 'user',
-        at: Date.now(),
+      this.markApprovalResolved(callId, { ...resolvedPayload, at: Date.now() });
+      const next = removeApprovals(this.state.approvals);
+      const now = this.now();
+      this.lastStreamActivityAt = now;
+      const curDetail = this.state.detail;
+      this.patch({
+        approvals: next,
+        lastStreamActivityAt: now,
+        ...(curDetail && curDetail.status === 'waiting_approval'
+          ? { detail: { ...curDetail, status: 'running' }, busy: true }
+          : {}),
       });
-      const next = { ...this.state.approvals };
-      delete next[callId];
-      this.patch({ approvals: next });
+      // 若回答后等待流/事件未推进，启动僵尸流对账巡检自动对齐或自愈
+      if (this.state.engineKind !== 'light') {
+        this.scheduleForegroundStallCheck();
+      }
     } catch {
-      // 若应用重启导致原本挂起的提问 await 已失效，降级为按新消息发送答案并永久收口该卡
-      appendHostLog(`[qa] questions.answer expired for ${callId}, falling back to send`);
+      appendHostLog(`[qa] questions.answer expired for ${callId}, reconciling before fallback`);
+      // 先对账一次：若服务端其实已经收到并完成/正在运行，不重发冗余消息
+      if (this.state.engineKind !== 'light') {
+        await this.syncActiveSessionAfterRecovery().catch(() => undefined);
+      }
       await sendFallbackAnswer();
     }
   }
@@ -7001,7 +7054,7 @@ export class Store {
       let nextDetail: SessionDetail = {
         ...session,
         id: currentId,
-        turns: reconcileTurns(prevTurns, turns),
+        turns: this.applyResolvedApprovalsToTurns(reconcileTurns(prevTurns, turns)),
       };
       if (link && link.activeSide === 'full') {
         const base = this.baseDetails.get(currentId) ?? this.detailCache.get(link.lightSessionId) ?? null;
@@ -7009,7 +7062,7 @@ export class Store {
         nextDetail = {
           ...nextDetail,
           id: currentId,
-          turns: reconcileTurns(prevTurns, nextDetail.turns),
+          turns: this.applyResolvedApprovalsToTurns(reconcileTurns(prevTurns, nextDetail.turns)),
         };
       }
       this.rememberDetail(currentId, nextDetail);
@@ -7027,10 +7080,7 @@ export class Store {
       }
       const { approvals } = await this.client.request('approvals.list', { sessionId: physicalId });
       if (this.state.currentId !== currentId) return;
-      const map: Record<string, Approval> = {};
-      for (const a of approvals) {
-        map[a.id] = link ? { ...a, sessionId: currentId } : a;
-      }
+      const map = this.filterUnresolvedApprovals(approvals, link ? currentId : undefined);
       this.patch({ approvals: map });
     } catch {
       /* 兜底对账失败不打断用户当前视图 */
@@ -7251,7 +7301,10 @@ export class Store {
         turns = turns.map((t) => (t.status === 'streaming' ? { ...t, status: 'done' as const } : t));
       }
       const prevTurns = this.state.detail?.turns ?? [];
-      const syncedDetail = { ...session, turns: reconcileTurns(prevTurns, turns) };
+      const syncedDetail = {
+        ...session,
+        turns: this.applyResolvedApprovalsToTurns(reconcileTurns(prevTurns, turns)),
+      };
       this.rememberDetail(currentId, syncedDetail);
       this.persistUiCache();
       this.patch({
@@ -7266,10 +7319,7 @@ export class Store {
       }
       const { approvals } = await this.client.request('approvals.list', { sessionId: currentId });
       if (this.state.currentId !== currentId) return;
-      const map: Record<string, Approval> = {};
-      for (const a of approvals) {
-        if (a.sessionId === currentId) map[a.id] = a;
-      }
+      const map = this.filterUnresolvedApprovals(approvals, undefined, currentId);
       this.patch({ approvals: map });
     } catch {
       /* 同步失败交由现有心跳/手动刷新处理 */
@@ -7797,6 +7847,7 @@ export class Store {
         });
         const next = { ...this.state.approvals };
         delete next[approvalId];
+        if (current?.callId) delete next[current.callId];
         const d = this.state.detail;
         this.patch({
           approvals: next,

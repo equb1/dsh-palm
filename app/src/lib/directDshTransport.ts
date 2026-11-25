@@ -109,6 +109,7 @@ export class DirectDshTransport implements EngineTransport {
   private state: ConnectionState = 'idle';
   private _caps: Capabilities | null = null;
   private seq = 0;
+  private eventClientId = '';
   private muxWs: WebSocketLike | null = null;
   private closed = false;
   private activeFollow: { sessionId: string; streamId: string } | null = null;
@@ -362,18 +363,36 @@ export class DirectDshTransport implements EngineTransport {
       case 'approvals.resolve': {
         const { approvalId, decision } = params as RequestParams['approvals.resolve'];
         await this.rpc('$events/result', {
+          ...(this.eventClientId ? { clientId: this.eventClientId } : {}),
           eventId: approvalId,
-          outcome: { kind: 'result', value: decision === 'approve' ? 'allowed-once' : 'denied' },
+          outcome: { kind: 'result', value: decision === 'approve' ? 'allowed-once' : 'rejected' },
         });
         return { ok: true } as unknown as RequestResults[M];
       }
       case 'questions.answer': {
         const { sessionId, callId, answers } = params as RequestParams['questions.answer'];
-        await this.rpc('userQuestions/answer', {
-          agentId: sessionId,
-          callId,
-          answer: { answers },
-        });
+        let sentViaEvent = false;
+        if (this.eventClientId) {
+          sentViaEvent = await this.rpc('$events/result', {
+            clientId: this.eventClientId,
+            eventId: callId,
+            outcome: { kind: 'result', value: { answers } },
+          })
+            .then(() => true)
+            .catch(() => false);
+        }
+        if (!sentViaEvent) {
+          const accepted = await this.rpc<boolean>('userQuestions/answer', {
+            agentId: sessionId,
+            callId,
+            answer: { answers },
+          });
+          if (accepted !== true) {
+            throw Object.assign(new Error('提问等待窗口已关闭或已失效'), {
+              code: 'not_found' satisfies ProtocolError['code'],
+            });
+          }
+        }
         return { accepted: true } as unknown as RequestResults[M];
       }
       case 'account.state': {
@@ -729,7 +748,46 @@ export class DirectDshTransport implements EngineTransport {
   }
 
   private handleMuxEvent(frame: Record<string, unknown>): void {
+    if (frame.type === 'ready' && typeof frame.clientId === 'string') {
+      this.eventClientId = frame.clientId;
+      return;
+    }
     if (frame.type === 'waterfall' && typeof frame.eventId === 'string') {
+      const event = String(frame.event ?? '');
+      const request = (frame.request ?? {}) as Record<string, unknown>;
+      if (event === 'user-questions/request') {
+        const list = Array.isArray(request.questions) ? (request.questions as Array<Record<string, unknown>>) : [];
+        const q = list[0] ?? {};
+        const options = Array.isArray(q.options)
+          ? (q.options as Array<Record<string, unknown>>)
+              .map((o) => ({
+                label: String(o.label ?? ''),
+                ...(typeof o.description === 'string' ? { description: o.description } : {}),
+              }))
+              .filter((o) => o.label.length > 0)
+          : [];
+        const waitCallId = String(
+          (request.wait as Record<string, unknown> | undefined)?.callId ?? request.callId ?? '',
+        );
+        const approval: Approval = {
+          id: frame.eventId,
+          ...(waitCallId ? { callId: waitCallId } : {}),
+          sessionId: String(frame.agentId ?? ''),
+          runId: String(frame.eventId),
+          createdAt: Date.now(),
+          kind: 'question',
+          title: typeof q.header === 'string' && q.header ? q.header : '需要你选一下',
+          summary: String(q.question ?? ''),
+          risk: 'low',
+          actions: [],
+          options,
+          multiSelect: q.multiSelect === true,
+          questionId: String(q.id ?? ''),
+          ...(typeof q.detail === 'string' ? { detail: q.detail } : {}),
+        };
+        this.emit('approval.requested', { approval });
+        return;
+      }
       const approval: Approval = {
         id: frame.eventId,
         sessionId: String(frame.agentId ?? ''),

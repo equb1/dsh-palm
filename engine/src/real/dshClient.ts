@@ -174,34 +174,77 @@ export class DshRealClient {
     };
   }
   /**
-   * 打开 $events 远程事件流。
+   * 打开 $events 远程事件流（带断线指数退避自动重连，避免 4 秒心跳超时后 clientId 永久失效）。
    * 第一帧是 {type:'ready', clientId}，之后会有：
    *   {type:'waterfall', event, eventId, agentId, request}  需要客户端作答
    *   {type:'emit', event, args}                            只是通知
    */
-  openEvents(onFrame: (frame: Record<string, unknown>) => void): () => void {
-    const ws = new WebSocket(this.baseUrl.replace(/^http/, 'ws') + '/api/remote.mux', {
-      headers: { cookie: this.cookie },
-    } as never);
-    const streamId = crypto.randomUUID();
-    ws.onopen = () => {
-      ws.send(JSON.stringify({ type: 'open', streamId, endpoint: '$events', payload: { args: {} } }));
+  openEvents(
+    onFrame: (frame: Record<string, unknown>) => void,
+    options?: { onDisconnect?: () => void },
+  ): () => void {
+    let disposed = false;
+    let attempt = 0;
+    let ws: { close(): void } | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const connect = (): void => {
+      if (disposed) return;
+      const streamId = crypto.randomUUID();
+      const socket = new WebSocket(this.baseUrl.replace(/^http/, 'ws') + '/api/remote.mux', {
+        headers: { cookie: this.cookie },
+      } as never);
+      ws = socket;
+
+      socket.onopen = () => {
+        attempt = 0;
+        socket.send(JSON.stringify({ type: 'open', streamId, endpoint: '$events', payload: { args: {} } }));
+      };
+      socket.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(String((ev as MessageEvent).data)) as {
+            streamId?: string;
+            value?: Record<string, unknown>;
+          };
+          if (msg.streamId !== streamId || !msg.value) return;
+          onFrame(msg.value);
+        } catch {
+          /* ignore */
+        }
+      };
+      const scheduleRetry = (): void => {
+        if (disposed || ws !== socket) return;
+        ws = null;
+        options?.onDisconnect?.();
+        if (reconnectTimer) return;
+        const delay = Math.min(800 * 2 ** attempt, 8_000);
+        attempt += 1;
+        reconnectTimer = setTimeout(() => {
+          reconnectTimer = null;
+          connect();
+        }, delay);
+      };
+      socket.onerror = () => {
+        scheduleRetry();
+      };
+      socket.onclose = () => {
+        scheduleRetry();
+      };
     };
-    ws.onmessage = (ev) => {
-      try {
-        const msg = JSON.parse(String((ev as MessageEvent).data)) as { streamId?: string; value?: Record<string, unknown> };
-        if (msg.streamId !== streamId || !msg.value) return;
-        onFrame(msg.value);
-      } catch {
-        /* ignore */
-      }
-    };
+
+    connect();
     return () => {
+      disposed = true;
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
       try {
-        ws.close();
+        ws?.close();
       } catch {
         /* ignore */
       }
+      ws = null;
     };
   }
 
@@ -274,7 +317,7 @@ export class DshRealClient {
     };
   }
 
-  /** 回答一个 waterfall 事件（这是唯一能"窗口内作答"的通道） */
+  /** 回答一个 waterfall 事件（这是唯一能"窗口内作答"的通道；严格检查 result.ok） */
   async submitEventResult(input: {
     clientId: string;
     eventId: string;
@@ -291,6 +334,12 @@ export class DshRealClient {
       }),
     });
     if (!res.ok) throw new Error('$events/result -> HTTP ' + String(res.status));
+    const body = (await res.json()) as RpcEnvelope;
+    if (!body?.result?.ok) {
+      throw Object.assign(new Error('$events/result -> ' + describeRpcError(body?.result)), {
+        rpcError: (body?.result as { error?: unknown } | undefined)?.error,
+      });
+    }
   }
   snapshot(sessionId: string, timeoutMs = 12_000): Promise<RealSnapshot | null> {
     const wsUrl = this.baseUrl.replace(/^http/, 'ws') + '/api/remote.mux';
