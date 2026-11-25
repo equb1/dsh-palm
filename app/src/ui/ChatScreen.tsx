@@ -31,6 +31,11 @@ import { ModelSheet } from './ModelSheet';
 import { GeneratedFilesSheet } from './GeneratedFilesSheet';
 import { SessionMetricsModal } from './chat/SessionMetricsModal';
 import {
+  nextSuppressAutoScrollUntil,
+  shouldSuppressAutoScroll,
+} from './chat/collapsibleMotion';
+import { CollapsibleReveal, useCollapsibleMotion } from './chat/useCollapsibleMotion';
+import {
   computeSessionMetrics,
   formatCompactNumber,
   formatHitRate,
@@ -528,7 +533,19 @@ function ChatScreenInner({
   const lastAutoScrollAt = React.useRef(0);
   const pendingScrollForce = React.useRef(false);
   const pendingScrollAnimated = React.useRef(false);
+  const suppressAutoScrollUntilRef = React.useRef(0);
+  const [errorExpanded, setErrorExpanded] = React.useState(false);
+  React.useEffect(() => {
+    setErrorExpanded(false);
+  }, [state.error]);
+  const canExpandError = Boolean(
+    state.error && (state.error.length > 52 || state.error.includes('\n')),
+  );
+  const errorMotion = useCollapsibleMotion(errorExpanded && canExpandError, 110);
+
   const scrollToLatest = React.useCallback((animated = false, force = false): void => {
+    const nowCheck = Date.now();
+    if (shouldSuppressAutoScroll(nowCheck, suppressAutoScrollUntilRef.current, force)) return;
     if (!force && !following.current) return;
     if (force) pendingScrollForce.current = true;
     if (animated) pendingScrollAnimated.current = true;
@@ -541,8 +558,9 @@ function ChatScreenInner({
       pendingScrollAnimated.current = false;
       scrollScheduled.current = false;
       scrollFrame.current = null;
-      if (!nextForce && !following.current) return;
       const now = Date.now();
+      if (shouldSuppressAutoScroll(now, suppressAutoScrollUntilRef.current, nextForce)) return;
+      if (!nextForce && !following.current) return;
       // 流式阶段节流贴底滚动，避免每次文本或展开状态微变都抢占 UI 线程帧
       if (!nextForce && !nextAnimated && now - lastAutoScrollAt.current < 90) return;
       lastAutoScrollAt.current = now;
@@ -779,7 +797,9 @@ function ChatScreenInner({
     }
   }, []);
 
-  const handleToggleThinking = React.useCallback((): void => {}, []);
+  const handleToggleThinking = React.useCallback((): void => {
+    suppressAutoScrollUntilRef.current = nextSuppressAutoScrollUntil(Date.now());
+  }, []);
 
   const pendingRewind = React.useRef<{ turnId: string } | null>(null);
 
@@ -1646,31 +1666,55 @@ function ChatScreenInner({
 
         {Boolean(state.error) ? (
           <View style={styles.errorCard}>
-            <View style={styles.errorGlyphWrap}>
-              <Text style={styles.errorGlyph}>!</Text>
-            </View>
-            <Text style={styles.errorText} numberOfLines={3}>
-              {state.error}
-            </Text>
-            {needsAuthRecovery ? (
+            <View style={styles.errorRow}>
+              <View style={styles.errorGlyphWrap}>
+                <Text style={styles.errorGlyph}>!</Text>
+              </View>
+              <Pressable
+                disabled={!canExpandError}
+                accessibilityRole={canExpandError ? 'button' : undefined}
+                accessibilityLabel={
+                  canExpandError ? (errorExpanded ? '收起错误详情' : '展开错误详情') : undefined
+                }
+                onPress={canExpandError ? () => setErrorExpanded((v) => !v) : undefined}
+                style={styles.errorHeaderPress}
+              >
+                <Text style={styles.errorText} numberOfLines={errorExpanded ? undefined : 2}>
+                  {errorExpanded ? '错误详情（点击收起）' : state.error}
+                </Text>
+                {canExpandError ? (
+                  <Animated.View style={{ transform: [{ rotate: errorMotion.chevronRotate }] }}>
+                    <BrandIcon name="back" size={13} color={palette.danger} />
+                  </Animated.View>
+                ) : null}
+              </Pressable>
+              {needsAuthRecovery ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="重新登录"
+                  onPress={() => void store.recoverLightAuth()}
+                  style={({ pressed }) => [styles.errorAction, pressed && { opacity: 0.6 }]}
+                >
+                  <Text style={styles.errorActionText}>重新登录</Text>
+                </Pressable>
+              ) : null}
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="重新登录"
-                onPress={() => void store.recoverLightAuth()}
-                style={({ pressed }) => [styles.errorAction, pressed && { opacity: 0.6 }]}
+                accessibilityLabel="关闭错误提示"
+                onPress={() => store.clearError()}
+                hitSlop={8}
+                style={({ pressed }) => [styles.errorClose, pressed && { opacity: 0.6 }]}
               >
-                <Text style={styles.errorActionText}>重新登录</Text>
+                <Text style={styles.errorCloseText}>×</Text>
               </Pressable>
+            </View>
+            {canExpandError ? (
+              <CollapsibleReveal motion={errorMotion} innerStyle={styles.errorDetailWrap}>
+                <Text style={styles.errorDetailText} selectable>
+                  {state.error}
+                </Text>
+              </CollapsibleReveal>
             ) : null}
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="关闭错误提示"
-              onPress={() => store.clearError()}
-              hitSlop={8}
-              style={({ pressed }) => [styles.errorClose, pressed && { opacity: 0.6 }]}
-            >
-              <Text style={styles.errorCloseText}>×</Text>
-            </Pressable>
           </View>
         ) : null}
 
@@ -1952,9 +1996,6 @@ const createStyles = ({ palette: c, resolved }: Theme) =>
   emptyChatText: { color: c.textFaint, fontSize: 12.5 },
 
   errorCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
     marginHorizontal: space.lg,
     marginBottom: 6,
     paddingHorizontal: 10,
@@ -1963,6 +2004,27 @@ const createStyles = ({ palette: c, resolved }: Theme) =>
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: c.dangerBorderSoft,
     backgroundColor: c.dangerSoft,
+    gap: 6,
+  },
+  errorRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  errorHeaderPress: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  errorDetailWrap: {
+    paddingLeft: 26,
+    paddingTop: 2,
+  },
+  errorDetailText: {
+    color: c.danger,
+    fontSize: 12,
+    lineHeight: 17,
   },
   errorGlyphWrap: {
     width: 18,
