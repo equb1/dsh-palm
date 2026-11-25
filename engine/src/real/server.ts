@@ -41,6 +41,11 @@ import {
   usageFrom,
   type RealRecord,
 } from './project';
+import {
+  estimateTokens,
+  estimateToolBlockTokens,
+  metricsFromDshProjections,
+} from '../../../app/src/lib/usageMetrics';
 import { promptWithProotFiles, PROOT_WORKSPACE_ROOT } from './promptParts';
 import { deleteWorkspace, listWorkspace, renameWorkspace } from './workspaceFs';
 import { readSessionLogBuffer } from './logReader';
@@ -217,6 +222,7 @@ function toSummary(
   if (stats?.turns) bits.push(`${stats.turns} 轮`);
   if (stats?.steps) bits.push(`${stats.steps} 步`);
   const preview = bits.length > 0 ? bits.join(' · ') : basename(v?.workingDirectory ?? item.cwd);
+  const metrics = metricsFromDshProjections(v);
   return {
     id: item.sessionId,
     title: title && title.length > 0 ? title : '(未命名会话)',
@@ -228,6 +234,7 @@ function toSummary(
     unread: 0,
     preview,
     ...(pinned ? { pinned: true } : {}),
+    ...(metrics ? { metrics } : {}),
   };
 }
 
@@ -1035,6 +1042,14 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
   const liveTurns = new Map<string, Turn>();
   /** 记录每轮真实起始时间（sessions.send 受理或流 start 时），避免出错/重连丢失 durationMs */
   const runStartedAtBySession = new Map<string, number>();
+  const stepStartAtBySession = new Map<string, number>();
+  const firstDeltaAtBySession = new Map<string, number>();
+  const turnTtftMsBySession = new Map<string, number>();
+  const turnLlmMsBySession = new Map<string, number>();
+  const turnDecodeMsBySession = new Map<string, number>();
+  const turnToolMsBySession = new Map<string, number>();
+  const blockStartAtById = new Map<string, number>();
+  const toolStartAtByCallId = new Map<string, number>();
   const blockIdsBySession = new Map<string, Map<number, string>>();
   const blockIdByIndex = new Map<number, string>();
 
@@ -1213,6 +1228,25 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
     const startedAt = runStartedAtBySession.get(sessionId) ?? turn?.createdAt;
     const durationMs = typeof startedAt === 'number' ? Math.max(1, Date.now() - startedAt) : undefined;
     runStartedAtBySession.delete(sessionId);
+    const ttftMs = turnTtftMsBySession.get(sessionId);
+    const llmMs = turnLlmMsBySession.get(sessionId);
+    const decodeMs = turnDecodeMsBySession.get(sessionId);
+    const toolMs = turnToolMsBySession.get(sessionId);
+    stepStartAtBySession.delete(sessionId);
+    firstDeltaAtBySession.delete(sessionId);
+    turnTtftMsBySession.delete(sessionId);
+    turnLlmMsBySession.delete(sessionId);
+    turnDecodeMsBySession.delete(sessionId);
+    turnToolMsBySession.delete(sessionId);
+
+    const turnMeta = {
+      ...(durationMs ? { durationMs } : {}),
+      ...(ttftMs !== undefined ? { ttftMs } : {}),
+      ...(llmMs !== undefined ? { llmMs } : {}),
+      ...(decodeMs !== undefined ? { decodeMs } : {}),
+      ...(toolMs !== undefined ? { toolMs } : {}),
+      ...(turn?.usage?.outputTokens ? { decodeTokens: turn.usage.outputTokens } : {}),
+    };
 
     if (!turn) {
       broadcast('run.finished', {
@@ -1221,6 +1255,7 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
         reason: finalReason,
         ...(usage ? { usage } : {}),
         ...(durationMs ? { durationMs } : {}),
+        ...(Object.keys(turnMeta).length > 0 ? { meta: turnMeta } : {}),
         ...(errMsg ? { error: errMsg } : {}),
       });
     } else {
@@ -1236,6 +1271,11 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
       turn.meta = {
         steps: turn.blocks.length,
         durationMs: durationMs ?? Math.max(1, Date.now() - turn.createdAt),
+        ...(ttftMs !== undefined ? { ttftMs } : {}),
+        ...(llmMs !== undefined ? { llmMs } : {}),
+        ...(decodeMs !== undefined ? { decodeMs } : {}),
+        ...(toolMs !== undefined ? { toolMs } : {}),
+        ...(turn.usage?.outputTokens ? { decodeTokens: turn.usage.outputTokens } : {}),
       };
       let preview = '';
       for (let i = turn.blocks.length - 1; i >= 0; i -= 1) {
@@ -1252,10 +1292,24 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
         reason: finalReason,
         usage: turn.usage ?? usage,
         ...(durationMs ? { durationMs } : {}),
+        meta: turn.meta,
         ...(errMsg ? { error: errMsg } : {}),
         ...(preview ? { preview } : {}),
       });
     }
+
+    // 异步刷新一次列表投影，把官方 tokenUsage / sessionStats(tok/s) / contextPressure 推给客户端
+    void client
+      .listSessions()
+      .then(({ items }) => {
+        const found = items.find((s) => s.sessionId === sessionId);
+        if (found) {
+          broadcast('session.updated', {
+            session: toSummary(found, workspaceIdFor(found), pinnedSessions.has(sessionId), hostId),
+          });
+        }
+      })
+      .catch(() => undefined);
 
     liveTurns.delete(sessionId);
     blockIdsBySession.delete(sessionId);
@@ -1312,6 +1366,16 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
 
     const turn = liveTurn;
     if (!turn) return;
+    const now = Date.now();
+    const stepStart = stepStartAtBySession.get(sessionId);
+    const firstDelta = firstDeltaAtBySession.get(sessionId);
+    if (typeof stepStart === 'number' && now > stepStart) {
+      turnLlmMsBySession.set(sessionId, (turnLlmMsBySession.get(sessionId) ?? 0) + (now - stepStart));
+      const decodeAnchor = typeof firstDelta === 'number' && firstDelta >= stepStart ? firstDelta : stepStart;
+      if (now > decodeAnchor) {
+        turnDecodeMsBySession.set(sessionId, (turnDecodeMsBySession.get(sessionId) ?? 0) + (now - decodeAnchor));
+      }
+    }
     const runId = turn.runId ?? liveRunId;
     const sameStep = info.step < 0 || info.step === liveStepNo;
     const streamBlockIds = sameStep ? blockIdByIndex : undefined;
@@ -1427,6 +1491,7 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
         const name = String(d.name ?? 'tool');
         const args = summarizeToolArgs(d.arguments);
         const callId = typeof d.callId === 'string' ? d.callId : '';
+        if (callId && !toolStartAtByCallId.has(callId)) toolStartAtByCallId.set(callId, Date.now());
         const existing = callId
           ? turn.blocks.find(
               (b): b is Extract<Block, { kind: 'tool' }> =>
@@ -1480,6 +1545,18 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
         }
         block.state = msg.isError === true ? 'error' : 'done';
         if (text) block.detail = text.slice(0, 200);
+        const toolStartedAt = toolStartAtByCallId.get(callId);
+        if (toolStartedAt !== undefined) {
+          toolStartAtByCallId.delete(callId);
+          const dur = Math.max(1, Date.now() - toolStartedAt);
+          block.durationMs = dur;
+          turnToolMsBySession.set(sessionId, (turnToolMsBySession.get(sessionId) ?? 0) + dur);
+        }
+        const estTok = estimateToolBlockTokens(block);
+        if (estTok > 0) {
+          block.tokens = estTok;
+          block.estimatedTokens = true;
+        }
         if (appended) {
           broadcast('block.appended', { sessionId, runId: liveRunId, turn });
         } else {
@@ -1556,8 +1633,11 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
       liveStep += 1;
       liveStepNo = typeof frame.step === 'number' ? frame.step : liveStep;
       const previous = liveTurn && liveTurn.runId === runId ? liveTurn : null;
-      const startedAt = runStartedAtBySession.get(sessionId) ?? previous?.createdAt ?? Date.now();
+      const now = Date.now();
+      const startedAt = runStartedAtBySession.get(sessionId) ?? previous?.createdAt ?? now;
       runStartedAtBySession.set(sessionId, startedAt);
+      stepStartAtBySession.set(sessionId, now);
+      firstDeltaAtBySession.delete(sessionId);
       liveRunId = runId;
       liveTurn = {
         id: canonicalTurnId(runId),
@@ -1594,6 +1674,7 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
     if (chunk.type === 'block-start') {
       const kind = chunk.blockType === 'reasoning' ? 'thinking' : 'text';
       const id = liveBlockId(liveRunId || 'run', liveStep, index);
+      blockStartAtById.set(id, Date.now());
       blockIdByIndex.set(index, id);
       getSessionBlockIds(sessionId).set(index, id);
       liveTurn.blocks.push({ kind, id, text: '' } as Block);
@@ -1604,10 +1685,19 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
     if (chunk.type === 'reasoning-delta' || chunk.type === 'text-delta') {
       const text = typeof chunk.text === 'string' ? chunk.text : '';
       if (!text) return;
+      const now = Date.now();
+      if (!firstDeltaAtBySession.has(sessionId)) {
+        firstDeltaAtBySession.set(sessionId, now);
+        const stepStart = stepStartAtBySession.get(sessionId);
+        if (!turnTtftMsBySession.has(sessionId) && typeof stepStart === 'number') {
+          turnTtftMsBySession.set(sessionId, Math.max(1, now - stepStart));
+        }
+      }
       let blockId = blockIdByIndex.get(index) ?? getSessionBlockIds(sessionId).get(index);
       if (!blockId) {
         const kind = chunk.type === 'reasoning-delta' ? 'thinking' : 'text';
         blockId = liveBlockId(liveRunId || 'run', liveStep, index);
+        blockStartAtById.set(blockId, now);
         blockIdByIndex.set(index, blockId);
         getSessionBlockIds(sessionId).set(index, blockId);
         liveTurn.blocks.push({ kind, id: blockId, text: '' } as Block);
@@ -1632,6 +1722,18 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
       if (block && (block.kind === 'text' || block.kind === 'thinking')) {
         const finalText = typeof chunk.block.text === 'string' ? chunk.block.text : '';
         if (finalText) block.text = finalText;
+        if (block.kind === 'thinking') {
+          const bStart = blockId ? blockStartAtById.get(blockId) : undefined;
+          if (bStart !== undefined) {
+            blockStartAtById.delete(blockId!);
+            block.durationMs = Math.max(1, Date.now() - bStart);
+          }
+          const estTok = estimateTokens(block.text);
+          if (estTok > 0) {
+            block.tokens = estTok;
+            block.estimatedTokens = true;
+          }
+        }
         broadcast('block.updated', { sessionId, runId: liveRunId, turnId: liveTurn.id, block });
       }
     }

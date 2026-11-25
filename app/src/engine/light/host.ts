@@ -10,6 +10,7 @@
  * （1.3 起附件由 App 原生收件落进 /workspace/uploads，只用 files 传路径。）
  */
 import { EngineProtocolError } from '../../lib/client';
+import { computeSessionMetrics } from '../../lib/usageMetrics';
 import { loadAccountToken } from '../../lib/accountToken';
 import { AttachmentPathError, promptWithFiles } from '../../lib/attachments/prompt';
 import { listProviderModels } from './catalog';
@@ -1316,6 +1317,7 @@ export class LightHost {
       runId: run.runId,
       reason: outcome.reason === 'error' ? 'error' : outcome.reason,
       ...(outcome.usage ? { usage: outcome.usage } : {}),
+      ...(outcome.meta ? { meta: outcome.meta } : {}),
       ...(outcome.error ? { error: outcome.error } : {}),
     });
 
@@ -1751,6 +1753,8 @@ export class LightHost {
 
   private summary(session: StoredSession): SessionSummary {
     const status = this.statusOf(session);
+    const metrics = computeSessionMetrics({ turns: session.turns });
+    const hasMetrics = Boolean(metrics.tokenUsage || metrics.llmMs || metrics.toolMs);
     return {
       id: session.id,
       title: session.title,
@@ -1763,6 +1767,7 @@ export class LightHost {
       preview: this.previewOf(session),
       pinned: session.pinned,
       ...(status === 'running' ? { runningSince: session.updatedAt } : {}),
+      ...(hasMetrics ? { metrics } : {}),
     };
   }
 

@@ -44,7 +44,31 @@ export interface RealSessionListItem {
       agentPreset?: string;
       permissions?: { currentValue?: string };
       workingDirectory?: string;
-      sessionStats?: { turns?: number; steps?: number };
+      sessionStats?: {
+        turns?: number;
+        steps?: number;
+        llmMs?: number;
+        toolMs?: number;
+        ttftMs?: number;
+        ttftSteps?: number;
+        decodeMs?: number;
+        decodeTokens?: number;
+      };
+      tokenUsage?: {
+        uncachedInputTokens?: number;
+        inputTokens?: number;
+        outputTokens?: number;
+        cacheReadTokens?: number;
+        cacheWriteTokens?: number;
+        reasoningTokens?: number;
+        totalTokens?: number;
+      };
+      contextPressure?: {
+        contextTokens?: number;
+        maxContextTokens?: number;
+        usageRatio?: number;
+        triggerRatio?: number;
+      };
     /** 会话当前选的模型（next 是下一轮要用的，lastUsed 是上轮用过的） */
     modelSelection?: {
       lastUsed?: { provider?: string; model?: string; reasoningEffort?: string } | null;

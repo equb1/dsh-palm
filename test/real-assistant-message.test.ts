@@ -79,7 +79,12 @@ test('非流式 assistant/message 投影正文、思考、工具调用、usage �
   assert.equal(turn.status, 'done');
   assert.equal(turn.runId, 'turn:7');
   assert.equal(turn.id, canonicalTurnId('turn:7'));
-  assert.deepEqual(turn.usage, { inputTokens: 11, outputTokens: 7 });
+  assert.deepEqual(turn.usage, {
+    inputTokens: 11,
+    outputTokens: 7,
+    cacheReadTokens: 3,
+    totalTokens: 21,
+  });
   assert.deepEqual(
     turn.blocks.map((block) => block.kind),
     ['thinking', 'text', 'tool'],

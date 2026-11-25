@@ -29,6 +29,13 @@ import { ScreenshotPromptBanner } from './components';
 import { SmoothKeyboardAvoid } from './SmoothKeyboardAvoid';
 import { ModelSheet } from './ModelSheet';
 import { GeneratedFilesSheet } from './GeneratedFilesSheet';
+import { SessionMetricsModal } from './chat/SessionMetricsModal';
+import {
+  computeSessionMetrics,
+  formatCompactNumber,
+  formatHitRate,
+  formatSpeed,
+} from '../lib/usageMetrics';
 import { looksLikeCommand, parseSlashCommand, UNKNOWN_COMMAND_HINT, type CommandDef } from '../lib/commands';
 import {
   buildPlanPrompt,
@@ -56,7 +63,7 @@ import { TurnView, JumpButton, PlanReviewSheet } from './chat';
 import { ChatSkeleton } from './Skeletons';
 import type { AttachmentKind } from '../lib/attachments/types';
 import { BrandIcon } from './components';
-import { radius, space, topInset, useTheme, useThemedStyles, type Theme } from './theme';
+import { font, radius, space, topInset, useTheme, useThemedStyles, type Theme } from './theme';
 
 /* ------------------------------------------------------------------ *
  * 会话页
@@ -468,6 +475,19 @@ function ChatScreenInner({
 
   const isHeavySession = turns.length > 4 || totalCharacters > 1200 || state.detailLoading;
   const [transitionReady, setTransitionReady] = React.useState(!isHeavySession);
+  const [metricsModalOpen, setMetricsModalOpen] = React.useState(false);
+  const sessionMetrics = React.useMemo(() => computeSessionMetrics(session), [session]);
+  const headerMetricLabel = React.useMemo(() => {
+    const parts: string[] = [];
+    const speed = formatSpeed(sessionMetrics.tokensPerSec);
+    if (speed) parts.push(speed);
+    const hit = formatHitRate(sessionMetrics.cacheHitRate);
+    if (hit) parts.push(`缓存 ${hit}`);
+    if (parts.length === 0 && sessionMetrics.tokenUsage?.outputTokens) {
+      parts.push(`${formatCompactNumber(sessionMetrics.tokenUsage.outputTokens)} tok`);
+    }
+    return parts.join(' · ');
+  }, [sessionMetrics]);
 
   React.useEffect(() => {
     if (!isHeavySession) {
@@ -1280,19 +1300,34 @@ function ChatScreenInner({
           <Text style={styles.titleText} numberOfLines={1}>
             {session.title}
           </Text>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={`模型选择：${shortModelName ?? '模型'}`}
-            onPress={() => store.openModelSheet()}
-            style={({ pressed }) => [styles.headerSubtitleRow, pressed && { opacity: 0.7 }]}
-            hitSlop={6}
-          >
-            <Text style={styles.presetText} numberOfLines={1}>
-              {shortModelName ?? '模型'}
-              {effortName ? ` · ${effortName}` : ''}
-            </Text>
-            <BrandIcon name="chevronDown" size={10} color={palette.textFaint} />
-          </Pressable>
+          <View style={styles.headerMetaRow}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`模型选择：${shortModelName ?? '模型'}`}
+              onPress={() => store.openModelSheet()}
+              style={({ pressed }) => [styles.headerSubtitleRow, pressed && { opacity: 0.7 }]}
+              hitSlop={6}
+            >
+              <Text style={styles.presetText} numberOfLines={1}>
+                {shortModelName ?? '模型'}
+                {effortName ? ` · ${effortName}` : ''}
+              </Text>
+              <BrandIcon name="chevronDown" size={10} color={palette.textFaint} />
+            </Pressable>
+            {headerMetricLabel ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="查看会话速度与 Token 统计"
+                onPress={() => setMetricsModalOpen(true)}
+                hitSlop={6}
+                style={({ pressed }) => [styles.metricHeaderPill, pressed && { opacity: 0.7 }]}
+              >
+                <Text style={styles.metricHeaderPillText} numberOfLines={1}>
+                  {headerMetricLabel}
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
         </View>
         <View style={styles.headerRight}>
           <EngineBadge
@@ -1574,6 +1609,13 @@ function ChatScreenInner({
         ) : null}
 
         <ModelSheet />
+        <SessionMetricsModal
+          visible={metricsModalOpen}
+          onClose={() => setMetricsModalOpen(false)}
+          metrics={sessionMetrics}
+          sessionTitle={session.title}
+          modelLabel={[shortModelName, effortName].filter(Boolean).join(' · ') || null}
+        />
         <GeneratedFilesSheet
           visible={filesOpen}
           files={sheetFiles}
@@ -1690,11 +1732,32 @@ const createStyles = ({ palette: c, resolved }: Theme) =>
     minWidth: 0,
     justifyContent: 'center',
   },
+  headerMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 1,
+    minWidth: 0,
+  },
   headerSubtitleRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 3,
-    marginTop: 1,
+    flexShrink: 1,
+  },
+  metricHeaderPill: {
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    borderRadius: radius.pill,
+    backgroundColor: c.glass,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: c.border,
+    flexShrink: 0,
+  },
+  metricHeaderPillText: {
+    color: c.textDim,
+    fontSize: 10,
+    fontFamily: font.mono,
   },
   headerRight: {
     flexDirection: 'row',
