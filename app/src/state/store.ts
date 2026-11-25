@@ -118,23 +118,31 @@ import {
 import {
   audioNativeAvailable,
   cancelAudioRecord,
+  cancelOfflineAsrDownload,
   cancelSpeechRecognition,
+  deleteOfflineAsrModel,
+  downloadOfflineAsrModel,
+  getOfflineAsrStatus,
   isNativeSpeechAvailable,
   isSpeechDialogAvailable,
   launchSpeechDialog,
   nativeSpeechHttpAvailable,
   onAudioPlaybackEnded,
+  onOfflineAsrProgress,
   onSpeechRecognitionEvent,
   playAudioFile,
   requestAudioPermission,
+  setOfflineAsrEnabled,
   startAudioRecord,
   startSpeechRecognition,
   stopAudioPlayback,
   stopAudioRecord,
   stopSpeechRecognition,
   synthesizeTtsToFileNative,
+  transcribeOfflineAudio,
   uploadAudioMultipartNative,
   writeTempTtsWav,
+  type OfflineAsrStatus,
 } from '../lib/audio';
 import {
   dedupeLinkedRows,
@@ -485,6 +493,7 @@ export interface AppState {
   voiceResult: { seq: number; text: string } | null;
   voiceHint: string | null;
   speechConfig: { baseURL: string; model: string; hasApiKey: boolean } | null;
+  offlineAsrStatus: OfflineAsrStatus | null;
   speakingTurnId: string | null;
 }
 
@@ -572,6 +581,27 @@ export interface HandoffDeps {
   switchToFull?(): Promise<boolean>;
   switchToLight?(): Promise<boolean>;
   now?(): number;
+}
+
+/** 语音输入/转写依赖（测试可注入假实现，验证 云端 -> 离线 -> 系统 路由） */
+export interface VoiceDeps {
+  requestAudioPermission: () => Promise<boolean>;
+  startAudioRecord: () => Promise<boolean>;
+  stopAudioRecord: () => Promise<{ uri: string; bytes: number; durationMs: number } | null>;
+  cancelAudioRecord: () => Promise<boolean>;
+  getOfflineAsrStatus: () => Promise<OfflineAsrStatus | null>;
+  downloadOfflineAsrModel: () => Promise<boolean>;
+  cancelOfflineAsrDownload: () => Promise<boolean>;
+  deleteOfflineAsrModel: () => Promise<boolean>;
+  setOfflineAsrEnabled: (enabled: boolean) => Promise<boolean>;
+  transcribeOfflineAudio: (fileUri: string) => Promise<string>;
+  isSpeechDialogAvailable: () => Promise<boolean>;
+  launchSpeechDialog: (locale?: string) => Promise<{ text: string; cancelled: boolean } | null>;
+  isNativeSpeechAvailable: () => Promise<boolean>;
+  startSpeechRecognition: (locale?: string) => Promise<boolean>;
+  stopSpeechRecognition: () => Promise<{ text: string } | null>;
+  cancelSpeechRecognition: () => Promise<boolean>;
+  transcribeCloudAsr: (input: CloudAsrConfigInput, fileUri: string) => Promise<string>;
 }
 
 /** 交接结果：只有 before-seed 的失败可以安全降级回轻引擎重发 */
@@ -726,6 +756,7 @@ export class Store {
     voiceResult: null,
     voiceHint: null,
     speechConfig: null,
+    offlineAsrStatus: null,
     speakingTurnId: null,
   };
 
@@ -748,8 +779,14 @@ export class Store {
   private runReconcileTimer: ReturnType<typeof setInterval> | null = null;
   private stopRunUnsubscribe: (() => void) | null = null;
   private audioEndUnsubscribe: (() => void) | null = null;
+  private offlineAsrUnsubscribe: (() => void) | null = null;
+  private readonly voiceDeps: VoiceDeps;
 
-  constructor(engineDeps: Partial<EngineDeps> = {}, handoffDeps: Partial<HandoffDeps> = {}) {
+  constructor(
+    engineDeps: Partial<EngineDeps> = {},
+    handoffDeps: Partial<HandoffDeps> = {},
+    voiceDeps: Partial<VoiceDeps> = {},
+  ) {
     this.engineDeps = {
       hostAvailable,
       hostStatus,
@@ -763,6 +800,29 @@ export class Store {
       ...engineDeps,
     };
     this.handoffDeps = handoffDeps;
+    this.voiceDeps = {
+      requestAudioPermission,
+      startAudioRecord,
+      stopAudioRecord,
+      cancelAudioRecord,
+      getOfflineAsrStatus,
+      downloadOfflineAsrModel,
+      cancelOfflineAsrDownload,
+      deleteOfflineAsrModel,
+      setOfflineAsrEnabled,
+      transcribeOfflineAudio,
+      isSpeechDialogAvailable,
+      launchSpeechDialog,
+      isNativeSpeechAvailable,
+      startSpeechRecognition,
+      stopSpeechRecognition,
+      cancelSpeechRecognition,
+      transcribeCloudAsr: (input, uri) =>
+        transcribeAudioWithCloudAsr(input, uri, {
+          ...(nativeSpeechHttpAvailable ? { nativeUpload: uploadAudioMultipartNative } : {}),
+        }),
+      ...voiceDeps,
+    };
     this.stopRunUnsubscribe = onHostStopRunRequest(() => {
       void this.stop();
     });
@@ -770,6 +830,9 @@ export class Store {
       if (this.state.speakingTurnId) {
         this.patch({ speakingTurnId: null });
       }
+    });
+    this.offlineAsrUnsubscribe = onOfflineAsrProgress((status) => {
+      this.patch({ offlineAsrStatus: status });
     });
   }
 
@@ -1422,14 +1485,16 @@ export class Store {
   /** 启动时瞬间恢复本地缓存的会话列表与设备密钥，保证首屏 0 秒直达 */
   async hydrateLocalCache(): Promise<void> {
     try {
-      const [key, rawCache, savedSpeech, savedDsSpeechKey] = await Promise.all([
+      const [key, rawCache, savedSpeech, savedDsSpeechKey, offlineAsr] = await Promise.all([
         loadDeviceKey(),
         readHostUiCache(),
         loadSpeechConfig(),
         loadDeepSeekSpeechKey(),
+        this.voiceDeps.getOfflineAsrStatus().catch(() => null),
       ]);
       const nextPatch: Partial<AppState> = {};
       if (key) nextPatch.deviceKey = key;
+      if (offlineAsr) nextPatch.offlineAsrStatus = offlineAsr;
       if (savedDsSpeechKey) this.deepSeekSpeechKey = savedDsSpeechKey;
       if (savedSpeech) {
         this.speechSetup = savedSpeech;
@@ -5656,9 +5721,9 @@ export class Store {
     this.patch({ pendingAttachments: this.state.pendingAttachments.filter((a) => a.id !== id) });
   }
 
-  /* ---------------------------- 语音（系统 SpeechRecognizer + DeepSeek ASR fallback / TTS） ---------------------------- */
+  /* ---------------------------- 语音（云端 API -> 本地 SenseVoice 离线 -> 系统 SpeechRecognizer / TTS） ---------------------------- */
 
-  private voiceMode: 'native' | 'api' | null = null;
+  private voiceMode: 'native' | 'offline' | 'api' | null = null;
   private speechUnsub: (() => void) | null = null;
   private voiceResultSeq = 0;
 
@@ -5746,14 +5811,44 @@ export class Store {
     return text;
   }
 
-  /**
-   * 按住说话：按下即开始录音（优先云端 ASR 波形录音，其次系统实时语音识别）。
-   * 返回 true 表示录音已真正启动；返回 false 时已给出温和引导，调用方无需再弹错误。
-   */
-  async startHoldVoiceRecording(): Promise<boolean> {
-    if (this.state.transcribingVoice) return false;
-    if (this.state.recordingVoice) return true;
+  async refreshOfflineAsrStatus(): Promise<OfflineAsrStatus | null> {
+    const status = await this.voiceDeps.getOfflineAsrStatus().catch(() => null);
+    if (status) {
+      this.patch({ offlineAsrStatus: status });
+    }
+    return status;
+  }
 
+  async downloadOfflineAsrModel(): Promise<boolean> {
+    this.patch({ error: null });
+    try {
+      const started = await this.voiceDeps.downloadOfflineAsrModel();
+      await this.refreshOfflineAsrStatus();
+      return started;
+    } catch (err) {
+      this.fail(err);
+      return false;
+    }
+  }
+
+  async cancelOfflineAsrDownload(): Promise<void> {
+    await this.voiceDeps.cancelOfflineAsrDownload().catch(() => false);
+    await this.refreshOfflineAsrStatus();
+  }
+
+  async deleteOfflineAsrModel(): Promise<boolean> {
+    const ok = await this.voiceDeps.deleteOfflineAsrModel().catch(() => false);
+    await this.refreshOfflineAsrStatus();
+    return ok;
+  }
+
+  async setOfflineAsrEnabled(enabled: boolean): Promise<boolean> {
+    const ok = await this.voiceDeps.setOfflineAsrEnabled(enabled).catch(() => false);
+    await this.refreshOfflineAsrStatus();
+    return ok;
+  }
+
+  private async ensureVoiceCredentialsLoaded(): Promise<void> {
     if (!this.lightSetup) {
       this.lightSetup = await this.engineDeps.loadLightConfig().catch(() => null);
     }
@@ -5773,32 +5868,91 @@ export class Store {
     if (!this.deepSeekSpeechKey) {
       this.deepSeekSpeechKey = await loadDeepSeekSpeechKey().catch(() => null);
     }
+  }
 
-    const cloudTarget = resolveCloudAsrTarget(this.mergedAsrInput());
-    if (cloudTarget) {
-      const granted = await requestAudioPermission();
-      if (!granted) {
-        this.setError('需要麦克风权限才能按住说话');
+  private async isOfflineAsrReady(): Promise<boolean> {
+    const cached = this.state.offlineAsrStatus;
+    if (cached) return Boolean(cached.readyForUse);
+    const fresh = await this.refreshOfflineAsrStatus();
+    return Boolean(fresh?.readyForUse);
+  }
+
+  private async startAudioRecorderForMode(
+    mode: 'api' | 'offline',
+    permErrMsg: string,
+  ): Promise<boolean> {
+    const granted = await this.voiceDeps.requestAudioPermission();
+    if (!granted) {
+      this.setError(permErrMsg);
+      return false;
+    }
+    try {
+      const started = await this.voiceDeps.startAudioRecord();
+      if (!started) {
+        this.setError('当前设备不支持原生录音');
         return false;
       }
-      try {
-        const started = await startAudioRecord();
-        if (!started) {
-          this.setError('当前设备不支持原生录音');
-          return false;
-        }
-        this.voiceMode = 'api';
-        this.patch({ recordingVoice: true, voicePartialText: '', error: null });
-        return true;
-      } catch (err) {
-        this.fail(err);
-        return false;
+      this.voiceMode = mode;
+      this.patch({ recordingVoice: true, voicePartialText: '', error: null });
+      return true;
+    } catch (err) {
+      this.fail(err);
+      return false;
+    }
+  }
+
+  private async finishRecordedAudioForMode(
+    mode: 'api' | 'offline',
+    opts: { minDurationMs: number; shortErrMsg: string; logTag: string },
+  ): Promise<string | null> {
+    const recorded = await this.voiceDeps.stopAudioRecord();
+    if (!recorded || recorded.bytes <= 44 || recorded.durationMs < opts.minDurationMs) {
+      this.setError(opts.shortErrMsg);
+      return null;
+    }
+    if (mode === 'offline') {
+      const text = (await this.voiceDeps.transcribeOfflineAudio(recorded.uri)).trim();
+      if (!text) {
+        this.setError('未识别出语音内容，请重试');
+        return null;
       }
+      return text;
+    }
+    const asrInput = this.mergedAsrInput();
+    if (!resolveCloudAsrTarget(asrInput)) {
+      this.setError('请先填写自用语音 API Key（支持 DeepSeek / 硅基流动 / Groq）');
+      return null;
+    }
+    const text = (await this.voiceDeps.transcribeCloudAsr(asrInput, recorded.uri)).trim();
+    if (!text) {
+      this.setError('未识别出语音内容，请重试');
+      return null;
+    }
+    appendHostLog(`[voice] ${opts.logTag}Mode=api len=${text.length}`);
+    return text;
+  }
+
+  /**
+   * 按住说话：按下即开始录音（优先级：云端 ASR > 本地 SenseVoice 离线模型 > 系统实时语音识别）。
+   * 返回 true 表示录音已真正启动；返回 false 时已给出温和引导，调用方无需再弹错误。
+   */
+  async startHoldVoiceRecording(): Promise<boolean> {
+    if (this.state.transcribingVoice) return false;
+    if (this.state.recordingVoice) return true;
+
+    await this.ensureVoiceCredentialsLoaded();
+
+    if (resolveCloudAsrTarget(this.mergedAsrInput())) {
+      return this.startAudioRecorderForMode('api', '需要麦克风权限才能按住说话');
     }
 
-    const nativeAvailable = await isNativeSpeechAvailable().catch(() => false);
+    if (await this.isOfflineAsrReady()) {
+      return this.startAudioRecorderForMode('offline', '需要麦克风权限才能按住说话');
+    }
+
+    const nativeAvailable = await this.voiceDeps.isNativeSpeechAvailable().catch(() => false);
     if (nativeAvailable) {
-      const granted = await requestAudioPermission();
+      const granted = await this.voiceDeps.requestAudioPermission();
       if (!granted) {
         this.setError('需要麦克风权限才能按住说话');
         return false;
@@ -5810,7 +5964,7 @@ export class Store {
         }
       });
       try {
-        const started = await startSpeechRecognition('zh-CN');
+        const started = await this.voiceDeps.startSpeechRecognition('zh-CN');
         if (started) {
           this.voiceMode = 'native';
           this.patch({ recordingVoice: true, voicePartialText: '', error: null });
@@ -5825,7 +5979,8 @@ export class Store {
 
     this.patch({
       error: null,
-      voiceHint: '按住说话需要先配语音 API Key（支持 DeepSeek / 硅基流动 / Groq），点右侧「填 Key」即可开启',
+      voiceHint:
+        '按住说话需先配语音 API Key，或在「设置 → 模型与语音」下载本地 SenseVoice 离线模型',
     });
     return false;
   }
@@ -5836,10 +5991,10 @@ export class Store {
     this.voiceMode = null;
     this.clearSpeechListener();
     this.patch({ recordingVoice: false, transcribingVoice: false, voicePartialText: '' });
-    if (mode === 'api') {
-      await cancelAudioRecord().catch(() => false);
+    if (mode === 'api' || mode === 'offline') {
+      await this.voiceDeps.cancelAudioRecord().catch(() => false);
     } else if (mode === 'native') {
-      await cancelSpeechRecognition().catch(() => false);
+      await this.voiceDeps.cancelSpeechRecognition().catch(() => false);
     }
   }
 
@@ -5857,7 +6012,7 @@ export class Store {
     if (mode === 'native') {
       try {
         const fallbackPartial = this.state.voicePartialText;
-        const result = await stopSpeechRecognition();
+        const result = await this.voiceDeps.stopSpeechRecognition();
         this.clearSpeechListener();
         const text = (result?.text || fallbackPartial).trim();
         if (!text) {
@@ -5868,7 +6023,7 @@ export class Store {
         return commitToDraft ? this.commitVoiceText(text) : text;
       } catch (err) {
         this.clearSpeechListener();
-        void cancelSpeechRecognition();
+        void this.voiceDeps.cancelSpeechRecognition();
         this.fail(err);
         return null;
       } finally {
@@ -5877,23 +6032,13 @@ export class Store {
     }
 
     try {
-      const recorded = await stopAudioRecord();
-      if (!recorded || recorded.bytes <= 44 || recorded.durationMs < 250) {
-        this.setError('说话时间太短，请按住再说一次');
-        return null;
-      }
-      const asrInput = this.mergedAsrInput();
-      if (!resolveCloudAsrTarget(asrInput)) {
-        this.setError('请先填写自用语音 API Key（支持 DeepSeek / 硅基流动 / Groq）');
-        return null;
-      }
-      const text = await transcribeAudioWithCloudAsr(asrInput, recorded.uri, {
-        ...(nativeSpeechHttpAvailable ? { nativeUpload: uploadAudioMultipartNative } : {}),
+      const recordMode = mode === 'offline' ? 'offline' : 'api';
+      const text = await this.finishRecordedAudioForMode(recordMode, {
+        minDurationMs: 250,
+        shortErrMsg: '说话时间太短，请按住再说一次',
+        logTag: 'hold',
       });
-      if (!text) {
-        this.setError('未识别出语音内容，请重试');
-        return null;
-      }
+      if (!text) return null;
       return commitToDraft ? this.commitVoiceText(text) : text;
     } catch (err) {
       appendHostLog(`[voice] holdAsrError=${err instanceof Error ? err.message : String(err)}`);
@@ -5907,54 +6052,25 @@ export class Store {
   async toggleVoiceRecording(): Promise<string | null> {
     if (this.state.transcribingVoice) return null;
     if (!this.state.recordingVoice) {
-      if (!this.lightSetup) {
-        this.lightSetup = await this.engineDeps.loadLightConfig().catch(() => null);
-      }
-      if (!this.speechSetup) {
-        const saved = await loadSpeechConfig().catch(() => null);
-        if (saved) {
-          this.speechSetup = saved;
-          this.patch({
-            speechConfig: {
-              baseURL: saved.baseURL,
-              model: saved.model,
-              hasApiKey: Boolean(saved.apiKey),
-            },
-          });
-        }
-      }
-      if (!this.deepSeekSpeechKey) {
-        this.deepSeekSpeechKey = await loadDeepSeekSpeechKey().catch(() => null);
-      }
+      await this.ensureVoiceCredentialsLoaded();
 
-      const cloudTarget = resolveCloudAsrTarget(this.mergedAsrInput());
-      if (cloudTarget) {
-        const granted = await requestAudioPermission();
-        if (!granted) {
-          this.setError('需要麦克风权限才能使用语音录音');
-          return null;
-        }
-        try {
-          const started = await startAudioRecord();
-          if (!started) {
-            this.setError('当前设备不支持原生录音');
-            return null;
-          }
-          this.voiceMode = 'api';
-          this.patch({ recordingVoice: true, voicePartialText: '', error: null });
-        } catch (err) {
-          this.fail(err);
-        }
+      if (resolveCloudAsrTarget(this.mergedAsrInput())) {
+        await this.startAudioRecorderForMode('api', '需要麦克风权限才能使用语音录音');
         return null;
       }
 
-      // 默认路径（未填写自用语音 API Key 时）：优先调起 Android 系统语音输入弹窗（免 Key 全模式可用）
-      const dialogAvailable = await isSpeechDialogAvailable().catch(() => false);
+      if (await this.isOfflineAsrReady()) {
+        await this.startAudioRecorderForMode('offline', '需要麦克风权限才能使用语音录音');
+        return null;
+      }
+
+      // 默认路径（未填写自用语音 API Key 且未开启离线模型时）：优先调起 Android 系统语音输入弹窗
+      const dialogAvailable = await this.voiceDeps.isSpeechDialogAvailable().catch(() => false);
       appendHostLog(`[voice] dialog=${dialogAvailable} cloudAsr=false`);
       if (dialogAvailable) {
         this.patch({ error: null });
         try {
-          const res = await launchSpeechDialog('zh-CN');
+          const res = await this.voiceDeps.launchSpeechDialog('zh-CN');
           appendHostLog(
             `[voice] dialogResult cancelled=${Boolean(res?.cancelled)} len=${res?.text?.length ?? 0}`,
           );
@@ -5975,10 +6091,10 @@ export class Store {
         }
       }
 
-      const nativeAvailable = await isNativeSpeechAvailable().catch(() => false);
+      const nativeAvailable = await this.voiceDeps.isNativeSpeechAvailable().catch(() => false);
       appendHostLog(`[voice] native=${nativeAvailable}`);
       if (nativeAvailable) {
-        const granted = await requestAudioPermission();
+        const granted = await this.voiceDeps.requestAudioPermission();
         if (!granted) {
           this.setError('需要麦克风权限才能使用语音输入');
           return null;
@@ -6008,7 +6124,7 @@ export class Store {
           }
         });
         try {
-          const started = await startSpeechRecognition('zh-CN');
+          const started = await this.voiceDeps.startSpeechRecognition('zh-CN');
           if (started) {
             this.voiceMode = 'native';
             this.patch({ recordingVoice: true, voicePartialText: '', error: null });
@@ -6021,7 +6137,7 @@ export class Store {
           );
           this.patch({
             voiceHint:
-              '系统语音服务不可用；点右侧填自用免费语音 Key（硅基流动 SenseVoice / Groq）即可直接录音转写，或先用键盘 🎤 输入',
+              '系统语音服务不可用；点右侧填自用免费语音 Key 或下载本地离线语音模型，也可先用键盘 🎤 输入',
             composerFocusNonce: this.state.composerFocusNonce + 1,
           });
           return null;
@@ -6029,11 +6145,11 @@ export class Store {
         this.clearSpeechListener();
       }
 
-      // 国产 ROM 未提供系统 RECOGNIZE_SPEECH 弹窗且未配 Key：给出可一键跳转填 Key 的温和引导 + 拉起输入法键盘方便使用键盘 🎤
+      // 国产 ROM 未提供系统 RECOGNIZE_SPEECH 弹窗且未配 Key/离线模型：给出可一键跳转设置卡片的温和引导
       this.patch({
         error: null,
         voiceHint:
-          '系统未自带语音弹窗 · 点右侧「填 Key」配免费硅基流动 / Groq 直录，或用键盘 🎤',
+          '系统未自带语音弹窗 · 点右侧「填 Key」配免费转写或下载本地 SenseVoice 模型，或用键盘 🎤',
         composerFocusNonce: this.state.composerFocusNonce + 1,
       });
       return null;
@@ -6045,7 +6161,7 @@ export class Store {
     if (mode === 'native') {
       try {
         const fallbackPartial = this.state.voicePartialText;
-        const result = await stopSpeechRecognition();
+        const result = await this.voiceDeps.stopSpeechRecognition();
         this.clearSpeechListener();
         const text = (result?.text || fallbackPartial).trim();
         if (!text) {
@@ -6058,7 +6174,7 @@ export class Store {
         return committed;
       } catch (err) {
         this.clearSpeechListener();
-        void cancelSpeechRecognition();
+        void this.voiceDeps.cancelSpeechRecognition();
         this.patch({ voicePartialText: '' });
         this.fail(err);
         return null;
@@ -6068,23 +6184,13 @@ export class Store {
     }
 
     try {
-      const recorded = await stopAudioRecord();
-      if (!recorded || recorded.bytes <= 44) {
-        this.setError('录音太短，没有识别到有效语音');
-        return null;
-      }
-      const asrInput = this.mergedAsrInput();
-      if (!resolveCloudAsrTarget(asrInput)) {
-        this.setError('请先填写自用语音 API Key（支持硅基流动 / Groq / DeepSeek）');
-        return null;
-      }
-      const text = await transcribeAudioWithCloudAsr(asrInput, recorded.uri, {
-        ...(nativeSpeechHttpAvailable ? { nativeUpload: uploadAudioMultipartNative } : {}),
+      const recordMode = mode === 'offline' ? 'offline' : 'api';
+      const text = await this.finishRecordedAudioForMode(recordMode, {
+        minDurationMs: 0,
+        shortErrMsg: '录音太短，没有识别到有效语音',
+        logTag: 'tap',
       });
-      if (!text) {
-        this.setError('未识别出语音内容，请重试');
-        return null;
-      }
+      if (!text) return null;
       return this.commitVoiceText(text);
     } catch (err) {
       appendHostLog(`[voice] asrError=${err instanceof Error ? err.message : String(err)}`);

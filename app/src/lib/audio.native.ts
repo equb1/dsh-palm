@@ -53,6 +53,79 @@ interface HostAudioNativeModule {
     turnId: string,
     timeoutMs: number,
   ): Promise<string>;
+  getOfflineAsrStatus?(): Promise<OfflineAsrStatus | null>;
+  downloadOfflineAsrModel?(): Promise<boolean>;
+  cancelOfflineAsrDownload?(): Promise<boolean>;
+  deleteOfflineAsrModel?(): Promise<boolean>;
+  setOfflineAsrEnabled?(enabled: boolean): Promise<boolean>;
+  transcribeOfflineAudio?(fileUri: string): Promise<string>;
+}
+
+export interface OfflineAsrStatus {
+  installed: boolean;
+  enabled: boolean;
+  readyForUse: boolean;
+  downloading: boolean;
+  progress: number;
+  bytesDownloaded: number;
+  totalBytes: number;
+  loaded: boolean;
+  error: string | null;
+}
+
+const offlineAsrHost: HostAudioNativeModule | null =
+  Platform.OS === 'android'
+    ? ((NativeModules.DshPalmHost as HostAudioNativeModule | undefined) ?? null)
+    : null;
+
+export const offlineAsrAvailable = Boolean(
+  offlineAsrHost?.getOfflineAsrStatus && offlineAsrHost?.transcribeOfflineAudio,
+);
+
+export async function getOfflineAsrStatus(): Promise<OfflineAsrStatus | null> {
+  if (!offlineAsrHost?.getOfflineAsrStatus) return null;
+  try {
+    return (await offlineAsrHost.getOfflineAsrStatus()) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function downloadOfflineAsrModel(): Promise<boolean> {
+  if (!offlineAsrHost?.downloadOfflineAsrModel) {
+    throw new Error('当前原生宿主未包含离线语音模块');
+  }
+  return offlineAsrHost.downloadOfflineAsrModel();
+}
+
+export async function cancelOfflineAsrDownload(): Promise<boolean> {
+  if (!offlineAsrHost?.cancelOfflineAsrDownload) return false;
+  return offlineAsrHost.cancelOfflineAsrDownload();
+}
+
+export async function deleteOfflineAsrModel(): Promise<boolean> {
+  if (!offlineAsrHost?.deleteOfflineAsrModel) return false;
+  return offlineAsrHost.deleteOfflineAsrModel();
+}
+
+export async function setOfflineAsrEnabled(enabled: boolean): Promise<boolean> {
+  if (!offlineAsrHost?.setOfflineAsrEnabled) return false;
+  return offlineAsrHost.setOfflineAsrEnabled(enabled);
+}
+
+export async function transcribeOfflineAudio(fileUri: string): Promise<string> {
+  if (!offlineAsrHost?.transcribeOfflineAudio) {
+    throw new Error('当前原生宿主未包含离线语音模块');
+  }
+  return offlineAsrHost.transcribeOfflineAudio(fileUri);
+}
+
+export function onOfflineAsrProgress(listener: (status: OfflineAsrStatus) => void): () => void {
+  const sub = DeviceEventEmitter.addListener('dshPalmOfflineAsrProgress', (raw: unknown) => {
+    if (!raw || typeof raw !== 'object') return;
+    listener(raw as OfflineAsrStatus);
+  });
+  return () => sub.remove();
 }
 
 const native: HostAudioNativeModule | null =

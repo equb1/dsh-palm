@@ -1,6 +1,7 @@
 import React from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 
+import { offlineAsrAvailable, type OfflineAsrStatus } from '../../lib/audio';
 import { SPEECH_PROVIDER_PRESETS } from '../../engine/light/speech';
 import { store, useStore } from '../useStore';
 import { Btn, IconButton, Pill } from '../parts';
@@ -41,6 +42,7 @@ export function ProvidersScreen({ onClose }: { onClose: () => void }): React.Rea
         >
           <ProvidersCard />
           <VoiceAsrCard current={state.speechConfig} />
+          <OfflineAsrCard status={state.offlineAsrStatus} />
           {Boolean(state.error) ? (
             <Pressable onPress={() => store.clearError()}>
               <Text style={styles.error}>{state.error}</Text>
@@ -198,12 +200,132 @@ function VoiceAsrCard({
         {current?.hasApiKey ? (
           <Btn
             label="恢复系统弹窗"
-            tone="ghost"
+            kind="ghost"
             onPress={() => void onClear()}
             disabled={saving}
           />
         ) : null}
       </View>
+    </View>
+  );
+}
+
+function OfflineAsrCard({ status }: { status: OfflineAsrStatus | null }): React.ReactElement {
+  const { palette: c } = useTheme();
+  const styles = useThemedStyles(createStyles);
+
+  React.useEffect(() => {
+    void store.refreshOfflineAsrStatus();
+  }, []);
+
+  const installed = Boolean(status?.installed);
+  const enabled = Boolean(status?.enabled);
+  const downloading = Boolean(status?.downloading);
+  const progress = Math.max(0, Math.min(100, Math.round(status?.progress ?? 0)));
+  const totalMb = ((status?.totalBytes || 239_233_841) / (1024 * 1024)).toFixed(0);
+  const doneMb = ((status?.bytesDownloaded || 0) / (1024 * 1024)).toFixed(1);
+
+  const badgeText = downloading
+    ? `下载中 ${progress}%`
+    : installed && enabled
+      ? '已启用'
+      : installed
+        ? '已下载（未启用）'
+        : `未下载 (~${totalMb} MB)`;
+
+  const badgeColor = downloading
+    ? c.blue
+    : installed && enabled
+      ? c.ok
+      : c.textFaint;
+
+  const confirmDelete = () => {
+    Alert.alert('删除离线语音模型', '确认删除本地 SenseVoice 模型文件以释放约 228 MB 空间？', [
+      { text: '取消', style: 'cancel' },
+      {
+        text: '删除',
+        style: 'destructive',
+        onPress: () => {
+          void store.deleteOfflineAsrModel();
+        },
+      },
+    ]);
+  };
+
+  return (
+    <View style={styles.voiceCard}>
+      <View style={styles.voiceHead}>
+        <Text style={styles.voiceTitle}>本地离线语音识别 (SenseVoice)</Text>
+        <Pill>
+          <Text style={[styles.voiceBadge, { color: badgeColor }]}>{badgeText}</Text>
+        </Pill>
+      </View>
+      <Text style={styles.voiceSub}>
+        基于 sherpa-onnx + SenseVoiceSmall (int8) 在端侧离线识别中英文语音；未填云端 ASR Key（例如账号登录模式）且已启用时将优先使用离线模型，无需系统弹窗与网络。
+      </Text>
+
+      {!offlineAsrAvailable && !status ? (
+        <Text style={styles.presetHint}>
+          当前安装包尚未内置 sherpa-onnx 原生模块，重新打包 Android 安装包后即可下载并启用离线模型。
+        </Text>
+      ) : null}
+
+      {downloading ? (
+        <View style={styles.offlineProgressBox}>
+          <View style={styles.offlineProgressTrack}>
+            <View
+              style={[
+                styles.offlineProgressFill,
+                { width: `${Math.max(3, progress)}%`, backgroundColor: c.blue },
+              ]}
+            />
+          </View>
+          <Text style={styles.presetHint}>
+            正在下载模型与词表：{doneMb} MB / {totalMb} MB ({progress}%)
+          </Text>
+          <View style={styles.voiceActions}>
+            <Btn
+              label="取消下载"
+              kind="ghost"
+              onPress={() => void store.cancelOfflineAsrDownload()}
+            />
+          </View>
+        </View>
+      ) : null}
+
+      {installed && !downloading ? (
+        <>
+          <View style={styles.offlineToggleRow}>
+            <View style={{ flex: 1, gap: 2 }}>
+              <Text style={styles.fieldLabel}>启用离线语音输入</Text>
+              <Text style={styles.presetHint}>
+                {status?.loaded ? '模型已预热驻留内存' : '按住说话时按需加载（闲置 5 分钟自动释放）'}
+              </Text>
+            </View>
+            <Switch
+              value={enabled}
+              onValueChange={(v) => void store.setOfflineAsrEnabled(v)}
+              trackColor={{ false: c.glassStrong, true: c.blue }}
+              thumbColor={c.bg}
+            />
+          </View>
+          <View style={styles.voiceActions}>
+            <Btn label="删除本地模型" kind="danger" onPress={confirmDelete} />
+          </View>
+        </>
+      ) : null}
+
+      {!installed && !downloading && (offlineAsrAvailable || status) ? (
+        <View style={styles.voiceActions}>
+          <Btn
+            label={`下载 SenseVoice 离线模型 (~${totalMb} MB)`}
+            kind="primary"
+            onPress={() => void store.downloadOfflineAsrModel()}
+          />
+        </View>
+      ) : null}
+
+      {status?.error ? <Text style={styles.voiceErr}>{status.error}</Text> : null}
     </View>
   );
 }
@@ -313,5 +435,24 @@ const createStyles = ({ palette: c }: Theme) =>
       alignItems: 'center',
       gap: 8,
       marginTop: 4,
+    },
+    offlineProgressBox: {
+      gap: 6,
+    },
+    offlineProgressTrack: {
+      height: 6,
+      borderRadius: 3,
+      backgroundColor: c.glassStrong,
+      overflow: 'hidden',
+    },
+    offlineProgressFill: {
+      height: '100%',
+      borderRadius: 3,
+    },
+    offlineToggleRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
+      paddingTop: 2,
     },
   });
