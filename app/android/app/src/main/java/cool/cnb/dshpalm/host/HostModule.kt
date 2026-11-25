@@ -68,6 +68,9 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
             }
         },
     )
+    private val offlineAsr by lazy {
+        OfflineAsrEngine(ctx) { evt -> emitJsEvent("dshPalmOfflineAsrProgress", evt) }
+    }
     private val hostAudio = HostAudio(
         ctx,
         onPlaybackDone = { emitJsEvent("dshPalmAudioPlaybackEnded", null) },
@@ -287,6 +290,50 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
     }
 
     @ReactMethod
+    fun getOfflineAsrStatus(promise: Promise) {
+        runCatching { promise.resolve(offlineAsr.statusMap()) }
+            .onFailure { promise.resolve(null) }
+    }
+
+    @ReactMethod
+    fun downloadOfflineAsrModel(promise: Promise) {
+        runCatching { promise.resolve(offlineAsr.startDownload()) }
+            .onFailure { promise.reject("offline_asr_download_failed", it) }
+    }
+
+    @ReactMethod
+    fun cancelOfflineAsrDownload(promise: Promise) {
+        runCatching { offlineAsr.cancelDownload() }
+        promise.resolve(true)
+    }
+
+    @ReactMethod
+    fun deleteOfflineAsrModel(promise: Promise) {
+        runCatching { promise.resolve(offlineAsr.deleteModel()) }
+            .onFailure { promise.resolve(false) }
+    }
+
+    @ReactMethod
+    fun setOfflineAsrEnabled(enabled: Boolean, promise: Promise) {
+        runCatching {
+            offlineAsr.setEnabled(enabled)
+            promise.resolve(true)
+        }.onFailure { promise.resolve(false) }
+    }
+
+    @ReactMethod
+    fun transcribeOfflineAudio(fileUri: String, promise: Promise) {
+        Thread({
+            try {
+                val text = offlineAsr.transcribeWavFile(fileUri)
+                promise.resolve(text)
+            } catch (t: Throwable) {
+                promise.reject("offline_asr_failed", t.message ?: t.javaClass.simpleName, t)
+            }
+        }, "dsh-offline-asr-decode").start()
+    }
+
+    @ReactMethod
     fun stopAudioPlayback(promise: Promise) {
         hostAudio.stopPlayback(promise)
     }
@@ -390,6 +437,7 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
 
     override fun invalidate() {
         nativeSse.shutdown()
+        offlineAsr.shutdown()
         hostAudio.release()
         if (activeInstance?.get() === this) activeInstance = null
         if (receiverRegistered.compareAndSet(true, false)) {

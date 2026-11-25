@@ -98,4 +98,5 @@ scratch/
 
 
 .gradle-tmp/
+app/android/app/libs/*.aar
 .npm-cache/

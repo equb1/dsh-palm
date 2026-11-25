@@ -207,6 +207,7 @@ tasks.matching { it.name.startsWith("create") && it.name.endsWith("UpdatesResour
 }
 
 dependencies {
+    implementation fileTree(dir: "libs", include: ["*.jar", "*.aar"])
     // The version of react-native is set by the React Native Gradle Plugin
     implementation("com.facebook.react:react-android")
 

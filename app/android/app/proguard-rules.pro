@@ -13,3 +13,6 @@
 
 # Add any project specific keep options here:
 -keep class cool.cnb.dshpalm.ui.** { *; }
+
+# sherpa-onnx offline ASR JNI bindings
+-keep class com.k2fsa.sherpa.onnx.** { *; }

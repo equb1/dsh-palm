@@ -112,3 +112,45 @@ export async function uploadAudioMultipartNative(_params: NativeAsrUploadParams)
 export async function synthesizeTtsToFileNative(_params: NativeTtsParams): Promise<string> {
   throw new Error('当前环境不支持原生语音合成下载');
 }
+
+export interface OfflineAsrStatus {
+  installed: boolean;
+  enabled: boolean;
+  readyForUse: boolean;
+  downloading: boolean;
+  progress: number;
+  bytesDownloaded: number;
+  totalBytes: number;
+  loaded: boolean;
+  error: string | null;
+}
+
+export const offlineAsrAvailable = false;
+
+export async function getOfflineAsrStatus(): Promise<OfflineAsrStatus | null> {
+  return null;
+}
+
+export async function downloadOfflineAsrModel(): Promise<boolean> {
+  throw new Error('当前环境不支持离线语音模型');
+}
+
+export async function cancelOfflineAsrDownload(): Promise<boolean> {
+  return false;
+}
+
+export async function deleteOfflineAsrModel(): Promise<boolean> {
+  return false;
+}
+
+export async function setOfflineAsrEnabled(_enabled: boolean): Promise<boolean> {
+  return false;
+}
+
+export async function transcribeOfflineAudio(_fileUri: string): Promise<string> {
+  throw new Error('当前环境不支持离线语音识别');
+}
+
+export function onOfflineAsrProgress(_listener: (status: OfflineAsrStatus) => void): () => void {
+  return () => {};
+}

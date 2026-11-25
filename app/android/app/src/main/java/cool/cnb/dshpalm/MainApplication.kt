@@ -73,5 +73,6 @@ class MainApplication : Application(), ReactApplication {
   override fun onTrimMemory(level: Int) {
     super.onTrimMemory(level)
     cool.cnb.dshpalm.host.HostRuntime.onTrimMemory(level)
+    cool.cnb.dshpalm.host.OfflineAsrEngine.onTrimMemory(level)
   }
 }
