@@ -1106,5 +1106,31 @@
 - 处理：在桥端 `engine/src/real/server.ts`（`sessions.list` + `sessions.get` 首句标题兜底）、客户端 `app/src/state/sessionList.ts`（`mergeSessionRows`）及 `app/src/lib/vaultSync.native.ts`（跳过 0 轮轻 JSON 与 `< 600B` 仅头部 `.zstd` 文件）三层统一过滤。
 - 验证：`test/unnamed-sessions.test.ts` 覆盖孤儿空会话拦截与历史正常会话保留。
 
+### I45. 完整模式 `ask_user_question` 作答并切页后选态丢失且中止后误报 `aborted`（2026-11-25）
+
+- 现象：完整模式下模型发出 `ask_user_question`，用户选中选项后切换到其他页面再返回，卡片变回未选中；强制停止后报错 `Error: ask_user_question was aborted before the user answered`。
+- 原因：客户端重挂时快照重放把本地已提交但尚未落盘到 JSONL 的 `resolvedApprovals` 洗回未决状态，同时桥端等待问答结果期间缺少与审批终态的双向对齐。
+- 处理：在 `engine/src/real/server.ts`、`project.ts` 与 `app/src/state/store.ts` 中持久化已作答状态并在 `session.get` / 快照对账时优先保留已作答标记，同时修复中断/超时边界状态收敛。
+- 验证：`test/approval-long-wait.test.ts` 新增完整模式 `ask_user_question` 跨切页保持与中断收敛用例。
+
+### I46. 切后台期间 JS `fetch` / `XMLHttpRequest` 网络流被挂起（2026-11-25）
+
+- 现象：快速模式生成回答期间把 App 切到后台或锁屏，尽管 `HostService` 已持唤醒锁，RN JS 运行时的 `XMLHttpRequest` / `fetch` 流仍容易被系统网络省电策略挂起断流。
+- 原因：Android 退后台后会冻结或节流 Web/JS 网络连接，仅靠切回前台补救无法真正做到后台持续不停跑完长任务。
+- 处理：新增 [NativeSseClient.kt](../app/android/app/src/main/java/cool/cnb/dshpalm/host/NativeSseClient.kt) 在原生 OkHttp 线程运行 SSE 流并与前台服务 `HostService.kt`（补全 Android 14+ `onTimeout(startId, fgsType)`）联动；[transport.native.ts](../app/src/engine/light/transport.native.ts) 开启 `backgroundKeepalive` 时优先走原生 SSE。设置页点击「后台持续运行（不中断）」固定弹出引导弹窗提供系统电池设置直跳入口与开关控制。
+- 验证：`test/background-resume.test.ts` + Kotlin 编译通过；待真机带充电/电池白名单联合验证。
+
+### I47. Android 14–16 `MediaProjection` 回调注册顺序与桌宠悬浮窗自遮挡（2026-11-25）
+
+- 现象：Android 14+（`targetSdk 36`）启用 `MediaProjection` 时若未先注册回调直接 `createVirtualDisplay` 会抛 `IllegalStateException`；截屏瞬间未隐藏 `FloatPetService` 会把悬浮球/扇形轮盘一起截入图片。
+- 原因：Android 14 强制要求 `MediaProjection.registerCallback` 先于 `createVirtualDisplay`，且带 alpha 填充的 `ImageReader`（RGBA_8888）存在 `rowStride > width * pixelStride` 行对齐边距。
+- 处理：在 [ScreenCaptureService.kt](../app/android/app/src/main/java/cool/cnb/dshpalm/host/ScreenCaptureService.kt) 中严格按 `registerCallback` → `createVirtualDisplay` → 按 `rowStride / pixelStride` 裁剪宽度的顺序输出 PNG；截屏前通过 `FloatPetService.kt` 的 `suppressedForCapture` 隐藏悬浮窗并在完成后恢复。
+- 验证：Kotlin 编译全绿；`test/deep-link-pet.test.ts` 覆盖桌宠动作与深链不误关活跃会话。
+
+### I48. 228 MB `sherpa-onnx` SenseVoice 模型备份膨胀与 API 类名差异（2026-11-25）
+
+- 现象：官方 `sherpa-onnx-2.0.3.aar` 内 SenseVoice 配置类名为 `OfflineSenseVoiceModelConfig`（`useInverseTextNormalization`），且 228 MB 模型若放在普通 `filesDir` 会被 Android Auto Backup 与应用导出冗余打包。
+- 处理：用 `javap` 核实 AAR 类签名，在 [OfflineAsrEngine.kt](../app/android/app/src/main/java/cool/cnb/dshpalm/host/OfflineAsrEngine.kt) 中将模型与 `tokens.txt` 存放在天然豁免系统备份的 `ctx.noBackupFilesDir/models/sensevoice-onnx`，配置 5 分钟闲置卸载与 `onTrimMemory` 释放；`sherpa-onnx-2.0.3.aar` 由 `scripts/fetch-sherpa-onnx.sh` 拉取并列入 `.gitignore`。
+- 验证：`test/offline-asr.test.ts` + Gradle Kotlin 离线编译通过。
 
 

@@ -855,3 +855,18 @@ send(running=true)
 - **零闪屏思考与过程折叠（`TurnView.tsx`）**：移除 `useCollapsibleMotion` 的 `opacityAnim.setValue(0)` 首帧透明闪烁（改为 `0.82 → 1` 流体淡入）；流式 `ThinkingRow` 改为 140ms 文本节流 + 固定 204px 高度滚窗消除外层重排抖动，并在回合完成时按 `expandProcess` 设置自动收起。
 - **长用户消息气泡折叠（`TurnView.tsx` / `userBubbleCollapse.ts`）**：超过 4 行或视觉宽度超阈值的用户消息默认截断为 4 行，底部展示独立「查看完整内容 ⌄ / 收起 ⌃」按钮（不触发点击回填输入框）。
 - **0 轮未命名幽灵会话过滤**：在桥端 `sessions.list`、客户端 `mergeSessionRows` 与 `vaultSync.native.ts` 备份导出三层过滤 0 轮无标题空会话（如仅含头部帧的 `< 600B` `.zstd` 孤儿文件），并优先从首条用户消息推导回退标题。
+
+## 18. `0.2.23+` 增量升级：原生后台 SSE、DSH 原生 Plan / 指标、悬浮窗截屏、离线 ASR 与工作区索引
+
+### 18.1 核心交互修复与口径统计（A1–A5）
+- **快速 / 完整模式命名（A4）**：用户侧全量更名为「快速模式 / 完整模式」；底层枚举 `'light' | 'full'` 与桥方法保持不变以兼容存量配置。
+- **`ask_user_question` 与双向开合动画（A1 / A2）**：`engine/src/real/server.ts` / `project.ts` 与 `store.ts` 修复提问作答切页态复位；`app/src/ui/chat/collapsibleMotion.ts` + `useCollapsibleMotion.tsx` 提供 `closed -> measuring -> expanding -> open -> collapsing -> closed` 阶段状态机与收起防跳滚保护（覆盖 `ThinkingRow`、`ToolRow`、`ToolGroupRow`、`UserBubble` 与 `ChatScreen` 错误卡片）。
+- **DSH 指标统计（A3）**：[usageMetrics.ts](../app/src/lib/usageMetrics.ts) + `project.ts` 聚合会前 `tok/s`、缓存命中率及单步/回合 Token 明细。
+- **原生后台持续运行（A5）**：新增 [NativeSseClient.kt](../app/android/app/src/main/java/cool/cnb/dshpalm/host/NativeSseClient.kt) 经 `HostModule.startNativeSse / abortNativeSse` 向上游快速模式 [transport.native.ts](../app/src/engine/light/transport.native.ts) 暴露后台 OkHttp SSE（异常时优雅降级 XHR）；`HostService.kt` 补充 `onTimeout(startId, fgsType)` 合规收敛 30 分钟唤醒锁；设置页「后台持续运行（不中断）」行打开固定引导弹窗（支持直跳系统电池设置或单独开关应用内保活）。
+
+### 18.2 P1 全量原生与工作流扩展（P1-1 – P1-7）
+- **原生 Plan Mode 与插话/排队发送（P1-1 / P1-5）**：`planMode.ts` 与桥端 `server.ts` / `project.ts` 透传原生 Plan 审批；`steer.ts` 与 `Composer.tsx` 支持流式运行期间在「插话」与「排队」间切换，不阻塞用户输入发送。
+- **桌宠 4 向轮盘与截屏直问（P1-2）**：`FloatPetService.kt` 长按弹出 4 向扇形菜单（回活跃会话 / 截屏直问 / 语音速记 / 收起）；新增 `ScreenCaptureActivity.kt` + `ScreenCaptureService.kt` 以 `FOREGROUND_SERVICE_MEDIA_PROJECTION` 完成截屏裁剪并经 `dshPalmScreenshotCaptured` 事件回传聊天输入区。
+- **代码块与宽表增强（P1-3）**：`syntax.ts` 扩展 7 类语言与行号高亮；`MarkdownView.tsx` 与 `TableModal.tsx` 增加冻结表头、列快跳、滚动进度与单行/单元格点击复制。
+- **端侧离线 SenseVoice ASR（P1-4）**：`scripts/fetch-sherpa-onnx.sh` 拉取 `sherpa-onnx-2.0.3.aar`，[OfflineAsrEngine.kt](../app/android/app/src/main/java/cool/cnb/dshpalm/host/OfflineAsrEngine.kt) 将模型存入 `noBackupFilesDir/models/sensevoice-onnx` 并按需初始化/5 分钟闲置释放；[audio.native.ts](../app/src/lib/audio.native.ts) / `audio.ts`、`store.ts`（路由优先级 `api` → `offline` → `native`）与 `ProvidersScreen.tsx` 构成完整离线转写闭环。
+- **多工作区管理、增量索引与 E5 脚本（P1-6 / P1-7）**：[workspaceList.ts](../app/src/lib/workspaceList.ts) 与 `engine/src/real/searchIndex.ts` 实现工作区分组/置顶/排序及按文件 `{ path, mtimeMs, size }` 增量刷新搜索索引；[device-ui.ts](../scripts/device-ui.ts) 与 [device-regression.ts](../scripts/device-regression.ts) 完成分辨率自适应滑动及新版 UI 校验。
