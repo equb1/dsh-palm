@@ -5,14 +5,20 @@ import {
   Modal,
   Pressable,
   ScrollView,
-  Share,
   StyleSheet,
   Text,
   View,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
 } from 'react-native';
 
 import { BrandIcon } from '../components';
 import { captureAndShareView } from '../../lib/host';
+import {
+  computeColumnOffsets,
+  computeColumnWidths,
+  computeVisibleColumnRange,
+} from '../markdown/tableLayout';
 import { radius, space, topInset, useTheme, useThemedStyles, type Theme } from '../theme';
 
 export interface TableModalProps {
@@ -34,7 +40,37 @@ export function TableModal({
   const styles = useThemedStyles(createStyles);
   const [copiedType, setCopiedType] = React.useState<string | null>(null);
   const [fontSize, setFontSize] = React.useState(13);
+  const [scrollX, setScrollX] = React.useState(0);
+  const [viewportWidth, setViewportWidth] = React.useState(0);
+  const horizontalRef = React.useRef<React.ElementRef<typeof ScrollView>>(null);
   const tableContentRef = React.useRef<React.ComponentRef<typeof View>>(null);
+  const copyTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const colWidths = React.useMemo(
+    () => computeColumnWidths(header, rows, fontSize),
+    [fontSize, header, rows],
+  );
+  const colOffsets = React.useMemo(() => computeColumnOffsets(colWidths), [colWidths]);
+  const totalWidth = React.useMemo(
+    () => colWidths.reduce((sum, w) => sum + w, 0),
+    [colWidths],
+  );
+  const visibleRange = React.useMemo(
+    () => computeVisibleColumnRange(scrollX, viewportWidth || totalWidth, colWidths),
+    [colWidths, scrollX, totalWidth, viewportWidth],
+  );
+
+  React.useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  const showCopyToast = (label: string): void => {
+    setCopiedType(label);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => setCopiedType(null), 1800);
+  };
 
   const toCSV = (): string => {
     const escape = (cell: string) => `"${cell.replace(/"/g, '""')}"`;
@@ -57,14 +93,19 @@ export function TableModal({
 
   const handleCopyCSV = () => {
     Clipboard.setString(toCSV());
-    setCopiedType('CSV');
-    setTimeout(() => setCopiedType(null), 1800);
+    showCopyToast('CSV');
   };
 
   const handleCopyMD = () => {
     Clipboard.setString(toMarkdown());
-    setCopiedType('Markdown');
-    setTimeout(() => setCopiedType(null), 1800);
+    showCopyToast('Markdown');
+  };
+
+  const handleCopyCell = (text: string) => {
+    if (!text) return;
+    Clipboard.setString(text);
+    const short = text.length > 16 ? `${text.slice(0, 16)}…` : text;
+    showCopyToast(`「${short}」`);
   };
 
   const handleShareImage = () => {
@@ -74,11 +115,18 @@ export function TableModal({
     void captureAndShareView(node, '表格全景分享');
   };
 
-  const handleShare = () => {
-    handleShareImage();
+  const handleHorizontalScroll = (e: NativeSyntheticEvent<NativeScrollEvent>): void => {
+    setScrollX(e.nativeEvent.contentOffset.x);
+  };
+
+  const jumpToColumn = (idx: number): void => {
+    const x = Math.max(0, (colOffsets[idx] ?? 0) - 12);
+    horizontalRef.current?.scrollTo({ x, animated: true });
   };
 
   if (!visible) return null;
+
+  const hasOverflow = viewportWidth > 0 && totalWidth > viewportWidth + 8;
 
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
@@ -91,22 +139,32 @@ export function TableModal({
             <Text style={styles.title}>表格详情</Text>
             <Text style={styles.subTitle}>
               {header.length} 列 · {rows.length} 行
+              {hasOverflow ? ` · 当前第 ${visibleRange.startCol}-${visibleRange.endCol} 列` : ''}
             </Text>
           </View>
           <View style={styles.actions}>
             <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="减小字号"
               onPress={() => setFontSize((s) => Math.max(10, s - 1))}
               style={styles.pillBtn}
             >
               <Text style={styles.pillText}>A-</Text>
             </Pressable>
             <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="增大字号"
               onPress={() => setFontSize((s) => Math.min(18, s + 1))}
               style={styles.pillBtn}
             >
               <Text style={styles.pillText}>A+</Text>
             </Pressable>
-            <Pressable onPress={handleShare} style={styles.iconBtn}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="分享表格全景图"
+              onPress={handleShareImage}
+              style={styles.iconBtn}
+            >
               <BrandIcon name="share" size={16} color={palette.blue} />
             </Pressable>
           </View>
@@ -123,18 +181,81 @@ export function TableModal({
               {copiedType === 'Markdown' ? '✓ 已复制 Markdown' : '❐ 复制 Markdown'}
             </Text>
           </Pressable>
+          {copiedType && copiedType !== 'CSV' && copiedType !== 'Markdown' ? (
+            <Text style={styles.cellToast} numberOfLines={1}>
+              ✓ 已复制 {copiedType}
+            </Text>
+          ) : null}
         </View>
 
-        <ScrollView style={styles.verticalScroll} contentContainerStyle={styles.content}>
-          <ScrollView horizontal showsHorizontalScrollIndicator>
-            <View ref={tableContentRef} collapsable={false} style={styles.table}>
+        {header.length >= 3 ? (
+          <View style={styles.rulerBar}>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.colJumpRow}
+            >
+              {header.map((col, idx) => {
+                const inView =
+                  idx + 1 >= visibleRange.startCol && idx + 1 <= visibleRange.endCol;
+                return (
+                  <Pressable
+                    key={idx}
+                    accessibilityRole="button"
+                    accessibilityLabel={`跳转到第 ${idx + 1} 列 ${col}`}
+                    onPress={() => jumpToColumn(idx)}
+                    style={[styles.colChip, inView && styles.colChipActive]}
+                  >
+                    <Text style={[styles.colChipText, inView && styles.colChipTextActive]} numberOfLines={1}>
+                      {col || `列 ${idx + 1}`}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+            {hasOverflow ? (
+              <View style={styles.progressTrack}>
+                <View
+                  style={[
+                    styles.progressThumb,
+                    {
+                      width: `${Math.max(15, Math.min(100, Math.round((viewportWidth / totalWidth) * 100)))}%`,
+                      marginLeft: `${Math.round(
+                        visibleRange.ratio * Math.max(0, 85 - Math.round((viewportWidth / totalWidth) * 100)),
+                      )}%`,
+                    },
+                  ]}
+                />
+              </View>
+            ) : null}
+          </View>
+        ) : null}
+
+        <ScrollView
+          ref={horizontalRef}
+          horizontal
+          style={styles.horizontalWrap}
+          showsHorizontalScrollIndicator
+          onLayout={(e) => setViewportWidth(e.nativeEvent.layout.width - space.lg * 2)}
+          onScroll={handleHorizontalScroll}
+          scrollEventThrottle={16}
+          contentContainerStyle={styles.content}
+        >
+          <View ref={tableContentRef} collapsable={false} style={[styles.table, { width: totalWidth }]}>
+            <ScrollView
+              style={styles.verticalScroll}
+              stickyHeaderIndices={[0]}
+              showsVerticalScrollIndicator
+            >
               <View style={[styles.row, styles.headerRow]}>
                 {header.map((col, idx) => (
-                  <View
+                  <Pressable
                     key={idx}
+                    onPress={() => handleCopyCell(col)}
                     style={[
                       styles.cell,
                       styles.headerCell,
+                      { width: colWidths[idx] ?? 110 },
                       idx === 0 && styles.cellFirst,
                     ]}
                   >
@@ -149,7 +270,7 @@ export function TableModal({
                     >
                       {col}
                     </Text>
-                  </View>
+                  </Pressable>
                 ))}
               </View>
               {rows.map((row, rIdx) => (
@@ -157,33 +278,42 @@ export function TableModal({
                   key={rIdx}
                   style={[styles.row, rIdx % 2 === 1 && styles.rowStripe]}
                 >
-                  {row.map((cell, cIdx) => (
-                    <View
-                      key={cIdx}
-                      style={[styles.cell, cIdx === 0 && styles.cellFirst]}
-                    >
-                      <Text
-                        selectable
-                        style={[
-                          styles.cellText,
-                          {
-                            fontSize,
-                            textAlign: align[cIdx] ?? 'left',
-                          },
+                  {header.map((_, cIdx) => {
+                    const cell = row[cIdx] ?? '';
+                    return (
+                      <Pressable
+                        key={cIdx}
+                        onPress={() => handleCopyCell(cell)}
+                        style={({ pressed }) => [
+                          styles.cell,
+                          { width: colWidths[cIdx] ?? 110 },
+                          cIdx === 0 && styles.cellFirst,
+                          pressed && styles.cellPressed,
                         ]}
                       >
-                        {cell}
-                      </Text>
-                    </View>
-                  ))}
+                        <Text
+                          selectable
+                          style={[
+                            styles.cellText,
+                            {
+                              fontSize,
+                              textAlign: align[cIdx] ?? 'left',
+                            },
+                          ]}
+                        >
+                          {cell}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
                 </View>
               ))}
-            </View>
-          </ScrollView>
+            </ScrollView>
+          </View>
         </ScrollView>
 
         <View style={styles.footer}>
-          <Text style={styles.footerBrand}>Crabstack · 数据洞察与表格</Text>
+          <Text style={styles.footerBrand}>点击任意单元格即可复制内容 · Crabstack 表格阅读</Text>
         </View>
       </View>
     </Modal>
@@ -275,11 +405,67 @@ const createStyles = ({ palette: c }: Theme) =>
       fontSize: 11.5,
       fontWeight: '500',
     },
+    cellToast: {
+      flex: 1,
+      color: c.ok,
+      fontSize: 11.5,
+      fontWeight: '600',
+      textAlign: 'right',
+    },
+    rulerBar: {
+      backgroundColor: c.bgElevated,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: c.border,
+      paddingTop: 6,
+      paddingBottom: 6,
+      gap: 5,
+    },
+    colJumpRow: {
+      paddingHorizontal: space.lg,
+      gap: 6,
+    },
+    colChip: {
+      paddingHorizontal: 9,
+      paddingVertical: 3,
+      borderRadius: radius.pill,
+      backgroundColor: c.glass,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: c.border,
+      maxWidth: 120,
+    },
+    colChipActive: {
+      backgroundColor: c.blueSoft,
+      borderColor: c.blue,
+    },
+    colChipText: {
+      color: c.textDim,
+      fontSize: 11,
+    },
+    colChipTextActive: {
+      color: c.blue,
+      fontWeight: '600',
+    },
+    progressTrack: {
+      height: 2,
+      marginHorizontal: space.lg,
+      backgroundColor: c.glassStrong,
+      borderRadius: 1,
+      overflow: 'hidden',
+    },
+    progressThumb: {
+      height: 2,
+      backgroundColor: c.blue,
+      borderRadius: 1,
+    },
+    horizontalWrap: {
+      flex: 1,
+    },
     verticalScroll: {
       flex: 1,
     },
     content: {
       padding: space.lg,
+      flexGrow: 1,
     },
     table: {
       borderRadius: radius.md,
@@ -287,6 +473,7 @@ const createStyles = ({ palette: c }: Theme) =>
       borderColor: c.borderStrong,
       backgroundColor: c.glass,
       overflow: 'hidden',
+      flex: 1,
     },
     row: {
       flexDirection: 'row',
@@ -302,15 +489,17 @@ const createStyles = ({ palette: c }: Theme) =>
       backgroundColor: c.bgElevated,
     },
     cell: {
-      minWidth: 110,
-      paddingHorizontal: 12,
-      paddingVertical: 10,
+      paddingHorizontal: 10,
+      paddingVertical: 9,
       borderLeftWidth: StyleSheet.hairlineWidth,
       borderLeftColor: c.border,
       justifyContent: 'center',
     },
+    cellPressed: {
+      backgroundColor: c.blueSoft,
+    },
     headerCell: {
-      paddingVertical: 12,
+      paddingVertical: 11,
     },
     cellFirst: {
       borderLeftWidth: 0,
@@ -335,7 +524,6 @@ const createStyles = ({ palette: c }: Theme) =>
     footerBrand: {
       color: c.textFaint,
       fontSize: 11,
-      letterSpacing: 0.5,
+      letterSpacing: 0.3,
     },
   });
-
