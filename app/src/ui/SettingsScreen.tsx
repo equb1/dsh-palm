@@ -22,6 +22,7 @@ import {
   hostBatteryWhitelisted,
   hostLogs,
   openAppSettings,
+  openHostBatterySettings,
   requestAddTile,
   requestPinShortcut,
   requestPinWidget,
@@ -65,6 +66,7 @@ type SettingsRoute =
 export function SettingsScreen(): React.ReactElement {
   const state = useStore();
   const [widgetGuideOpen, setWidgetGuideOpen] = React.useState(false);
+  const [keepaliveModalOpen, setKeepaliveModalOpen] = React.useState(false);
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
   /** null = 问不到（非 Android / 老系统） */
@@ -102,11 +104,19 @@ export function SettingsScreen(): React.ReactElement {
   React.useEffect(() => {
     if (!hostAvailable) return;
     void hostBatteryWhitelisted().then(setBatteryOk);
+    const appStateSub = AppState.addEventListener('change', (next) => {
+      if (next === 'active') {
+        void hostBatteryWhitelisted().then(setBatteryOk);
+      }
+    });
     void store.refreshHost();
     void store.loadHostCommands();
     // 首装解压只有 10 秒左右，启动时拉密一点才看得见进度
     const timer = setInterval(() => void store.refreshHost(), hostStarting ? 500 : 2000);
-    return () => clearInterval(timer);
+    return () => {
+      appStateSub.remove();
+      clearInterval(timer);
+    };
   }, [hostStarting]);
 
   // 账号 tile 的当前值；账号页自己负责刷新账号状态
@@ -411,12 +421,19 @@ export function SettingsScreen(): React.ReactElement {
         },
         {
           id: 'battery',
-          title: '后台保活',
-          value: batteryOk == null ? '未知' : batteryOk ? '已放行' : '受限制',
+          title: '后台持续运行（不中断）',
+          value: !state.backgroundKeepalive
+            ? '未开启'
+            : batteryOk === true
+              ? '已开启 · 已放行'
+              : batteryOk === false
+                ? '已开启 · 需放行白名单'
+                : '已开启',
           icon: '电',
           tone: 'amber',
-          warn: batteryOk === false,
-          onPress: () => setRoute('engine'),
+          warn: state.backgroundKeepalive && batteryOk === false,
+          hint: '切后台或息屏时持续接收输出，点击确认并前往系统设置',
+          onPress: () => setKeepaliveModalOpen(true),
         },
         {
           id: 'auto-approve',
@@ -627,6 +644,64 @@ export function SettingsScreen(): React.ReactElement {
             style={styles.widgetPrimaryBtn}
           >
             <Text style={styles.widgetPrimaryText}>知道了</Text>
+          </Pressable>
+        </View>
+      </BottomSheet>
+
+      <BottomSheet
+        visible={keepaliveModalOpen}
+        onClose={() => setKeepaliveModalOpen(false)}
+        sheetStyle={styles.widgetSheet}
+      >
+        <View style={styles.widgetHead}>
+          <Text style={styles.widgetHeadTitle}>后台持续运行（不中断）</Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="关闭"
+            onPress={() => setKeepaliveModalOpen(false)}
+            style={styles.widgetClose}
+          >
+            <BrandIcon name="close" size={16} color={palette.textDim} />
+          </Pressable>
+        </View>
+
+        <View style={styles.widgetPreviewCard}>
+          <Text style={styles.widgetMockTitle}>
+            应用开关：{state.backgroundKeepalive ? '已开启' : '未开启'} · 系统白名单：
+            {batteryOk === true ? '已放行' : batteryOk === false ? '受限制（建议放行）' : '未知'}
+          </Text>
+          <Text style={styles.widgetGuideText}>
+            开启后，发出消息瞬间将启动前台保活通知与原生后台网络流，防止切后台或锁屏后输出被系统冻结切断。
+            {'\n'}
+            国产系统可能仍会在息屏数分钟后强杀后台，建议在接下来的系统设置页中将 Crabstack 设为「不限制 / 允许后台运行」。
+          </Text>
+        </View>
+
+        <View style={styles.widgetActions}>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              store.setBackgroundKeepalive(!state.backgroundKeepalive);
+              setKeepaliveModalOpen(false);
+            }}
+            style={styles.widgetSecondaryBtn}
+          >
+            <Text style={styles.widgetSecondaryText}>
+              {state.backgroundKeepalive ? '关闭后台持续运行' : '仅开启应用内保活'}
+            </Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              store.setBackgroundKeepalive(true);
+              setKeepaliveModalOpen(false);
+              void openHostBatterySettings();
+            }}
+            style={styles.widgetPrimaryBtn}
+          >
+            <Text style={styles.widgetPrimaryText}>
+              {state.backgroundKeepalive ? '去系统设置放行' : '开启并前往系统设置'}
+            </Text>
           </Pressable>
         </View>
       </BottomSheet>

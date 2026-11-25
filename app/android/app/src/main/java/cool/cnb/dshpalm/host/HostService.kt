@@ -197,8 +197,8 @@ class HostService : Service() {
                 setReferenceCounted(false)
                 wakeLock = this
             }
-            // 带 20 分钟安全上限，避免极端异常场景永久占锁耗电；进度推进时会续期
-            existing.acquire(20L * 60L * 1000L)
+            // 带 30 分钟安全上限，避免极端异常场景永久占锁耗电；进度与流式分片推进时自动续期
+            existing.acquire(30L * 60L * 1000L)
         }
     }
 
@@ -235,6 +235,16 @@ class HostService : Service() {
                 buildNotification(text, progress, includeStopRun),
             )
         }
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        android.util.Log.w("dsh-palm", "[service] onTimeout startId=$startId fgsType=$fgsType")
+        runKeepalive = false
+        releaseWakeLock()
+        releaseWifiLock()
+        foregroundStarted = false
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        runCatching { stopSelf(startId) }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {

@@ -278,4 +278,80 @@ describe('后台切回全模式恢复（轻 / 完整·临时 / 完整·待回轻
     assert.ok(sentTexts[0]?.includes('继续完成'));
     resetBackgroundRecoveryForTests();
   });
+
+  it('A5 · backgroundKeepalive 开启时发送瞬间即拉起保活，关闭后不再拉起', async () => {
+    const activeEvents: boolean[] = [];
+    let releaseSend: (() => void) | null = null;
+    const store = new Store({
+      setRunActive: (active) => {
+        activeEvents.push(active);
+      },
+    });
+    const fakeTransport: EngineTransport = {
+      connectionState: 'connected',
+      caps: CAPS,
+      lastSeq: 1,
+      async connect() {
+        return CAPS;
+      },
+      async request(method) {
+        if (method === 'sessions.send') {
+          await new Promise<void>((resolve) => {
+            releaseSend = resolve;
+          });
+          return { accepted: true, runId: 'r-bg-1' } as never;
+        }
+        return {} as never;
+      },
+      on() {
+        return () => undefined;
+      },
+      onAny() {
+        return () => undefined;
+      },
+      onStateChange() {
+        return () => undefined;
+      },
+      close() {},
+    };
+    const internal = store as unknown as {
+      client: EngineTransport | null;
+      patch: (next: Partial<ReturnType<Store['getSnapshot']>>) => void;
+    };
+    internal.client = fakeTransport;
+    internal.patch({
+      conn: 'connected',
+      engineKind: 'light',
+      caps: CAPS,
+      currentId: 's-bg-1',
+      detail: {
+        id: 's-bg-1',
+        title: '后台保活测试',
+        presetId: 'standard',
+        workspaceId: 'ws',
+        hostId: 'h',
+        status: 'idle',
+        updatedAt: 1000,
+        unread: 0,
+        preview: '',
+        turns: [],
+        contract: { tools: [], net: 'allow' },
+      },
+      backgroundKeepalive: true,
+    });
+
+    const sendPromise = store.send('请后台跑完任务', { skipRoute: true });
+    // 请求尚未返回，必须已立即触发 setRunActive(true)
+    assert.deepEqual(activeEvents, [true]);
+    assert.ok(releaseSend);
+    (releaseSend as () => void)();
+    await sendPromise;
+
+    store.setBackgroundKeepalive(false);
+    assert.deepEqual(activeEvents, [true, false]);
+    const sendPromise2 = store.send('关闭后发送', { skipRoute: true });
+    assert.deepEqual(activeEvents, [true, false], '关闭后不应再触发 setRunActive(true)');
+    (releaseSend as (() => void) | null)?.();
+    await sendPromise2;
+  });
 });
