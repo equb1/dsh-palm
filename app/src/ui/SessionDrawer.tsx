@@ -19,6 +19,7 @@ import { EmptyState, BrandIcon, type BrandIconName } from './components';
 import { loadAccountPhone } from '../lib/accountPhone';
 import { modelReadiness } from '../lib/readiness';
 import type { ConversationLink } from '../lib/handoff';
+import { computeWorkspaceStats, orderWorkspaces } from '../lib/workspaceList';
 import { motion, radius, space, topInset, useTheme, useThemedStyles, type Theme } from './theme';
 import { DRAWER_WIDTH, drawerProgress, shouldCloseDrawer } from './drawerGeometry';
 
@@ -192,6 +193,7 @@ export function SessionDrawer({
   const [workspaceOpen, setWorkspaceOpen] = React.useState(false);
   const [workspaceCreating, setWorkspaceCreating] = React.useState(false);
   const [workspacePath, setWorkspacePath] = React.useState('');
+  const [workspaceFilter, setWorkspaceFilter] = React.useState<string | null>(null);
 
   /**
    * 抽屉内容提前 mount（Home 空闲 350ms 后）并保持挂载。
@@ -325,20 +327,26 @@ export function SessionDrawer({
         })
         .map((id) => ({ id, name: id, root: '（电脑工作区）', presetIds: [] }));
     };
+    let rawList: Workspace[] = [];
     if (scope === 'computer') {
       const cached = state.workspaceCache.computer;
-      if (cached.length > 0) return cached;
-      if (currentSource === 'computer' && state.workspaces.length > 0) return state.workspaces;
-      return fromSessions(['computer']);
+      if (cached.length > 0) rawList = cached;
+      else if (currentSource === 'computer' && state.workspaces.length > 0) rawList = state.workspaces;
+      else rawList = fromSessions(['computer']);
+    } else {
+      const cached = [...state.workspaceCache['phone-light'], ...state.workspaceCache['phone-proot']];
+      if (cached.length > 0) {
+        const seen = new Set<string>();
+        rawList = cached.filter((ws) => (seen.has(ws.id) ? false : (seen.add(ws.id), true)));
+      } else if (currentSource !== 'computer' && state.workspaces.length > 0) {
+        rawList = state.workspaces;
+      } else {
+        rawList = fromSessions(['phone-light', 'phone-proot']);
+      }
     }
-    const cached = [...state.workspaceCache['phone-light'], ...state.workspaceCache['phone-proot']];
-    if (cached.length > 0) {
-      const seen = new Set<string>();
-      return cached.filter((ws) => (seen.has(ws.id) ? false : (seen.add(ws.id), true)));
-    }
-    if (currentSource !== 'computer' && state.workspaces.length > 0) return state.workspaces;
-    return fromSessions(['phone-light', 'phone-proot']);
-  }, [scope, state.workspaceCache, state.workspaces, currentSource, allSessions]);
+    const stats = computeWorkspaceStats(rawList, sessions);
+    return orderWorkspaces(rawList, state.workspaceMeta, stats);
+  }, [scope, state.workspaceCache, state.workspaces, currentSource, allSessions, sessions, state.workspaceMeta]);
   const keyword = q.trim().toLowerCase();
   const matched = React.useMemo(
     () =>
@@ -354,13 +362,14 @@ export function SessionDrawer({
   const filtered = React.useMemo(
     () =>
       matched.filter((s) => {
+        if (workspaceFilter && s.workspaceId !== workspaceFilter) return false;
         if (folderFilter && state.sessionFolders[s.id] !== folderFilter) return false;
         if (filter === 'running') return s.status === 'running' || s.status === 'waiting_approval';
         if (filter === 'waiting') return s.status === 'waiting_approval';
         if (filter === 'unread') return s.unread > 0;
         return true;
       }),
-    [matched, folderFilter, state.sessionFolders, filter],
+    [matched, workspaceFilter, folderFilter, state.sessionFolders, filter],
   );
 
   const groups = React.useMemo(() => {
@@ -730,6 +739,49 @@ export function SessionDrawer({
           })}
         </View>
 
+        {visibleWorkspaces.length > 1 ? (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            style={styles.folderScroll}
+            contentContainerStyle={styles.folderRow}
+          >
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="全部工作区"
+              onPress={() => {
+                setMenuFor(null);
+                setWorkspaceFilter(null);
+              }}
+              style={[styles.filterPill, workspaceFilter === null && styles.filterPillActive]}
+            >
+              <Text style={[styles.filterText, workspaceFilter === null && styles.filterTextActive]}>
+                全部工作区
+              </Text>
+            </Pressable>
+            {visibleWorkspaces.map((ws) => {
+              const active = workspaceFilter === ws.id;
+              return (
+                <Pressable
+                  key={ws.id}
+                  accessibilityRole="button"
+                  accessibilityLabel={`工作区 ${ws.name}`}
+                  onPress={() => {
+                    setMenuFor(null);
+                    setWorkspaceFilter(active ? null : ws.id);
+                  }}
+                  style={[styles.filterPill, active && styles.filterPillActive]}
+                >
+                  <Text style={[styles.filterText, active && styles.filterTextActive]}>
+                    {state.workspaceMeta.pins[ws.id] ? '★ ' : ''}
+                    {ws.name}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+        ) : null}
+
         {folderNames.length > 0 ? (
           <ScrollView
             horizontal
@@ -804,7 +856,50 @@ export function SessionDrawer({
                 <Text style={styles.menuItem}>取消</Text>
               </Pressable>
             </View>
-            {folderNames.length > 0 ? (
+            {visibleWorkspaces.length > 1 ? (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            style={styles.folderScroll}
+            contentContainerStyle={styles.folderRow}
+          >
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="全部工作区"
+              onPress={() => {
+                setMenuFor(null);
+                setWorkspaceFilter(null);
+              }}
+              style={[styles.filterPill, workspaceFilter === null && styles.filterPillActive]}
+            >
+              <Text style={[styles.filterText, workspaceFilter === null && styles.filterTextActive]}>
+                全部工作区
+              </Text>
+            </Pressable>
+            {visibleWorkspaces.map((ws) => {
+              const active = workspaceFilter === ws.id;
+              return (
+                <Pressable
+                  key={ws.id}
+                  accessibilityRole="button"
+                  accessibilityLabel={`工作区 ${ws.name}`}
+                  onPress={() => {
+                    setMenuFor(null);
+                    setWorkspaceFilter(active ? null : ws.id);
+                  }}
+                  style={[styles.filterPill, active && styles.filterPillActive]}
+                >
+                  <Text style={[styles.filterText, active && styles.filterTextActive]}>
+                    {state.workspaceMeta.pins[ws.id] ? '★ ' : ''}
+                    {ws.name}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+        ) : null}
+
+        {folderNames.length > 0 ? (
               <View style={styles.folderQuick}>
                 {folderNames.map((name) => (
                   <Pressable
@@ -875,7 +970,9 @@ export function SessionDrawer({
                   >
                     <View style={styles.workspaceTexts}>
                       <Text style={styles.workspaceName} numberOfLines={1}>
+                        {state.workspaceMeta.pins[ws.id] ? '★ ' : ''}
                         {ws.name}
+                        {state.workspaceMeta.groups[ws.id] ? ` · ${state.workspaceMeta.groups[ws.id]}` : ''}
                       </Text>
                       <Text style={styles.workspacePath} numberOfLines={1}>
                         {ws.root}
@@ -889,6 +986,16 @@ export function SessionDrawer({
             <Text style={styles.workspaceHint}>选中的工作区用于下一条新会话。</Text>
 
             <View style={styles.workspaceActions}>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  onClose();
+                  store.openWorkspace();
+                }}
+                style={({ pressed }) => [styles.workspaceAction, pressed && { opacity: 0.65 }]}
+              >
+                <Text style={styles.workspaceActionText}>管理工作区</Text>
+              </Pressable>
               <Pressable
                 accessibilityRole="button"
                 onPress={() => {

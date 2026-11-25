@@ -178,8 +178,8 @@ export function SettingsScreen(): React.ReactElement {
         },
         {
           id: 'workspace',
-          title: '工作区总览',
-          value: state.workspaces.length > 0 ? `${state.workspaces.length} 个` : '宿主未报告',
+          title: '工作区管理',
+          value: state.workspaces.length > 0 ? `${state.workspaces.length} 个 · 置顶/分组` : '宿主未报告',
           icon: '区',
           tone: 'blue',
           onPress: () => store.openWorkspace(true),

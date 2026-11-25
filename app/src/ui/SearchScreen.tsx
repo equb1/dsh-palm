@@ -6,7 +6,7 @@ import { store } from './useStore';
 import { IconButton } from './parts';
 import { font, radius, space, topInset, useTheme, useThemedStyles, type Theme } from './theme';
 
-/** E3 / 整页搜索：轻引擎正文全文搜索，点结果直接打开会话 */
+/** E3 / 整页搜索：增量索引正文全文搜索（完整模式/直连可用），点结果直接打开会话 */
 function relTime(ts: number): string {
   const min = Math.round((Date.now() - ts) / 60_000);
   if (min < 1) return '刚刚';
@@ -47,7 +47,7 @@ export function SearchScreen(): React.ReactElement {
           if (seq.current !== current) return;
           setResults([]);
           setError(
-            `搜索失败：${err instanceof Error ? err.message : String(err)}。请确认完整模式已启动后重试。`,
+            `搜索失败：${err instanceof Error ? err.message : String(err)}。请确认完整模式已启动或电脑宿主已连接后重试。`,
           );
         })
         .finally(() => {

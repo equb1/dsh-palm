@@ -1,28 +1,80 @@
 import React from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { store, useStore } from './useStore';
 import { Btn, IconButton } from './parts';
+import {
+  computeWorkspaceStats,
+  orderWorkspaces,
+  workspaceGroupNames,
+  type WorkspaceSortMode,
+} from '../lib/workspaceList';
 import { radius, space, topInset, useTheme, useThemedStyles, type Theme } from './theme';
 
+const SORT_OPTIONS: Array<{ id: WorkspaceSortMode; label: string }> = [
+  { id: 'manual', label: '手动' },
+  { id: 'recent', label: '最近' },
+  { id: 'name', label: '名称' },
+  { id: 'sessions', label: '会话数' },
+];
+
 /**
- * U8 工作区页（只读概览 + 文件入口）。
- *
- * 轻引擎只有固定的 `/workspace`；完整引擎会报多个工作区。多工作区创建/置顶/分组
- * 还没接（M2），这里先把宿主报告的工作区、会话数、锦囊数列出来，并给文件面板入口。
+ * 工作区管理页：多工作区创建、切换、置顶、分组、排序、重命名与删除。
  */
 export function WorkspaceScreen(): React.ReactElement {
-  const styles = useThemedStyles(createStyles);
-  const { palette } = useTheme();
   const state = useStore();
-  const rows = store.sessionRows();
-  const workspaces = state.workspaces;
+  const { palette } = useTheme();
+  const styles = useThemedStyles(createStyles);
+  const [newPath, setNewPath] = React.useState('');
   const [creating, setCreating] = React.useState(false);
-  const [path, setPath] = React.useState('');
+  const [groupFilter, setGroupFilter] = React.useState<string | null>(null);
+  const [editingGroupId, setEditingGroupId] = React.useState<string | null>(null);
+  const [groupText, setGroupText] = React.useState('');
+  const [renamingId, setRenamingId] = React.useState<string | null>(null);
+  const [renameText, setRenameText] = React.useState('');
 
-  const submit = async (): Promise<void> => {
-    if (await store.createWorkspace(path)) {
-      setPath('');
+  const canMutate = state.engineKind !== 'light';
+  const sessionStats = React.useMemo(
+    () => computeWorkspaceStats(state.workspaces, state.sessions),
+    [state.workspaces, state.sessions],
+  );
+  const ordered = React.useMemo(
+    () => orderWorkspaces(state.workspaces, state.workspaceMeta, sessionStats),
+    [state.workspaces, state.workspaceMeta, sessionStats],
+  );
+  const groups = React.useMemo(
+    () =>
+      workspaceGroupNames(
+        state.workspaceMeta.groups,
+        new Set(state.workspaces.map((ws) => ws.id)),
+      ),
+    [state.workspaceMeta.groups, state.workspaces],
+  );
+  const visible = React.useMemo(
+    () =>
+      groupFilter
+        ? ordered.filter((ws) => state.workspaceMeta.groups[ws.id] === groupFilter)
+        : ordered,
+    [ordered, groupFilter, state.workspaceMeta.groups],
+  );
+
+  React.useEffect(() => {
+    void store.refreshWorkspaces();
+  }, []);
+
+  React.useEffect(() => {
+    if (groupFilter && !groups.includes(groupFilter)) {
+      setGroupFilter(null);
+    }
+  }, [groupFilter, groups]);
+
+  const handleCreate = async (): Promise<void> => {
+    if (creating) return;
+    setCreating(true);
+    try {
+      const ok = await store.createWorkspace(newPath);
+      if (ok) setNewPath('');
+    } finally {
       setCreating(false);
     }
   };
@@ -30,78 +82,280 @@ export function WorkspaceScreen(): React.ReactElement {
   return (
     <View style={styles.root}>
       <View style={styles.header}>
-        <IconButton icon="back" label="返回" onPress={() => store.closeWorkspace()} />
+        <IconButton glyph="‹" label="返回" onPress={() => store.closeWorkspace()} />
         <Text style={styles.title}>工作区</Text>
-        {state.engineKind !== 'light' ? (
-          <IconButton
-            icon="plus"
-            label="新建工作区"
-            onPress={() => setCreating((value) => !value)}
-            size={32}
-          />
-        ) : null}
-        <IconButton icon="folderOpen" label="打开文件" onPress={() => store.openFiles()} size={32} />
+        <IconButton glyph="↻" label="刷新" onPress={() => void store.refreshWorkspaces()} />
       </View>
 
-      <ScrollView contentContainerStyle={styles.scroll}>
-        {creating ? (
+      <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
+        {canMutate ? (
           <View style={styles.createCard}>
-            <Text style={styles.createTitle}>新建工作区</Text>
+            <Text style={styles.createLabel}>新建工作区</Text>
             <TextInput
-              value={path}
-              onChangeText={setPath}
-              placeholder="名称（如 notes）或绝对路径"
+              style={styles.input}
+              value={newPath}
+              onChangeText={setNewPath}
+              placeholder="目录名（如 notes）或绝对路径"
               placeholderTextColor={palette.textFaint}
               autoCapitalize="none"
               autoCorrect={false}
-              style={styles.input}
-              accessibilityLabel="新工作区名称"
+              accessibilityLabel="工作区路径"
+              onSubmitEditing={() => void handleCreate()}
             />
-            <View style={styles.actions}>
-              <Btn label="取消" kind="ghost" onPress={() => setCreating(false)} style={{ flex: 1 }} />
-              <Btn label="创建" onPress={() => void submit()} style={{ flex: 1 }} />
-            </View>
+            <Btn
+              label={creating ? '创建中…' : '创建工作区'}
+              onPress={() => void handleCreate()}
+              disabled={creating || newPath.trim().length === 0}
+            />
           </View>
         ) : null}
 
-        {workspaces.length === 0 ? (
-          <Text style={styles.hint}>宿主没有报告工作区。</Text>
+        {state.workspaces.length > 0 ? (
+          <View style={styles.toolbar}>
+            <View style={styles.pillRow}>
+              <Text style={styles.toolbarLabel}>排序</Text>
+              {SORT_OPTIONS.map((opt) => {
+                const active = state.workspaceMeta.sortMode === opt.id;
+                return (
+                  <Pressable
+                    key={opt.id}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: active }}
+                    onPress={() => store.setWorkspaceSortMode(opt.id)}
+                    style={[styles.pill, active && styles.pillActive]}
+                  >
+                    <Text style={[styles.pillText, active && styles.pillTextActive]}>{opt.label}</Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+            {groups.length > 0 ? (
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.pillRow}
+              >
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => setGroupFilter(null)}
+                  style={[styles.pill, groupFilter === null && styles.pillActive]}
+                >
+                  <Text style={[styles.pillText, groupFilter === null && styles.pillTextActive]}>
+                    全部分组
+                  </Text>
+                </Pressable>
+                {groups.map((name) => {
+                  const active = groupFilter === name;
+                  return (
+                    <Pressable
+                      key={name}
+                      accessibilityRole="button"
+                      onPress={() => setGroupFilter(active ? null : name)}
+                      style={[styles.pill, active && styles.pillActive]}
+                    >
+                      <Text style={[styles.pillText, active && styles.pillTextActive]}>{name}</Text>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+            ) : null}
+          </View>
+        ) : null}
+
+        {visible.length === 0 ? (
+          <View style={styles.empty}>
+            <Text style={styles.emptyText}>
+              {groupFilter ? `分组「${groupFilter}」下暂无工作区` : '宿主还没有报告工作区'}
+            </Text>
+          </View>
         ) : (
-          workspaces.map((workspace) => {
-            const sessions = rows.filter((row) => row.workspaceId === workspace.id);
-            const running = sessions.filter(
-              (row) => row.status === 'running' || row.status === 'waiting_approval',
-            ).length;
-            const presets = state.caps?.presets.filter((preset) =>
-              workspace.presetIds.includes(preset.id),
-            );
+          visible.map((ws, index) => {
+            const active =
+              state.draftWorkspaceId === ws.id ||
+              (state.draftWorkspaceId === null && index === 0);
+            const pinned = state.workspaceMeta.pins[ws.id] === true;
+            const group = state.workspaceMeta.groups[ws.id];
+            const stat = sessionStats[ws.id] ?? { sessionCount: 0, lastUpdatedAt: 0 };
             return (
               <Pressable
-                key={workspace.id}
+                key={ws.id}
                 accessibilityRole="button"
-                accessibilityLabel={`工作区 ${workspace.name}`}
-                onPress={() => store.openFiles()}
-                style={({ pressed }) => [styles.card, pressed && styles.cardPressed]}
+                accessibilityLabel={`选择工作区 ${ws.name}`}
+                onPress={() => store.setDraftWorkspace(ws.id)}
+                style={[styles.card, active && styles.cardActive]}
               >
-                <View style={styles.cardHead}>
+                <View style={styles.topRow}>
                   <Text style={styles.name} numberOfLines={1}>
-                    {workspace.name}
+                    {pinned ? '★ ' : ''}
+                    {ws.name}
                   </Text>
-                  {running > 0 ? (
-                    <View style={styles.runningPill}>
-                      <Text style={styles.runningText}>{running} 个运行中</Text>
-                    </View>
+                  <View style={styles.badges}>
+                    {pinned ? <Text style={styles.pinBadge}>置顶</Text> : null}
+                    {group ? <Text style={styles.groupBadge}>{group}</Text> : null}
+                    <Text style={styles.countBadge}>{stat.sessionCount} 会话</Text>
+                    {active ? <Text style={styles.badge}>新会话默认</Text> : null}
+                  </View>
+                </View>
+
+                <Text style={styles.rootPath} numberOfLines={2}>
+                  {ws.root}
+                </Text>
+
+                {editingGroupId === ws.id ? (
+                  <View style={styles.inlineEditor}>
+                    <TextInput
+                      style={styles.inlineInput}
+                      value={groupText}
+                      onChangeText={setGroupText}
+                      placeholder="输入分组名（留空清除）"
+                      placeholderTextColor={palette.textFaint}
+                      autoFocus
+                      accessibilityLabel="工作区分组名"
+                      onSubmitEditing={() => {
+                        store.setWorkspaceGroup(ws.id, groupText);
+                        setEditingGroupId(null);
+                      }}
+                    />
+                    <Btn
+                      label="确定"
+                      onPress={() => {
+                        store.setWorkspaceGroup(ws.id, groupText);
+                        setEditingGroupId(null);
+                      }}
+                    />
+                  </View>
+                ) : null}
+
+                {renamingId === ws.id ? (
+                  <View style={styles.inlineEditor}>
+                    <TextInput
+                      style={styles.inlineInput}
+                      value={renameText}
+                      onChangeText={setRenameText}
+                      placeholder="输入新的工作区名称"
+                      placeholderTextColor={palette.textFaint}
+                      autoFocus
+                      accessibilityLabel="工作区新名称"
+                      onSubmitEditing={() => {
+                        void store.renameWorkspaceEntry(ws.id, renameText).then((ok) => {
+                          if (ok) setRenamingId(null);
+                        });
+                      }}
+                    />
+                    <Btn
+                      label="保存"
+                      onPress={() => {
+                        void store.renameWorkspaceEntry(ws.id, renameText).then((ok) => {
+                          if (ok) setRenamingId(null);
+                        });
+                      }}
+                    />
+                  </View>
+                ) : null}
+
+                <View style={styles.metaActions}>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => store.toggleWorkspacePin(ws.id)}
+                    style={({ pressed }) => [styles.miniBtn, pressed && styles.miniBtnPressed]}
+                  >
+                    <Text style={styles.miniBtnText}>{pinned ? '取消置顶' : '置顶'}</Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => {
+                      if (editingGroupId === ws.id) {
+                        setEditingGroupId(null);
+                      } else {
+                        setRenamingId(null);
+                        setEditingGroupId(ws.id);
+                        setGroupText(group ?? '');
+                      }
+                    }}
+                    style={({ pressed }) => [styles.miniBtn, pressed && styles.miniBtnPressed]}
+                  >
+                    <Text style={styles.miniBtnText}>{group ? '改分组' : '设分组'}</Text>
+                  </Pressable>
+                  {ordered.length > 1 ? (
+                    <>
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel="上移工作区"
+                        disabled={index === 0}
+                        onPress={() => void store.reorderWorkspace(ws.id, 'up')}
+                        style={({ pressed }) => [
+                          styles.miniBtn,
+                          index === 0 && styles.miniBtnDisabled,
+                          pressed && styles.miniBtnPressed,
+                        ]}
+                      >
+                        <Text style={styles.miniBtnText}>↑ 上移</Text>
+                      </Pressable>
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel="下移工作区"
+                        disabled={index === visible.length - 1}
+                        onPress={() => void store.reorderWorkspace(ws.id, 'down')}
+                        style={({ pressed }) => [
+                          styles.miniBtn,
+                          index === visible.length - 1 && styles.miniBtnDisabled,
+                          pressed && styles.miniBtnPressed,
+                        ]}
+                      >
+                        <Text style={styles.miniBtnText}>↓ 下移</Text>
+                      </Pressable>
+                    </>
+                  ) : null}
+                  {canMutate ? (
+                    <>
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={() => {
+                          if (renamingId === ws.id) {
+                            setRenamingId(null);
+                          } else {
+                            setEditingGroupId(null);
+                            setRenamingId(ws.id);
+                            setRenameText(ws.name);
+                          }
+                        }}
+                        style={({ pressed }) => [styles.miniBtn, pressed && styles.miniBtnPressed]}
+                      >
+                        <Text style={styles.miniBtnText}>重命名</Text>
+                      </Pressable>
+                      {state.workspaces.length > 1 ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() => {
+                            Alert.alert(
+                              '移除工作区记录？',
+                              `将从列表移除「${ws.name}」，不会删除磁盘目录与历史会话。`,
+                              [
+                                { text: '取消', style: 'cancel' },
+                                {
+                                  text: '移除',
+                                  style: 'destructive',
+                                  onPress: () => void store.deleteWorkspaceEntry(ws.id),
+                                },
+                              ],
+                            );
+                          }}
+                          style={({ pressed }) => [styles.miniBtn, pressed && styles.miniBtnPressed]}
+                        >
+                          <Text style={[styles.miniBtnText, { color: palette.danger }]}>移除</Text>
+                        </Pressable>
+                      ) : null}
+                    </>
                   ) : null}
                 </View>
-                <Text style={styles.rootPath} numberOfLines={1}>
-                  {workspace.root}
-                </Text>
-                <Text style={styles.meta}>
-                  {sessions.length} 个会话
-                  {presets?.length ? ` · ${presets.length} 个预设` : ''}
-                </Text>
+
                 <View style={styles.actions}>
-                  <Btn label="浏览文件" kind="ghost" onPress={() => store.openFiles()} style={{ flex: 1 }} />
+                  <Btn
+                    label="浏览文件"
+                    kind="ghost"
+                    onPress={() => store.openFiles()}
+                    style={{ flex: 1 }}
+                  />
                 </View>
               </Pressable>
             );
@@ -109,7 +363,7 @@ export function WorkspaceScreen(): React.ReactElement {
         )}
 
         <Text style={styles.footnote}>
-          快速模式只有固定的 `/workspace` 一个工作区；多工作区创建/置顶/分组在 M2。
+          快速模式使用固定工作区 `/workspace`；完整模式与电脑宿主支持多工作区创建、重命名、移除及置顶/分组/排序。
         </Text>
       </ScrollView>
     </View>
@@ -118,56 +372,142 @@ export function WorkspaceScreen(): React.ReactElement {
 
 const createStyles = ({ palette: c }: Theme) =>
   StyleSheet.create({
-  root: { flex: 1, backgroundColor: c.bg, paddingTop: topInset },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: space.sm,
-    paddingHorizontal: space.lg,
-    paddingVertical: space.sm,
-  },
-  title: { flex: 1, color: c.text, fontSize: 17, fontWeight: '700' },
-  scroll: { padding: space.lg, gap: space.md, paddingBottom: space.xxl },
-  hint: { color: c.textFaint, fontSize: 12.5, lineHeight: 18 },
-  createCard: {
-    backgroundColor: c.glass,
-    borderRadius: radius.lg,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: c.border,
-    padding: space.md,
-    gap: space.sm,
-  },
-  createTitle: { color: c.text, fontSize: 14, fontWeight: '600' },
-  input: {
-    minHeight: 42,
-    borderRadius: radius.md,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: c.border,
-    backgroundColor: c.glassStrong,
-    color: c.text,
-    paddingHorizontal: space.sm,
-    fontSize: 14,
-  },
-  card: {
-    backgroundColor: c.glass,
-    borderRadius: radius.lg,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: c.border,
-    padding: space.md,
-    gap: 4,
-  },
-  cardPressed: { backgroundColor: c.glassStrong },
-  cardHead: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  name: { flex: 1, color: c.text, fontSize: 15, fontWeight: '600' },
-  runningPill: {
-    backgroundColor: c.blueSoft,
-    borderRadius: radius.pill,
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-  },
-  runningText: { color: c.blue, fontSize: 10.5, fontWeight: '600' },
-  rootPath: { color: c.textDim, fontSize: 11.5, fontFamily: 'monospace' },
-  meta: { color: c.textFaint, fontSize: 12 },
-  actions: { flexDirection: 'row', gap: space.sm, marginTop: 6 },
-  footnote: { color: c.textFaint, fontSize: 11.5, lineHeight: 17, paddingHorizontal: space.xs },
+    root: { flex: 1, backgroundColor: c.bg },
+    header: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      paddingTop: topInset + space.sm,
+      paddingBottom: space.sm,
+      paddingHorizontal: space.md,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: c.border,
+    },
+    title: { color: c.text, fontSize: 16, fontWeight: '600' },
+    scroll: { padding: space.lg, gap: space.md, paddingBottom: space.xl },
+    createCard: {
+      padding: space.md,
+      borderRadius: radius.md,
+      backgroundColor: c.bgElevated,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: c.border,
+      gap: space.sm,
+    },
+    createLabel: { color: c.textDim, fontSize: 12, fontWeight: '600' },
+    input: {
+      backgroundColor: c.glass,
+      color: c.text,
+      borderRadius: radius.sm,
+      paddingHorizontal: space.md,
+      paddingVertical: 10,
+      fontSize: 14,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: c.border,
+    },
+    toolbar: { gap: space.sm },
+    toolbarLabel: { color: c.textFaint, fontSize: 12, marginRight: 2 },
+    pillRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      flexWrap: 'wrap',
+      gap: 6,
+    },
+    pill: {
+      paddingHorizontal: 10,
+      paddingVertical: 5,
+      borderRadius: radius.pill,
+      backgroundColor: c.glass,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: c.border,
+    },
+    pillActive: { backgroundColor: c.blueSoft, borderColor: c.blue },
+    pillText: { color: c.textDim, fontSize: 12 },
+    pillTextActive: { color: c.blue, fontWeight: '600' },
+    empty: { paddingVertical: 48, alignItems: 'center' },
+    emptyText: { color: c.textFaint, fontSize: 13 },
+    card: {
+      padding: space.md,
+      borderRadius: radius.md,
+      backgroundColor: c.bgElevated,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: c.border,
+      gap: space.xs,
+    },
+    cardActive: { borderColor: c.blue },
+    topRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: space.sm,
+    },
+    name: { color: c.text, fontSize: 15, fontWeight: '600', flex: 1 },
+    badges: { flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
+    badge: {
+      color: c.blue,
+      backgroundColor: c.blueSoft,
+      paddingHorizontal: 8,
+      paddingVertical: 2,
+      borderRadius: radius.pill,
+      fontSize: 11,
+      overflow: 'hidden',
+    },
+    pinBadge: {
+      color: c.warn,
+      backgroundColor: c.warnSoft,
+      paddingHorizontal: 7,
+      paddingVertical: 2,
+      borderRadius: radius.pill,
+      fontSize: 11,
+      overflow: 'hidden',
+    },
+    groupBadge: {
+      color: c.textDim,
+      backgroundColor: c.glassStrong,
+      paddingHorizontal: 7,
+      paddingVertical: 2,
+      borderRadius: radius.pill,
+      fontSize: 11,
+      overflow: 'hidden',
+    },
+    countBadge: {
+      color: c.textFaint,
+      fontSize: 11,
+    },
+    rootPath: { color: c.textDim, fontSize: 12, lineHeight: 17 },
+    inlineEditor: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: space.xs,
+      marginTop: space.xs,
+    },
+    inlineInput: {
+      flex: 1,
+      backgroundColor: c.glass,
+      color: c.text,
+      borderRadius: radius.sm,
+      paddingHorizontal: space.sm,
+      paddingVertical: 8,
+      fontSize: 13,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: c.border,
+    },
+    metaActions: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 6,
+      marginTop: space.xs,
+    },
+    miniBtn: {
+      paddingHorizontal: 9,
+      paddingVertical: 5,
+      borderRadius: radius.xs,
+      backgroundColor: c.glass,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: c.border,
+    },
+    miniBtnPressed: { backgroundColor: c.glassStrong },
+    miniBtnDisabled: { opacity: 0.4 },
+    miniBtnText: { color: c.textDim, fontSize: 11.5 },
+    actions: { flexDirection: 'row', gap: space.sm, marginTop: space.xs },
+    footnote: { color: c.textFaint, fontSize: 12, lineHeight: 18, paddingTop: space.sm },
   });
