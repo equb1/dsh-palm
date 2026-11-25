@@ -188,8 +188,12 @@ export function approvalBlockView(
   options?: { isPastTurn?: boolean },
 ): ApprovalBlockView | null {
   const live = approvals[block.approvalId];
-  if (live && !live.resolution) return { mode: 'interactive', approval: live };
   const snapshot = live?.resolution ? live : block.snapshot;
+  if (block.snapshot?.resolution) {
+    const qa = qaViewFromApproval(block.snapshot);
+    if (qa) return { mode: 'readonly', qa };
+  }
+  if (live && !live.resolution) return { mode: 'interactive', approval: live };
   if (!snapshot) return null;
   if (options?.isPastTurn) {
     const resolvedSnapshot = snapshot.resolution

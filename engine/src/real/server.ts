@@ -407,137 +407,261 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
   };
   /** 等待本客户端作答的 waterfall 事件，key 用 eventId（同时也是 Approval.id） */
   const pendingEvents = new Map<string, PendingEvent>();
+  /** eventId <-> tool callId 双向映射，避免切页重建卡片时 ID 不一致导致重复或状态丢失 */
+  const eventIdToCallId = new Map<string, string>();
+  const callIdToEventId = new Map<string, string>();
+  /** 已通过桥完成作答的 eventId/callId 集合，防止 tool/result 未落盘前 seedPendingQuestions 重建卡片 */
+  const answeredQuestionIds = new Set<string>();
   let eventClientId = '';
   let eventsDispose: (() => void) | null = null;
+  const readyWaiters: Array<() => void> = [];
+
+  function resolveReadyWaiters(): void {
+    while (readyWaiters.length > 0) {
+      const fn = readyWaiters.shift();
+      try {
+        fn?.();
+      } catch {
+        /* ignore */
+      }
+    }
+  }
 
   /**
    * 把 $events 流里的 waterfall 帧翻成我们协议里的 approval.requested。
    * 只有这个通道能在"等待窗口内"作答；userQuestions/answer 只能补答超时后的。
    */
   function startEvents(): void {
-    eventsDispose = client.openEvents((frame) => {
-      const type = String(frame.type ?? '');
-      if (type === 'ready') {
-        eventClientId = String(frame.clientId ?? '');
-        return;
-      }
-      if (type !== 'waterfall') return;
+    eventsDispose?.();
+    eventsDispose = client.openEvents(
+      (frame) => {
+        const type = String(frame.type ?? '');
+        if (type === 'ready') {
+          eventClientId = String(frame.clientId ?? '');
+          if (eventClientId) resolveReadyWaiters();
+          return;
+        }
 
-      const eventId = String(frame.eventId ?? '');
-      const agentId = String(frame.agentId ?? '');
-      const event = String(frame.event ?? '');
-      const request = (frame.request ?? {}) as Record<string, unknown>;
-      if (!eventId) return;
+        if (type === 'cancel' || type === 'waterfall-cancel' || type === 'waterfall/cancel' || type === 'event-cancelled') {
+          const cancelledId = String(frame.eventId ?? '');
+          if (!cancelledId) return;
+          const pending = pendingEvents.get(cancelledId);
+          pendingEvents.delete(cancelledId);
+          const linkedCallId = eventIdToCallId.get(cancelledId) ?? questionWaitCallIds.get(cancelledId);
+          eventIdToCallId.delete(cancelledId);
+          questionWaitCallIds.delete(cancelledId);
+          if (linkedCallId) {
+            callIdToEventId.delete(linkedCallId);
+            pendingQuestions.delete(linkedCallId);
+            releaseQuestionWait(linkedCallId);
+          }
+          if (pending) {
+            broadcast('approval.resolved', {
+              sessionId: pending.sessionId,
+              approvalId: cancelledId,
+              decision: 'reject',
+              by: 'timeout',
+              at: Date.now(),
+            });
+            if (linkedCallId && linkedCallId !== cancelledId) {
+              broadcast('approval.resolved', {
+                sessionId: pending.sessionId,
+                approvalId: linkedCallId,
+                decision: 'reject',
+                by: 'timeout',
+                at: Date.now(),
+              });
+            }
+          }
+          return;
+        }
 
-      if (event === 'user-questions/request') {
-        const list = Array.isArray(request.questions) ? (request.questions as Array<Record<string, any>>) : [];
-        const q = list[0] ?? {};
-        const options = Array.isArray(q.options)
-          ? (q.options as Array<Record<string, any>>)
-              .map((o) => ({
-                label: String(o.label ?? ''),
-                description: typeof o.description === 'string' ? o.description : undefined,
-              }))
-              .filter((o) => o.label.length > 0)
-          : [];
-        const approval: Approval = {
-          id: eventId,
-          sessionId: agentId,
-          runId: '',
-          createdAt: Date.now(),
-          kind: 'question',
-          title: typeof q.header === 'string' && q.header.length > 0 ? q.header : '需要你选一下',
-          summary: String(q.question ?? ''),
-          risk: 'low',
-          actions: [],
-          options,
-          multiSelect: q.multiSelect === true,
-          questionId: String(q.id ?? ''),
-          ...(q.intent && typeof q.intent === 'object'
-            ? {
-                intent: {
-                  kind: String((q.intent as Record<string, unknown>).kind ?? ''),
-                  approve: String((q.intent as Record<string, unknown>).approve ?? ''),
-                },
-              }
-            : {}),
-          ...(typeof q.detail === 'string' ? { detail: q.detail } : {}),
-        };
-        pendingEvents.set(eventId, {
-          eventId,
-          agentId,
-          sessionId: agentId,
-          kind: 'question',
-          questionIds: list.map((item) => String(item.id ?? '')),
-          approval,
-        });
-        const waitCallId = String(
-          (request.wait as Record<string, unknown> | undefined)?.callId ?? '',
-        );
-        if (waitCallId) questionWaitCallIds.set(eventId, waitCallId);
-        claimQuestionWait(agentId, waitCallId);
-        broadcast('approval.requested', { approval });
-        return;
-      }
+        if (type !== 'waterfall') return;
 
-      if (event === 'approval/request') {
-        // 实测字段：{ toolName, callId?, reason?: string, displayReason?: { zh?, en? } }
-        const toolName = String(request.toolName ?? 'tool');
-        const rawReason = typeof request.reason === 'string' ? request.reason : '';
-        const display = (request.displayReason ?? {}) as Record<string, unknown>;
-        const summary =
-          (typeof display.zh === 'string' && display.zh) ||
-          (typeof display.en === 'string' && display.en) ||
-          rawReason ||
-          '这个操作需要你确认';
-        const approval: Approval = {
-          id: eventId,
-          sessionId: agentId,
-          runId: '',
-          createdAt: Date.now(),
-          kind: 'approval',
-          title: '要执行：' + toolName,
-          command: rawReason || undefined,
-          risk: 'medium',
-          summary,
-          actions: ['approve', 'reject'],
-        };
-        pendingEvents.set(eventId, {
-          eventId,
-          agentId,
-          sessionId: agentId,
-          kind: 'approval',
-          approval,
-        });
-        broadcast('approval.requested', { approval });
-      }
-    });
+        const eventId = String(frame.eventId ?? '');
+        const agentId = String(frame.agentId ?? '');
+        const event = String(frame.event ?? '');
+        const request = (frame.request ?? {}) as Record<string, unknown>;
+        if (!eventId) return;
+
+        if (event === 'user-questions/request') {
+          const list = Array.isArray(request.questions) ? (request.questions as Array<Record<string, any>>) : [];
+          const q = list[0] ?? {};
+          const options = Array.isArray(q.options)
+            ? (q.options as Array<Record<string, any>>)
+                .map((o) => ({
+                  label: String(o.label ?? ''),
+                  description: typeof o.description === 'string' ? o.description : undefined,
+                }))
+                .filter((o) => o.label.length > 0)
+            : [];
+          const waitCallId = String(
+            (request.wait as Record<string, unknown> | undefined)?.callId ?? request.callId ?? '',
+          );
+          if (waitCallId) {
+            questionWaitCallIds.set(eventId, waitCallId);
+            eventIdToCallId.set(eventId, waitCallId);
+            callIdToEventId.set(waitCallId, eventId);
+            pendingQuestions.delete(waitCallId);
+            claimQuestionWait(agentId, waitCallId);
+          }
+          const alreadyPending = pendingEvents.has(eventId);
+          const approval: Approval = {
+            id: eventId,
+            ...(waitCallId ? { callId: waitCallId } : {}),
+            sessionId: agentId,
+            runId: '',
+            createdAt: pendingEvents.get(eventId)?.approval?.createdAt ?? Date.now(),
+            kind: 'question',
+            title: typeof q.header === 'string' && q.header.length > 0 ? q.header : '需要你选一下',
+            summary: String(q.question ?? ''),
+            risk: 'low',
+            actions: [],
+            options,
+            multiSelect: q.multiSelect === true,
+            questionId: String(q.id ?? ''),
+            ...(q.intent && typeof q.intent === 'object'
+              ? {
+                  intent: {
+                    kind: String((q.intent as Record<string, unknown>).kind ?? ''),
+                    approve: String((q.intent as Record<string, unknown>).approve ?? ''),
+                  },
+                }
+              : {}),
+            ...(typeof q.detail === 'string' ? { detail: q.detail } : {}),
+          };
+          pendingEvents.set(eventId, {
+            eventId,
+            agentId,
+            sessionId: agentId,
+            kind: 'question',
+            questionIds: list.map((item) => String(item.id ?? '')),
+            approval,
+          });
+          if (!alreadyPending) {
+            broadcast('approval.requested', { approval });
+          }
+          return;
+        }
+
+        if (event === 'approval/request') {
+          // 实测字段：{ toolName, callId?, reason?: string, displayReason?: { zh?, en? } }
+          const toolName = String(request.toolName ?? 'tool');
+          const toolCallId = typeof request.callId === 'string' ? request.callId : '';
+          const rawReason = typeof request.reason === 'string' ? request.reason : '';
+          const display = (request.displayReason ?? {}) as Record<string, unknown>;
+          const summary =
+            (typeof display.zh === 'string' && display.zh) ||
+            (typeof display.en === 'string' && display.en) ||
+            rawReason ||
+            '这个操作需要你确认';
+          if (toolCallId) {
+            eventIdToCallId.set(eventId, toolCallId);
+            callIdToEventId.set(toolCallId, eventId);
+          }
+          const alreadyPending = pendingEvents.has(eventId);
+          const approval: Approval = {
+            id: eventId,
+            ...(toolCallId ? { callId: toolCallId } : {}),
+            sessionId: agentId,
+            runId: '',
+            createdAt: pendingEvents.get(eventId)?.approval?.createdAt ?? Date.now(),
+            kind: 'approval',
+            title: '要执行：' + toolName,
+            command: rawReason || undefined,
+            risk: 'medium',
+            summary,
+            actions: ['approve', 'reject'],
+          };
+          pendingEvents.set(eventId, {
+            eventId,
+            agentId,
+            sessionId: agentId,
+            kind: 'approval',
+            approval,
+          });
+          if (!alreadyPending) {
+            broadcast('approval.requested', { approval });
+          }
+        }
+      },
+      {
+        onDisconnect: () => {
+          eventClientId = '';
+        },
+      },
+    );
   }
 
-  /** 回答一个 waterfall 事件 */
+  /** 强制重连 $events 并等待新 clientId 与未决 waterfall 重放窗口 */
+  async function reconnectEvents(timeoutMs = 2500): Promise<boolean> {
+    eventClientId = '';
+    const readyPromise = new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, timeoutMs);
+      readyWaiters.push(() => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+    startEvents();
+    await readyPromise;
+    if (!eventClientId) return false;
+    await new Promise<void>((resolve) => setTimeout(resolve, 120));
+    return Boolean(eventClientId);
+  }
+
+  /** 回答一个 waterfall 事件（clientId 失效时自动重连 $events 并重试一次） */
   async function answerEvent(
     approvalId: string,
     outcome: { kind: 'result'; value?: unknown } | { kind: 'next' },
     resolution?: { decision: 'approve' | 'reject'; by?: string; selected?: string[]; custom?: string },
   ): Promise<boolean> {
-    const pending = pendingEvents.get(approvalId);
+    let canonicalId = callIdToEventId.get(approvalId) ?? approvalId;
+    let pending = pendingEvents.get(canonicalId);
     if (!pending) return false;
-    await client.submitEventResult({ clientId: eventClientId, eventId: pending.eventId, outcome });
-    pendingEvents.delete(approvalId);
-    const waitCallId = questionWaitCallIds.get(approvalId);
-    if (waitCallId) {
-      questionWaitCallIds.delete(approvalId);
-      releaseQuestionWait(waitCallId);
+
+    if (!eventClientId) {
+      await reconnectEvents(2500);
+      canonicalId = callIdToEventId.get(approvalId) ?? approvalId;
+      pending = pendingEvents.get(canonicalId);
+      if (!pending || !eventClientId) return false;
     }
-    broadcast('approval.resolved', {
+
+    try {
+      await client.submitEventResult({ clientId: eventClientId, eventId: pending.eventId, outcome });
+    } catch {
+      const reconnected = await reconnectEvents(2500);
+      if (!reconnected) return false;
+      canonicalId = callIdToEventId.get(approvalId) ?? approvalId;
+      pending = pendingEvents.get(canonicalId);
+      if (!pending || !eventClientId) return false;
+      await client.submitEventResult({ clientId: eventClientId, eventId: pending.eventId, outcome });
+    }
+
+    pendingEvents.delete(canonicalId);
+    answeredQuestionIds.add(canonicalId);
+    const linkedCallId = eventIdToCallId.get(canonicalId) ?? questionWaitCallIds.get(canonicalId);
+    eventIdToCallId.delete(canonicalId);
+    questionWaitCallIds.delete(canonicalId);
+    if (linkedCallId) {
+      answeredQuestionIds.add(linkedCallId);
+      callIdToEventId.delete(linkedCallId);
+      pendingQuestions.delete(linkedCallId);
+      releaseQuestionWait(linkedCallId);
+    }
+    const now = Date.now();
+    const resolvedPayload = {
       sessionId: pending.sessionId,
-      approvalId,
-      decision: resolution?.decision ?? 'approve',
+      decision: resolution?.decision ?? ('approve' as const),
       by: resolution?.by ?? 'user',
       ...(resolution?.selected ? { selected: resolution.selected } : {}),
       ...(resolution?.custom ? { custom: resolution.custom } : {}),
-      at: Date.now(),
-    });
+      at: now,
+    };
+    broadcast('approval.resolved', { ...resolvedPayload, approvalId: canonicalId });
+    if (linkedCallId && linkedCallId !== canonicalId) {
+      broadcast('approval.resolved', { ...resolvedPayload, approvalId: linkedCallId });
+    }
     return true;
   }
 
@@ -1541,7 +1665,9 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
       }
     }
     for (const [callId, argsJson] of asked) {
-      if (answered.has(callId) || pendingQuestions.has(callId)) continue;
+      if (answered.has(callId) || answeredQuestionIds.has(callId) || pendingQuestions.has(callId) || callIdToEventId.has(callId)) {
+        continue;
+      }
       const approval = questionFromToolCall(sessionId, callId, argsJson);
       if (!approval) continue;
       pendingQuestions.set(callId, approval);
@@ -1744,11 +1870,19 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
       // tool/result"的卡片。answered 集合会跳过已经答过/已超时的调用，不会重复弹。
       seedPendingQuestions(sessionId, records);
 
-      // 有未决审批/提问时，detail 也要是等待态，并把卡片块补进回合
-      const pending = [
-        ...pendingQuestions.values(),
-        ...[...pendingEvents.values()].map((p) => p.approval).filter((a): a is Approval => Boolean(a)),
-      ].filter((a) => a.sessionId === sessionId);
+      // 有未决审批/提问时，detail 也要是等待态，并把卡片块补进回合（按 id/callId 去重）
+      const pendingByKey = new Map<string, Approval>();
+      for (const p of pendingEvents.values()) {
+        if (p.approval && p.approval.sessionId === sessionId) {
+          pendingByKey.set(p.approval.id, p.approval);
+        }
+      }
+      for (const q of pendingQuestions.values()) {
+        if (q.sessionId !== sessionId) continue;
+        if (callIdToEventId.has(q.id) || pendingByKey.has(q.id)) continue;
+        pendingByKey.set(q.id, q);
+      }
+      const pending = [...pendingByKey.values()];
       if (pending.length > 0) {
         let turns = detail.turns.slice();
         for (const a of pending) {
@@ -1762,7 +1896,22 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
           for (let i = turns.length - 1; i >= 0; i--) {
             const turn = turns[i]!;
             if (turn.role !== 'assistant') continue;
-            if (turn.blocks.some((b) => b.kind === 'approval' && b.approvalId === a.id)) {
+            const existingIdx = turn.blocks.findIndex(
+              (b) =>
+                b.kind === 'approval' &&
+                (b.approvalId === a.id || (a.callId ? b.approvalId === a.callId : false)),
+            );
+            if (existingIdx >= 0) {
+              const existingBlock = turn.blocks[existingIdx] as Extract<Block, { kind: 'approval' }>;
+              if (!existingBlock.snapshot?.resolution) {
+                const updatedBlocks = turn.blocks.slice();
+                updatedBlocks[existingIdx] = {
+                  ...existingBlock,
+                  approvalId: a.id,
+                  snapshot: a,
+                };
+                turns[i] = { ...turn, blocks: updatedBlocks };
+              }
               placed = true;
               break;
             }
@@ -2046,6 +2195,22 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
     // 中断当前回合：session/cancel
     'sessions.stop': async ({ sessionId }) => {
       await client.rpc('session/cancel', { request: { sessionId } });
+      for (const [id, event] of pendingEvents) {
+        if (event.sessionId !== sessionId) continue;
+        pendingEvents.delete(id);
+        const linkedCallId = eventIdToCallId.get(id) ?? questionWaitCallIds.get(id);
+        eventIdToCallId.delete(id);
+        questionWaitCallIds.delete(id);
+        if (linkedCallId) {
+          callIdToEventId.delete(linkedCallId);
+          releaseQuestionWait(linkedCallId);
+        }
+      }
+      for (const [id, question] of pendingQuestions) {
+        if (question.sessionId !== sessionId) continue;
+        pendingQuestions.delete(id);
+        releaseQuestionWait(id);
+      }
       return { accepted: true as const };
     },
     'sessions.setPreset': async () => unsupported('sessions.setPreset'),
@@ -2443,21 +2608,21 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
     // 回答提问：优先走 $events 的 waterfall 通道（窗口内立即生效）。
     // 只有那张卡片已经不在了（比如过了很久才点）才退回 userQuestions/answer 补答。
     'questions.answer': async ({ sessionId, callId, answers }) => {
-      pendingQuestions.delete(callId);
-      for (const [eventId, waitId] of questionWaitCallIds) {
-        if (eventId === callId || waitId === callId) questionWaitCallIds.delete(eventId);
-      }
-      releaseQuestionWait(callId);
-      // 一次提问可能带多个问题：缺的那些补一个空回答，否则引擎会 BAD_ANSWER 拒掉整批
-      let eventId = callId;
-      let pending = pendingEvents.get(callId);
+      let eventId = callIdToEventId.get(callId) ?? callId;
+      let toolCallId = eventIdToCallId.get(eventId) ?? questionWaitCallIds.get(eventId) ?? callId;
+      let pending = pendingEvents.get(eventId);
       if (!pending) {
-        // 恢复出来的卡片 id 可能是 callId，而 waterfall 池里是 eventId
+        // 恢复出来的卡片 id 可能是 callId 或问题 id，按多种索引反查 waterfall 事件
         const qid = answers[0]?.id;
         for (const [id, p] of pendingEvents) {
           if (p.sessionId !== sessionId) continue;
-          if (p.approval?.id === callId || (qid && p.approval?.questionId === qid)) {
+          if (
+            p.approval?.id === callId ||
+            p.approval?.callId === callId ||
+            (qid && p.approval?.questionId === qid)
+          ) {
             eventId = id;
+            toolCallId = eventIdToCallId.get(id) ?? p.approval?.callId ?? callId;
             pending = p;
             break;
           }
@@ -2479,15 +2644,41 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
       ).catch(() => false);
       if (viaEvent) return { accepted: true as const };
 
-      await client.rpc<boolean>('userQuestions/answer', {
+      const accepted = await client.rpc<boolean>('userQuestions/answer', {
         agentId: sessionId,
-        callId,
-        answer: { answers },
+        callId: toolCallId,
+        answer: { answers: complete },
       });
+      if (accepted !== true) {
+        // 可能在断线重连窗口期，强制重连一次 $events 等 replay 后再试 waterfall
+        const replayed = await reconnectEvents(1500).catch(() => false);
+        if (replayed) {
+          const retryId = callIdToEventId.get(toolCallId) ?? eventId;
+          const retryOk = await answerEvent(
+            retryId,
+            { kind: 'result', value: { answers: complete } },
+            resolution,
+          ).catch(() => false);
+          if (retryOk) return { accepted: true as const };
+        }
+        throw Object.assign(new Error('这条提问等待窗口已关闭或已失效'), {
+          code: 'not_found' satisfies ProtocolError['code'],
+        });
+      }
+
       pendingEvents.delete(eventId);
-      broadcast('approval.resolved', { sessionId, approvalId: callId, ...resolution, at: Date.now() });
-      if (eventId !== callId) {
-        broadcast('approval.resolved', { sessionId, approvalId: eventId, ...resolution, at: Date.now() });
+      pendingQuestions.delete(toolCallId);
+      pendingQuestions.delete(callId);
+      eventIdToCallId.delete(eventId);
+      callIdToEventId.delete(toolCallId);
+      questionWaitCallIds.delete(eventId);
+      answeredQuestionIds.add(eventId);
+      answeredQuestionIds.add(toolCallId);
+      releaseQuestionWait(toolCallId, callId);
+      const now = Date.now();
+      broadcast('approval.resolved', { sessionId, approvalId: toolCallId, ...resolution, at: now });
+      if (eventId !== toolCallId) {
+        broadcast('approval.resolved', { sessionId, approvalId: eventId, ...resolution, at: now });
       }
       return { accepted: true as const };
     },

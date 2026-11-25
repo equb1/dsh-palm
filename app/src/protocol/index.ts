@@ -361,6 +361,8 @@ export interface ApprovalResolution {
 
 export interface Approval {
   id: string;
+  /** 可选的工具 callId（DSH `$events` 的 eventId 与 `tool/call` 的 callId 可能不同） */
+  callId?: string;
   sessionId: string;
   runId: string;
   createdAt: number;

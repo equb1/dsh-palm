@@ -244,3 +244,71 @@ test('已有后续轮次的历史 ask_user_question 与已落盘答案在杀后�
   const mergedBlock = merged[0]!.blocks[0] as Extract<Block, { kind: 'approval' }>;
   assert.equal(approvalBlockView(mergedBlock, {}, { isPastTurn: false })?.mode, 'readonly');
 });
+
+test('block.snapshot 已有 resolution 时，即使 approvals map 里残存未决 live 对象也固定渲染为只读且保留 callId 映射', () => {
+  const snapshot = {
+    ...question('ev-100'),
+    callId: 'call-100',
+    resolution: {
+      decision: 'approve' as const,
+      selected: ['方案 A'],
+      by: 'user',
+      at: 999_999,
+    },
+  };
+  const block: Extract<Block, { kind: 'approval' }> = {
+    kind: 'approval',
+    id: 'ap-call-100',
+    approvalId: 'call-100',
+    snapshot,
+  };
+  const staleLive = question('call-100');
+  const view = approvalBlockView(block, { 'call-100': staleLive }, { isPastTurn: false });
+  assert.equal(view?.mode, 'readonly');
+  if (view?.mode === 'readonly') {
+    assert.deepEqual(view.qa.selected, ['方案 A']);
+  }
+
+  // Store.markApprovalResolved 通过 eventId 作答后，也会按 callId 绑定缓存并过滤掉 approvals.list 里的旧条目
+  const store = new Store();
+  const priv = store as unknown as {
+    approvals: Record<string, Approval>;
+    patch: (next: Partial<ReturnType<Store['getSnapshot']>>) => void;
+    markApprovalResolved: (id: string, res: { decision: 'approve'; selected?: string[]; by?: string; at?: number }) => void;
+    filterUnresolvedApprovals: (list: Approval[], logicalId?: string, physicalId?: string) => Record<string, Approval>;
+    applyResolvedApprovalsToTurns: (turns: SessionDetail['turns']) => SessionDetail['turns'];
+  };
+  priv.patch({
+    approvals: {
+      'ev-100': { ...question('ev-100'), callId: 'call-100', sessionId: 's1' },
+    },
+  });
+  priv.markApprovalResolved('ev-100', { decision: 'approve', selected: ['方案 A'], by: 'user', at: 10 });
+  const filtered = priv.filterUnresolvedApprovals(
+    [
+      { ...question('ev-100'), callId: 'call-100', sessionId: 's1' },
+      { ...question('call-100'), sessionId: 's1' },
+    ],
+    undefined,
+    's1',
+  );
+  assert.deepEqual(filtered, {});
+  const resolvedTurns = priv.applyResolvedApprovalsToTurns([
+    {
+      id: 't1',
+      role: 'assistant',
+      createdAt: 1,
+      status: 'done',
+      blocks: [
+        {
+          kind: 'approval',
+          id: 'ap-call-100',
+          approvalId: 'call-100',
+          snapshot: question('call-100'),
+        },
+      ],
+    },
+  ]);
+  const b = resolvedTurns[0]!.blocks[0] as Extract<Block, { kind: 'approval' }>;
+  assert.deepEqual(b.snapshot?.resolution?.selected, ['方案 A']);
+});
