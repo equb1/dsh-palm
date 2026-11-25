@@ -33,6 +33,7 @@ import {
   type DeepSeekUrlCitation,
 } from './provider';
 import { supportsDeepSeekBuiltinWebTools, supportsDeepSeekTitle } from './deepseekCaps';
+import { buildPlanFallbackFromDsml, createDsmlStreamFilter, stripDsmlMarkup } from './dsml';
 import { SSE_IDLE_TIMEOUT_MS } from './transport.shared';
 import { newBlockId } from './sessionRepo';
 import { checkToolCapability } from './capability';
@@ -238,7 +239,17 @@ export class Agent {
     return `用户环境：当前日期 ${dateStr}（${weekday}），时区 ${tz}，首选语言 zh-CN。`;
   }
 
-  private systemPrompt(session: StoredSession): string {
+  private systemPrompt(session: StoredSession, planOnly = false): string {
+    if (planOnly) {
+      return [
+        '你是「Crabstack」（dsh-palm）手机快速模式里的规划助手。',
+        '',
+        this.userMetadataNote(),
+        `工作区：${toDisplayPath('/')}`,
+        '当前处于只读【计划模式】：本次请求未挂载任何工具函数，严禁输出 `<｜DSML｜...>`、XML 工具调用标签或伪造工具执行结果。',
+        '回答要求：请直接用清晰的中文 Markdown 分步列出可执行计划；如果完成目标后续需要联网搜索、阅读网页或读写工作区文件，请直接写入计划步骤（待用户批准后系统再启用工具执行）。',
+      ].join('\n');
+    }
     return [
       '你是「Crabstack」（dsh-palm）手机轻引擎里的助手。你运行在用户手机上的一个沙箱里，',
       '能读写一个真实的工作区 /workspace，并能执行受限的 bash 命令。',
@@ -365,7 +376,7 @@ export class Agent {
           {
             role: 'system' as const,
             content: planOnly
-              ? [this.systemPrompt(session), '', PLAN_PROMPT_INSTRUCTION].join('\n')
+              ? [this.systemPrompt(session, true), '', PLAN_PROMPT_INSTRUCTION].join('\n')
               : executingApprovedPlan
                 ? [this.systemPrompt(session), '', PLAN_EXECUTE_SYSTEM_HINT].join('\n')
                 : this.systemPrompt(session),
@@ -379,10 +390,30 @@ export class Agent {
         let firstKind: 'content' | 'tool' = 'content';
         let thinkingStartedAt: number | null = null;
         let thinkingEndedAt: number | null = null;
+        const filterDsml = planOnly || tools.length === 0;
+        let dsmlFilter = filterDsml ? createDsmlStreamFilter() : null;
         const markFirst = (kind: 'content' | 'tool'): void => {
           if (firstDeltaAt !== null) return;
           firstDeltaAt = this.now();
           firstKind = kind;
+        };
+        const appendTextDelta = (delta: string): void => {
+          if (!delta) return;
+          markFirst('content');
+          if (thinkingStartedAt !== null && thinkingEndedAt === null) {
+            thinkingEndedAt = this.now();
+          }
+          const block = ensureTextBlock('text');
+          block.text += delta;
+          block.block.text += delta;
+          sink.emit('block.delta', {
+            sessionId: session.id,
+            runId: run.runId,
+            turnId: turn.id,
+            blockId: block.id,
+            op: 'append',
+            text: delta,
+          });
         };
         const wantAutoTitle =
           step === 0 && Boolean(session.autoTitlePending) && supportsDeepSeekTitle(modelConfig);
@@ -434,12 +465,15 @@ export class Agent {
           }
         };
 
-        const invokeStream = (enableBuiltinWebTools: boolean) =>
+        const invokeStream = (
+          enableBuiltinWebTools: boolean,
+          overrideMessages: typeof messages = messages,
+        ) =>
           this.stream(
             modelConfig,
             // 空闲超时：默认 120s 没有新分片就当超时（transport 里重置）
             {
-              messages,
+              messages: overrideMessages,
               tools,
               signal,
               idleTimeoutMs: SSE_IDLE_TIMEOUT_MS,
@@ -447,22 +481,10 @@ export class Agent {
               ...(enableBuiltinWebTools ? { useDeepSeekWebTools: true } : {}),
             },
             {
-              onText: (delta) => {
-                markFirst('content');
-                if (thinkingStartedAt !== null && thinkingEndedAt === null) {
-                  thinkingEndedAt = this.now();
-                }
-                const block = ensureTextBlock('text');
-                block.text += delta;
-                block.block.text += delta;
-                sink.emit('block.delta', {
-                  sessionId: session.id,
-                  runId: run.runId,
-                  turnId: turn.id,
-                  blockId: block.id,
-                  op: 'append',
-                  text: delta,
-                });
+              onText: (rawDelta) => {
+                const delta = dsmlFilter ? dsmlFilter.push(rawDelta) : rawDelta;
+                if (!delta) return;
+                appendTextDelta(delta);
               },
               onThinking: (delta) => {
                 markFirst('content');
@@ -569,6 +591,55 @@ export class Agent {
             continue;
           }
           throw error;
+        }
+
+        if (dsmlFilter) {
+          const tail = dsmlFilter.flush();
+          if (tail) appendTextDelta(tail);
+          const stripped = stripDsmlMarkup(result.text);
+          if (stripped.sawDsml) {
+            result = { ...result, text: stripped.cleanText };
+          }
+          // 若计划模式 / 无工具阶段模型只吐了 <｜DSML｜ calls> 而没有任何正文，自动纠偏重跑 1 次或生成可读计划步骤
+          if (
+            !signal.aborted &&
+            result.toolCalls.length === 0 &&
+            (dsmlFilter.sawDsml || stripped.sawDsml) &&
+            stripped.cleanText.trim().length === 0
+          ) {
+            const firstCalls = stripped.extractedCalls;
+            const retryMessages: typeof messages = [
+              ...messages,
+              {
+                role: 'system' as const,
+                content:
+                  '【系统纠正】上一条回复误输出了 DSML 工具调用 XML。当前阶段没有启用任何工具，严禁输出 `<｜DSML｜`、`invoke` 或任何 XML 标签；请直接用中文 Markdown 分条列出可执行计划步骤（把需要检索或查看的内容写成文字步骤即可）。',
+              },
+            ];
+            dsmlFilter = createDsmlStreamFilter();
+            try {
+              const retryRes = await invokeStream(false, retryMessages);
+              const retryTail = dsmlFilter.flush();
+              if (retryTail) appendTextDelta(retryTail);
+              const retryStripped = stripDsmlMarkup(retryRes.text);
+              const finalText =
+                retryStripped.cleanText.trim().length > 0
+                  ? retryStripped.cleanText
+                  : buildPlanFallbackFromDsml(
+                      retryStripped.extractedCalls.length > 0
+                        ? retryStripped.extractedCalls
+                        : firstCalls,
+                    );
+              if (retryStripped.cleanText.trim().length === 0) {
+                appendTextDelta(finalText);
+              }
+              result = { ...retryRes, text: finalText };
+            } catch {
+              const fallbackText = buildPlanFallbackFromDsml(firstCalls);
+              appendTextDelta(fallbackText);
+              result = { ...result, text: fallbackText };
+            }
+          }
         }
 
         const streamEndedAt = this.now();
