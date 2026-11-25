@@ -58,6 +58,16 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
     @Volatile private var pendingPickPromise: Promise? = null
     @Volatile private var pendingSpeechDialogPromise: Promise? = null
     private val runKeepaliveStarted = AtomicBoolean(false)
+    private val nativeSse = NativeSseClient(
+        emit = { evt -> emitJsEvent("dshPalmSseEvent", evt) },
+        onActivity = {
+            if (runKeepaliveStarted.get()) {
+                runCatching {
+                    ctx.startService(HostService.runProgressIntent(ctx, "正在后台接收输出…", -1))
+                }
+            }
+        },
+    )
     private val hostAudio = HostAudio(
         ctx,
         onPlaybackDone = { emitJsEvent("dshPalmAudioPlaybackEnded", null) },
@@ -254,6 +264,29 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
     }
 
     @ReactMethod
+    fun startNativeSse(
+        id: String,
+        url: String,
+        headersJson: String,
+        body: String,
+        idleTimeoutMs: Int,
+        promise: Promise,
+    ) {
+        try {
+            nativeSse.start(id, url, headersJson, body, idleTimeoutMs)
+            promise.resolve(true)
+        } catch (t: Throwable) {
+            promise.reject("sse_start_failed", t)
+        }
+    }
+
+    @ReactMethod
+    fun abortNativeSse(id: String, promise: Promise) {
+        runCatching { nativeSse.abort(id) }
+        promise.resolve(true)
+    }
+
+    @ReactMethod
     fun stopAudioPlayback(promise: Promise) {
         hostAudio.stopPlayback(promise)
     }
@@ -356,6 +389,7 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
     }
 
     override fun invalidate() {
+        nativeSse.shutdown()
         hostAudio.release()
         if (activeInstance?.get() === this) activeInstance = null
         if (receiverRegistered.compareAndSet(true, false)) {

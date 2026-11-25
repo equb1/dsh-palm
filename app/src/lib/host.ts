@@ -228,6 +228,39 @@ export async function getInitialNotificationSession(): Promise<string | null> {
   return null;
 }
 
+export interface NativeSseEventPayload {
+  id: string;
+  type: 'data' | 'end' | 'error';
+  data?: string;
+  status?: number;
+  statusText?: string;
+  errorText?: string;
+  code?: 'timeout' | 'offline' | string;
+  message?: string;
+}
+
+export function hasNativeSse(): boolean {
+  return false;
+}
+
+export async function startNativeSse(
+  _id: string,
+  _url: string,
+  _headersJson: string,
+  _body: string,
+  _idleTimeoutMs: number,
+): Promise<boolean> {
+  return false;
+}
+
+export async function abortNativeSse(_id: string): Promise<boolean> {
+  return false;
+}
+
+export function onNativeSseEvent(_listener: (event: NativeSseEventPayload) => void): () => void {
+  return () => undefined;
+}
+
 export async function shareFile(
   _contentUri: string,
   _mime: string | null = null,

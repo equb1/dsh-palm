@@ -461,6 +461,8 @@ export interface AppState {
   autoRoute: boolean;
   /** 显式允许完整引擎自动批准命令（默认关，仅本机 proot） */
   autoApproveCommands: boolean;
+  /** 切后台或锁屏时拉起前台保活通知与原生 SSE，防止任务中断（设置页可关闭） */
+  backgroundKeepalive: boolean;
   /** 完成的回合默认收起思考/工具过程（外观设置，持久化在 UI cache） */
   collapseProcess: boolean;
   /** U7 对话字号倍率：1 / 1.15 / 1.3（持久化在 UI cache） */
@@ -707,6 +709,7 @@ export class Store {
     sessionFolders: {},
     autoRoute: true,
     autoApproveCommands: false,
+    backgroundKeepalive: true,
     collapseProcess: true,
     chatFontScale: 1,
     themeMode: 'system',
@@ -1095,6 +1098,21 @@ export class Store {
     this.persistUiCache();
   }
 
+  /** 设置页自主开关：切后台任务不中断（前台保活通知 + WakeLock + 原生后台 SSE） */
+  setBackgroundKeepalive(enabled: boolean): void {
+    this.patch({ backgroundKeepalive: enabled });
+    this.persistUiCache();
+    if (!enabled) {
+      void Promise.resolve(this.engineDeps.setRunActive(false)).catch(() => undefined);
+    } else if (
+      this.state.detail?.status === 'running' ||
+      this.state.detail?.status === 'waiting_approval' ||
+      this.activeRun !== null
+    ) {
+      this.reportRunActive(true);
+    }
+  }
+
   /** 外观：完成的回合是否默认收起过程（默认 true） */
   setCollapseProcess(enabled: boolean): void {
     this.patch({ collapseProcess: enabled });
@@ -1301,6 +1319,7 @@ export class Store {
         sessionFolders: this.state.sessionFolders,
         autoRoute: this.state.autoRoute,
         autoApproveCommands: this.state.autoApproveCommands,
+        backgroundKeepalive: this.state.backgroundKeepalive,
         collapseProcess: this.state.collapseProcess,
         chatFontScale: this.state.chatFontScale,
         themeMode: this.state.themeMode,
@@ -1437,6 +1456,7 @@ export class Store {
           sessionFolders?: Record<string, string>;
           autoRoute?: boolean;
           autoApproveCommands?: boolean;
+          backgroundKeepalive?: boolean;
           collapseProcess?: boolean;
           chatFontScale?: number;
           themeMode?: ThemeMode;
@@ -1517,6 +1537,9 @@ export class Store {
         }
         if (typeof parsed.autoApproveCommands === 'boolean') {
           nextPatch.autoApproveCommands = parsed.autoApproveCommands;
+        }
+        if (typeof parsed.backgroundKeepalive === 'boolean') {
+          nextPatch.backgroundKeepalive = parsed.backgroundKeepalive;
         }
         if (typeof parsed.collapseProcess === 'boolean') {
           nextPatch.collapseProcess = parsed.collapseProcess;
@@ -4015,6 +4038,10 @@ export class Store {
     const optimisticId = running ? this.appendOptimisticSteer(currentId, outgoing, explicitQueue) : null;
     this.lastStreamActivityAt = this.now();
     if (!running) this.runStartedAt = this.now();
+    if (this.state.backgroundKeepalive) {
+      // 发消息瞬间拉起前台保活与 WakeLock，不等首包 run.started，防止切后台太快被冻结
+      this.reportRunActive(true);
+    }
     if (explicitQueue) {
       try {
         await this.client.request('sessions.send', sendPayload);
@@ -4073,6 +4100,7 @@ export class Store {
           }
         }
         this.runStartedAt = null;
+        if (!this.activeRun) this.reportRunActive(false);
         this.patch({ busy: false });
         this.fail(steerError);
         return false;
@@ -7633,8 +7661,9 @@ export class Store {
 
   private reportRunActive(active: boolean): void {
     try {
-      void this.engineDeps.setRunActive(active);
-      if (active) {
+      const effective = active && this.state.backgroundKeepalive !== false;
+      void this.engineDeps.setRunActive(effective);
+      if (effective) {
         this.lastProgressPushAt = Date.now();
         const title = this.state.detail?.title;
         const text = title && title !== '新会话' ? `正在生成 · ${title}` : '正在后台继续生成…';

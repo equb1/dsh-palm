@@ -73,6 +73,14 @@ interface HostNativeModule {
   captureAndSaveView?(reactTag: number, title: string | null): Promise<string>;
   syncDshAccountGrant?(token: string | null, deviceId: string | null): Promise<boolean>;
   getBottomInsetDp?(): Promise<number>;
+  startNativeSse?(
+    id: string,
+    url: string,
+    headersJson: string,
+    body: string,
+    idleTimeoutMs: number,
+  ): Promise<boolean>;
+  abortNativeSse?(id: string): Promise<boolean>;
 }
 
 const native: HostNativeModule | null =
@@ -426,4 +434,53 @@ export async function getBottomInsetDp(): Promise<number> {
   } catch {
     return 24;
   }
+}
+
+export interface NativeSseEventPayload {
+  id: string;
+  type: 'data' | 'end' | 'error';
+  data?: string;
+  status?: number;
+  statusText?: string;
+  errorText?: string;
+  code?: 'timeout' | 'offline' | string;
+  message?: string;
+}
+
+export function hasNativeSse(): boolean {
+  return Boolean(native?.startNativeSse && native?.abortNativeSse);
+}
+
+export async function startNativeSse(
+  id: string,
+  url: string,
+  headersJson: string,
+  body: string,
+  idleTimeoutMs: number,
+): Promise<boolean> {
+  if (!native?.startNativeSse) return false;
+  try {
+    return await native.startNativeSse(id, url, headersJson, body, idleTimeoutMs);
+  } catch {
+    return false;
+  }
+}
+
+export async function abortNativeSse(id: string): Promise<boolean> {
+  if (!native?.abortNativeSse) return false;
+  try {
+    return await native.abortNativeSse(id);
+  } catch {
+    return false;
+  }
+}
+
+export function onNativeSseEvent(listener: (event: NativeSseEventPayload) => void): () => void {
+  if (Platform.OS !== 'android') return () => undefined;
+  const sub = DeviceEventEmitter.addListener('dshPalmSseEvent', (raw: NativeSseEventPayload) => {
+    if (raw && typeof raw.id === 'string' && typeof raw.type === 'string') {
+      listener(raw);
+    }
+  });
+  return () => sub.remove();
 }

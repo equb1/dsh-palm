@@ -1,5 +1,5 @@
 import React from 'react';
-import { ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { store, useStore } from './useStore';
 import { Btn, IconButton } from './parts';
@@ -223,15 +223,40 @@ export function EngineScreen({ onClose }: { onClose: () => void }): React.ReactE
 
           <View style={styles.card}>
             <View style={styles.rowTop}>
-              <Text style={styles.cardTitle}>后台保活</Text>
-              <Text style={[styles.status, batteryOk === false && { color: palette.warn }]}>
-                {batteryOk == null ? '未知' : batteryOk ? '已放行' : '受限制'}
+              <Text style={styles.cardTitle}>后台持续运行（不中断）</Text>
+              <Text style={[styles.status, state.backgroundKeepalive && batteryOk === false && { color: palette.warn }]}>
+                {!state.backgroundKeepalive
+                  ? '已关闭'
+                  : batteryOk == null
+                    ? '已开启'
+                    : batteryOk
+                      ? '已开启 · 已放行'
+                      : '已开启 · 受限制'}
               </Text>
             </View>
             <Text style={styles.hint}>
-              受限制时系统可能在息屏后杀掉宿主；把 Crabstack 加入「电池优化白名单」可减少断连。
+              受限制时系统可能在息屏后杀掉宿主或切断流式输出；将 Crabstack 加入「电池优化白名单」可确保切后台不中断。
             </Text>
-            <Btn label="打开保活设置" kind="ghost" onPress={() => void openHostBatterySettings()} />
+            <Btn
+              label={state.backgroundKeepalive ? '前往系统电池设置' : '开启并前往设置'}
+              kind="ghost"
+              onPress={() => {
+                Alert.alert(
+                  '后台持续运行说明',
+                  '将跳转到系统电池优化设置页，建议将 Crabstack 设为「不限制 / 允许后台高耗电」，以避免切后台后任务中断。',
+                  [
+                    { text: '取消', style: 'cancel' },
+                    {
+                      text: '去设置',
+                      onPress: () => {
+                        store.setBackgroundKeepalive(true);
+                        void openHostBatterySettings();
+                      },
+                    },
+                  ],
+                );
+              }}
+            />
           </View>
 
           <View style={styles.card}>
