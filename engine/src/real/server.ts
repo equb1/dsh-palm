@@ -544,6 +544,29 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
             claimQuestionWait(agentId, waitCallId);
           }
           const alreadyPending = pendingEvents.has(eventId);
+          const qTitle = typeof q.header === 'string' && q.header.length > 0 ? q.header : '需要你选一下';
+          const qSummary = String(q.question ?? '');
+          const qId = String(q.id ?? '');
+          // 若 $events 重连重放为同一个提问生成了新 eventId，清理旧条目防止重复挂起与重复通知
+          let replacedPrevId: string | null = null;
+          for (const [prevId, existing] of pendingEvents) {
+            if (prevId === eventId) continue;
+            if (existing.sessionId !== agentId || existing.kind !== 'question') continue;
+            const prevCallId = existing.approval?.callId ?? eventIdToCallId.get(prevId) ?? questionWaitCallIds.get(prevId);
+            const sameByCall = Boolean(waitCallId && prevCallId && waitCallId === prevCallId);
+            const sameByQid = Boolean(qId && existing.approval?.questionId && existing.approval.questionId === qId);
+            const sameByText =
+              existing.approval?.title === qTitle &&
+              existing.approval?.summary === qSummary &&
+              (qSummary.length > 0 || qTitle.length > 0);
+            if (sameByCall || sameByQid || sameByText) {
+              replacedPrevId = prevId;
+              pendingEvents.delete(prevId);
+              eventIdToCallId.delete(prevId);
+              questionWaitCallIds.delete(prevId);
+              break;
+            }
+          }
           const approval: Approval = {
             id: eventId,
             ...(waitCallId ? { callId: waitCallId } : {}),
@@ -551,13 +574,13 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
             runId: '',
             createdAt: pendingEvents.get(eventId)?.approval?.createdAt ?? Date.now(),
             kind: 'question',
-            title: typeof q.header === 'string' && q.header.length > 0 ? q.header : '需要你选一下',
-            summary: String(q.question ?? ''),
+            title: qTitle,
+            summary: qSummary,
             risk: 'low',
             actions: [],
             options,
             multiSelect: q.multiSelect === true,
-            questionId: String(q.id ?? ''),
+            questionId: qId,
             ...(q.intent && typeof q.intent === 'object'
               ? {
                   intent: {
@@ -582,7 +605,10 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
             approval,
           });
           if (!alreadyPending) {
-            broadcast('approval.requested', { approval });
+            // 即使是重连替换旧 eventId，也推一次新 id 给客户端以便原地刷新最新 eventId（客户端按语义去重不会叠卡或重复通知）
+            if (!replacedPrevId || replacedPrevId !== eventId) {
+              broadcast('approval.requested', { approval });
+            }
           }
           return;
         }
@@ -603,6 +629,20 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
             callIdToEventId.set(toolCallId, eventId);
           }
           const alreadyPending = pendingEvents.has(eventId);
+          for (const [prevId, existing] of pendingEvents) {
+            if (prevId === eventId) continue;
+            if (existing.sessionId !== agentId || existing.kind !== 'approval') continue;
+            const prevCallId = existing.approval?.callId ?? eventIdToCallId.get(prevId);
+            const sameByCall = Boolean(toolCallId && prevCallId && toolCallId === prevCallId);
+            const sameByText =
+              existing.approval?.title === '要执行：' + toolName &&
+              existing.approval?.summary === summary;
+            if (sameByCall || sameByText) {
+              pendingEvents.delete(prevId);
+              eventIdToCallId.delete(prevId);
+              break;
+            }
+          }
           const approval: Approval = {
             id: eventId,
             ...(toolCallId ? { callId: toolCallId } : {}),

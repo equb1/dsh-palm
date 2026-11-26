@@ -152,6 +152,14 @@ import {
   type SessionSource,
 } from './sessionList';
 import { reconcileTurns } from './turnReconcile';
+import {
+  approvalNotifyKeys,
+  approvalStableTag,
+  dedupeTurnApprovalBlocks,
+  isSameApproval,
+  upsertApprovalBlockInTurns,
+  upsertApprovalMap,
+} from './approvalDedupe';
 import { isThemeMode, type ThemeMode } from '../ui/theme/presets';
 import {
   buildPlanPrompt,
@@ -6628,6 +6636,11 @@ export class Store {
   private markApprovalResolved(approvalId: string, resolution: ApprovalResolution): void {
     const base = this.state.approvals[approvalId] ?? this.approvalSnapshot(approvalId);
     this.resolvedApprovalCache[approvalId] = resolution;
+    if (base) {
+      for (const k of approvalNotifyKeys(base)) this.notifiedApprovals.delete(k);
+    } else {
+      this.notifiedApprovals.delete(approvalId);
+    }
     if (base?.callId && base.callId !== approvalId) {
       this.resolvedApprovalCache[base.callId] = resolution;
     }
@@ -7704,7 +7717,9 @@ export class Store {
       const prevTurns = this.state.detail?.turns ?? [];
       const syncedDetail = {
         ...session,
-        turns: this.applyResolvedApprovalsToTurns(reconcileTurns(prevTurns, turns)),
+        turns: dedupeTurnApprovalBlocks(
+          this.applyResolvedApprovalsToTurns(reconcileTurns(prevTurns, turns)),
+        ),
       };
       this.rememberDetail(currentId, syncedDetail);
       this.persistUiCache();
@@ -7885,8 +7900,9 @@ export class Store {
 
   /** App 在前台时若不在该会话则弹顶部通知；不在前台时发系统通知 */
   private notifyApproval(approval: Approval): void {
-    if (this.notifiedApprovals.has(approval.id)) return;
-    this.notifiedApprovals.add(approval.id);
+    const keys = approvalNotifyKeys(approval);
+    if (keys.some((k) => this.notifiedApprovals.has(k))) return;
+    for (const k of keys) this.notifiedApprovals.add(k);
     const title = approval.kind === 'question' ? '有个问题等你回答' : '需要你确认操作';
     const body = approval.summary ? `${approval.title}：${approval.summary}` : approval.title;
     const engine: 'light' | 'full' = this.state.engineKind === 'light' ? 'light' : 'full';
@@ -7904,7 +7920,8 @@ export class Store {
       return;
     }
 
-    void notifyEvent(title, body, `approval:${approval.sessionId}:${approval.id}`, {
+    const stableTag = approvalStableTag(approval);
+    void notifyEvent(title, body, `approval:${approval.sessionId}:${stableTag}`, {
       sessionId: approval.sessionId,
       approvalId: approval.id,
       engine,
@@ -8175,9 +8192,14 @@ export class Store {
 
       case 'approval.requested': {
         const approval = data.approval as Approval;
+        const alreadyKnown = Object.values(this.state.approvals).some((existing) =>
+          isSameApproval(existing, approval),
+        );
         this.notifyApproval(approval);
-        this.reportRunProgress(`等待确认：${approval.title}`, 100, true);
-        const nextApprovals = { ...this.state.approvals, [approval.id]: approval };
+        if (!alreadyKnown) {
+          this.reportRunProgress(`等待确认：${approval.title}`, 100, true);
+        }
+        const nextApprovals = upsertApprovalMap(this.state.approvals, approval);
         const d = this.state.detail;
 
         // 卡片是挂在回合的 block 上渲染的，所以必须往时间线里插一个 block，
@@ -8188,42 +8210,7 @@ export class Store {
           this.touchLease(data.sessionId, 'waiting_approval', approval.runId);
           return;
         }
-        const block: Block = {
-          kind: 'approval',
-          id: 'ap-' + approval.id,
-          approvalId: approval.id,
-          snapshot: approval,
-        };
-        const turns = d.turns.slice();
-        let placed = false;
-        for (let i = turns.length - 1; i >= 0; i--) {
-          const t = turns[i]!;
-          if (t.role !== 'assistant') continue;
-          if (t.blocks.some((b) => b.kind === 'approval' && b.approvalId === approval.id)) {
-            turns[i] = {
-              ...t,
-              blocks: t.blocks.map((b) =>
-                b.kind === 'approval' && b.approvalId === approval.id
-                  ? { ...b, snapshot: approval }
-                  : b
-              ),
-            };
-            placed = true;
-            break;
-          }
-          turns[i] = { ...t, blocks: [...t.blocks, block] };
-          placed = true;
-          break;
-        }
-        if (!placed) {
-          turns.push({
-            id: 'turn-ap-' + approval.id,
-            role: 'assistant',
-            createdAt: Date.now(),
-            status: 'streaming',
-            blocks: [block],
-          });
-        }
+        const turns = upsertApprovalBlockInTurns(d.turns, approval);
         this.patch({
           approvals: nextApprovals,
           detail: { ...d, turns, status: 'waiting_approval' as const },
