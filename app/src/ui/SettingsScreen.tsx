@@ -18,16 +18,21 @@ import { BottomSheet, BrandIcon } from './components';
 import { SmoothKeyboardAvoid } from './SmoothKeyboardAvoid';
 import { radius, space, THEME_LABELS, topInset, useTheme, useThemedStyles, type Theme } from './theme';
 import {
+  getFloatingPetStatus,
   hostAvailable,
   hostBatteryWhitelisted,
   hostLogs,
+  isOverlayPermissionGranted,
   openAppSettings,
   openHostBatterySettings,
   requestAddTile,
-  requestPinShortcut,
+  requestOverlayPermission,
   requestPinWidget,
+  setFloatingPetEnabled,
   systemEntryStatus,
 } from '../lib/host';
+import { ensureNotificationPermission } from '../lib/notify';
+import { PLUGIN_COMPAT_SNAPSHOT } from '../lib/pluginCatalog';
 import { modelReadiness } from '../lib/readiness';
 import { updateRuntimeInfo } from '../lib/updates';
 import { EngineScreen } from './EngineScreen';
@@ -66,7 +71,20 @@ type SettingsRoute =
 export function SettingsScreen(): React.ReactElement {
   const state = useStore();
   const [widgetGuideOpen, setWidgetGuideOpen] = React.useState(false);
+  const [widgetBusy, setWidgetBusy] = React.useState(false);
+  const [widgetFeedback, setWidgetFeedback] = React.useState<string | null>(null);
   const [keepaliveModalOpen, setKeepaliveModalOpen] = React.useState(false);
+  const [notifyModalOpen, setNotifyModalOpen] = React.useState(false);
+  const [notifyFeedback, setNotifyFeedback] = React.useState<string | null>(null);
+  const [petModalOpen, setPetModalOpen] = React.useState(false);
+  const [petBusy, setPetBusy] = React.useState(false);
+  const [petFeedback, setPetFeedback] = React.useState<string | null>(null);
+  const [petStatus, setPetStatus] = React.useState<{
+    isShowing: boolean;
+    allowed: boolean;
+    role: string;
+    state: string;
+  } | null>(null);
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
   /** null = 问不到（非 Android / 老系统） */
@@ -81,9 +99,22 @@ export function SettingsScreen(): React.ReactElement {
     floatingPetActive?: boolean;
   } | null>(null);
 
-  React.useEffect(() => {
-    void systemEntryStatus().then(setEntryStatus).catch(() => undefined);
+  const refreshSystemEntries = React.useCallback(async () => {
+    const [st, pet] = await Promise.all([
+      systemEntryStatus().catch(() => null),
+      getFloatingPetStatus().catch(() => null),
+    ]);
+    if (st) setEntryStatus(st);
+    if (pet) setPetStatus(pet);
   }, []);
+
+  React.useEffect(() => {
+    void refreshSystemEntries();
+    const sub = AppState.addEventListener('change', (next) => {
+      if (next === 'active') void refreshSystemEntries();
+    });
+    return () => sub.remove();
+  }, [refreshSystemEntries]);
 
   // 本机引擎状态：进设置页就每 2 秒拉一次（首页 tile 的右值要准）
   const host = state.host;
@@ -173,119 +204,184 @@ export function SettingsScreen(): React.ReactElement {
         : ' · 热更新'
       : ''
   }`;
+  const handleTryPinWidget = React.useCallback(async (): Promise<void> => {
+    if (widgetBusy) return;
+    setWidgetBusy(true);
+    setWidgetFeedback(null);
+    const before = entryStatus?.widgetCount ?? 0;
+    try {
+      const timeout = new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 3500));
+      const ok = await Promise.race([requestPinWidget(), timeout]);
+      if (!ok) {
+        setWidgetFeedback('当前系统桌面未响应一键添加，请按下方步骤长按桌面添加，或先在系统设置开启「桌面快捷方式」。');
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+      const next = await systemEntryStatus().catch(() => null);
+      if (next) setEntryStatus(next);
+      if ((next?.widgetCount ?? before) > before) {
+        setWidgetFeedback('已成功添加到手机桌面！');
+      } else {
+        setWidgetFeedback('已向系统桌面发起添加请求；若桌面未弹出确认框，请到系统设置打开「桌面快捷方式」权限或手动长按桌面添加。');
+      }
+    } catch {
+      setWidgetFeedback('发起添加失败，请按下方步骤手动长按桌面添加。');
+    } finally {
+      setWidgetBusy(false);
+    }
+  }, [entryStatus?.widgetCount, widgetBusy]);
+
+  const handleRequestNotifyPermission = React.useCallback(async (): Promise<void> => {
+    const granted = await ensureNotificationPermission();
+    setNotifyFeedback(
+      granted
+        ? '通知权限已开启：后台完成回复、待确认审批与提问都将正常提醒。'
+        : '系统未授予通知权限，请点击「前往系统通知设置」手动打开。',
+    );
+  }, []);
+
+  const handleToggleFloatingPet = React.useCallback(async (): Promise<void> => {
+    if (petBusy) return;
+    setPetBusy(true);
+    setPetFeedback(null);
+    try {
+      const active = Boolean(petStatus?.isShowing ?? entryStatus?.floatingPetActive);
+      if (active) {
+        await setFloatingPetEnabled(false);
+        await refreshSystemEntries();
+        setPetFeedback('已关闭桌面悬浮桌宠。');
+        return;
+      }
+      const allowed = await isOverlayPermissionGranted();
+      if (!allowed) {
+        setPetFeedback('需要先授予「显示在其他应用上层（悬浮窗）」权限，已为你跳转系统设置；授权返回后再点开启。');
+        void requestOverlayPermission();
+        return;
+      }
+      const ok = await setFloatingPetEnabled(true, petStatus?.role || 'xiaoji', 'idle');
+      await refreshSystemEntries();
+      setPetFeedback(ok ? '桌面悬浮桌宠已开启，切到桌面即可看到。' : '未能拉起悬浮桌宠，请检查系统悬浮窗权限。');
+    } finally {
+      setPetBusy(false);
+    }
+  }, [entryStatus?.floatingPetActive, petBusy, petStatus?.isShowing, petStatus?.role, refreshSystemEntries]);
+
+  const floatingPetActive = Boolean(petStatus?.isShowing ?? entryStatus?.floatingPetActive);
+  const overlayAllowed = Boolean(petStatus?.allowed ?? entryStatus?.overlayAllowed);
+
   const allGroups: Array<{ key: string; title: string; rows: SettingsRow[] }> = [
     {
-      key: 'workspace',
-      title: '工作区',
+      key: 'account-model',
+      title: '账号与模型',
       rows: [
         {
-          id: 'files',
-          title: '文件管理',
-          value: '浏览 /workspace',
-          icon: '文',
-          tone: 'violet',
-          onPress: () => store.openFiles(true),
-        },
-        {
-          id: 'workspace',
-          title: '工作区管理',
-          value: state.workspaces.length > 0 ? `${state.workspaces.length} 个 · 置顶/分组` : '宿主未报告',
-          icon: '区',
+          id: 'account',
+          title: 'DeepSeek 账号',
+          value: signedIn
+            ? '已登录'
+            : waiting
+              ? '登录中'
+              : readiness.modelReady
+                ? '已配置模型渠道'
+                : '未登录',
+          icon: '人',
           tone: 'blue',
-          onPress: () => store.openWorkspace(true),
+          warn: !signedIn && !readiness.modelReady,
+          onPress: () => setRoute('account'),
         },
         {
-          id: 'terminal',
-          title: '终端控制台',
-          value: '只读命令历史',
-          icon: '终',
+          id: 'providers',
+          title: '模型提供商',
+          value: `${providerCount} 个`,
+          icon: '模',
+          tone: 'blue',
+          hint: lightModel !== '未配置' ? `当前 ${lightModel}` : undefined,
+          onPress: () => setRoute('providers'),
+        },
+        {
+          id: 'key',
+          title: 'API Key（备选）',
+          value: state.credentials.DEEPSEEK_API_KEY?.configured === true ? '已配置' : '未配置',
+          icon: '钥',
+          tone: 'blue',
+          onPress: () => setRoute('credentials'),
+        },
+        {
+          id: 'light-engine',
+          title: '快速模式渠道',
+          value: lightModel,
+          icon: '快',
           tone: 'green',
-          onPress: () => store.openTerminal(true),
-        },
-        {
-          id: 'search',
-          title: '会话全局搜索',
-          value: '全文检索',
-          icon: '搜',
-          tone: 'slate',
-          onPress: () => store.openSearch(true),
-        },
-        {
-          id: 'plugins',
-          title: '插件市场',
-          value: '305 个扩展包',
-          icon: '插',
-          tone: 'amber',
-          onPress: () => store.openPlugins(true),
+          onPress: () => setRoute('light'),
         },
       ],
     },
     {
-      key: 'extensions',
-      title: '扩展',
+      key: 'engine-desktop',
+      title: '引擎与后台体验',
       rows: [
         {
-          id: 'remote-pc-host',
-          title: '连接电脑主机',
-          value: '局域网配对',
-          icon: '脑',
-          tone: 'blue',
-          onPress: () => store.openConnectModal(),
+          id: 'full-engine',
+          title: '完整模式（本机沙盒）',
+          value: hostAvailable ? hostLabel : '不支持',
+          icon: '全',
+          tone: 'green',
+          warn: host?.engine === 'failed' || host?.bridge === 'failed',
+          hint: '内置 Linux + Node + DSH 内核管理、预热档位与日志',
+          onPress: () => setRoute('engine'),
+        },
+        {
+          id: 'battery',
+          title: '后台持续运行（不中断）',
+          value: !state.backgroundKeepalive
+            ? '未开启'
+            : batteryOk === true
+              ? '已开启 · 已放行'
+              : batteryOk === false
+                ? '已开启 · 需放行白名单'
+                : '已开启',
+          icon: '电',
+          tone: 'amber',
+          warn: state.backgroundKeepalive && batteryOk === false,
+          hint: '切后台或息屏时持续接收输出，点击配置保活与白名单',
+          onPress: () => setKeepaliveModalOpen(true),
+        },
+        {
+          id: 'notify',
+          title: '通知提醒',
+          value: '权限与提醒',
+          icon: '铃',
+          tone: 'amber',
+          hint: '后台回复完成、审批确认与提问提醒',
+          onPress: () => {
+            setNotifyFeedback(null);
+            setNotifyModalOpen(true);
+          },
         },
         {
           id: 'widget',
           title: '桌面搜索栏 (4×1)',
-          value: entryStatus?.widgetCount ? `已添加 (${entryStatus.widgetCount})` : '添加',
+          value: entryStatus?.widgetCount ? `已添加 (${entryStatus.widgetCount})` : '去添加',
           icon: '▦',
           tone: 'amber',
+          hint: '手机桌面直达提问与会话',
           onPress: () => {
-            const before = entryStatus?.widgetCount ?? 0;
-            // 监听从系统桌面/权限弹窗返回前台时刷新小组件计数
-            let handled = false;
-            const sub = AppState.addEventListener('change', (next) => {
-              if (next !== 'active' || handled) return;
-              handled = true;
-              sub.remove();
-              void systemEntryStatus()
-                .then((st) => {
-                  if (!st) return;
-                  setEntryStatus(st);
-                  if ((st.widgetCount ?? 0) > before) {
-                    flash('已添加到桌面');
-                  }
-                })
-                .catch(() => undefined);
-            });
-            setTimeout(() => {
-              const timeout = new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 3500));
-              void Promise.race([requestPinWidget(), timeout])
-                .then(async (ok) => {
-                  if (!ok) {
-                    if (!handled) {
-                      handled = true;
-                      sub.remove();
-                    }
-                    setWidgetGuideOpen(true);
-                    return;
-                  }
-                  // 某些桌面会延迟写入 widgetCount，做一次温和兜底刷新（不再弹抢焦点的 Alert）
-                  await new Promise((resolve) => setTimeout(resolve, 1800));
-                  const next = await systemEntryStatus().catch(() => null);
-                  if (next) {
-                    setEntryStatus(next);
-                    if ((next.widgetCount ?? before) > before) {
-                      flash('桌面搜索栏已添加');
-                    }
-                  }
-                })
-                .catch(() => {
-                  if (!handled) {
-                    handled = true;
-                    sub.remove();
-                  }
-                  setWidgetGuideOpen(true);
-                });
-            }, 180);
+            setWidgetFeedback(null);
+            void refreshSystemEntries();
+            setWidgetGuideOpen(true);
+          },
+        },
+        {
+          id: 'overlay',
+          title: '悬浮球 / 桌宠',
+          value: floatingPetActive ? '运行中' : overlayAllowed ? '权限已开' : '未开启',
+          icon: '◎',
+          tone: 'violet',
+          hint: '桌面常驻伴侣桌宠与悬浮窗权限管理',
+          onPress: () => {
+            setPetFeedback(null);
+            void refreshSystemEntries();
+            setPetModalOpen(true);
           },
         },
         {
@@ -307,54 +403,43 @@ export function SettingsScreen(): React.ReactElement {
           },
         },
         {
-          id: 'overlay',
-          title: '悬浮球 / 桌宠',
-          value: entryStatus?.floatingPetActive
-            ? '运行中'
-            : entryStatus?.overlayAllowed
-              ? '权限已开'
-              : '未开启',
-          icon: '◎',
-          tone: 'slate',
-          onPress: () => flash('桌宠/悬浮球在首页右下角「伴侣宠物」里开启；需要系统悬浮窗权限。'),
+          id: 'auto-approve',
+          title: '自动批准命令',
+          value: state.autoApproveCommands ? '开' : '关',
+          icon: '盾',
+          tone: 'amber',
+          hint: '默认关；仅影响本机完整模式',
+          onPress: () => store.setAutoApproveCommands(!state.autoApproveCommands),
         },
       ],
     },
     {
-      key: 'account-data',
-      title: '账号数据',
+      key: 'workspace-data',
+      title: '工作区与数据',
       rows: [
         {
-          id: 'account',
-          title: 'DeepSeek 账号',
-          value: signedIn
-            ? '已登录'
-            : waiting
-              ? '登录中'
-              : readiness.modelReady
-                ? '已配置模型渠道'
-                : '未登录',
-          icon: '人',
+          id: 'workspace',
+          title: '工作区管理',
+          value: state.workspaces.length > 0 ? `${state.workspaces.length} 个 · 置顶/分组` : '宿主未报告',
+          icon: '区',
           tone: 'blue',
-          warn: !signedIn && !readiness.modelReady,
-          onPress: () => setRoute('account'),
+          onPress: () => store.openWorkspace(true),
         },
         {
-          id: 'key',
-          title: 'API Key（备选）',
-          value: state.credentials.DEEPSEEK_API_KEY?.configured === true ? '已配置' : '未配置',
-          icon: '钥',
-          tone: 'blue',
-          onPress: () => setRoute('credentials'),
+          id: 'files',
+          title: '文件管理',
+          value: '浏览 /workspace',
+          icon: '文',
+          tone: 'violet',
+          onPress: () => store.openFiles(true),
         },
         {
-          id: 'providers',
-          title: '模型提供商',
-          value: `${providerCount} 个`,
-          icon: '模',
-          tone: 'blue',
-          hint: lightModel !== '未配置' ? `当前 ${lightModel}` : undefined,
-          onPress: () => setRoute('providers'),
+          id: 'search',
+          title: '会话全局搜索',
+          value: '全文检索',
+          icon: '搜',
+          tone: 'slate',
+          onPress: () => store.openSearch(true),
         },
         {
           id: 'vault',
@@ -364,91 +449,27 @@ export function SettingsScreen(): React.ReactElement {
           tone: 'green',
           onPress: () => setRoute('vault'),
         },
-      ],
-    },
-    {
-      key: 'engine-system',
-      title: '引擎系统',
-      rows: [
         {
-          id: 'light-engine',
-          title: '快速模式渠道',
-          value: lightModel,
-          icon: '快',
+          id: 'terminal',
+          title: '终端控制台',
+          value: '只读命令历史',
+          icon: '终',
           tone: 'green',
-          onPress: () => setRoute('light'),
+          onPress: () => store.openTerminal(true),
         },
         {
-          id: 'full-engine',
-          title: '完整模式',
-          value: hostAvailable ? hostLabel : '不支持',
-          icon: '全',
-          tone: 'green',
-          warn: host?.engine === 'failed' || host?.bridge === 'failed',
-          onPress: () => setRoute('engine'),
-        },
-        {
-          id: 'engine',
-          title: '本机引擎',
-          value: hostLabel,
-          icon: '引',
-          tone: 'slate',
-          onPress: () => setRoute('engine'),
-        },
-        {
-          id: 'host-info',
-          title: '宿主',
-          value: state.caps?.host.name ?? '未连接',
-          icon: '宿',
-          tone: 'slate',
-          onPress: () => setRoute('host'),
-        },
-        {
-          id: 'lab',
-          title: '实验室',
-          value: '3 个入口',
-          icon: '验',
-          tone: 'slate',
-          onPress: () => setRoute('lab'),
-        },
-        {
-          id: 'notify',
-          title: '通知',
-          value: '系统管理',
-          icon: '铃',
-          tone: 'amber',
-          onPress: () => flash('通知权限由系统管理；会话完成/审批提醒已接原生通知。'),
-        },
-        {
-          id: 'battery',
-          title: '后台持续运行（不中断）',
-          value: !state.backgroundKeepalive
-            ? '未开启'
-            : batteryOk === true
-              ? '已开启 · 已放行'
-              : batteryOk === false
-                ? '已开启 · 需放行白名单'
-                : '已开启',
-          icon: '电',
-          tone: 'amber',
-          warn: state.backgroundKeepalive && batteryOk === false,
-          hint: '切后台或息屏时持续接收输出，点击确认并前往系统设置',
-          onPress: () => setKeepaliveModalOpen(true),
-        },
-        {
-          id: 'auto-approve',
-          title: '自动批准命令',
-          value: state.autoApproveCommands ? '开' : '关',
-          icon: '盾',
-          tone: 'amber',
-          hint: '默认关；只影响本机完整模式',
-          onPress: () => store.setAutoApproveCommands(!state.autoApproveCommands),
+          id: 'remote-pc-host',
+          title: '连接电脑主机',
+          value: '局域网配对',
+          icon: '脑',
+          tone: 'blue',
+          onPress: () => store.openConnectModal(),
         },
       ],
     },
     {
-      key: 'appearance-about',
-      title: '外观关于',
+      key: 'appearance',
+      title: '外观与对话',
       rows: [
         {
           id: 'theme',
@@ -479,13 +500,44 @@ export function SettingsScreen(): React.ReactElement {
           tone: 'violet',
           onPress: () => store.setCollapseProcess(!state.collapseProcess),
         },
+      ],
+    },
+    {
+      key: 'advanced-about',
+      title: '高级与关于',
+      rows: [
+        {
+          id: 'plugins',
+          title: '插件兼容库',
+          value: `DSH ${PLUGIN_COMPAT_SNAPSHOT.dshVersion} · ${PLUGIN_COMPAT_SNAPSHOT.total} 个包`,
+          icon: '插',
+          tone: 'amber',
+          hint: '内置扩展与手机兼容参考（随 DSH 内核版本同步）',
+          onPress: () => store.openPlugins(true),
+        },
+        {
+          id: 'host-info',
+          title: '宿主信息',
+          value: state.caps?.host.name ?? '未连接',
+          icon: '宿',
+          tone: 'slate',
+          onPress: () => setRoute('host'),
+        },
+        {
+          id: 'lab',
+          title: '调试实验室',
+          value: 'Web 界面 / 沙盒自检',
+          icon: '验',
+          tone: 'slate',
+          onPress: () => setRoute('lab'),
+        },
         {
           id: 'version',
           title: '版本与更新',
           value: versionLabel,
           icon: 'v',
           tone: 'slate',
-          hint: '检查并安装热更新',
+          hint: '检查 App 热更新与 DSH 内核版本',
           onPress: () => setRoute('updates'),
         },
         {
@@ -570,8 +622,6 @@ export function SettingsScreen(): React.ReactElement {
             ) : null}
           </View>
 
-          {notice ? <Text style={styles.notice}>{notice}</Text> : null}
-
           {groups.map((group) => (
             <SettingsGroup key={group.key} title={group.title} rows={group.rows} />
           ))}
@@ -585,13 +635,19 @@ export function SettingsScreen(): React.ReactElement {
         </ScrollView>
       </SmoothKeyboardAvoid>
 
+      {notice ? (
+        <View style={styles.floatingNotice} pointerEvents="none">
+          <Text style={styles.floatingNoticeText}>{notice}</Text>
+        </View>
+      ) : null}
+
       <BottomSheet
         visible={widgetGuideOpen}
         onClose={() => setWidgetGuideOpen(false)}
         sheetStyle={styles.widgetSheet}
       >
         <View style={styles.widgetHead}>
-          <Text style={styles.widgetHeadTitle}>添加桌面搜索栏（4×1）</Text>
+          <Text style={styles.widgetHeadTitle}>桌面搜索栏（4×1）</Text>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="关闭"
@@ -603,8 +659,13 @@ export function SettingsScreen(): React.ReactElement {
         </View>
 
         <View style={styles.widgetPreviewCard}>
-          <View style={styles.widgetPreviewBadge}>
-            <Text style={styles.widgetPreviewBadgeText}>4 × 1</Text>
+          <View style={styles.widgetPreviewHeadRow}>
+            <View style={styles.widgetPreviewBadge}>
+              <Text style={styles.widgetPreviewBadgeText}>4 × 1</Text>
+            </View>
+            <Text style={styles.widgetStatusTag}>
+              {entryStatus?.widgetCount ? `已添加 ${entryStatus.widgetCount} 个` : '尚未添加到桌面'}
+            </Text>
           </View>
           <View style={styles.widgetMockBar}>
             <View style={styles.widgetMockLogo}>
@@ -621,29 +682,138 @@ export function SettingsScreen(): React.ReactElement {
         </View>
 
         <Text style={styles.widgetGuideText}>
-          当前系统桌面拦截了应用内一键创建。你可以按以下步骤手动添加到桌面：{'\n'}
+          点击下方「一键添加到桌面」将向系统发起固定小部件请求。部分国产桌面若拦截了弹窗，可按以下方式手动添加：{'\n'}
           1. 在手机桌面双指捏合，或长按桌面空白处{'\n'}
           2. 打开「插件 / 小部件」，找到「Crabstack 搜索（4×1）」{'\n'}
-          3. 拖放到桌面即可使用；若找不到可先在系统权限中开启「桌面快捷方式」
+          3. 拖放到桌面即可；若看不到可先去系统设置开启「桌面快捷方式」权限
         </Text>
+
+        {widgetFeedback ? <Text style={styles.sheetFeedback}>{widgetFeedback}</Text> : null}
 
         <View style={styles.widgetActions}>
           <Pressable
             accessibilityRole="button"
-            onPress={() => {
-              setWidgetGuideOpen(false);
-              void openAppSettings();
-            }}
+            onPress={() => void openAppSettings()}
             style={styles.widgetSecondaryBtn}
           >
-            <Text style={styles.widgetSecondaryText}>去系统设置检查权限</Text>
+            <Text style={styles.widgetSecondaryText}>系统权限设置</Text>
           </Pressable>
           <Pressable
             accessibilityRole="button"
-            onPress={() => setWidgetGuideOpen(false)}
+            disabled={widgetBusy}
+            onPress={() => void handleTryPinWidget()}
+            style={[styles.widgetPrimaryBtn, widgetBusy && { opacity: 0.65 }]}
+          >
+            <Text style={styles.widgetPrimaryText}>
+              {widgetBusy ? '请求中…' : '一键添加到桌面'}
+            </Text>
+          </Pressable>
+        </View>
+      </BottomSheet>
+
+      <BottomSheet
+        visible={notifyModalOpen}
+        onClose={() => setNotifyModalOpen(false)}
+        sheetStyle={styles.widgetSheet}
+      >
+        <View style={styles.widgetHead}>
+          <Text style={styles.widgetHeadTitle}>通知提醒设置</Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="关闭"
+            onPress={() => setNotifyModalOpen(false)}
+            style={styles.widgetClose}
+          >
+            <BrandIcon name="close" size={16} color={palette.textDim} />
+          </Pressable>
+        </View>
+
+        <View style={styles.widgetPreviewCard}>
+          <Text style={styles.widgetMockTitle}>已接入 3 类原生系统通知</Text>
+          <Text style={styles.widgetGuideText}>
+            • 任务完成提醒：后台生成结束或出错时推送结果摘要{'\n'}
+            • 待确认与提问提醒：完整模式需要批准命令或回答问题时立即通知{'\n'}
+            • 后台保活进度条：开启后台持续运行后显示实时生成进度
+          </Text>
+        </View>
+
+        {notifyFeedback ? <Text style={styles.sheetFeedback}>{notifyFeedback}</Text> : null}
+
+        <View style={styles.widgetActions}>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => void handleRequestNotifyPermission()}
+            style={styles.widgetSecondaryBtn}
+          >
+            <Text style={styles.widgetSecondaryText}>申请通知权限</Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              setNotifyModalOpen(false);
+              void openAppSettings();
+            }}
             style={styles.widgetPrimaryBtn}
           >
-            <Text style={styles.widgetPrimaryText}>知道了</Text>
+            <Text style={styles.widgetPrimaryText}>前往系统通知设置</Text>
+          </Pressable>
+        </View>
+      </BottomSheet>
+
+      <BottomSheet
+        visible={petModalOpen}
+        onClose={() => setPetModalOpen(false)}
+        sheetStyle={styles.widgetSheet}
+      >
+        <View style={styles.widgetHead}>
+          <Text style={styles.widgetHeadTitle}>悬浮球 / 桌宠</Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="关闭"
+            onPress={() => setPetModalOpen(false)}
+            style={styles.widgetClose}
+          >
+            <BrandIcon name="close" size={16} color={palette.textDim} />
+          </Pressable>
+        </View>
+
+        <View style={styles.widgetPreviewCard}>
+          <Text style={styles.widgetMockTitle}>
+            桌面悬浮桌宠：{floatingPetActive ? '运行中' : '未开启'} · 悬浮窗权限：
+            {overlayAllowed ? '已授予' : '未授权'}
+          </Text>
+          <Text style={styles.widgetGuideText}>
+            开启桌面悬浮桌宠后，切到手机桌面或其他 App 时也能随时看到任务状态并一键唤回对话。
+            {'\n'}
+            应用内右下角也常驻有伴侣宠物（点击可切换形象、查看任务进度与快速开关悬浮窗）。
+          </Text>
+        </View>
+
+        {petFeedback ? <Text style={styles.sheetFeedback}>{petFeedback}</Text> : null}
+
+        <View style={styles.widgetActions}>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => void requestOverlayPermission()}
+            style={styles.widgetSecondaryBtn}
+          >
+            <Text style={styles.widgetSecondaryText}>悬浮窗权限设置</Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            disabled={petBusy}
+            onPress={() => void handleToggleFloatingPet()}
+            style={[styles.widgetPrimaryBtn, petBusy && { opacity: 0.65 }]}
+          >
+            <Text style={styles.widgetPrimaryText}>
+              {petBusy
+                ? '处理中…'
+                : floatingPetActive
+                  ? '关闭桌面悬浮桌宠'
+                  : overlayAllowed
+                    ? '开启桌面悬浮桌宠'
+                    : '去授权并开启'}
+            </Text>
           </Pressable>
         </View>
       </BottomSheet>
@@ -741,6 +911,38 @@ const createStyles = ({ palette: c, resolved }: Theme) =>
     searchInput: { flex: 1, color: c.text, fontSize: 13, paddingVertical: 0 },
     searchClear: { color: c.textFaint, fontSize: 16, paddingHorizontal: 2 },
     notice: { color: c.textDim, fontSize: 12, lineHeight: 17, paddingHorizontal: space.xs },
+    floatingNotice: {
+      position: 'absolute',
+      left: space.lg,
+      right: space.lg,
+      bottom: space.xl,
+      backgroundColor: c.bgElevated,
+      borderRadius: radius.md,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: c.borderStrong,
+      paddingHorizontal: 14,
+      paddingVertical: 10,
+      shadowColor: '#000',
+      shadowOpacity: 0.14,
+      shadowRadius: 10,
+      elevation: 4,
+    },
+    floatingNoticeText: { color: c.text, fontSize: 12.5, lineHeight: 18, textAlign: 'center' },
+    widgetPreviewHeadRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+    },
+    widgetStatusTag: { color: c.textFaint, fontSize: 11.5, fontWeight: '500' },
+    sheetFeedback: {
+      color: c.blue,
+      fontSize: 12,
+      lineHeight: 18,
+      backgroundColor: c.blueSoft,
+      borderRadius: radius.md,
+      paddingHorizontal: 10,
+      paddingVertical: 8,
+    },
     hint: { color: c.textDim, fontSize: 12, lineHeight: 17 },
     error: { color: c.danger, fontSize: 12, paddingHorizontal: space.xs },
     widgetSheet: { gap: 12 },
