@@ -8,36 +8,121 @@ import { font, radius, space, topInset, useTheme, useThemedStyles, type Theme } 
 
 interface Props {
   state?: AppState;
+  /** 是否正处于本机完整引擎启动中（常驻挂载、受控淡入淡出，避免切换引擎时 0ms 硬切闪屏） */
+  active?: boolean;
 }
+
+/** 热切引擎通常在 100–280ms 内连上；超过该宽限期才淡入全屏启动遮罩，杜绝热切瞬间闪白 */
+const OVERLAY_GRACE_MS = 300;
 
 /**
  * 开屏启动层（对齐 dsh-Go 的 LaunchLayer）：
- * - 盖在主界面之上，底下的 HomeScreen 同步挂载并预热本地缓存；
- * - 冷启动本机引擎时，展示品牌徽标呼吸动效、实时阶段说明与平滑进度条；
- * - 一旦 WebSocket 连上（state.conn === 'connected'），自动平滑淡出进入主页；
- * - 若上一次的引擎进程仍在后台存活被认领（0 秒复用），会在 ~150ms 内直接淡出；
+ * - 常驻于 AppShell 顶层，由 `active` 受控淡入淡出，不再通过条件卸载制造 0ms 闪屏；
+ * - 热切换在 300ms 内完成时直接由顶栏引擎角标平滑过渡，绝不弹全屏遮罩；
+ * - 真冷启动 / 首次解压时 200ms 柔滑淡入，连上后完整播完 220ms 淡出再隐藏；
  * - 用户也可随时点击底部「先看历史对话」跳过等待。
  */
-export function LaunchOverlay({ state: propState }: Props): React.ReactElement | null {
+export function LaunchOverlay({ state: propState, active: propActive }: Props): React.ReactElement | null {
   const storeState = useStore();
   const state = propState ?? storeState;
+  const active = propActive ?? state.engine.mode === 'starting-proot';
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
-  const [dismissed, setDismissed] = React.useState(false);
+  const [mounted, setMounted] = React.useState(false);
+  const [fadingOut, setFadingOut] = React.useState(false);
+  const [userDismissed, setUserDismissed] = React.useState(false);
   const [elapsedSec, setElapsedSec] = React.useState(0);
   const [smoothPct, setSmoothPct] = React.useState(12);
-  const fadeAnim = React.useRef(new Animated.Value(1)).current;
+  const fadeAnim = React.useRef(new Animated.Value(0)).current;
   const pulseAnim = React.useRef(new Animated.Value(0)).current;
   const startTsRef = React.useRef(Date.now());
   const fadingOutRef = React.useRef(false);
+  const fadeAnimRef = React.useRef<Animated.CompositeAnimation | null>(null);
 
   const host = state.host ?? state.engine.host;
   const isConnected = state.engine.mode === 'full';
   const isFailed = Boolean(state.engine.error) && host?.engine === 'failed' && host?.bridge === 'failed';
   const isUnpacking = Boolean(host?.phase && host.phase.includes('解压'));
 
-  // 徽标呼吸动效
+  const dismissWithFade = React.useCallback(
+    (fast = false, byUser = false) => {
+      if (byUser) setUserDismissed(true);
+      if (!mounted || fadingOutRef.current) return;
+      fadingOutRef.current = true;
+      setFadingOut(true);
+      fadeAnimRef.current?.stop();
+      const anim = Animated.timing(fadeAnim, {
+        toValue: 0,
+        duration: fast ? 180 : 220,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      });
+      fadeAnimRef.current = anim;
+      anim.start(({ finished }) => {
+        fadeAnimRef.current = null;
+        if (!finished) return;
+        fadingOutRef.current = false;
+        setFadingOut(false);
+        setMounted(false);
+      });
+    },
+    [fadeAnim, mounted],
+  );
+
+  // 受控显隐：热切（<300ms）不弹遮罩；真冷启动/解压时柔和淡入；结束后播完淡出再卸载
   React.useEffect(() => {
+    if (!active) {
+      setUserDismissed(false);
+      if (mounted) {
+        if (isConnected) setSmoothPct(100);
+        const elapsed = Date.now() - startTsRef.current;
+        dismissWithFade(elapsed < 600);
+      }
+      return;
+    }
+    if (userDismissed) return;
+    if (mounted) {
+      if (fadingOutRef.current) {
+        fadingOutRef.current = false;
+        setFadingOut(false);
+        fadeAnimRef.current?.stop();
+        const anim = Animated.timing(fadeAnim, {
+          toValue: 1,
+          duration: 180,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: true,
+        });
+        fadeAnimRef.current = anim;
+        anim.start();
+      }
+      return;
+    }
+
+    const delay = isUnpacking ? 0 : OVERLAY_GRACE_MS;
+    const timer = setTimeout(() => {
+      startTsRef.current = Date.now();
+      fadingOutRef.current = false;
+      setFadingOut(false);
+      setElapsedSec(0);
+      setSmoothPct(isUnpacking ? Math.max(5, host?.progress ?? 12) : 14);
+      fadeAnim.setValue(0);
+      setMounted(true);
+      fadeAnimRef.current?.stop();
+      const anim = Animated.timing(fadeAnim, {
+        toValue: 1,
+        duration: 200,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      });
+      fadeAnimRef.current = anim;
+      anim.start();
+    }, delay);
+    return () => clearTimeout(timer);
+  }, [active, dismissWithFade, fadeAnim, host?.progress, isConnected, isUnpacking, mounted, userDismissed]);
+
+  // 徽标呼吸动效（仅遮罩真正挂载时运行，平时零动画消耗）
+  React.useEffect(() => {
+    if (!mounted) return;
     const loop = Animated.loop(
       Animated.sequence([
         Animated.timing(pulseAnim, {
@@ -56,11 +141,11 @@ export function LaunchOverlay({ state: propState }: Props): React.ReactElement |
     );
     loop.start();
     return () => loop.stop();
-  }, [pulseAnim]);
+  }, [mounted, pulseAnim]);
 
   // 计时器与平滑虚拟进度（避免引擎加载的 8 秒内进度条卡在 96% 不动）
   React.useEffect(() => {
-    if (dismissed) return;
+    if (!mounted) return;
     const timer = setInterval(() => {
       const elapsed = (Date.now() - startTsRef.current) / 1000;
       setElapsedSec(Math.floor(elapsed));
@@ -90,34 +175,9 @@ export function LaunchOverlay({ state: propState }: Props): React.ReactElement |
       setSmoothPct((prev) => Math.max(prev, Math.min(88, curve)));
     }, 200);
     return () => clearInterval(timer);
-  }, [dismissed, isConnected, isUnpacking, host?.progress, host?.engine, host?.bridge, state.engine.progress]);
+  }, [mounted, isConnected, isUnpacking, host?.progress, host?.engine, host?.bridge, state.engine.progress]);
 
-  const dismissWithFade = React.useCallback((fast = false) => {
-    if (fadingOutRef.current) return;
-    fadingOutRef.current = true;
-    Animated.timing(fadeAnim, {
-      toValue: 0,
-      duration: fast ? 180 : 280,
-      easing: Easing.out(Easing.cubic),
-      useNativeDriver: true,
-    }).start(() => {
-      setDismissed(true);
-    });
-  }, [fadeAnim]);
-
-  // 一旦引擎+桥连接就绪，立刻设置为 100% 并平滑淡出进入主页
-  React.useEffect(() => {
-    if (isConnected && !dismissed) {
-      setSmoothPct(100);
-      const elapsed = Date.now() - startTsRef.current;
-      // 如果是热复用（< 600ms 就连上了），快速淡出；如果是冷启动，留 120ms 让用户看清 100% 就绪状态
-      const delay = elapsed < 600 ? 0 : 120;
-      const t = setTimeout(() => dismissWithFade(elapsed < 600), delay);
-      return () => clearTimeout(t);
-    }
-  }, [isConnected, dismissed, dismissWithFade]);
-
-  if (dismissed) return null;
+  if (!mounted) return null;
 
   // 状态主文案与副文案
   let stageTitle = '正在唤醒本机引擎…';
@@ -152,7 +212,10 @@ export function LaunchOverlay({ state: propState }: Props): React.ReactElement |
   });
 
   return (
-    <Animated.View style={[styles.overlay, { opacity: fadeAnim }]}>
+    <Animated.View
+      pointerEvents={fadingOut ? 'none' : 'auto'}
+      style={[styles.overlay, { opacity: fadeAnim }]}
+    >
       <View style={styles.topSpacer} />
 
       {/* 居中品牌标识 */}
@@ -256,7 +319,7 @@ export function LaunchOverlay({ state: propState }: Props): React.ReactElement |
           <View style={styles.footerLinks}>
             <Pressable
               style={styles.skipBtn}
-              onPress={() => dismissWithFade(true)}
+              onPress={() => dismissWithFade(true, true)}
               accessibilityRole="button"
               accessibilityLabel="先看历史对话"
             >

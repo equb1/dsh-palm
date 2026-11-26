@@ -2948,7 +2948,11 @@ export class Store {
       }
     }
 
-    const cached = this.detailCache.get(logicalId);
+    const cached =
+      this.detailCache.get(logicalId) ??
+      (previousId === logicalId && previousDetail && previousDetail.turns.length > 0
+        ? previousDetail
+        : undefined);
     const seq = ++this.openSessionSeq;
 
     // 先推一个空壳详情：点击后右侧页面立刻滑入，标题/输入框先到位，
