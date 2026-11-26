@@ -34,6 +34,11 @@ import {
   nextSuppressAutoScrollUntil,
   shouldSuppressAutoScroll,
 } from './chat/collapsibleMotion';
+import {
+  SMOOTH_SEND_SCROLL_LOCK_MS,
+  shouldAnimateTurnEntrance,
+  shouldDeferHardScroll,
+} from './chat/sendMotion';
 import { CollapsibleReveal, useCollapsibleMotion } from './chat/useCollapsibleMotion';
 import {
   computeSessionMetrics,
@@ -541,6 +546,9 @@ function ChatScreenInner({
   const pendingScrollForce = React.useRef(false);
   const pendingScrollAnimated = React.useRef(false);
   const suppressAutoScrollUntilRef = React.useRef(0);
+  const smoothScrollUntilRef = React.useRef(0);
+  const initialTurnIdsRef = React.useRef<Set<string>>(new Set());
+  const initialTurnsCapturedRef = React.useRef(false);
   const [errorExpanded, setErrorExpanded] = React.useState(false);
   React.useEffect(() => {
     setErrorExpanded(false);
@@ -553,6 +561,7 @@ function ChatScreenInner({
   const scrollToLatest = React.useCallback((animated = false, force = false): void => {
     const nowCheck = Date.now();
     if (shouldSuppressAutoScroll(nowCheck, suppressAutoScrollUntilRef.current, force)) return;
+    if (!animated && !force && shouldDeferHardScroll(nowCheck, smoothScrollUntilRef.current)) return;
     if (!force && !following.current) return;
     if (force) pendingScrollForce.current = true;
     if (animated) pendingScrollAnimated.current = true;
@@ -567,6 +576,7 @@ function ChatScreenInner({
       scrollFrame.current = null;
       const now = Date.now();
       if (shouldSuppressAutoScroll(now, suppressAutoScrollUntilRef.current, nextForce)) return;
+      if (!nextAnimated && !nextForce && shouldDeferHardScroll(now, smoothScrollUntilRef.current)) return;
       if (!nextForce && !following.current) return;
       // 流式阶段节流贴底滚动，避免每次文本或展开状态微变都抢占 UI 线程帧
       if (!nextForce && !nextAnimated && now - lastAutoScrollAt.current < 90) return;
@@ -594,8 +604,10 @@ function ChatScreenInner({
     userDragging.current = false;
     touchActive.current = false;
     setShowJump(false);
-    scrollToLatest(false, true);
-    scheduleSettleScroll([60, 180], false, true);
+    // 锁住无动画贴底，让平滑滑到底部的动画完整播放，不再一瞬间闪现到最后一行
+    smoothScrollUntilRef.current = Date.now() + SMOOTH_SEND_SCROLL_LOCK_MS;
+    scrollToLatest(true, true);
+    scheduleSettleScroll([160], true, true);
   }, [scrollToLatest, scheduleSettleScroll]);
 
   React.useEffect(() => {
@@ -635,11 +647,11 @@ function ChatScreenInner({
 
   React.useEffect(() => {
     const onShow = (): void => {
-      // 键盘弹出仅在布局完成后非动画贴底一次，避免长列表带动画滚动抢占主线程掉帧
+      // 键盘弹出时若处于底部追底状态，用平滑滚动跟进而不是硬跳
       if (keyboardScrollTimer.current) clearTimeout(keyboardScrollTimer.current);
       keyboardScrollTimer.current = setTimeout(() => {
         keyboardScrollTimer.current = null;
-        if (following.current) scrollToLatest(false);
+        if (following.current) scrollToLatest(true);
       }, 60);
     };
     const didShowSub = Keyboard.addListener('keyboardDidShow', onShow);
@@ -655,6 +667,9 @@ function ChatScreenInner({
 
   React.useEffect(() => {
     setInitialPositioned(false);
+    smoothScrollUntilRef.current = 0;
+    initialTurnIdsRef.current = new Set();
+    initialTurnsCapturedRef.current = false;
     if (positionSettleTimer.current) {
       clearTimeout(positionSettleTimer.current);
       positionSettleTimer.current = null;
@@ -664,6 +679,16 @@ function ChatScreenInner({
       positionFallbackTimer.current = null;
     }
   }, [session.id]);
+
+  // 会话首次就位后快照已有回合 ID，之后新追加的回合（续聊发送/新回复）才播轻柔入场动画
+  React.useEffect(() => {
+    if (initialTurnsCapturedRef.current) return;
+    if (state.detailLoading) return;
+    if (turns.length === 0 || initialPositioned) {
+      initialTurnIdsRef.current = new Set(turns.map((t) => t.id));
+      initialTurnsCapturedRef.current = true;
+    }
+  }, [initialPositioned, state.detailLoading, turns]);
 
   const schedulePositionCommit = React.useCallback((): void => {
     if (initialPositioned || !transitionReady || state.detailLoading || turns.length === 0) return;
@@ -1249,6 +1274,11 @@ function ChatScreenInner({
       return (
         <TurnView
           turn={item}
+          animateEntrance={shouldAnimateTurnEntrance(
+            item.id,
+            initialTurnIdsRef.current,
+            initialTurnsCapturedRef.current,
+          )}
           approvals={meta?.hasApprovalOrTool ? state.approvals : EMPTY_APPROVALS}
           onToggleThinking={handleToggleThinking}
           onPressUserTurn={handlePressUserTurn}
@@ -1330,42 +1360,36 @@ function ChatScreenInner({
   }, [activePlanTurnId, approvedPlanTurnIds, planTurnIds, session.turns]);
 
   const renderEmpty = React.useCallback(
-    (): React.ReactElement => (
-      <View style={styles.emptyChat}>
-        {state.detailLoading ? null : foreignEngine ? (
-          <>
-            <Text style={styles.emptyChatTitle}>
-              {foreignEngine === 'full' ? '该会话保存在完整模式中' : '该会话保存在快速模式中'}
+    (): React.ReactElement | null => {
+      if (state.detailLoading || !foreignEngine) return null;
+      return (
+        <View style={styles.emptyChat}>
+          <Text style={styles.emptyChatTitle}>
+            {foreignEngine === 'full' ? '该会话保存在完整模式中' : '该会话保存在快速模式中'}
+          </Text>
+          <Text style={styles.emptyChatText}>
+            当前暂无本地历史快照，切换到对应模式即可拉取全部上下文并继续对话
+          </Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={
+              foreignEngine === 'full' ? '切换到完整模式并查看' : '切换回快速模式并查看'
+            }
+            onPress={resumeOnActiveSide}
+            style={({ pressed }) => [
+              styles.readOnlyAction,
+              { alignSelf: 'center', marginTop: 8, paddingHorizontal: 14, paddingVertical: 8 },
+              pressed && { opacity: 0.7 },
+            ]}
+          >
+            <Text style={styles.readOnlyActionText}>
+              {foreignEngine === 'full' ? '切换到完整模式并加载 ›' : '切换回快速模式并加载 ›'}
             </Text>
-            <Text style={styles.emptyChatText}>
-              当前暂无本地历史快照，切换到对应模式即可拉取全部上下文并继续对话
-            </Text>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={
-                foreignEngine === 'full' ? '切换到完整模式并查看' : '切换回快速模式并查看'
-              }
-              onPress={resumeOnActiveSide}
-              style={({ pressed }) => [
-                styles.readOnlyAction,
-                { alignSelf: 'center', marginTop: 8, paddingHorizontal: 14, paddingVertical: 8 },
-                pressed && { opacity: 0.7 },
-              ]}
-            >
-              <Text style={styles.readOnlyActionText}>
-                {foreignEngine === 'full' ? '切换到完整模式并加载 ›' : '切换回快速模式并加载 ›'}
-              </Text>
-            </Pressable>
-          </>
-        ) : (
-          <>
-            <Text style={styles.emptyChatTitle}>{preset?.name ?? '新会话'}</Text>
-            <Text style={styles.emptyChatText}>{preset?.tagline ?? '说点什么开始'}</Text>
-          </>
-        )}
-      </View>
-    ),
-    [foreignEngine, preset?.name, preset?.tagline, resumeOnActiveSide, state.detailLoading, styles],
+          </Pressable>
+        </View>
+      );
+    },
+    [foreignEngine, resumeOnActiveSide, state.detailLoading, styles],
   );
 
   const listExtraData = React.useMemo(
