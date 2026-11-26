@@ -1,7 +1,7 @@
 [
   {
     "name": "@deepseek-ai/dsh-client-connection",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -24,7 +24,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-file-upload",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -46,7 +46,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-hmr",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -67,7 +67,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-locale",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -86,7 +86,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-modules",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -97,7 +97,9 @@
       "fs",
       "module",
       "path",
-      "url"
+      "stream",
+      "url",
+      "util"
     ],
     "dshDeps": [],
     "hasNativeAddon": false,
@@ -109,7 +111,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-product-analytics",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -133,7 +135,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-resources",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -150,7 +152,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-shortcuts",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -170,8 +172,61 @@
     "jsFiles": 3
   },
   {
+    "name": "@deepseek-ai/dsh-client-ui-account-notifications",
+    "version": "0.2.2-rc.5",
+    "tier": "L0",
+    "effectiveTier": "L0",
+    "reasons": [
+      "web UI 包（官方 web 前端里渲染）"
+    ],
+    "nodeBuiltins": [],
+    "dshDeps": [
+      "@deepseek-ai/schemastery"
+    ],
+    "hasNativeAddon": false,
+    "hasChildProcess": false,
+    "hasElectron": false,
+    "usesProcess": false,
+    "usesDynamicImport": false,
+    "jsFiles": 2
+  },
+  {
+    "name": "@deepseek-ai/dsh-client-ui-action-cards",
+    "version": "0.2.2-rc.5",
+    "tier": "L0",
+    "effectiveTier": "L0",
+    "reasons": [
+      "web UI 包（官方 web 前端里渲染）"
+    ],
+    "nodeBuiltins": [],
+    "dshDeps": [],
+    "hasNativeAddon": false,
+    "hasChildProcess": false,
+    "hasElectron": false,
+    "usesProcess": false,
+    "usesDynamicImport": false,
+    "jsFiles": 2
+  },
+  {
     "name": "@deepseek-ai/dsh-client-ui-agent-preset",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
+    "tier": "L0",
+    "effectiveTier": "L0",
+    "reasons": [
+      "web UI 包（官方 web 前端里渲染）"
+    ],
+    "nodeBuiltins": [],
+    "dshDeps": [],
+    "hasNativeAddon": false,
+    "hasChildProcess": false,
+    "hasElectron": false,
+    "usesProcess": false,
+    "usesDynamicImport": false,
+    "jsFiles": 2
+  },
+  {
+    "name": "@deepseek-ai/dsh-client-ui-agent-team",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -188,7 +243,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-ui-approval",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -205,7 +260,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-ui-attachment",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -222,7 +277,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-ui-brand-official",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -239,7 +294,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-ui-chat",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -258,7 +313,24 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-ui-commands",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
+    "tier": "L0",
+    "effectiveTier": "L0",
+    "reasons": [
+      "web UI 包（官方 web 前端里渲染）"
+    ],
+    "nodeBuiltins": [],
+    "dshDeps": [],
+    "hasNativeAddon": false,
+    "hasChildProcess": false,
+    "hasElectron": false,
+    "usesProcess": false,
+    "usesDynamicImport": false,
+    "jsFiles": 2
+  },
+  {
+    "name": "@deepseek-ai/dsh-client-ui-context-menu",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -275,7 +347,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-ui-conversation",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -294,7 +366,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-ui-cordis",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -310,8 +382,8 @@
     "jsFiles": 2
   },
   {
-    "name": "@deepseek-ai/dsh-client-ui-deepseek-model-label-1017",
-    "version": "0.2.1-rc.5",
+    "name": "@deepseek-ai/dsh-client-ui-creation-recommendations",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -328,7 +400,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-ui-deliverables",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -347,7 +419,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-ui-directory-picker-browse",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -364,7 +436,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-ui-directory-picker-native",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -381,7 +453,41 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-ui-entry-customization",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
+    "tier": "L0",
+    "effectiveTier": "L0",
+    "reasons": [
+      "web UI 包（官方 web 前端里渲染）"
+    ],
+    "nodeBuiltins": [],
+    "dshDeps": [],
+    "hasNativeAddon": false,
+    "hasChildProcess": false,
+    "hasElectron": false,
+    "usesProcess": false,
+    "usesDynamicImport": false,
+    "jsFiles": 2
+  },
+  {
+    "name": "@deepseek-ai/dsh-client-ui-file-actions",
+    "version": "0.2.2-rc.5",
+    "tier": "L0",
+    "effectiveTier": "L0",
+    "reasons": [
+      "web UI 包（官方 web 前端里渲染）"
+    ],
+    "nodeBuiltins": [],
+    "dshDeps": [],
+    "hasNativeAddon": false,
+    "hasChildProcess": false,
+    "hasElectron": false,
+    "usesProcess": false,
+    "usesDynamicImport": false,
+    "jsFiles": 2
+  },
+  {
+    "name": "@deepseek-ai/dsh-client-ui-file-drag",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -398,7 +504,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-ui-goal",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -415,7 +521,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-ui-input-trigger",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -432,7 +538,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-ui-jobs",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -449,7 +555,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-ui-layout",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -466,7 +572,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-ui-message-feedback",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -483,7 +589,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-ui-model-selection",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -500,7 +606,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-ui-open-in-app",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -517,7 +623,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-ui-permission-presets",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -534,7 +640,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-ui-plan",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -551,7 +657,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-ui-plugin-manager",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -572,7 +678,24 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-ui-plugin-market",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
+    "tier": "L0",
+    "effectiveTier": "L0",
+    "reasons": [
+      "web UI 包（官方 web 前端里渲染）"
+    ],
+    "nodeBuiltins": [],
+    "dshDeps": [],
+    "hasNativeAddon": false,
+    "hasChildProcess": false,
+    "hasElectron": false,
+    "usesProcess": false,
+    "usesDynamicImport": false,
+    "jsFiles": 2
+  },
+  {
+    "name": "@deepseek-ai/dsh-client-ui-plugin-recommendations",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -589,7 +712,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-ui-reference",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -606,7 +729,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-ui-renderer",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -623,7 +746,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-ui-schedule",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -640,7 +763,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-ui-secret-mask",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -657,7 +780,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-ui-session",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -674,7 +797,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-ui-settings",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -693,7 +816,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-ui-settings-account",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -712,7 +835,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-ui-settings-agent-loop",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -729,7 +852,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-ui-settings-general",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -748,7 +871,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-ui-settings-models",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -767,7 +890,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-ui-settings-plugin-inventory",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -784,7 +907,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-ui-settings-plugins",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -801,7 +924,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-ui-settings-session-log",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -818,7 +941,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-ui-settings-shell",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -835,7 +958,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-ui-settings-subagent",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -852,7 +975,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-ui-settings-web-search",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -869,7 +992,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-ui-shortcuts",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -886,7 +1009,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-ui-sidebar",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -903,7 +1026,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-ui-sidebar-browser",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -920,7 +1043,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-ui-sidebar-documentpreview",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -933,13 +1056,13 @@
     "hasNativeAddon": false,
     "hasChildProcess": false,
     "hasElectron": false,
-    "usesProcess": false,
+    "usesProcess": true,
     "usesDynamicImport": false,
     "jsFiles": 5
   },
   {
     "name": "@deepseek-ai/dsh-client-ui-sidebar-files",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -956,7 +1079,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-ui-sidebar-right",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -973,7 +1096,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-ui-sidebar-terminal",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -990,7 +1113,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-ui-skill",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -1007,7 +1130,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-ui-subagent",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -1024,7 +1147,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-ui-theme",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -1043,7 +1166,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-ui-tool",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -1060,24 +1183,29 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-ui-trajectory",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
       "web UI 包（官方 web 前端里渲染）"
     ],
-    "nodeBuiltins": [],
-    "dshDeps": [],
+    "nodeBuiltins": [
+      "events"
+    ],
+    "dshDeps": [
+      "@deepseek-ai/dsh-typert-protocol",
+      "@deepseek-ai/schemastery"
+    ],
     "hasNativeAddon": false,
     "hasChildProcess": false,
     "hasElectron": false,
     "usesProcess": false,
     "usesDynamicImport": false,
-    "jsFiles": 2
+    "jsFiles": 4
   },
   {
     "name": "@deepseek-ai/dsh-client-ui-user-questions",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -1094,7 +1222,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-ui-workflow-run",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -1111,7 +1239,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-client-ui-workspace",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
@@ -1128,14 +1256,16 @@
   },
   {
     "name": "@deepseek-ai/dsh-web-frontend",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L0",
     "effectiveTier": "L0",
     "reasons": [
       "web UI 包（官方 web 前端里渲染）"
     ],
     "nodeBuiltins": [],
-    "dshDeps": [],
+    "dshDeps": [
+      "@deepseek-ai/dsh-message-quotes"
+    ],
     "hasNativeAddon": false,
     "hasChildProcess": false,
     "hasElectron": false,
@@ -1145,7 +1275,7 @@
   },
   {
     "name": "@deepseek-ai/cordis",
-    "version": "4.0.5",
+    "version": "4.1.0",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -1166,7 +1296,7 @@
   },
   {
     "name": "@deepseek-ai/cordis-plugin-group",
-    "version": "1.0.5",
+    "version": "1.1.0",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -1183,7 +1313,7 @@
   },
   {
     "name": "@deepseek-ai/cordis-plugin-include",
-    "version": "1.0.10",
+    "version": "1.1.0",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -1200,12 +1330,12 @@
     "hasChildProcess": false,
     "hasElectron": false,
     "usesProcess": false,
-    "usesDynamicImport": true,
+    "usesDynamicImport": false,
     "jsFiles": 1
   },
   {
     "name": "@deepseek-ai/cordis-plugin-timer",
-    "version": "1.1.7",
+    "version": "1.2.0",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -1224,7 +1354,7 @@
   },
   {
     "name": "@deepseek-ai/cosmokit",
-    "version": "1.8.6",
+    "version": "1.9.0",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -1240,8 +1370,25 @@
     "jsFiles": 1
   },
   {
+    "name": "@deepseek-ai/dsh-action-cards",
+    "version": "0.2.2-rc.5",
+    "tier": "L1",
+    "effectiveTier": "L1",
+    "reasons": [
+      "纯 JS"
+    ],
+    "nodeBuiltins": [],
+    "dshDeps": [],
+    "hasNativeAddon": false,
+    "hasChildProcess": false,
+    "hasElectron": false,
+    "usesProcess": false,
+    "usesDynamicImport": true,
+    "jsFiles": 6
+  },
+  {
     "name": "@deepseek-ai/dsh-agent-preset",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -1259,8 +1406,8 @@
     "jsFiles": 3
   },
   {
-    "name": "@deepseek-ai/dsh-agent-tool-presentation",
-    "version": "0.2.1-rc.5",
+    "name": "@deepseek-ai/dsh-agent-team",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -1268,6 +1415,28 @@
     ],
     "nodeBuiltins": [],
     "dshDeps": [
+      "@deepseek-ai/dsh-brand",
+      "@deepseek-ai/schemastery"
+    ],
+    "hasNativeAddon": false,
+    "hasChildProcess": false,
+    "hasElectron": false,
+    "usesProcess": false,
+    "usesDynamicImport": true,
+    "jsFiles": 13
+  },
+  {
+    "name": "@deepseek-ai/dsh-agent-tool-presentation",
+    "version": "0.2.2-rc.5",
+    "tier": "L1",
+    "effectiveTier": "L1",
+    "reasons": [
+      "纯 JS"
+    ],
+    "nodeBuiltins": [],
+    "dshDeps": [
+      "@deepseek-ai/dsh-tool-executor-native",
+      "@deepseek-ai/dsh-tool-executor-ptc",
       "@deepseek-ai/schemastery"
     ],
     "hasNativeAddon": false,
@@ -1278,25 +1447,8 @@
     "jsFiles": 1
   },
   {
-    "name": "@deepseek-ai/dsh-api-account-controller",
-    "version": "0.2.1-rc.5",
-    "tier": "L1",
-    "effectiveTier": "L1",
-    "reasons": [
-      "纯 JS"
-    ],
-    "nodeBuiltins": [],
-    "dshDeps": [],
-    "hasNativeAddon": false,
-    "hasChildProcess": false,
-    "hasElectron": false,
-    "usesProcess": false,
-    "usesDynamicImport": false,
-    "jsFiles": 5
-  },
-  {
     "name": "@deepseek-ai/dsh-api-job-controller",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -1316,7 +1468,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-api-remote-access",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -1331,11 +1483,11 @@
     "hasElectron": false,
     "usesProcess": false,
     "usesDynamicImport": false,
-    "jsFiles": 10
+    "jsFiles": 11
   },
   {
     "name": "@deepseek-ai/dsh-api-settings-controller",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -1353,31 +1505,8 @@
     "jsFiles": 6
   },
   {
-    "name": "@deepseek-ai/dsh-api-workspace-files",
-    "version": "0.2.1-rc.5",
-    "tier": "L1",
-    "effectiveTier": "L1",
-    "reasons": [
-      "只用轻内建：path"
-    ],
-    "nodeBuiltins": [
-      "path"
-    ],
-    "dshDeps": [
-      "@deepseek-ai/dsh-deque",
-      "@deepseek-ai/dsh-typert-protocol",
-      "@deepseek-ai/schemastery"
-    ],
-    "hasNativeAddon": false,
-    "hasChildProcess": false,
-    "hasElectron": false,
-    "usesProcess": false,
-    "usesDynamicImport": false,
-    "jsFiles": 12
-  },
-  {
     "name": "@deepseek-ai/dsh-attachment",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -1396,7 +1525,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-authorization",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -1413,7 +1542,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-bash-sandbox",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -1430,7 +1559,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-brand",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -1447,7 +1576,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-chunked-list",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -1464,7 +1593,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-cmdline",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -1481,7 +1610,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-command-compact",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -1498,7 +1627,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-command-feedback",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -1515,7 +1644,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-command-goal",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -1532,7 +1661,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-commands",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -1547,11 +1676,11 @@
     "hasElectron": false,
     "usesProcess": false,
     "usesDynamicImport": true,
-    "jsFiles": 6
+    "jsFiles": 7
   },
   {
     "name": "@deepseek-ai/dsh-compaction",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -1568,7 +1697,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-compaction-image-offload",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -1587,7 +1716,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-compaction-tool-result-pruner",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -1606,8 +1735,25 @@
     "jsFiles": 1
   },
   {
+    "name": "@deepseek-ai/dsh-computer-use",
+    "version": "0.2.2-rc.5",
+    "tier": "L1",
+    "effectiveTier": "L1",
+    "reasons": [
+      "纯 JS"
+    ],
+    "nodeBuiltins": [],
+    "dshDeps": [],
+    "hasNativeAddon": false,
+    "hasChildProcess": false,
+    "hasElectron": false,
+    "usesProcess": false,
+    "usesDynamicImport": false,
+    "jsFiles": 3
+  },
+  {
     "name": "@deepseek-ai/dsh-cordis-client-runner",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -1624,7 +1770,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-credentials",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -1643,7 +1789,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-credentials-local",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -1663,25 +1809,8 @@
     "jsFiles": 1
   },
   {
-    "name": "@deepseek-ai/dsh-deepseek-account",
-    "version": "0.2.1-rc.5",
-    "tier": "L1",
-    "effectiveTier": "L1",
-    "reasons": [
-      "纯 JS"
-    ],
-    "nodeBuiltins": [],
-    "dshDeps": [],
-    "hasNativeAddon": false,
-    "hasChildProcess": false,
-    "hasElectron": false,
-    "usesProcess": false,
-    "usesDynamicImport": false,
-    "jsFiles": 4
-  },
-  {
     "name": "@deepseek-ai/dsh-deepseek-llm-api-extensions",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -1697,8 +1826,42 @@
     "jsFiles": 3
   },
   {
+    "name": "@deepseek-ai/dsh-deliverable-file-references",
+    "version": "0.2.2-rc.5",
+    "tier": "L1",
+    "effectiveTier": "L1",
+    "reasons": [
+      "纯 JS"
+    ],
+    "nodeBuiltins": [],
+    "dshDeps": [],
+    "hasNativeAddon": false,
+    "hasChildProcess": false,
+    "hasElectron": false,
+    "usesProcess": false,
+    "usesDynamicImport": false,
+    "jsFiles": 1
+  },
+  {
     "name": "@deepseek-ai/dsh-deque",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
+    "tier": "L1",
+    "effectiveTier": "L1",
+    "reasons": [
+      "纯 JS"
+    ],
+    "nodeBuiltins": [],
+    "dshDeps": [],
+    "hasNativeAddon": false,
+    "hasChildProcess": false,
+    "hasElectron": false,
+    "usesProcess": false,
+    "usesDynamicImport": false,
+    "jsFiles": 1
+  },
+  {
+    "name": "@deepseek-ai/dsh-error",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -1715,7 +1878,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-experimental-api-speech-to-text",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -1734,7 +1897,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-experimental-auto-review",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -1753,7 +1916,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-experimental-badge-skill-bundle",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -1771,25 +1934,8 @@
     "jsFiles": 1
   },
   {
-    "name": "@deepseek-ai/dsh-experimental-client-ui-agent-team",
-    "version": "0.2.1-rc.5",
-    "tier": "L1",
-    "effectiveTier": "L1",
-    "reasons": [
-      "纯 JS"
-    ],
-    "nodeBuiltins": [],
-    "dshDeps": [],
-    "hasNativeAddon": false,
-    "hasChildProcess": false,
-    "hasElectron": false,
-    "usesProcess": false,
-    "usesDynamicImport": false,
-    "jsFiles": 2
-  },
-  {
     "name": "@deepseek-ai/dsh-experimental-client-ui-cot-translation",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -1810,8 +1956,8 @@
     "jsFiles": 4
   },
   {
-    "name": "@deepseek-ai/dsh-experimental-client-ui-voice-input",
-    "version": "0.2.1-rc.5",
+    "name": "@deepseek-ai/dsh-experimental-client-ui-stats",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -1827,8 +1973,25 @@
     "jsFiles": 2
   },
   {
-    "name": "@deepseek-ai/dsh-experimental-inspector-profile",
-    "version": "0.2.1-rc.5",
+    "name": "@deepseek-ai/dsh-experimental-client-ui-voice-input",
+    "version": "0.2.2-rc.5",
+    "tier": "L1",
+    "effectiveTier": "L1",
+    "reasons": [
+      "纯 JS"
+    ],
+    "nodeBuiltins": [],
+    "dshDeps": [],
+    "hasNativeAddon": false,
+    "hasChildProcess": false,
+    "hasElectron": false,
+    "usesProcess": false,
+    "usesDynamicImport": false,
+    "jsFiles": 2
+  },
+  {
+    "name": "@deepseek-ai/dsh-experimental-forge",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -1836,8 +1999,72 @@
     ],
     "nodeBuiltins": [],
     "dshDeps": [
-      "@deepseek-ai/dsh-experimental-inspector",
-      "@deepseek-ai/dsh-experimental-session-inspector"
+      "@deepseek-ai/schemastery",
+      "@deepseek-ai/dsh-brand",
+      "@deepseek-ai/dsh-timeout"
+    ],
+    "hasNativeAddon": false,
+    "hasChildProcess": false,
+    "hasElectron": false,
+    "usesProcess": false,
+    "usesDynamicImport": false,
+    "jsFiles": 1
+  },
+  {
+    "name": "@deepseek-ai/dsh-experimental-forge-github",
+    "version": "0.2.2-rc.5",
+    "tier": "L1",
+    "effectiveTier": "L1",
+    "reasons": [
+      "只用轻内建：buffer"
+    ],
+    "nodeBuiltins": [
+      "buffer"
+    ],
+    "dshDeps": [
+      "@deepseek-ai/schemastery",
+      "@deepseek-ai/dsh-timeout",
+      "@deepseek-ai/dsh-util-values"
+    ],
+    "hasNativeAddon": false,
+    "hasChildProcess": false,
+    "hasElectron": false,
+    "usesProcess": false,
+    "usesDynamicImport": false,
+    "jsFiles": 1
+  },
+  {
+    "name": "@deepseek-ai/dsh-experimental-forge-session",
+    "version": "0.2.2-rc.5",
+    "tier": "L1",
+    "effectiveTier": "L1",
+    "reasons": [
+      "纯 JS"
+    ],
+    "nodeBuiltins": [],
+    "dshDeps": [
+      "@deepseek-ai/dsh-timeout",
+      "@deepseek-ai/dsh-util-values",
+      "@deepseek-ai/schemastery"
+    ],
+    "hasNativeAddon": false,
+    "hasChildProcess": false,
+    "hasElectron": false,
+    "usesProcess": false,
+    "usesDynamicImport": false,
+    "jsFiles": 1
+  },
+  {
+    "name": "@deepseek-ai/dsh-experimental-liveshare-protocol",
+    "version": "0.2.2-rc.5",
+    "tier": "L1",
+    "effectiveTier": "L1",
+    "reasons": [
+      "纯 JS"
+    ],
+    "nodeBuiltins": [],
+    "dshDeps": [
+      "@deepseek-ai/dsh-brand"
     ],
     "hasNativeAddon": false,
     "hasChildProcess": false,
@@ -1848,7 +2075,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-experimental-session-inspector",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -1865,7 +2092,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-experimental-session-titles-bundle",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -1884,7 +2111,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-experimental-speech-to-text",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -1903,27 +2130,8 @@
     "jsFiles": 4
   },
   {
-    "name": "@deepseek-ai/dsh-experimental-tool-agent-team",
-    "version": "0.2.1-rc.5",
-    "tier": "L1",
-    "effectiveTier": "L1",
-    "reasons": [
-      "纯 JS"
-    ],
-    "nodeBuiltins": [],
-    "dshDeps": [
-      "@deepseek-ai/schemastery"
-    ],
-    "hasNativeAddon": false,
-    "hasChildProcess": false,
-    "hasElectron": false,
-    "usesProcess": false,
-    "usesDynamicImport": false,
-    "jsFiles": 1
-  },
-  {
     "name": "@deepseek-ai/dsh-file-reference",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -1940,7 +2148,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-file-reference-local",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -1961,7 +2169,26 @@
   },
   {
     "name": "@deepseek-ai/dsh-fs",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
+    "tier": "L1",
+    "effectiveTier": "L1",
+    "reasons": [
+      "纯 JS"
+    ],
+    "nodeBuiltins": [],
+    "dshDeps": [
+      "@deepseek-ai/dsh-fs-patch"
+    ],
+    "hasNativeAddon": false,
+    "hasChildProcess": false,
+    "hasElectron": false,
+    "usesProcess": false,
+    "usesDynamicImport": false,
+    "jsFiles": 1
+  },
+  {
+    "name": "@deepseek-ai/dsh-fs-observation-policy",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -1977,8 +2204,8 @@
     "jsFiles": 1
   },
   {
-    "name": "@deepseek-ai/dsh-fs-observation-policy",
-    "version": "0.2.1-rc.5",
+    "name": "@deepseek-ai/dsh-fs-patch",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -1995,7 +2222,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-fs-sandbox",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -2014,7 +2241,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-goal-round-driver",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -2033,7 +2260,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-harness-dev-context",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -2052,7 +2279,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-host-directory-picker",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -2068,29 +2295,8 @@
     "jsFiles": 3
   },
   {
-    "name": "@deepseek-ai/dsh-host-frontend-static",
-    "version": "0.2.1-rc.5",
-    "tier": "L1",
-    "effectiveTier": "L1",
-    "reasons": [
-      "只用轻内建：path"
-    ],
-    "nodeBuiltins": [
-      "path"
-    ],
-    "dshDeps": [
-      "@deepseek-ai/schemastery"
-    ],
-    "hasNativeAddon": false,
-    "hasChildProcess": false,
-    "hasElectron": false,
-    "usesProcess": false,
-    "usesDynamicImport": false,
-    "jsFiles": 1
-  },
-  {
     "name": "@deepseek-ai/dsh-host-plugin-inventory",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -2107,7 +2313,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-http-proxy",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -2124,7 +2330,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-jobs",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -2137,11 +2343,11 @@
     "hasElectron": false,
     "usesProcess": false,
     "usesDynamicImport": false,
-    "jsFiles": 6
+    "jsFiles": 7
   },
   {
     "name": "@deepseek-ai/dsh-launch-environment",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -2158,7 +2364,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-llm-deepseek-account",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -2178,7 +2384,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-llm-deepseek-api-key",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -2196,8 +2402,28 @@
     "jsFiles": 1
   },
   {
+    "name": "@deepseek-ai/dsh-mcp-manager",
+    "version": "0.2.2-rc.5",
+    "tier": "L1",
+    "effectiveTier": "L1",
+    "reasons": [
+      "纯 JS"
+    ],
+    "nodeBuiltins": [],
+    "dshDeps": [
+      "@deepseek-ai/dsh-timeout",
+      "@deepseek-ai/schemastery"
+    ],
+    "hasNativeAddon": false,
+    "hasChildProcess": false,
+    "hasElectron": false,
+    "usesProcess": false,
+    "usesDynamicImport": false,
+    "jsFiles": 5
+  },
+  {
     "name": "@deepseek-ai/dsh-mcp-resources",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -2215,8 +2441,44 @@
     "jsFiles": 1
   },
   {
+    "name": "@deepseek-ai/dsh-message-quotes",
+    "version": "0.2.2-rc.5",
+    "tier": "L1",
+    "effectiveTier": "L1",
+    "reasons": [
+      "纯 JS"
+    ],
+    "nodeBuiltins": [],
+    "dshDeps": [],
+    "hasNativeAddon": false,
+    "hasChildProcess": false,
+    "hasElectron": false,
+    "usesProcess": false,
+    "usesDynamicImport": false,
+    "jsFiles": 2
+  },
+  {
+    "name": "@deepseek-ai/dsh-official-bundles",
+    "version": "0.2.2-rc.5",
+    "tier": "L1",
+    "effectiveTier": "L1",
+    "reasons": [
+      "纯 JS"
+    ],
+    "nodeBuiltins": [],
+    "dshDeps": [
+      "@deepseek-ai/dsh-package-manifest"
+    ],
+    "hasNativeAddon": false,
+    "hasChildProcess": false,
+    "hasElectron": false,
+    "usesProcess": false,
+    "usesDynamicImport": false,
+    "jsFiles": 1
+  },
+  {
     "name": "@deepseek-ai/dsh-output-retention",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -2233,7 +2495,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-package-manifest",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -2250,7 +2512,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-permission-presets",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -2269,7 +2531,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-persona",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -2288,7 +2550,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-plan-mode",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -2306,8 +2568,27 @@
     "jsFiles": 4
   },
   {
+    "name": "@deepseek-ai/dsh-plugin-detail",
+    "version": "0.2.2-rc.5",
+    "tier": "L1",
+    "effectiveTier": "L1",
+    "reasons": [
+      "只用轻内建：path"
+    ],
+    "nodeBuiltins": [
+      "path"
+    ],
+    "dshDeps": [],
+    "hasNativeAddon": false,
+    "hasChildProcess": false,
+    "hasElectron": false,
+    "usesProcess": false,
+    "usesDynamicImport": false,
+    "jsFiles": 6
+  },
+  {
     "name": "@deepseek-ai/dsh-plugin-market-index",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -2325,8 +2606,29 @@
     "jsFiles": 1
   },
   {
+    "name": "@deepseek-ai/dsh-plugin-recommendations",
+    "version": "0.2.2-rc.5",
+    "tier": "L1",
+    "effectiveTier": "L1",
+    "reasons": [
+      "纯 JS"
+    ],
+    "nodeBuiltins": [],
+    "dshDeps": [
+      "@deepseek-ai/dsh-client-ui-plugin-recommendations",
+      "@deepseek-ai/dsh-action-cards",
+      "@deepseek-ai/dsh-client-ui-action-cards"
+    ],
+    "hasNativeAddon": false,
+    "hasChildProcess": false,
+    "hasElectron": false,
+    "usesProcess": false,
+    "usesDynamicImport": true,
+    "jsFiles": 6
+  },
+  {
     "name": "@deepseek-ai/dsh-ptc-runtime",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -2343,7 +2645,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-sandbox-policy",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -2364,7 +2666,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-scope",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -2380,30 +2682,8 @@
     "jsFiles": 1
   },
   {
-    "name": "@deepseek-ai/dsh-sdk-jsonrpc-server",
-    "version": "0.2.1-rc.5",
-    "tier": "L1",
-    "effectiveTier": "L1",
-    "reasons": [
-      "只用轻内建：path"
-    ],
-    "nodeBuiltins": [
-      "path"
-    ],
-    "dshDeps": [
-      "@deepseek-ai/dsh-brand",
-      "@deepseek-ai/schemastery"
-    ],
-    "hasNativeAddon": false,
-    "hasChildProcess": false,
-    "hasElectron": false,
-    "usesProcess": true,
-    "usesDynamicImport": false,
-    "jsFiles": 1
-  },
-  {
     "name": "@deepseek-ai/dsh-session-checkpoint-policy",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -2420,7 +2700,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-session-format",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -2439,7 +2719,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-session-format-v0-to-v1",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -2450,6 +2730,7 @@
     ],
     "dshDeps": [
       "@deepseek-ai/dsh-session-format",
+      "@deepseek-ai/dsh-util-time",
       "@deepseek-ai/dsh-util-values"
     ],
     "hasNativeAddon": false,
@@ -2461,7 +2742,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-session-log-deepseek",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -2484,7 +2765,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-session-log-export",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -2505,7 +2786,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-session-persistence",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -2524,7 +2805,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-session-projection",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -2541,7 +2822,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-session-projection-cache",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -2561,7 +2842,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-session-reference",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -2582,7 +2863,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-session-stats",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -2599,7 +2880,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-session-telemetry",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -2616,7 +2897,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-session-title",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -2636,7 +2917,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-session-title-all-prompts-llm",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -2656,7 +2937,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-session-title-first-prompt-llm",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -2676,7 +2957,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-session-title-llm",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -2696,7 +2977,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-session-turn-outline",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -2713,7 +2994,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-shell",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -2730,13 +3011,15 @@
   },
   {
     "name": "@deepseek-ai/dsh-shell-env",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
-      "纯 JS"
+      "只用轻内建：path"
     ],
-    "nodeBuiltins": [],
+    "nodeBuiltins": [
+      "path"
+    ],
     "dshDeps": [
       "@deepseek-ai/schemastery"
     ],
@@ -2749,7 +3032,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-skill",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -2769,7 +3052,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-skill-badge",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -2787,8 +3070,30 @@
     "jsFiles": 1
   },
   {
+    "name": "@deepseek-ai/dsh-skill-office",
+    "version": "0.2.2-rc.5",
+    "tier": "L1",
+    "effectiveTier": "L1",
+    "reasons": [
+      "只用轻内建：path, url"
+    ],
+    "nodeBuiltins": [
+      "path",
+      "url"
+    ],
+    "dshDeps": [
+      "@deepseek-ai/schemastery"
+    ],
+    "hasNativeAddon": false,
+    "hasChildProcess": false,
+    "hasElectron": false,
+    "usesProcess": false,
+    "usesDynamicImport": false,
+    "jsFiles": 1
+  },
+  {
     "name": "@deepseek-ai/dsh-spill",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -2805,7 +3110,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-spill-policy",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -2824,7 +3129,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-storage",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -2841,7 +3146,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-storage-domain",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -2860,7 +3165,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-subagent-fork-in-process",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -2879,7 +3184,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-subagent-spawn-in-process",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -2898,7 +3203,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-system-prompt",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -2917,7 +3222,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-time-context",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -2937,7 +3242,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-timeout",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -2954,7 +3259,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-token-meter",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -2970,11 +3275,30 @@
     "hasElectron": false,
     "usesProcess": false,
     "usesDynamicImport": false,
-    "jsFiles": 12
+    "jsFiles": 13
+  },
+  {
+    "name": "@deepseek-ai/dsh-tool-agent-team",
+    "version": "0.2.2-rc.5",
+    "tier": "L1",
+    "effectiveTier": "L1",
+    "reasons": [
+      "纯 JS"
+    ],
+    "nodeBuiltins": [],
+    "dshDeps": [
+      "@deepseek-ai/schemastery"
+    ],
+    "hasNativeAddon": false,
+    "hasChildProcess": false,
+    "hasElectron": false,
+    "usesProcess": false,
+    "usesDynamicImport": false,
+    "jsFiles": 1
   },
   {
     "name": "@deepseek-ai/dsh-tool-ask-user",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -2993,7 +3317,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-tool-bash",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -3014,7 +3338,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-tool-call-timeout-policy",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -3030,8 +3354,46 @@
     "jsFiles": 1
   },
   {
+    "name": "@deepseek-ai/dsh-tool-executor-native",
+    "version": "0.2.2-rc.5",
+    "tier": "L1",
+    "effectiveTier": "L1",
+    "reasons": [
+      "纯 JS"
+    ],
+    "nodeBuiltins": [],
+    "dshDeps": [],
+    "hasNativeAddon": false,
+    "hasChildProcess": false,
+    "hasElectron": false,
+    "usesProcess": false,
+    "usesDynamicImport": false,
+    "jsFiles": 1
+  },
+  {
+    "name": "@deepseek-ai/dsh-tool-executor-ptc",
+    "version": "0.2.2-rc.5",
+    "tier": "L1",
+    "effectiveTier": "L1",
+    "reasons": [
+      "纯 JS"
+    ],
+    "nodeBuiltins": [],
+    "dshDeps": [
+      "@deepseek-ai/dsh-brand",
+      "@deepseek-ai/dsh-util-values",
+      "@deepseek-ai/schemastery"
+    ],
+    "hasNativeAddon": false,
+    "hasChildProcess": false,
+    "hasElectron": false,
+    "usesProcess": false,
+    "usesDynamicImport": false,
+    "jsFiles": 11
+  },
+  {
     "name": "@deepseek-ai/dsh-tool-fs",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -3042,7 +3404,9 @@
     ],
     "dshDeps": [
       "@deepseek-ai/schemastery",
-      "@deepseek-ai/dsh-util-code-language"
+      "@deepseek-ai/dsh-util-code-language",
+      "@deepseek-ai/dsh-fs-patch",
+      "@deepseek-ai/dsh-util-values"
     ],
     "hasNativeAddon": false,
     "hasChildProcess": false,
@@ -3053,7 +3417,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-tool-goal",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -3072,7 +3436,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-tool-jobs",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -3090,8 +3454,29 @@
     "jsFiles": 1
   },
   {
+    "name": "@deepseek-ai/dsh-tool-office",
+    "version": "0.2.2-rc.5",
+    "tier": "L1",
+    "effectiveTier": "L1",
+    "reasons": [
+      "只用轻内建：path"
+    ],
+    "nodeBuiltins": [
+      "path"
+    ],
+    "dshDeps": [
+      "@deepseek-ai/schemastery"
+    ],
+    "hasNativeAddon": false,
+    "hasChildProcess": false,
+    "hasElectron": false,
+    "usesProcess": false,
+    "usesDynamicImport": false,
+    "jsFiles": 1
+  },
+  {
     "name": "@deepseek-ai/dsh-tool-present",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -3110,7 +3495,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-tool-ralph",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -3129,7 +3514,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-tool-schedule",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -3146,7 +3531,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-tool-session-query",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -3166,7 +3551,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-tool-str-replace-editor",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -3187,7 +3572,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-tool-subagent",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -3206,7 +3591,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-tool-subagent-control",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -3214,7 +3599,7 @@
     ],
     "nodeBuiltins": [],
     "dshDeps": [
-      "@deepseek-ai/dsh-brand",
+      "@deepseek-ai/schemastery",
       "@deepseek-ai/dsh-util-values"
     ],
     "hasNativeAddon": false,
@@ -3222,11 +3607,11 @@
     "hasElectron": false,
     "usesProcess": false,
     "usesDynamicImport": false,
-    "jsFiles": 3
+    "jsFiles": 1
   },
   {
     "name": "@deepseek-ai/dsh-tool-todo",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -3245,7 +3630,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-tool-web",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -3253,6 +3638,7 @@
     ],
     "nodeBuiltins": [],
     "dshDeps": [
+      "@deepseek-ai/dsh-output-retention",
       "@deepseek-ai/dsh-util-values",
       "@deepseek-ai/schemastery"
     ],
@@ -3265,7 +3651,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-tool-workflow",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -3284,7 +3670,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-tool-working-directory",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -3301,7 +3687,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-tool-workspace-dependencies",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -3322,7 +3708,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-tools",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -3339,11 +3725,11 @@
     "hasElectron": false,
     "usesProcess": false,
     "usesDynamicImport": false,
-    "jsFiles": 11
+    "jsFiles": 13
   },
   {
     "name": "@deepseek-ai/dsh-typert-protocol",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -3362,7 +3748,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-typert-registry",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -3379,7 +3765,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-user-questions",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -3398,7 +3784,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-util-code-language",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -3415,7 +3801,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-util-crypto",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -3432,7 +3818,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-util-time",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -3449,7 +3835,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-util-values",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -3466,7 +3852,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-util-workspace-path",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -3483,7 +3869,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-web",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -3491,18 +3877,20 @@
     ],
     "nodeBuiltins": [],
     "dshDeps": [
-      "@deepseek-ai/schemastery"
+      "@deepseek-ai/dsh-package-manifest",
+      "@deepseek-ai/schemastery",
+      "@deepseek-ai/dsh-typert-protocol"
     ],
     "hasNativeAddon": false,
     "hasChildProcess": false,
     "hasElectron": false,
     "usesProcess": true,
     "usesDynamicImport": false,
-    "jsFiles": 1
+    "jsFiles": 5
   },
   {
     "name": "@deepseek-ai/dsh-web-deepseek-api",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -3520,8 +3908,27 @@
     "jsFiles": 1
   },
   {
+    "name": "@deepseek-ai/dsh-web-fetch-http",
+    "version": "0.2.2-rc.5",
+    "tier": "L1",
+    "effectiveTier": "L1",
+    "reasons": [
+      "纯 JS"
+    ],
+    "nodeBuiltins": [],
+    "dshDeps": [
+      "@deepseek-ai/schemastery"
+    ],
+    "hasNativeAddon": false,
+    "hasChildProcess": false,
+    "hasElectron": false,
+    "usesProcess": false,
+    "usesDynamicImport": true,
+    "jsFiles": 1
+  },
+  {
     "name": "@deepseek-ai/dsh-web-search-deepseek",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -3540,7 +3947,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-workflow",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -3557,7 +3964,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-working-directory",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -3578,7 +3985,7 @@
   },
   {
     "name": "@deepseek-ai/schemastery",
-    "version": "3.18.5",
+    "version": "3.19.0",
     "tier": "L1",
     "effectiveTier": "L1",
     "reasons": [
@@ -3597,7 +4004,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-acp-app",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L2",
     "reasons": [
@@ -3618,7 +4025,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-agent-default-model",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L2",
     "reasons": [
@@ -3639,7 +4046,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-config-editor",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L2",
     "reasons": [
@@ -3662,7 +4069,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-experimental-cot-translation-bundle",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L2",
     "reasons": [
@@ -3683,7 +4090,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-experimental-ralph-bundle",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L2",
     "reasons": [
@@ -3704,7 +4111,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-experimental-session-search",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L2",
     "reasons": [
@@ -3724,8 +4131,33 @@
     "jsFiles": 1
   },
   {
+    "name": "@deepseek-ai/dsh-personalized-recommendations",
+    "version": "0.2.2-rc.5",
+    "tier": "L1",
+    "effectiveTier": "L2",
+    "reasons": [
+      "纯 JS",
+      "依赖 dsh-creation-recommendations 需要更高运行时"
+    ],
+    "nodeBuiltins": [],
+    "dshDeps": [
+      "@deepseek-ai/dsh-action-cards",
+      "@deepseek-ai/dsh-client-ui-action-cards",
+      "@deepseek-ai/dsh-creation-recommendations",
+      "@deepseek-ai/dsh-client-ui-creation-recommendations",
+      "@deepseek-ai/dsh-plugin-recommendations",
+      "@deepseek-ai/dsh-client-ui-plugin-recommendations"
+    ],
+    "hasNativeAddon": false,
+    "hasChildProcess": false,
+    "hasElectron": false,
+    "usesProcess": false,
+    "usesDynamicImport": false,
+    "jsFiles": 1
+  },
+  {
     "name": "@deepseek-ai/dsh-session",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L2",
     "reasons": [
@@ -3749,7 +4181,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-session-format-catalog",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L2",
     "reasons": [
@@ -3774,7 +4206,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-session-format-v1-to-v2",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L2",
     "reasons": [
@@ -3799,7 +4231,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-session-format-v3-to-v4",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L2",
     "reasons": [
@@ -3823,7 +4255,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-session-query",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L2",
     "reasons": [
@@ -3843,7 +4275,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-win32-process",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L2",
     "reasons": [
@@ -3863,14 +4295,17 @@
   },
   {
     "name": "@deepseek-ai/cordis-plugin-loader",
-    "version": "1.0.6",
+    "version": "1.1.0",
     "tier": "L2",
     "effectiveTier": "L2",
     "reasons": [
-      "需要 Node 内建：module"
+      "需要 Node 内建：module, fs"
     ],
     "nodeBuiltins": [
-      "module"
+      "fs",
+      "module",
+      "path",
+      "url"
     ],
     "dshDeps": [
       "@deepseek-ai/cosmokit",
@@ -3885,7 +4320,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-acp",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L2",
     "reasons": [
@@ -3911,7 +4346,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-agent",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L2",
     "reasons": [
@@ -3920,7 +4355,9 @@
     "nodeBuiltins": [
       "async_hooks"
     ],
-    "dshDeps": [],
+    "dshDeps": [
+      "@deepseek-ai/dsh-brand"
+    ],
     "hasNativeAddon": false,
     "hasChildProcess": false,
     "hasElectron": false,
@@ -3930,7 +4367,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-agent-instructions",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L2",
     "reasons": [
@@ -3955,7 +4392,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-agent-loop",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L2",
     "reasons": [
@@ -3978,7 +4415,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-anonymous-user-id",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L2",
     "reasons": [
@@ -3999,7 +4436,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-api-gateway",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L2",
     "reasons": [
@@ -4023,7 +4460,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-api-remotes",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L2",
     "reasons": [
@@ -4045,7 +4482,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-api-session-controller",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L2",
     "reasons": [
@@ -4060,6 +4497,7 @@
     "dshDeps": [
       "@deepseek-ai/dsh-brand",
       "@deepseek-ai/dsh-deque",
+      "@deepseek-ai/dsh-timeout",
       "@deepseek-ai/schemastery"
     ],
     "hasNativeAddon": false,
@@ -4067,11 +4505,11 @@
     "hasElectron": false,
     "usesProcess": true,
     "usesDynamicImport": true,
-    "jsFiles": 38
+    "jsFiles": 44
   },
   {
     "name": "@deepseek-ai/dsh-atomic-write",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L2",
     "reasons": [
@@ -4091,7 +4529,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-attachment-local",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L2",
     "reasons": [
@@ -4115,7 +4553,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-compaction-basic",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L2",
     "reasons": [
@@ -4138,7 +4576,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-cordis-host-runner",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L2",
     "reasons": [
@@ -4159,8 +4597,33 @@
     "jsFiles": 10
   },
   {
-    "name": "@deepseek-ai/dsh-deepseek-account-platform",
-    "version": "0.2.1-rc.5",
+    "name": "@deepseek-ai/dsh-creation-recommendations",
+    "version": "0.2.2-rc.5",
+    "tier": "L2",
+    "effectiveTier": "L2",
+    "reasons": [
+      "需要 Node 内建：crypto"
+    ],
+    "nodeBuiltins": [
+      "crypto",
+      "path",
+      "url"
+    ],
+    "dshDeps": [
+      "@deepseek-ai/dsh-client-ui-creation-recommendations",
+      "@deepseek-ai/dsh-action-cards",
+      "@deepseek-ai/dsh-client-ui-action-cards"
+    ],
+    "hasNativeAddon": false,
+    "hasChildProcess": false,
+    "hasElectron": false,
+    "usesProcess": false,
+    "usesDynamicImport": false,
+    "jsFiles": 5
+  },
+  {
+    "name": "@deepseek-ai/dsh-deepseek-account",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L2",
     "reasons": [
@@ -4179,11 +4642,35 @@
     "hasElectron": false,
     "usesProcess": false,
     "usesDynamicImport": false,
-    "jsFiles": 6
+    "jsFiles": 11
+  },
+  {
+    "name": "@deepseek-ai/dsh-deepseek-chat-import",
+    "version": "0.2.2-rc.5",
+    "tier": "L2",
+    "effectiveTier": "L2",
+    "reasons": [
+      "需要 Node 内建：crypto"
+    ],
+    "nodeBuiltins": [
+      "crypto",
+      "path"
+    ],
+    "dshDeps": [
+      "@deepseek-ai/dsh-brand",
+      "@deepseek-ai/dsh-typert-protocol",
+      "@deepseek-ai/schemastery"
+    ],
+    "hasNativeAddon": false,
+    "hasChildProcess": false,
+    "hasElectron": false,
+    "usesProcess": false,
+    "usesDynamicImport": true,
+    "jsFiles": 4
   },
   {
     "name": "@deepseek-ai/dsh-experimental-translator",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L2",
     "reasons": [
@@ -4205,23 +4692,25 @@
   },
   {
     "name": "@deepseek-ai/dsh-fs-local",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L2",
     "reasons": [
-      "需要 Node 内建：crypto, fs"
+      "需要 Node 内建：crypto, fs, os"
     ],
     "nodeBuiltins": [
       "buffer",
       "crypto",
       "events",
       "fs",
+      "os",
       "path",
       "url",
       "util"
     ],
     "dshDeps": [
-      "@deepseek-ai/schemastery"
+      "@deepseek-ai/schemastery",
+      "@deepseek-ai/dsh-fs-patch"
     ],
     "hasNativeAddon": false,
     "hasChildProcess": false,
@@ -4232,7 +4721,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-goal",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L2",
     "reasons": [
@@ -4253,14 +4742,15 @@
   },
   {
     "name": "@deepseek-ai/dsh-headless",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L2",
     "reasons": [
       "需要 Node 内建：crypto"
     ],
     "nodeBuiltins": [
-      "crypto"
+      "crypto",
+      "path"
     ],
     "dshDeps": [
       "@deepseek-ai/dsh-brand",
@@ -4277,7 +4767,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-home-paths",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L2",
     "reasons": [
@@ -4297,7 +4787,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-host-directory-picker-auto",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L2",
     "reasons": [
@@ -4319,7 +4809,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-host-directory-picker-browse",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L2",
     "reasons": [
@@ -4341,8 +4831,30 @@
     "jsFiles": 1
   },
   {
+    "name": "@deepseek-ai/dsh-host-frontend-static",
+    "version": "0.2.2-rc.5",
+    "tier": "L2",
+    "effectiveTier": "L2",
+    "reasons": [
+      "需要 Node 内建：crypto"
+    ],
+    "nodeBuiltins": [
+      "crypto",
+      "path"
+    ],
+    "dshDeps": [
+      "@deepseek-ai/schemastery"
+    ],
+    "hasNativeAddon": false,
+    "hasChildProcess": false,
+    "hasElectron": false,
+    "usesProcess": false,
+    "usesDynamicImport": false,
+    "jsFiles": 1
+  },
+  {
     "name": "@deepseek-ai/dsh-host-product-telemetry-otel",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L2",
     "reasons": [
@@ -4363,7 +4875,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-host-webserver",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L2",
     "reasons": [
@@ -4387,7 +4899,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-jobs-local",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L2",
     "reasons": [
@@ -4408,7 +4920,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-lazy-require",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L2",
     "reasons": [
@@ -4427,7 +4939,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-llm",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L2",
     "reasons": [
@@ -4447,13 +4959,13 @@
     "hasNativeAddon": false,
     "hasChildProcess": false,
     "hasElectron": false,
-    "usesProcess": false,
+    "usesProcess": true,
     "usesDynamicImport": false,
     "jsFiles": 16
   },
   {
     "name": "@deepseek-ai/dsh-llm-deepseek",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L2",
     "reasons": [
@@ -4478,13 +4990,14 @@
   },
   {
     "name": "@deepseek-ai/dsh-llm-pi-ai",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L2",
     "reasons": [
-      "需要 Node 内建：os"
+      "需要 Node 内建：crypto, os"
     ],
     "nodeBuiltins": [
+      "crypto",
       "os",
       "path"
     ],
@@ -4502,7 +5015,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-llm-retry",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L2",
     "reasons": [
@@ -4523,7 +5036,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-mcp-client",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L2",
     "reasons": [
@@ -4542,11 +5055,11 @@
     "hasElectron": false,
     "usesProcess": false,
     "usesDynamicImport": false,
-    "jsFiles": 1
+    "jsFiles": 14
   },
   {
     "name": "@deepseek-ai/dsh-message-feedback",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L2",
     "reasons": [
@@ -4569,7 +5082,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-otel",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L2",
     "reasons": [
@@ -4589,7 +5102,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-plugin-package-inventory-deepseek",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L2",
     "reasons": [
@@ -4614,7 +5127,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-pwsh-sandbox",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L2",
     "reasons": [
@@ -4633,7 +5146,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-repeat-tool-reminder",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L2",
     "reasons": [
@@ -4654,7 +5167,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-sandbox",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L2",
     "reasons": [
@@ -4662,7 +5175,8 @@
     ],
     "nodeBuiltins": [
       "fs",
-      "os"
+      "os",
+      "path"
     ],
     "dshDeps": [
       "@deepseek-ai/dsh-util-values"
@@ -4676,7 +5190,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-schedule",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L2",
     "reasons": [
@@ -4697,8 +5211,32 @@
     "jsFiles": 11
   },
   {
+    "name": "@deepseek-ai/dsh-sdk-jsonrpc-server",
+    "version": "0.2.2-rc.5",
+    "tier": "L2",
+    "effectiveTier": "L2",
+    "reasons": [
+      "需要 Node 内建：async_hooks, crypto"
+    ],
+    "nodeBuiltins": [
+      "async_hooks",
+      "crypto",
+      "path"
+    ],
+    "dshDeps": [
+      "@deepseek-ai/dsh-brand",
+      "@deepseek-ai/schemastery"
+    ],
+    "hasNativeAddon": false,
+    "hasChildProcess": false,
+    "hasElectron": false,
+    "usesProcess": true,
+    "usesDynamicImport": false,
+    "jsFiles": 1
+  },
+  {
     "name": "@deepseek-ai/dsh-sdk-protocol",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L2",
     "reasons": [
@@ -4718,7 +5256,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-session-format-v2-to-v3",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L2",
     "reasons": [
@@ -4741,7 +5279,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-session-query-sqlite",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L2",
     "reasons": [
@@ -4763,7 +5301,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-session-telemetry-otel",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L2",
     "reasons": [
@@ -4784,7 +5322,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-settings",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L2",
     "reasons": [
@@ -4809,7 +5347,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-skill-filesystem",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L2",
     "reasons": [
@@ -4831,7 +5369,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-spill-local",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L2",
     "reasons": [
@@ -4855,7 +5393,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-storage-json",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L2",
     "reasons": [
@@ -4877,7 +5415,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-subagent",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L2",
     "reasons": [
@@ -4903,7 +5441,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-subprocess",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L2",
     "reasons": [
@@ -4922,7 +5460,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-tmux-context",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L2",
     "reasons": [
@@ -4943,7 +5481,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-tool-skill",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L2",
     "reasons": [
@@ -4964,7 +5502,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-typert-loader",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L2",
     "reasons": [
@@ -4988,7 +5526,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-user-approval",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L2",
     "reasons": [
@@ -5008,29 +5546,8 @@
     "jsFiles": 3
   },
   {
-    "name": "@deepseek-ai/dsh-web-fetch-http",
-    "version": "0.2.1-rc.5",
-    "tier": "L2",
-    "effectiveTier": "L2",
-    "reasons": [
-      "需要 Node 内建：net"
-    ],
-    "nodeBuiltins": [
-      "net"
-    ],
-    "dshDeps": [
-      "@deepseek-ai/schemastery"
-    ],
-    "hasNativeAddon": false,
-    "hasChildProcess": false,
-    "hasElectron": false,
-    "usesProcess": false,
-    "usesDynamicImport": true,
-    "jsFiles": 1
-  },
-  {
     "name": "@deepseek-ai/dsh-workflow-ptc",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L2",
     "reasons": [
@@ -5055,7 +5572,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-workspace",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L2",
     "reasons": [
@@ -5077,7 +5594,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-agent-preset-registry",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L3",
     "reasons": [
@@ -5097,8 +5614,33 @@
     "jsFiles": 11
   },
   {
+    "name": "@deepseek-ai/dsh-api-workspace-files",
+    "version": "0.2.2-rc.5",
+    "tier": "L1",
+    "effectiveTier": "L3",
+    "reasons": [
+      "只用轻内建：path",
+      "依赖 dsh-util-ripgrep 需要更高运行时"
+    ],
+    "nodeBuiltins": [
+      "path"
+    ],
+    "dshDeps": [
+      "@deepseek-ai/dsh-deque",
+      "@deepseek-ai/dsh-typert-protocol",
+      "@deepseek-ai/schemastery",
+      "@deepseek-ai/dsh-util-ripgrep"
+    ],
+    "hasNativeAddon": false,
+    "hasChildProcess": false,
+    "hasElectron": false,
+    "usesProcess": false,
+    "usesDynamicImport": false,
+    "jsFiles": 13
+  },
+  {
     "name": "@deepseek-ai/dsh-base",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L3",
     "reasons": [
@@ -5107,13 +5649,16 @@
     ],
     "nodeBuiltins": [],
     "dshDeps": [
-      "@deepseek-ai/dsh-hmr",
       "@deepseek-ai/cordis-plugin-timer",
       "@deepseek-ai/dsh-agent",
       "@deepseek-ai/dsh-agent-default-model",
+      "@deepseek-ai/dsh-agent-instructions",
       "@deepseek-ai/dsh-agent-loop",
+      "@deepseek-ai/dsh-agent-team",
+      "@deepseek-ai/dsh-api-gateway",
+      "@deepseek-ai/dsh-api-remote-access",
       "@deepseek-ai/dsh-attachment-local",
-      "@deepseek-ai/dsh-shell-env",
+      "@deepseek-ai/dsh-authorization",
       "@deepseek-ai/dsh-bash-sandbox",
       "@deepseek-ai/dsh-command-compact",
       "@deepseek-ai/dsh-command-feedback",
@@ -5122,24 +5667,29 @@
       "@deepseek-ai/dsh-compaction-basic",
       "@deepseek-ai/dsh-compaction-image-offload",
       "@deepseek-ai/dsh-compaction-tool-result-pruner",
+      "@deepseek-ai/dsh-config-editor",
       "@deepseek-ai/dsh-credentials-local",
+      "@deepseek-ai/dsh-deepseek-account",
       "@deepseek-ai/dsh-deepseek-llm-api-extensions",
-      "@deepseek-ai/dsh-plugin-package-inventory-deepseek",
       "@deepseek-ai/dsh-fs-local",
       "@deepseek-ai/dsh-fs-observation-policy",
       "@deepseek-ai/dsh-fs-sandbox",
       "@deepseek-ai/dsh-goal",
       "@deepseek-ai/dsh-goal-round-driver",
-      "@deepseek-ai/dsh-api-gateway",
-      "@deepseek-ai/dsh-api-remote-access",
+      "@deepseek-ai/dsh-hmr",
+      "@deepseek-ai/dsh-jobs-local",
       "@deepseek-ai/dsh-llm",
-      "@deepseek-ai/dsh-llm-deepseek-api-key",
       "@deepseek-ai/dsh-llm-deepseek-account",
+      "@deepseek-ai/dsh-llm-deepseek-api-key",
       "@deepseek-ai/dsh-llm-pi-ai",
       "@deepseek-ai/dsh-llm-retry",
       "@deepseek-ai/dsh-mcp-resources",
+      "@deepseek-ai/dsh-otel",
       "@deepseek-ai/dsh-permission-presets",
       "@deepseek-ai/dsh-plan-mode",
+      "@deepseek-ai/dsh-plugin-manager",
+      "@deepseek-ai/dsh-plugin-package-inventory-deepseek",
+      "@deepseek-ai/dsh-ptc-runtime-node",
       "@deepseek-ai/dsh-pwsh-sandbox",
       "@deepseek-ai/dsh-repeat-tool-reminder",
       "@deepseek-ai/dsh-sandbox-local",
@@ -5154,6 +5704,8 @@
       "@deepseek-ai/dsh-session-telemetry-otel",
       "@deepseek-ai/dsh-session-title",
       "@deepseek-ai/dsh-session-title-first-prompt-llm",
+      "@deepseek-ai/dsh-settings",
+      "@deepseek-ai/dsh-shell-env",
       "@deepseek-ai/dsh-skill",
       "@deepseek-ai/dsh-skill-filesystem",
       "@deepseek-ai/dsh-spill-local",
@@ -5166,42 +5718,36 @@
       "@deepseek-ai/dsh-subagent-spawn-in-process",
       "@deepseek-ai/dsh-subprocess-local",
       "@deepseek-ai/dsh-system-prompt",
-      "@deepseek-ai/dsh-jobs-local",
-      "@deepseek-ai/dsh-tool-call-timeout-policy",
       "@deepseek-ai/dsh-token-meter",
+      "@deepseek-ai/dsh-tool-agent-team",
       "@deepseek-ai/dsh-tool-bash",
-      "@deepseek-ai/dsh-tool-present",
+      "@deepseek-ai/dsh-tool-call-timeout-policy",
+      "@deepseek-ai/dsh-tool-executor-native",
+      "@deepseek-ai/dsh-tool-executor-ptc",
       "@deepseek-ai/dsh-tool-fs",
       "@deepseek-ai/dsh-tool-fs-search",
       "@deepseek-ai/dsh-tool-goal",
+      "@deepseek-ai/dsh-tool-jobs",
+      "@deepseek-ai/dsh-tool-present",
       "@deepseek-ai/dsh-tool-pwsh",
       "@deepseek-ai/dsh-tool-skill",
       "@deepseek-ai/dsh-tool-subagent",
       "@deepseek-ai/dsh-tool-subagent-control",
-      "@deepseek-ai/dsh-tool-jobs",
       "@deepseek-ai/dsh-tool-todo",
       "@deepseek-ai/dsh-tool-web",
       "@deepseek-ai/dsh-tool-workflow",
+      "@deepseek-ai/dsh-tool-working-directory",
       "@deepseek-ai/dsh-tools",
       "@deepseek-ai/dsh-typert-loader",
       "@deepseek-ai/dsh-typert-registry",
       "@deepseek-ai/dsh-user-approval",
       "@deepseek-ai/dsh-user-questions",
       "@deepseek-ai/dsh-web",
+      "@deepseek-ai/dsh-web-deepseek-api",
       "@deepseek-ai/dsh-web-fetch-http",
       "@deepseek-ai/dsh-web-search-deepseek",
       "@deepseek-ai/dsh-workflow-ptc",
-      "@deepseek-ai/dsh-agent-instructions",
-      "@deepseek-ai/dsh-ptc-runtime-node",
-      "@deepseek-ai/dsh-plugin-manager",
-      "@deepseek-ai/dsh-authorization",
-      "@deepseek-ai/dsh-deepseek-account-platform",
-      "@deepseek-ai/dsh-config-editor",
-      "@deepseek-ai/dsh-settings",
-      "@deepseek-ai/dsh-otel",
-      "@deepseek-ai/dsh-working-directory",
-      "@deepseek-ai/dsh-tool-working-directory",
-      "@deepseek-ai/dsh-web-deepseek-api"
+      "@deepseek-ai/dsh-working-directory"
     ],
     "hasNativeAddon": false,
     "hasChildProcess": false,
@@ -5211,19 +5757,65 @@
     "jsFiles": 1
   },
   {
-    "name": "@deepseek-ai/dsh-experimental-agent-team-profile",
-    "version": "0.2.1-rc.5",
+    "name": "@deepseek-ai/dsh-cua-bundle",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L3",
     "reasons": [
       "纯 JS",
-      "依赖 dsh-experimental-agent-team 需要更高运行时"
+      "依赖 dsh-cua 需要更高运行时"
     ],
     "nodeBuiltins": [],
     "dshDeps": [
-      "@deepseek-ai/dsh-experimental-agent-team",
-      "@deepseek-ai/dsh-experimental-client-ui-agent-team",
-      "@deepseek-ai/dsh-experimental-tool-agent-team"
+      "@deepseek-ai/dsh-computer-use",
+      "@deepseek-ai/dsh-cua"
+    ],
+    "hasNativeAddon": false,
+    "hasChildProcess": false,
+    "hasElectron": false,
+    "usesProcess": false,
+    "usesDynamicImport": false,
+    "jsFiles": 1
+  },
+  {
+    "name": "@deepseek-ai/dsh-experimental-forge-bundle",
+    "version": "0.2.2-rc.5",
+    "tier": "L1",
+    "effectiveTier": "L3",
+    "reasons": [
+      "纯 JS",
+      "依赖 dsh-experimental-client-ui-forge 需要更高运行时"
+    ],
+    "nodeBuiltins": [],
+    "dshDeps": [
+      "@deepseek-ai/dsh-experimental-client-ui-forge",
+      "@deepseek-ai/dsh-experimental-forge",
+      "@deepseek-ai/dsh-experimental-forge-github",
+      "@deepseek-ai/dsh-experimental-forge-session",
+      "@deepseek-ai/dsh-experimental-tool-worktree",
+      "@deepseek-ai/dsh-experimental-worktree"
+    ],
+    "hasNativeAddon": false,
+    "hasChildProcess": false,
+    "hasElectron": false,
+    "usesProcess": false,
+    "usesDynamicImport": false,
+    "jsFiles": 1
+  },
+  {
+    "name": "@deepseek-ai/dsh-experimental-inspector-profile",
+    "version": "0.2.2-rc.5",
+    "tier": "L1",
+    "effectiveTier": "L3",
+    "reasons": [
+      "纯 JS",
+      "依赖 dsh-experimental-inspector 需要更高运行时"
+    ],
+    "nodeBuiltins": [],
+    "dshDeps": [
+      "@deepseek-ai/dsh-experimental-inspector",
+      "@deepseek-ai/dsh-experimental-session-inspector",
+      "@deepseek-ai/dsh-experimental-client-ui-stats"
     ],
     "hasNativeAddon": false,
     "hasChildProcess": false,
@@ -5234,7 +5826,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-experimental-plugin-market-bundle",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L3",
     "reasons": [
@@ -5255,7 +5847,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-experimental-terminal-bundle",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L3",
     "reasons": [
@@ -5266,7 +5858,7 @@
     "dshDeps": [
       "@deepseek-ai/dsh-tool-terminal",
       "@deepseek-ai/dsh-terminal",
-      "@deepseek-ai/dsh-terminal-bash"
+      "@deepseek-ai/dsh-terminal-panel"
     ],
     "hasNativeAddon": false,
     "hasChildProcess": false,
@@ -5277,7 +5869,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-experimental-tool-worktree",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L3",
     "reasons": [
@@ -5297,7 +5889,7 @@
   },
   {
     "name": "@deepseek-ai/dsh-experimental-voice-input-bundle",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L1",
     "effectiveTier": "L3",
     "reasons": [
@@ -5319,85 +5911,8 @@
     "jsFiles": 1
   },
   {
-    "name": "@deepseek-ai/dsh-sdk-app",
-    "version": "0.2.1-rc.5",
-    "tier": "L1",
-    "effectiveTier": "L3",
-    "reasons": [
-      "纯 JS",
-      "依赖 dsh-skill-office 需要更高运行时"
-    ],
-    "nodeBuiltins": [],
-    "dshDeps": [
-      "@deepseek-ai/dsh-cmdline",
-      "@deepseek-ai/dsh-sdk-jsonrpc-server",
-      "@deepseek-ai/schemastery",
-      "@deepseek-ai/dsh-skill-office",
-      "@deepseek-ai/dsh-tool-workspace-dependencies"
-    ],
-    "hasNativeAddon": false,
-    "hasChildProcess": false,
-    "hasElectron": false,
-    "usesProcess": false,
-    "usesDynamicImport": false,
-    "jsFiles": 1
-  },
-  {
-    "name": "@deepseek-ai/dsh-sdk-minimal",
-    "version": "0.2.1-rc.5",
-    "tier": "L1",
-    "effectiveTier": "L3",
-    "reasons": [
-      "纯 JS",
-      "依赖 dsh-sandbox-local 需要更高运行时"
-    ],
-    "nodeBuiltins": [],
-    "dshDeps": [
-      "@deepseek-ai/cordis-plugin-timer",
-      "@deepseek-ai/dsh-agent",
-      "@deepseek-ai/dsh-agent-loop",
-      "@deepseek-ai/dsh-attachment-local",
-      "@deepseek-ai/dsh-compaction-basic",
-      "@deepseek-ai/dsh-compaction-image-offload",
-      "@deepseek-ai/dsh-deepseek-llm-api-extensions",
-      "@deepseek-ai/dsh-jobs-local",
-      "@deepseek-ai/dsh-llm",
-      "@deepseek-ai/dsh-llm-deepseek-api-key",
-      "@deepseek-ai/dsh-llm-retry",
-      "@deepseek-ai/dsh-mcp-resources",
-      "@deepseek-ai/dsh-plugin-package-inventory-deepseek",
-      "@deepseek-ai/dsh-sandbox-local",
-      "@deepseek-ai/dsh-sandbox-policy",
-      "@deepseek-ai/dsh-sdk-app",
-      "@deepseek-ai/dsh-sdk-jsonrpc-server",
-      "@deepseek-ai/dsh-session",
-      "@deepseek-ai/dsh-session-log-deepseek",
-      "@deepseek-ai/dsh-session-persistence-jsonl",
-      "@deepseek-ai/dsh-session-projection",
-      "@deepseek-ai/dsh-session-title",
-      "@deepseek-ai/dsh-subprocess-local",
-      "@deepseek-ai/dsh-system-prompt",
-      "@deepseek-ai/dsh-terminal",
-      "@deepseek-ai/dsh-terminal-bash",
-      "@deepseek-ai/dsh-token-meter",
-      "@deepseek-ai/dsh-tool-bash-persistent",
-      "@deepseek-ai/dsh-tool-fs",
-      "@deepseek-ai/dsh-tool-pwsh-persistent",
-      "@deepseek-ai/dsh-tools",
-      "@deepseek-ai/dsh-working-directory",
-      "@deepseek-ai/dsh-tool-working-directory",
-      "@deepseek-ai/dsh-fs-local"
-    ],
-    "hasNativeAddon": false,
-    "hasChildProcess": false,
-    "hasElectron": false,
-    "usesProcess": false,
-    "usesDynamicImport": false,
-    "jsFiles": 1
-  },
-  {
     "name": "@deepseek-ai/dsh-api-workspace-controller",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L3",
     "reasons": [
@@ -5421,36 +5936,40 @@
     "jsFiles": 14
   },
   {
-    "name": "@deepseek-ai/dsh-office-to-pdf",
-    "version": "0.2.1-rc.5",
+    "name": "@deepseek-ai/dsh-experimental-inspector",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L3",
     "reasons": [
-      "需要 Node 内建：crypto, os, fs",
-      "依赖 libreoffice-kit 需要更高运行时"
+      "需要 Node 内建：fs, net, crypto, os, worker_threads",
+      "依赖 dsh-app-boot 需要更高运行时"
     ],
     "nodeBuiltins": [
+      "buffer",
       "crypto",
       "fs",
+      "http",
+      "inspector",
+      "net",
       "os",
-      "path"
+      "url",
+      "worker_threads"
     ],
     "dshDeps": [
-      "@deepseek-ai/libreoffice-kit",
-      "@deepseek-ai/schemastery",
-      "@deepseek-ai/dsh-brand",
-      "@deepseek-ai/dsh-typert-protocol"
+      "@deepseek-ai/dsh-app-boot",
+      "@deepseek-ai/dsh-util-crypto",
+      "@deepseek-ai/schemastery"
     ],
     "hasNativeAddon": false,
     "hasChildProcess": false,
     "hasElectron": false,
-    "usesProcess": false,
-    "usesDynamicImport": false,
-    "jsFiles": 9
+    "usesProcess": true,
+    "usesDynamicImport": true,
+    "jsFiles": 146
   },
   {
     "name": "@deepseek-ai/dsh-plugin-manager",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L3",
     "reasons": [
@@ -5468,31 +5987,40 @@
     "dshDeps": [
       "@deepseek-ai/dsh-app-boot",
       "@deepseek-ai/dsh-atomic-write",
+      "@deepseek-ai/dsh-official-bundles",
       "@deepseek-ai/schemastery",
-      "@deepseek-ai/dsh-util-values"
+      "@deepseek-ai/dsh-util-values",
+      "@deepseek-ai/dsh-plugin-detail",
+      "@deepseek-ai/dsh-timeout"
     ],
     "hasNativeAddon": false,
     "hasChildProcess": false,
     "hasElectron": false,
     "usesProcess": true,
     "usesDynamicImport": false,
-    "jsFiles": 16
+    "jsFiles": 20
   },
   {
     "name": "@deepseek-ai/dsh-plugin-market",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L2",
     "effectiveTier": "L3",
     "reasons": [
-      "需要 Node 内建：worker_threads",
+      "需要 Node 内建：crypto, fs, worker_threads",
       "依赖 dsh-app-boot 需要更高运行时"
     ],
     "nodeBuiltins": [
+      "crypto",
+      "fs",
+      "path",
       "worker_threads"
     ],
     "dshDeps": [
       "@deepseek-ai/dsh-app-boot",
+      "@deepseek-ai/dsh-atomic-write",
+      "@deepseek-ai/dsh-brand",
       "@deepseek-ai/dsh-package-manifest",
+      "@deepseek-ai/dsh-plugin-detail",
       "@deepseek-ai/dsh-plugin-market-index",
       "@deepseek-ai/dsh-timeout",
       "@deepseek-ai/dsh-util-values",
@@ -5503,42 +6031,882 @@
     "hasElectron": false,
     "usesProcess": true,
     "usesDynamicImport": true,
-    "jsFiles": 12
+    "jsFiles": 15
   },
   {
-    "name": "@deepseek-ai/dsh-skill-office",
-    "version": "0.2.1-rc.5",
-    "tier": "L2",
+    "name": "@deepseek-ai/dsh-api-terminal-controller",
+    "version": "0.2.2-rc.5",
+    "tier": "L3",
     "effectiveTier": "L3",
     "reasons": [
-      "需要 Node 内建：fs",
-      "依赖 libreoffice-kit 需要更高运行时"
+      "使用 child_process"
     ],
     "nodeBuiltins": [
-      "fs",
-      "path",
-      "sea",
-      "url"
+      "crypto"
     ],
     "dshDeps": [
-      "@deepseek-ai/libreoffice-kit",
+      "@deepseek-ai/dsh-deque",
+      "@deepseek-ai/dsh-lazy-require",
+      "@deepseek-ai/dsh-typert-protocol",
+      "@deepseek-ai/dsh-util-values",
       "@deepseek-ai/schemastery"
     ],
     "hasNativeAddon": false,
+    "hasChildProcess": true,
+    "hasElectron": false,
+    "usesProcess": false,
+    "usesDynamicImport": true,
+    "jsFiles": 20
+  },
+  {
+    "name": "@deepseek-ai/dsh-app-boot",
+    "version": "0.2.2-rc.5",
+    "tier": "L3",
+    "effectiveTier": "L3",
+    "reasons": [
+      "含原生扩展（.node / node-gyp）"
+    ],
+    "nodeBuiltins": [
+      "fs",
+      "module",
+      "path",
+      "url",
+      "util",
+      "worker_threads"
+    ],
+    "dshDeps": [
+      "@deepseek-ai/dsh-atomic-write",
+      "@deepseek-ai/dsh-official-bundles",
+      "@deepseek-ai/dsh-package-manifest",
+      "@deepseek-ai/dsh-native-command"
+    ],
+    "hasNativeAddon": true,
     "hasChildProcess": false,
+    "hasElectron": false,
+    "usesProcess": true,
+    "usesDynamicImport": true,
+    "jsFiles": 2
+  },
+  {
+    "name": "@deepseek-ai/dsh-bash-local",
+    "version": "0.2.2-rc.5",
+    "tier": "L3",
+    "effectiveTier": "L3",
+    "reasons": [
+      "使用 child_process"
+    ],
+    "nodeBuiltins": [],
+    "dshDeps": [
+      "@deepseek-ai/schemastery"
+    ],
+    "hasNativeAddon": false,
+    "hasChildProcess": true,
     "hasElectron": false,
     "usesProcess": true,
     "usesDynamicImport": false,
     "jsFiles": 1
   },
   {
-    "name": "@deepseek-ai/dsh",
-    "version": "0.2.1-rc.5",
+    "name": "@deepseek-ai/dsh-cua",
+    "version": "0.2.2-rc.5",
+    "tier": "L3",
+    "effectiveTier": "L3",
+    "reasons": [
+      "使用 child_process"
+    ],
+    "nodeBuiltins": [
+      "buffer",
+      "crypto",
+      "fs",
+      "os",
+      "path"
+    ],
+    "dshDeps": [
+      "@deepseek-ai/schemastery",
+      "@deepseek-ai/dsh-atomic-write",
+      "@deepseek-ai/dsh-typert-protocol",
+      "@deepseek-ai/dsh-computer-use",
+      "@deepseek-ai/dsh-storage-domain"
+    ],
+    "hasNativeAddon": false,
+    "hasChildProcess": true,
+    "hasElectron": false,
+    "usesProcess": true,
+    "usesDynamicImport": true,
+    "jsFiles": 13
+  },
+  {
+    "name": "@deepseek-ai/dsh-experimental-client-ui-forge",
+    "version": "0.2.2-rc.5",
+    "tier": "L3",
+    "effectiveTier": "L3",
+    "reasons": [
+      "使用 child_process",
+      "调用了外部程序 \"git\""
+    ],
+    "nodeBuiltins": [
+      "buffer",
+      "crypto",
+      "path",
+      "util"
+    ],
+    "dshDeps": [
+      "@deepseek-ai/schemastery",
+      "@deepseek-ai/dsh-util-values",
+      "@deepseek-ai/dsh-typert-protocol",
+      "@deepseek-ai/dsh-storage-domain"
+    ],
+    "hasNativeAddon": false,
+    "hasChildProcess": true,
+    "hasElectron": false,
+    "usesProcess": false,
+    "usesDynamicImport": true,
+    "jsFiles": 4
+  },
+  {
+    "name": "@deepseek-ai/dsh-experimental-liveshare",
+    "version": "0.2.2-rc.5",
+    "tier": "L3",
+    "effectiveTier": "L3",
+    "reasons": [
+      "使用 child_process"
+    ],
+    "nodeBuiltins": [
+      "child_process",
+      "crypto",
+      "fs",
+      "module",
+      "os",
+      "path",
+      "url"
+    ],
+    "dshDeps": [
+      "@deepseek-ai/dsh-atomic-write",
+      "@deepseek-ai/dsh-brand",
+      "@deepseek-ai/dsh-experimental-liveshare-protocol",
+      "@deepseek-ai/dsh-http-proxy",
+      "@deepseek-ai/dsh-official-bundles",
+      "@deepseek-ai/dsh-session",
+      "@deepseek-ai/dsh-typert-protocol",
+      "@deepseek-ai/dsh-util-values"
+    ],
+    "hasNativeAddon": false,
+    "hasChildProcess": true,
+    "hasElectron": false,
+    "usesProcess": true,
+    "usesDynamicImport": true,
+    "jsFiles": 6
+  },
+  {
+    "name": "@deepseek-ai/dsh-experimental-speech-to-text-sensevoice",
+    "version": "0.2.2-rc.5",
+    "tier": "L3",
+    "effectiveTier": "L3",
+    "reasons": [
+      "使用 child_process"
+    ],
+    "nodeBuiltins": [
+      "crypto",
+      "fs",
+      "http",
+      "module",
+      "path",
+      "stream",
+      "url"
+    ],
+    "dshDeps": [
+      "@deepseek-ai/schemastery",
+      "@deepseek-ai/dsh-timeout"
+    ],
+    "hasNativeAddon": false,
+    "hasChildProcess": true,
+    "hasElectron": false,
+    "usesProcess": true,
+    "usesDynamicImport": false,
+    "jsFiles": 2
+  },
+  {
+    "name": "@deepseek-ai/dsh-experimental-worktree",
+    "version": "0.2.2-rc.5",
+    "tier": "L3",
+    "effectiveTier": "L3",
+    "reasons": [
+      "使用 child_process",
+      "调用了外部程序 \"git\""
+    ],
+    "nodeBuiltins": [
+      "crypto",
+      "path"
+    ],
+    "dshDeps": [
+      "@deepseek-ai/schemastery",
+      "@deepseek-ai/dsh-timeout"
+    ],
+    "hasNativeAddon": false,
+    "hasChildProcess": true,
+    "hasElectron": false,
+    "usesProcess": true,
+    "usesDynamicImport": false,
+    "jsFiles": 9
+  },
+  {
+    "name": "@deepseek-ai/dsh-hmr",
+    "version": "0.2.2-rc.5",
     "tier": "L3",
     "effectiveTier": "L3",
     "reasons": [
       "含原生扩展（.node / node-gyp）"
     ],
+    "nodeBuiltins": [
+      "async_hooks",
+      "buffer",
+      "fs",
+      "module",
+      "os",
+      "path",
+      "url"
+    ],
+    "dshDeps": [
+      "@deepseek-ai/schemastery"
+    ],
+    "hasNativeAddon": true,
+    "hasChildProcess": false,
+    "hasElectron": false,
+    "usesProcess": true,
+    "usesDynamicImport": true,
+    "jsFiles": 1
+  },
+  {
+    "name": "@deepseek-ai/dsh-host-directory-picker-native",
+    "version": "0.2.2-rc.5",
+    "tier": "L3",
+    "effectiveTier": "L3",
+    "reasons": [
+      "使用 child_process"
+    ],
+    "nodeBuiltins": [
+      "child_process",
+      "url"
+    ],
+    "dshDeps": [
+      "@deepseek-ai/dsh-host-directory-picker",
+      "@deepseek-ai/dsh-native-command"
+    ],
+    "hasNativeAddon": false,
+    "hasChildProcess": true,
+    "hasElectron": false,
+    "usesProcess": true,
+    "usesDynamicImport": true,
+    "jsFiles": 2
+  },
+  {
+    "name": "@deepseek-ai/dsh-host-open-in-app",
+    "version": "0.2.2-rc.5",
+    "tier": "L3",
+    "effectiveTier": "L3",
+    "reasons": [
+      "使用 child_process"
+    ],
+    "nodeBuiltins": [
+      "child_process",
+      "os",
+      "path"
+    ],
+    "dshDeps": [
+      "@deepseek-ai/dsh-launch-environment",
+      "@deepseek-ai/dsh-native-command",
+      "@deepseek-ai/dsh-subprocess",
+      "@deepseek-ai/schemastery"
+    ],
+    "hasNativeAddon": false,
+    "hasChildProcess": true,
+    "hasElectron": false,
+    "usesProcess": true,
+    "usesDynamicImport": false,
+    "jsFiles": 7
+  },
+  {
+    "name": "@deepseek-ai/dsh-native-command",
+    "version": "0.2.2-rc.5",
+    "tier": "L3",
+    "effectiveTier": "L3",
+    "reasons": [
+      "使用 child_process"
+    ],
+    "nodeBuiltins": [
+      "child_process",
+      "os",
+      "path",
+      "url"
+    ],
+    "dshDeps": [],
+    "hasNativeAddon": false,
+    "hasChildProcess": true,
+    "hasElectron": false,
+    "usesProcess": true,
+    "usesDynamicImport": true,
+    "jsFiles": 10
+  },
+  {
+    "name": "@deepseek-ai/dsh-ptc-runtime-node",
+    "version": "0.2.2-rc.5",
+    "tier": "L3",
+    "effectiveTier": "L3",
+    "reasons": [
+      "使用 child_process"
+    ],
+    "nodeBuiltins": [
+      "async_hooks",
+      "buffer",
+      "crypto",
+      "module",
+      "net",
+      "path",
+      "repl",
+      "stream",
+      "url",
+      "util",
+      "vm"
+    ],
+    "dshDeps": [
+      "@deepseek-ai/dsh-util-values",
+      "@deepseek-ai/schemastery"
+    ],
+    "hasNativeAddon": false,
+    "hasChildProcess": true,
+    "hasElectron": false,
+    "usesProcess": true,
+    "usesDynamicImport": true,
+    "jsFiles": 4
+  },
+  {
+    "name": "@deepseek-ai/dsh-pwsh-local",
+    "version": "0.2.2-rc.5",
+    "tier": "L3",
+    "effectiveTier": "L3",
+    "reasons": [
+      "使用 child_process"
+    ],
+    "nodeBuiltins": [
+      "fs",
+      "path"
+    ],
+    "dshDeps": [
+      "@deepseek-ai/schemastery"
+    ],
+    "hasNativeAddon": false,
+    "hasChildProcess": true,
+    "hasElectron": false,
+    "usesProcess": true,
+    "usesDynamicImport": false,
+    "jsFiles": 1
+  },
+  {
+    "name": "@deepseek-ai/dsh-sandbox-local",
+    "version": "0.2.2-rc.5",
+    "tier": "L3",
+    "effectiveTier": "L3",
+    "reasons": [
+      "使用 child_process",
+      "含原生扩展（.node / node-gyp）"
+    ],
+    "nodeBuiltins": [
+      "child_process",
+      "fs",
+      "os",
+      "path",
+      "url"
+    ],
+    "dshDeps": [
+      "@deepseek-ai/dsh-sandbox-windows-acl",
+      "@deepseek-ai/dsh-util-values",
+      "@deepseek-ai/node-addon-system",
+      "@deepseek-ai/schemastery"
+    ],
+    "hasNativeAddon": true,
+    "hasChildProcess": true,
+    "hasElectron": false,
+    "usesProcess": true,
+    "usesDynamicImport": false,
+    "jsFiles": 1
+  },
+  {
+    "name": "@deepseek-ai/dsh-sandbox-windows-acl",
+    "version": "0.2.2-rc.5",
+    "tier": "L3",
+    "effectiveTier": "L3",
+    "reasons": [
+      "使用 child_process"
+    ],
+    "nodeBuiltins": [
+      "crypto",
+      "fs",
+      "os",
+      "path",
+      "url"
+    ],
+    "dshDeps": [
+      "@deepseek-ai/dsh-lazy-require",
+      "@deepseek-ai/dsh-win32-process"
+    ],
+    "hasNativeAddon": false,
+    "hasChildProcess": true,
+    "hasElectron": false,
+    "usesProcess": true,
+    "usesDynamicImport": false,
+    "jsFiles": 3
+  },
+  {
+    "name": "@deepseek-ai/dsh-session-persistence-jsonl",
+    "version": "0.2.2-rc.5",
+    "tier": "L3",
+    "effectiveTier": "L3",
+    "reasons": [
+      "含原生扩展（.node / node-gyp）"
+    ],
+    "nodeBuiltins": [
+      "buffer",
+      "crypto",
+      "fs",
+      "module",
+      "path",
+      "perf_hooks",
+      "stream",
+      "url",
+      "util",
+      "worker_threads",
+      "zlib"
+    ],
+    "dshDeps": [
+      "@deepseek-ai/dsh-llm",
+      "@deepseek-ai/dsh-session-format",
+      "@deepseek-ai/dsh-session-format-catalog",
+      "@deepseek-ai/dsh-session-format-v3-to-v4",
+      "@deepseek-ai/node-addon-system",
+      "@deepseek-ai/schemastery"
+    ],
+    "hasNativeAddon": true,
+    "hasChildProcess": false,
+    "hasElectron": false,
+    "usesProcess": true,
+    "usesDynamicImport": true,
+    "jsFiles": 2
+  },
+  {
+    "name": "@deepseek-ai/dsh-subprocess-local",
+    "version": "0.2.2-rc.5",
+    "tier": "L3",
+    "effectiveTier": "L3",
+    "reasons": [
+      "使用 child_process"
+    ],
+    "nodeBuiltins": [
+      "buffer",
+      "child_process",
+      "crypto",
+      "fs",
+      "os",
+      "path",
+      "stream",
+      "url",
+      "util"
+    ],
+    "dshDeps": [
+      "@deepseek-ai/dsh-lazy-require",
+      "@deepseek-ai/dsh-win32-process"
+    ],
+    "hasNativeAddon": false,
+    "hasChildProcess": true,
+    "hasElectron": false,
+    "usesProcess": true,
+    "usesDynamicImport": false,
+    "jsFiles": 5
+  },
+  {
+    "name": "@deepseek-ai/dsh-terminal",
+    "version": "0.2.2-rc.5",
+    "tier": "L3",
+    "effectiveTier": "L3",
+    "reasons": [
+      "使用 child_process"
+    ],
+    "nodeBuiltins": [],
+    "dshDeps": [],
+    "hasNativeAddon": false,
+    "hasChildProcess": true,
+    "hasElectron": false,
+    "usesProcess": false,
+    "usesDynamicImport": false,
+    "jsFiles": 1
+  },
+  {
+    "name": "@deepseek-ai/dsh-terminal-bash",
+    "version": "0.2.2-rc.5",
+    "tier": "L3",
+    "effectiveTier": "L3",
+    "reasons": [
+      "使用 child_process"
+    ],
+    "nodeBuiltins": [
+      "buffer"
+    ],
+    "dshDeps": [
+      "@deepseek-ai/dsh-lazy-require",
+      "@deepseek-ai/dsh-pwsh-local",
+      "@deepseek-ai/schemastery"
+    ],
+    "hasNativeAddon": false,
+    "hasChildProcess": true,
+    "hasElectron": false,
+    "usesProcess": false,
+    "usesDynamicImport": false,
+    "jsFiles": 1
+  },
+  {
+    "name": "@deepseek-ai/dsh-terminal-panel",
+    "version": "0.2.2-rc.5",
+    "tier": "L3",
+    "effectiveTier": "L3",
+    "reasons": [
+      "使用 child_process"
+    ],
+    "nodeBuiltins": [
+      "buffer"
+    ],
+    "dshDeps": [
+      "@deepseek-ai/schemastery"
+    ],
+    "hasNativeAddon": false,
+    "hasChildProcess": true,
+    "hasElectron": false,
+    "usesProcess": false,
+    "usesDynamicImport": false,
+    "jsFiles": 1
+  },
+  {
+    "name": "@deepseek-ai/dsh-tool-bash-persistent",
+    "version": "0.2.2-rc.5",
+    "tier": "L3",
+    "effectiveTier": "L3",
+    "reasons": [
+      "使用 child_process"
+    ],
+    "nodeBuiltins": [
+      "crypto"
+    ],
+    "dshDeps": [
+      "@deepseek-ai/schemastery"
+    ],
+    "hasNativeAddon": false,
+    "hasChildProcess": true,
+    "hasElectron": false,
+    "usesProcess": false,
+    "usesDynamicImport": false,
+    "jsFiles": 1
+  },
+  {
+    "name": "@deepseek-ai/dsh-tool-cordis",
+    "version": "0.2.2-rc.5",
+    "tier": "L3",
+    "effectiveTier": "L3",
+    "reasons": [
+      "使用 child_process"
+    ],
+    "nodeBuiltins": [],
+    "dshDeps": [],
+    "hasNativeAddon": false,
+    "hasChildProcess": true,
+    "hasElectron": false,
+    "usesProcess": false,
+    "usesDynamicImport": true,
+    "jsFiles": 7
+  },
+  {
+    "name": "@deepseek-ai/dsh-tool-fs-search",
+    "version": "0.2.2-rc.5",
+    "tier": "L3",
+    "effectiveTier": "L3",
+    "reasons": [
+      "使用 child_process"
+    ],
+    "nodeBuiltins": [
+      "path"
+    ],
+    "dshDeps": [
+      "@deepseek-ai/schemastery",
+      "@deepseek-ai/dsh-util-ripgrep"
+    ],
+    "hasNativeAddon": false,
+    "hasChildProcess": true,
+    "hasElectron": false,
+    "usesProcess": true,
+    "usesDynamicImport": false,
+    "jsFiles": 1
+  },
+  {
+    "name": "@deepseek-ai/dsh-tool-pwsh",
+    "version": "0.2.2-rc.5",
+    "tier": "L3",
+    "effectiveTier": "L3",
+    "reasons": [
+      "使用 child_process"
+    ],
+    "nodeBuiltins": [
+      "path"
+    ],
+    "dshDeps": [
+      "@deepseek-ai/schemastery"
+    ],
+    "hasNativeAddon": false,
+    "hasChildProcess": true,
+    "hasElectron": false,
+    "usesProcess": false,
+    "usesDynamicImport": false,
+    "jsFiles": 1
+  },
+  {
+    "name": "@deepseek-ai/dsh-tool-pwsh-persistent",
+    "version": "0.2.2-rc.5",
+    "tier": "L3",
+    "effectiveTier": "L3",
+    "reasons": [
+      "使用 child_process"
+    ],
+    "nodeBuiltins": [
+      "crypto"
+    ],
+    "dshDeps": [
+      "@deepseek-ai/schemastery"
+    ],
+    "hasNativeAddon": false,
+    "hasChildProcess": true,
+    "hasElectron": false,
+    "usesProcess": false,
+    "usesDynamicImport": false,
+    "jsFiles": 1
+  },
+  {
+    "name": "@deepseek-ai/dsh-tool-terminal",
+    "version": "0.2.2-rc.5",
+    "tier": "L3",
+    "effectiveTier": "L3",
+    "reasons": [
+      "使用 child_process"
+    ],
+    "nodeBuiltins": [
+      "path"
+    ],
+    "dshDeps": [
+      "@deepseek-ai/schemastery"
+    ],
+    "hasNativeAddon": false,
+    "hasChildProcess": true,
+    "hasElectron": false,
+    "usesProcess": false,
+    "usesDynamicImport": false,
+    "jsFiles": 1
+  },
+  {
+    "name": "@deepseek-ai/dsh-util-ripgrep",
+    "version": "0.2.2-rc.5",
+    "tier": "L3",
+    "effectiveTier": "L3",
+    "reasons": [
+      "使用 child_process"
+    ],
+    "nodeBuiltins": [
+      "fs",
+      "path"
+    ],
+    "dshDeps": [],
+    "hasNativeAddon": false,
+    "hasChildProcess": true,
+    "hasElectron": false,
+    "usesProcess": true,
+    "usesDynamicImport": true,
+    "jsFiles": 1
+  },
+  {
+    "name": "@deepseek-ai/dsh-workspace-changes",
+    "version": "0.2.2-rc.5",
+    "tier": "L3",
+    "effectiveTier": "L3",
+    "reasons": [
+      "使用 child_process",
+      "调用了外部程序 \"git\""
+    ],
+    "nodeBuiltins": [
+      "crypto",
+      "os",
+      "path"
+    ],
+    "dshDeps": [
+      "@deepseek-ai/schemastery"
+    ],
+    "hasNativeAddon": false,
+    "hasChildProcess": true,
+    "hasElectron": false,
+    "usesProcess": true,
+    "usesDynamicImport": false,
+    "jsFiles": 9
+  },
+  {
+    "name": "@deepseek-ai/node-addon-system",
+    "version": "0.1.2",
+    "tier": "L3",
+    "effectiveTier": "L3",
+    "reasons": [
+      "使用 child_process",
+      "engines: node >=20"
+    ],
+    "engines": ">=20",
+    "nodeBuiltins": [
+      "child_process",
+      "module",
+      "path",
+      "url",
+      "util"
+    ],
+    "dshDeps": [],
+    "hasNativeAddon": false,
+    "hasChildProcess": true,
+    "hasElectron": false,
+    "usesProcess": true,
+    "usesDynamicImport": false,
+    "jsFiles": 2
+  },
+  {
+    "name": "@deepseek-ai/dsh-sdk-app",
+    "version": "0.2.2-rc.5",
+    "tier": "L1",
+    "effectiveTier": "L4",
+    "reasons": [
+      "纯 JS",
+      "依赖 dsh-office-kit 需要更高运行时"
+    ],
+    "nodeBuiltins": [],
+    "dshDeps": [
+      "@deepseek-ai/dsh-cmdline",
+      "@deepseek-ai/dsh-office-kit",
+      "@deepseek-ai/dsh-sdk-jsonrpc-server",
+      "@deepseek-ai/dsh-tool-office",
+      "@deepseek-ai/schemastery",
+      "@deepseek-ai/dsh-skill-office",
+      "@deepseek-ai/dsh-tool-workspace-dependencies",
+      "@deepseek-ai/dsh-client-connection",
+      "@deepseek-ai/dsh-client-file-upload",
+      "@deepseek-ai/dsh-workspace",
+      "@deepseek-ai/dsh-schedule",
+      "@deepseek-ai/dsh-time-context",
+      "@deepseek-ai/dsh-tool-schedule",
+      "@deepseek-ai/dsh-tool-ask-user",
+      "@deepseek-ai/dsh-tool-present",
+      "@deepseek-ai/dsh-file-reference-local",
+      "@deepseek-ai/dsh-deliverable-file-references"
+    ],
+    "hasNativeAddon": false,
+    "hasChildProcess": false,
+    "hasElectron": false,
+    "usesProcess": false,
+    "usesDynamicImport": false,
+    "jsFiles": 1
+  },
+  {
+    "name": "@deepseek-ai/dsh-sdk-minimal",
+    "version": "0.2.2-rc.5",
+    "tier": "L1",
+    "effectiveTier": "L4",
+    "reasons": [
+      "纯 JS",
+      "依赖 dsh-sdk-app 需要更高运行时"
+    ],
+    "nodeBuiltins": [],
+    "dshDeps": [
+      "@deepseek-ai/cordis-plugin-timer",
+      "@deepseek-ai/dsh-agent",
+      "@deepseek-ai/dsh-agent-loop",
+      "@deepseek-ai/dsh-attachment-local",
+      "@deepseek-ai/dsh-compaction-basic",
+      "@deepseek-ai/dsh-compaction-image-offload",
+      "@deepseek-ai/dsh-deepseek-llm-api-extensions",
+      "@deepseek-ai/dsh-jobs-local",
+      "@deepseek-ai/dsh-llm",
+      "@deepseek-ai/dsh-llm-deepseek-api-key",
+      "@deepseek-ai/dsh-llm-retry",
+      "@deepseek-ai/dsh-mcp-resources",
+      "@deepseek-ai/dsh-plugin-package-inventory-deepseek",
+      "@deepseek-ai/dsh-sandbox-local",
+      "@deepseek-ai/dsh-sandbox-policy",
+      "@deepseek-ai/dsh-sdk-app",
+      "@deepseek-ai/dsh-sdk-jsonrpc-server",
+      "@deepseek-ai/dsh-session",
+      "@deepseek-ai/dsh-session-checkpoint-policy",
+      "@deepseek-ai/dsh-session-log-deepseek",
+      "@deepseek-ai/dsh-session-persistence-jsonl",
+      "@deepseek-ai/dsh-session-projection",
+      "@deepseek-ai/dsh-session-title",
+      "@deepseek-ai/dsh-subprocess-local",
+      "@deepseek-ai/dsh-system-prompt",
+      "@deepseek-ai/dsh-terminal",
+      "@deepseek-ai/dsh-terminal-bash",
+      "@deepseek-ai/dsh-token-meter",
+      "@deepseek-ai/dsh-tool-bash-persistent",
+      "@deepseek-ai/dsh-tool-executor-native",
+      "@deepseek-ai/dsh-tool-fs",
+      "@deepseek-ai/dsh-tool-pwsh-persistent",
+      "@deepseek-ai/dsh-tools",
+      "@deepseek-ai/dsh-working-directory",
+      "@deepseek-ai/dsh-tool-working-directory",
+      "@deepseek-ai/dsh-fs-local"
+    ],
+    "hasNativeAddon": false,
+    "hasChildProcess": false,
+    "hasElectron": false,
+    "usesProcess": false,
+    "usesDynamicImport": false,
+    "jsFiles": 1
+  },
+  {
+    "name": "@deepseek-ai/dsh-office-kit",
+    "version": "0.2.2-rc.5",
+    "tier": "L2",
+    "effectiveTier": "L4",
+    "reasons": [
+      "需要 Node 内建：module, crypto, os, fs",
+      "依赖 libreoffice-kit 需要更高运行时"
+    ],
+    "nodeBuiltins": [
+      "crypto",
+      "fs",
+      "module",
+      "os",
+      "path"
+    ],
+    "dshDeps": [
+      "@deepseek-ai/libreoffice-kit",
+      "@deepseek-ai/schemastery",
+      "@deepseek-ai/dsh-brand",
+      "@deepseek-ai/dsh-typert-protocol",
+      "@deepseek-ai/dsh-home-paths"
+    ],
+    "hasNativeAddon": false,
+    "hasChildProcess": false,
+    "hasElectron": false,
+    "usesProcess": false,
+    "usesDynamicImport": true,
+    "jsFiles": 11
+  },
+  {
+    "name": "@deepseek-ai/dsh",
+    "version": "0.2.2-rc.5",
+    "tier": "L3",
+    "effectiveTier": "L4",
+    "reasons": [
+      "含原生扩展（.node / node-gyp）",
+      "engines: node >=24.9.0",
+      "依赖 dsh-sdk-app 需要更高运行时"
+    ],
+    "engines": ">=24.9.0",
     "nodeBuiltins": [
       "crypto",
       "fs",
@@ -5565,7 +6933,6 @@
       "@deepseek-ai/dsh-compaction-basic",
       "@deepseek-ai/dsh-compaction-tool-result-pruner",
       "@deepseek-ai/dsh-cordis-client-runner",
-      "@deepseek-ai/dsh-experimental-agent-team-profile",
       "@deepseek-ai/dsh-experimental-inspector-profile",
       "@deepseek-ai/dsh-fs-local",
       "@deepseek-ai/dsh-goal",
@@ -5575,6 +6942,7 @@
       "@deepseek-ai/dsh-jobs-local",
       "@deepseek-ai/dsh-launch-environment",
       "@deepseek-ai/dsh-mcp-client",
+      "@deepseek-ai/dsh-official-bundles",
       "@deepseek-ai/dsh-persona",
       "@deepseek-ai/dsh-plan-mode",
       "@deepseek-ai/dsh-pwsh-local",
@@ -5627,602 +6995,30 @@
       "@deepseek-ai/dsh-experimental-ralph-bundle",
       "@deepseek-ai/dsh-experimental-session-titles-bundle",
       "@deepseek-ai/dsh-experimental-terminal-bundle",
+      "@deepseek-ai/dsh-experimental-liveshare",
       "@deepseek-ai/dsh-experimental-session-search",
       "@deepseek-ai/dsh-experimental-tool-worktree",
-      "@deepseek-ai/dsh-experimental-plugin-market-bundle"
+      "@deepseek-ai/dsh-cua-bundle",
+      "@deepseek-ai/dsh-experimental-plugin-market-bundle",
+      "@deepseek-ai/dsh-personalized-recommendations",
+      "@deepseek-ai/dsh-experimental-forge-bundle",
+      "@deepseek-ai/dsh-deepseek-chat-import"
     ],
     "hasNativeAddon": true,
     "hasChildProcess": false,
     "hasElectron": false,
     "usesProcess": true,
     "usesDynamicImport": true,
-    "jsFiles": 7
-  },
-  {
-    "name": "@deepseek-ai/dsh-api-terminal-controller",
-    "version": "0.2.1-rc.5",
-    "tier": "L3",
-    "effectiveTier": "L3",
-    "reasons": [
-      "使用 child_process"
-    ],
-    "nodeBuiltins": [],
-    "dshDeps": [
-      "@deepseek-ai/dsh-deque",
-      "@deepseek-ai/dsh-lazy-require",
-      "@deepseek-ai/dsh-typert-protocol",
-      "@deepseek-ai/dsh-util-values",
-      "@deepseek-ai/schemastery"
-    ],
-    "hasNativeAddon": false,
-    "hasChildProcess": true,
-    "hasElectron": false,
-    "usesProcess": false,
-    "usesDynamicImport": true,
-    "jsFiles": 17
-  },
-  {
-    "name": "@deepseek-ai/dsh-app-boot",
-    "version": "0.2.1-rc.5",
-    "tier": "L3",
-    "effectiveTier": "L3",
-    "reasons": [
-      "含原生扩展（.node / node-gyp）"
-    ],
-    "nodeBuiltins": [
-      "fs",
-      "module",
-      "path",
-      "url",
-      "util",
-      "worker_threads"
-    ],
-    "dshDeps": [
-      "@deepseek-ai/dsh-atomic-write",
-      "@deepseek-ai/dsh-package-manifest"
-    ],
-    "hasNativeAddon": true,
-    "hasChildProcess": false,
-    "hasElectron": false,
-    "usesProcess": true,
-    "usesDynamicImport": true,
-    "jsFiles": 2
-  },
-  {
-    "name": "@deepseek-ai/dsh-bash-local",
-    "version": "0.2.1-rc.5",
-    "tier": "L3",
-    "effectiveTier": "L3",
-    "reasons": [
-      "使用 child_process"
-    ],
-    "nodeBuiltins": [],
-    "dshDeps": [
-      "@deepseek-ai/schemastery"
-    ],
-    "hasNativeAddon": false,
-    "hasChildProcess": true,
-    "hasElectron": false,
-    "usesProcess": true,
-    "usesDynamicImport": false,
-    "jsFiles": 1
-  },
-  {
-    "name": "@deepseek-ai/dsh-experimental-agent-team",
-    "version": "0.2.1-rc.5",
-    "tier": "L3",
-    "effectiveTier": "L3",
-    "reasons": [
-      "使用 child_process"
-    ],
-    "nodeBuiltins": [
-      "crypto",
-      "util"
-    ],
-    "dshDeps": [
-      "@deepseek-ai/dsh-brand",
-      "@deepseek-ai/schemastery"
-    ],
-    "hasNativeAddon": false,
-    "hasChildProcess": true,
-    "hasElectron": false,
-    "usesProcess": false,
-    "usesDynamicImport": false,
-    "jsFiles": 16
-  },
-  {
-    "name": "@deepseek-ai/dsh-experimental-speech-to-text-sensevoice",
-    "version": "0.2.1-rc.5",
-    "tier": "L3",
-    "effectiveTier": "L3",
-    "reasons": [
-      "使用 child_process"
-    ],
-    "nodeBuiltins": [
-      "crypto",
-      "fs",
-      "http",
-      "module",
-      "path",
-      "stream",
-      "url"
-    ],
-    "dshDeps": [
-      "@deepseek-ai/schemastery",
-      "@deepseek-ai/dsh-timeout"
-    ],
-    "hasNativeAddon": false,
-    "hasChildProcess": true,
-    "hasElectron": false,
-    "usesProcess": true,
-    "usesDynamicImport": false,
-    "jsFiles": 2
-  },
-  {
-    "name": "@deepseek-ai/dsh-experimental-worktree",
-    "version": "0.2.1-rc.5",
-    "tier": "L3",
-    "effectiveTier": "L3",
-    "reasons": [
-      "使用 child_process",
-      "调用了外部程序 \"git\""
-    ],
-    "nodeBuiltins": [
-      "crypto",
-      "path"
-    ],
-    "dshDeps": [
-      "@deepseek-ai/schemastery",
-      "@deepseek-ai/dsh-timeout"
-    ],
-    "hasNativeAddon": false,
-    "hasChildProcess": true,
-    "hasElectron": false,
-    "usesProcess": true,
-    "usesDynamicImport": false,
-    "jsFiles": 1
-  },
-  {
-    "name": "@deepseek-ai/dsh-hmr",
-    "version": "0.2.1-rc.5",
-    "tier": "L3",
-    "effectiveTier": "L3",
-    "reasons": [
-      "含原生扩展（.node / node-gyp）"
-    ],
-    "nodeBuiltins": [
-      "async_hooks",
-      "buffer",
-      "fs",
-      "module",
-      "os",
-      "path",
-      "url"
-    ],
-    "dshDeps": [
-      "@deepseek-ai/schemastery"
-    ],
-    "hasNativeAddon": true,
-    "hasChildProcess": false,
-    "hasElectron": false,
-    "usesProcess": true,
-    "usesDynamicImport": true,
-    "jsFiles": 1
-  },
-  {
-    "name": "@deepseek-ai/dsh-host-directory-picker-native",
-    "version": "0.2.1-rc.5",
-    "tier": "L3",
-    "effectiveTier": "L3",
-    "reasons": [
-      "使用 child_process"
-    ],
-    "nodeBuiltins": [
-      "child_process",
-      "url"
-    ],
-    "dshDeps": [
-      "@deepseek-ai/dsh-host-directory-picker",
-      "@deepseek-ai/dsh-native-command"
-    ],
-    "hasNativeAddon": false,
-    "hasChildProcess": true,
-    "hasElectron": false,
-    "usesProcess": true,
-    "usesDynamicImport": true,
-    "jsFiles": 2
-  },
-  {
-    "name": "@deepseek-ai/dsh-host-open-in-app",
-    "version": "0.2.1-rc.5",
-    "tier": "L3",
-    "effectiveTier": "L3",
-    "reasons": [
-      "使用 child_process"
-    ],
-    "nodeBuiltins": [
-      "child_process",
-      "os",
-      "path"
-    ],
-    "dshDeps": [
-      "@deepseek-ai/dsh-launch-environment",
-      "@deepseek-ai/dsh-native-command",
-      "@deepseek-ai/dsh-subprocess",
-      "@deepseek-ai/schemastery"
-    ],
-    "hasNativeAddon": false,
-    "hasChildProcess": true,
-    "hasElectron": false,
-    "usesProcess": true,
-    "usesDynamicImport": false,
-    "jsFiles": 7
-  },
-  {
-    "name": "@deepseek-ai/dsh-native-command",
-    "version": "0.2.1-rc.5",
-    "tier": "L3",
-    "effectiveTier": "L3",
-    "reasons": [
-      "使用 child_process"
-    ],
-    "nodeBuiltins": [
-      "child_process",
-      "os",
-      "path",
-      "url"
-    ],
-    "dshDeps": [],
-    "hasNativeAddon": false,
-    "hasChildProcess": true,
-    "hasElectron": false,
-    "usesProcess": true,
-    "usesDynamicImport": true,
-    "jsFiles": 9
-  },
-  {
-    "name": "@deepseek-ai/dsh-ptc-runtime-node",
-    "version": "0.2.1-rc.5",
-    "tier": "L3",
-    "effectiveTier": "L3",
-    "reasons": [
-      "使用 child_process"
-    ],
-    "nodeBuiltins": [
-      "async_hooks",
-      "buffer",
-      "module",
-      "net",
-      "path",
-      "repl",
-      "stream",
-      "url",
-      "util"
-    ],
-    "dshDeps": [
-      "@deepseek-ai/dsh-util-values",
-      "@deepseek-ai/schemastery"
-    ],
-    "hasNativeAddon": false,
-    "hasChildProcess": true,
-    "hasElectron": false,
-    "usesProcess": true,
-    "usesDynamicImport": true,
-    "jsFiles": 3
-  },
-  {
-    "name": "@deepseek-ai/dsh-pwsh-local",
-    "version": "0.2.1-rc.5",
-    "tier": "L3",
-    "effectiveTier": "L3",
-    "reasons": [
-      "使用 child_process"
-    ],
-    "nodeBuiltins": [
-      "fs",
-      "path"
-    ],
-    "dshDeps": [
-      "@deepseek-ai/schemastery"
-    ],
-    "hasNativeAddon": false,
-    "hasChildProcess": true,
-    "hasElectron": false,
-    "usesProcess": true,
-    "usesDynamicImport": false,
-    "jsFiles": 1
-  },
-  {
-    "name": "@deepseek-ai/dsh-sandbox-local",
-    "version": "0.2.1-rc.5",
-    "tier": "L3",
-    "effectiveTier": "L3",
-    "reasons": [
-      "使用 child_process",
-      "含原生扩展（.node / node-gyp）"
-    ],
-    "nodeBuiltins": [
-      "child_process",
-      "fs",
-      "os",
-      "path",
-      "url"
-    ],
-    "dshDeps": [
-      "@deepseek-ai/dsh-sandbox-windows-acl",
-      "@deepseek-ai/dsh-util-values",
-      "@deepseek-ai/node-addon-system",
-      "@deepseek-ai/schemastery"
-    ],
-    "hasNativeAddon": true,
-    "hasChildProcess": true,
-    "hasElectron": false,
-    "usesProcess": true,
-    "usesDynamicImport": false,
-    "jsFiles": 1
-  },
-  {
-    "name": "@deepseek-ai/dsh-sandbox-windows-acl",
-    "version": "0.2.1-rc.5",
-    "tier": "L3",
-    "effectiveTier": "L3",
-    "reasons": [
-      "使用 child_process"
-    ],
-    "nodeBuiltins": [
-      "crypto",
-      "fs",
-      "os",
-      "path",
-      "url"
-    ],
-    "dshDeps": [
-      "@deepseek-ai/dsh-lazy-require",
-      "@deepseek-ai/dsh-win32-process"
-    ],
-    "hasNativeAddon": false,
-    "hasChildProcess": true,
-    "hasElectron": false,
-    "usesProcess": true,
-    "usesDynamicImport": false,
-    "jsFiles": 3
-  },
-  {
-    "name": "@deepseek-ai/dsh-session-persistence-jsonl",
-    "version": "0.2.1-rc.5",
-    "tier": "L3",
-    "effectiveTier": "L3",
-    "reasons": [
-      "含原生扩展（.node / node-gyp）"
-    ],
-    "nodeBuiltins": [
-      "buffer",
-      "crypto",
-      "fs",
-      "module",
-      "path",
-      "perf_hooks",
-      "stream",
-      "url",
-      "util",
-      "worker_threads",
-      "zlib"
-    ],
-    "dshDeps": [
-      "@deepseek-ai/dsh-llm",
-      "@deepseek-ai/dsh-session-format",
-      "@deepseek-ai/dsh-session-format-catalog",
-      "@deepseek-ai/dsh-session-format-v3-to-v4",
-      "@deepseek-ai/node-addon-system",
-      "@deepseek-ai/schemastery"
-    ],
-    "hasNativeAddon": true,
-    "hasChildProcess": false,
-    "hasElectron": false,
-    "usesProcess": true,
-    "usesDynamicImport": true,
-    "jsFiles": 2
-  },
-  {
-    "name": "@deepseek-ai/dsh-subprocess-local",
-    "version": "0.2.1-rc.5",
-    "tier": "L3",
-    "effectiveTier": "L3",
-    "reasons": [
-      "使用 child_process"
-    ],
-    "nodeBuiltins": [
-      "buffer",
-      "child_process",
-      "crypto",
-      "fs",
-      "os",
-      "path",
-      "stream",
-      "url",
-      "util"
-    ],
-    "dshDeps": [
-      "@deepseek-ai/dsh-lazy-require",
-      "@deepseek-ai/dsh-win32-process"
-    ],
-    "hasNativeAddon": false,
-    "hasChildProcess": true,
-    "hasElectron": false,
-    "usesProcess": true,
-    "usesDynamicImport": false,
-    "jsFiles": 5
-  },
-  {
-    "name": "@deepseek-ai/dsh-terminal",
-    "version": "0.2.1-rc.5",
-    "tier": "L3",
-    "effectiveTier": "L3",
-    "reasons": [
-      "使用 child_process"
-    ],
-    "nodeBuiltins": [],
-    "dshDeps": [],
-    "hasNativeAddon": false,
-    "hasChildProcess": true,
-    "hasElectron": false,
-    "usesProcess": false,
-    "usesDynamicImport": false,
-    "jsFiles": 1
-  },
-  {
-    "name": "@deepseek-ai/dsh-terminal-bash",
-    "version": "0.2.1-rc.5",
-    "tier": "L3",
-    "effectiveTier": "L3",
-    "reasons": [
-      "使用 child_process"
-    ],
-    "nodeBuiltins": [
-      "buffer"
-    ],
-    "dshDeps": [
-      "@deepseek-ai/dsh-lazy-require",
-      "@deepseek-ai/dsh-pwsh-local",
-      "@deepseek-ai/schemastery"
-    ],
-    "hasNativeAddon": false,
-    "hasChildProcess": true,
-    "hasElectron": false,
-    "usesProcess": false,
-    "usesDynamicImport": false,
-    "jsFiles": 1
-  },
-  {
-    "name": "@deepseek-ai/dsh-tool-bash-persistent",
-    "version": "0.2.1-rc.5",
-    "tier": "L3",
-    "effectiveTier": "L3",
-    "reasons": [
-      "使用 child_process"
-    ],
-    "nodeBuiltins": [
-      "crypto"
-    ],
-    "dshDeps": [
-      "@deepseek-ai/schemastery"
-    ],
-    "hasNativeAddon": false,
-    "hasChildProcess": true,
-    "hasElectron": false,
-    "usesProcess": false,
-    "usesDynamicImport": false,
-    "jsFiles": 1
-  },
-  {
-    "name": "@deepseek-ai/dsh-tool-cordis",
-    "version": "0.2.1-rc.5",
-    "tier": "L3",
-    "effectiveTier": "L3",
-    "reasons": [
-      "使用 child_process"
-    ],
-    "nodeBuiltins": [],
-    "dshDeps": [],
-    "hasNativeAddon": false,
-    "hasChildProcess": true,
-    "hasElectron": false,
-    "usesProcess": false,
-    "usesDynamicImport": true,
-    "jsFiles": 7
-  },
-  {
-    "name": "@deepseek-ai/dsh-tool-fs-search",
-    "version": "0.2.1-rc.5",
-    "tier": "L3",
-    "effectiveTier": "L3",
-    "reasons": [
-      "使用 child_process"
-    ],
-    "nodeBuiltins": [
-      "fs",
-      "path"
-    ],
-    "dshDeps": [
-      "@deepseek-ai/schemastery"
-    ],
-    "hasNativeAddon": false,
-    "hasChildProcess": true,
-    "hasElectron": false,
-    "usesProcess": true,
-    "usesDynamicImport": true,
-    "jsFiles": 1
-  },
-  {
-    "name": "@deepseek-ai/dsh-tool-pwsh",
-    "version": "0.2.1-rc.5",
-    "tier": "L3",
-    "effectiveTier": "L3",
-    "reasons": [
-      "使用 child_process"
-    ],
-    "nodeBuiltins": [
-      "path"
-    ],
-    "dshDeps": [
-      "@deepseek-ai/schemastery"
-    ],
-    "hasNativeAddon": false,
-    "hasChildProcess": true,
-    "hasElectron": false,
-    "usesProcess": false,
-    "usesDynamicImport": false,
-    "jsFiles": 1
-  },
-  {
-    "name": "@deepseek-ai/dsh-tool-pwsh-persistent",
-    "version": "0.2.1-rc.5",
-    "tier": "L3",
-    "effectiveTier": "L3",
-    "reasons": [
-      "使用 child_process"
-    ],
-    "nodeBuiltins": [
-      "crypto"
-    ],
-    "dshDeps": [
-      "@deepseek-ai/schemastery"
-    ],
-    "hasNativeAddon": false,
-    "hasChildProcess": true,
-    "hasElectron": false,
-    "usesProcess": false,
-    "usesDynamicImport": false,
-    "jsFiles": 1
-  },
-  {
-    "name": "@deepseek-ai/dsh-tool-terminal",
-    "version": "0.2.1-rc.5",
-    "tier": "L3",
-    "effectiveTier": "L3",
-    "reasons": [
-      "使用 child_process"
-    ],
-    "nodeBuiltins": [
-      "path"
-    ],
-    "dshDeps": [
-      "@deepseek-ai/schemastery"
-    ],
-    "hasNativeAddon": false,
-    "hasChildProcess": true,
-    "hasElectron": false,
-    "usesProcess": false,
-    "usesDynamicImport": false,
-    "jsFiles": 1
+    "jsFiles": 8
   },
   {
     "name": "@deepseek-ai/dsh-web-app",
-    "version": "0.2.1-rc.5",
+    "version": "0.2.2-rc.5",
     "tier": "L3",
-    "effectiveTier": "L3",
+    "effectiveTier": "L4",
     "reasons": [
-      "使用 child_process"
+      "使用 child_process",
+      "依赖 dsh-office-kit 需要更高运行时"
     ],
     "nodeBuiltins": [
       "child_process",
@@ -6247,44 +7043,53 @@
       "@deepseek-ai/dsh-client-hmr",
       "@deepseek-ai/dsh-client-locale",
       "@deepseek-ai/dsh-client-modules",
+      "@deepseek-ai/dsh-client-product-analytics",
       "@deepseek-ai/dsh-client-resources",
+      "@deepseek-ai/dsh-client-shortcuts",
+      "@deepseek-ai/dsh-client-ui-account-notifications",
       "@deepseek-ai/dsh-client-ui-agent-preset",
+      "@deepseek-ai/dsh-client-ui-agent-team",
       "@deepseek-ai/dsh-client-ui-approval",
       "@deepseek-ai/dsh-client-ui-attachment",
       "@deepseek-ai/dsh-client-ui-brand-official",
       "@deepseek-ai/dsh-client-ui-chat",
       "@deepseek-ai/dsh-client-ui-commands",
+      "@deepseek-ai/dsh-client-ui-context-menu",
       "@deepseek-ai/dsh-client-ui-conversation",
       "@deepseek-ai/dsh-client-ui-cordis",
       "@deepseek-ai/dsh-client-ui-deliverables",
       "@deepseek-ai/dsh-client-ui-directory-picker-browse",
       "@deepseek-ai/dsh-client-ui-directory-picker-native",
       "@deepseek-ai/dsh-client-ui-entry-customization",
+      "@deepseek-ai/dsh-client-ui-file-actions",
+      "@deepseek-ai/dsh-client-ui-file-drag",
       "@deepseek-ai/dsh-client-ui-goal",
       "@deepseek-ai/dsh-client-ui-input-trigger",
       "@deepseek-ai/dsh-client-ui-jobs",
       "@deepseek-ai/dsh-client-ui-layout",
       "@deepseek-ai/dsh-client-ui-message-feedback",
       "@deepseek-ai/dsh-client-ui-model-selection",
-      "@deepseek-ai/dsh-client-ui-deepseek-model-label-1017",
       "@deepseek-ai/dsh-client-ui-open-in-app",
       "@deepseek-ai/dsh-client-ui-permission-presets",
       "@deepseek-ai/dsh-client-ui-plan",
       "@deepseek-ai/dsh-client-ui-plugin-manager",
       "@deepseek-ai/dsh-client-ui-reference",
       "@deepseek-ai/dsh-client-ui-renderer",
+      "@deepseek-ai/dsh-client-ui-schedule",
       "@deepseek-ai/dsh-client-ui-secret-mask",
       "@deepseek-ai/dsh-client-ui-session",
-      "@deepseek-ai/dsh-client-ui-schedule",
       "@deepseek-ai/dsh-client-ui-settings",
+      "@deepseek-ai/dsh-client-ui-settings-account",
+      "@deepseek-ai/dsh-client-ui-settings-agent-loop",
       "@deepseek-ai/dsh-client-ui-settings-general",
       "@deepseek-ai/dsh-client-ui-settings-models",
       "@deepseek-ai/dsh-client-ui-settings-plugin-inventory",
       "@deepseek-ai/dsh-client-ui-settings-plugins",
+      "@deepseek-ai/dsh-client-ui-settings-session-log",
       "@deepseek-ai/dsh-client-ui-settings-shell",
-      "@deepseek-ai/dsh-client-ui-settings-agent-loop",
       "@deepseek-ai/dsh-client-ui-settings-subagent",
       "@deepseek-ai/dsh-client-ui-settings-web-search",
+      "@deepseek-ai/dsh-client-ui-shortcuts",
       "@deepseek-ai/dsh-client-ui-sidebar",
       "@deepseek-ai/dsh-client-ui-sidebar-browser",
       "@deepseek-ai/dsh-client-ui-sidebar-documentpreview",
@@ -6306,18 +7111,23 @@
       "@deepseek-ai/dsh-compaction-tool-result-pruner",
       "@deepseek-ai/dsh-cordis-client-runner",
       "@deepseek-ai/dsh-cordis-host-runner",
+      "@deepseek-ai/dsh-deliverable-file-references",
       "@deepseek-ai/dsh-file-reference",
       "@deepseek-ai/dsh-file-reference-local",
+      "@deepseek-ai/dsh-harness-dev-context",
       "@deepseek-ai/dsh-host-directory-picker-auto",
       "@deepseek-ai/dsh-host-directory-picker-browse",
       "@deepseek-ai/dsh-host-directory-picker-native",
       "@deepseek-ai/dsh-host-frontend-static",
       "@deepseek-ai/dsh-host-open-in-app",
       "@deepseek-ai/dsh-host-plugin-inventory",
+      "@deepseek-ai/dsh-host-product-telemetry-otel",
       "@deepseek-ai/dsh-host-webserver",
       "@deepseek-ai/dsh-launch-environment",
+      "@deepseek-ai/dsh-mcp-manager",
       "@deepseek-ai/dsh-message-feedback",
-      "@deepseek-ai/dsh-office-to-pdf",
+      "@deepseek-ai/dsh-message-quotes",
+      "@deepseek-ai/dsh-office-kit",
       "@deepseek-ai/dsh-persona",
       "@deepseek-ai/dsh-plan-mode",
       "@deepseek-ai/dsh-plugin-manager",
@@ -6328,6 +7138,7 @@
       "@deepseek-ai/dsh-session-stats",
       "@deepseek-ai/dsh-session-turn-outline",
       "@deepseek-ai/dsh-skill-filesystem",
+      "@deepseek-ai/dsh-skill-office",
       "@deepseek-ai/dsh-subprocess",
       "@deepseek-ai/dsh-terminal",
       "@deepseek-ai/dsh-terminal-bash",
@@ -6336,10 +7147,12 @@
       "@deepseek-ai/dsh-tool-bash",
       "@deepseek-ai/dsh-tool-bash-persistent",
       "@deepseek-ai/dsh-tool-cordis",
+      "@deepseek-ai/dsh-tool-executor-ptc",
       "@deepseek-ai/dsh-tool-fs",
       "@deepseek-ai/dsh-tool-fs-search",
       "@deepseek-ai/dsh-tool-goal",
       "@deepseek-ai/dsh-tool-jobs",
+      "@deepseek-ai/dsh-tool-office",
       "@deepseek-ai/dsh-tool-present",
       "@deepseek-ai/dsh-tool-pwsh",
       "@deepseek-ai/dsh-tool-pwsh-persistent",
@@ -6350,19 +7163,12 @@
       "@deepseek-ai/dsh-tool-todo",
       "@deepseek-ai/dsh-tool-web",
       "@deepseek-ai/dsh-tool-workflow",
+      "@deepseek-ai/dsh-tool-workspace-dependencies",
       "@deepseek-ai/dsh-web-frontend",
       "@deepseek-ai/dsh-workflow-ptc",
       "@deepseek-ai/dsh-workspace",
       "@deepseek-ai/dsh-workspace-changes",
-      "@deepseek-ai/schemastery",
-      "@deepseek-ai/dsh-api-account-controller",
-      "@deepseek-ai/dsh-client-ui-settings-account",
-      "@deepseek-ai/dsh-client-shortcuts",
-      "@deepseek-ai/dsh-client-ui-shortcuts",
-      "@deepseek-ai/dsh-client-product-analytics",
-      "@deepseek-ai/dsh-host-product-telemetry-otel",
-      "@deepseek-ai/dsh-client-ui-settings-session-log",
-      "@deepseek-ai/dsh-harness-dev-context"
+      "@deepseek-ai/schemastery"
     ],
     "hasNativeAddon": false,
     "hasChildProcess": true,
@@ -6372,37 +7178,12 @@
     "jsFiles": 3
   },
   {
-    "name": "@deepseek-ai/dsh-workspace-changes",
-    "version": "0.2.1-rc.5",
-    "tier": "L3",
-    "effectiveTier": "L3",
-    "reasons": [
-      "使用 child_process",
-      "调用了外部程序 \"git\""
-    ],
-    "nodeBuiltins": [
-      "crypto",
-      "os",
-      "path"
-    ],
-    "dshDeps": [
-      "@deepseek-ai/schemastery"
-    ],
-    "hasNativeAddon": false,
-    "hasChildProcess": true,
-    "hasElectron": false,
-    "usesProcess": true,
-    "usesDynamicImport": false,
-    "jsFiles": 9
-  },
-  {
     "name": "@deepseek-ai/libreoffice-kit",
-    "version": "0.1.5",
-    "tier": "L3",
-    "effectiveTier": "L3",
+    "version": "0.2.3",
+    "tier": "L4",
+    "effectiveTier": "L4",
     "reasons": [
-      "使用 child_process",
-      "调用了外部程序 \"libreoffice\"",
+      "引用 Electron / 桌面 API",
       "engines: node >=22.19.0"
     ],
     "engines": ">=22.19.0",
@@ -6421,37 +7202,12 @@
       "worker_threads"
     ],
     "dshDeps": [],
-    "hasNativeAddon": false,
+    "hasNativeAddon": true,
     "hasChildProcess": true,
-    "hasElectron": false,
+    "hasElectron": true,
     "usesProcess": true,
     "usesDynamicImport": false,
-    "jsFiles": 4
-  },
-  {
-    "name": "@deepseek-ai/node-addon-system",
-    "version": "0.1.2",
-    "tier": "L3",
-    "effectiveTier": "L3",
-    "reasons": [
-      "使用 child_process",
-      "engines: node >=20"
-    ],
-    "engines": ">=20",
-    "nodeBuiltins": [
-      "child_process",
-      "module",
-      "path",
-      "url",
-      "util"
-    ],
-    "dshDeps": [],
-    "hasNativeAddon": false,
-    "hasChildProcess": true,
-    "hasElectron": false,
-    "usesProcess": true,
-    "usesDynamicImport": false,
-    "jsFiles": 2
+    "jsFiles": 20
   },
   {
     "name": "@deepseek-ai/node-addon-system-linux-arm64",

@@ -43,10 +43,11 @@ const rows = raw.map((item) => {
 });
 
 rows.sort((a, b) => a.name.localeCompare(b.name));
+const dshVersion = rows.find((r) => r.name === '@deepseek-ai/dsh')?.version ?? 'unknown';
 
 const lines = [
   '// 由 scripts/plugin-data.mjs 从 reports/plugin-compat.json 生成，不要手改。',
-  '// 快照：dsh 0.2.1-rc.5 / 305 个包；复跑：npm run plugin:check && npm run plugin:data',
+  `// 快照：dsh ${dshVersion} / ${rows.length} 个包；复跑：npm run plugin:check && npm run plugin:data`,
   '',
   "export type PluginTier = 'L0' | 'L1' | 'L2' | 'L3' | 'L4' | 'no-code';",
   '',
@@ -75,7 +76,7 @@ const lines = [
   '];',
   '',
   'export const PLUGIN_COMPAT_SNAPSHOT = {',
-  "  dsh: '0.2.1-rc.5',",
+  `  dsh: '${dshVersion}',`,
   `  packages: ${rows.length},`,
   "  generatedFrom: 'reports/plugin-compat.json',",
   '} as const;',

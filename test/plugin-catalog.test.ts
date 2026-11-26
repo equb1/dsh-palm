@@ -38,16 +38,20 @@ describe('插件兼容数据', () => {
   });
 
   it('按含依赖等级计数与矩阵一致', () => {
-    assert.deepEqual(effectiveTierCounts(), {
-      L0: 64,
-      L1: 131,
-      L2: 66,
-      L3: 43,
+    const expected: Record<string, number> = {
+      L0: 0,
+      L1: 0,
+      L2: 0,
+      L3: 0,
       L4: 0,
-      'no-code': 1,
-    });
-    assert.match(tierSummary(), /^305 个包 · /);
-    assert.match(tierSummary(), /L3 43/);
+      'no-code': 0,
+    };
+    for (const item of report) {
+      expected[item.effectiveTier] = (expected[item.effectiveTier] ?? 0) + 1;
+    }
+    assert.deepEqual(effectiveTierCounts(), expected);
+    assert.ok(tierSummary().startsWith(`${report.length} 个包 · `));
+    assert.ok(tierSummary().includes(`L3 ${expected.L3}`));
   });
 
   it('搜索包名、理由和内建模块', () => {
@@ -68,14 +72,16 @@ describe('插件兼容数据', () => {
   });
 
   it('等级过滤看含依赖等级，结果按轻到重排序', () => {
+    const expectedL3 = report.filter((item) => item.effectiveTier === 'L3').length;
+    const expectedL4 = report.filter((item) => item.effectiveTier === 'L4').length;
     const l3 = filterPlugins(PLUGIN_COMPAT, '', 'L3');
-    assert.equal(l3.length, 43);
+    assert.equal(l3.length, expectedL3);
     assert.ok(l3.every((entry) => entry.effectiveTier === 'L3'));
 
     const all = filterPlugins(PLUGIN_COMPAT, '', 'all');
-    assert.equal(all.length, 305);
+    assert.equal(all.length, report.length);
     assert.equal(all[0]?.effectiveTier, 'L0');
-    assert.equal(all[all.length - 1]?.effectiveTier, 'L3');
+    assert.equal(all[all.length - 1]?.effectiveTier, expectedL4 > 0 ? 'L4' : 'L3');
   });
 
   it('空结果不崩溃', () => {
