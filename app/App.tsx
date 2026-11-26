@@ -249,7 +249,7 @@ function AppShell(): React.ReactElement {
             <ThemeBackdrop />
             {shown}
             <TopNoticeBanner />
-            {hostAvailable && shell.startingProot ? <LaunchOverlay /> : null}
+            {hostAvailable ? <LaunchOverlay active={shell.startingProot} /> : null}
           </PopoverOverlayProvider>
         </View>
       </View>
@@ -266,7 +266,7 @@ function AppShell(): React.ReactElement {
         <InAppBrowserModal />
         <AccountAuthModal />
         <WebViewSearchBridge />
-        {hostAvailable && shell.startingProot ? <LaunchOverlay /> : null}
+        {hostAvailable ? <LaunchOverlay active={shell.startingProot} /> : null}
       </PopoverOverlayProvider>
     </View>
   );
