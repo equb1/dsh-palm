@@ -22,7 +22,8 @@
     "plugin:data": "node scripts/plugin-data.mjs",
     "runtime:prune": "node scripts/prune-payload.mjs",
     "runtime:prune:check": "node scripts/prune-payload.mjs --check",
-    "runtime:verify": "node scripts/verify-runtime.mjs"
+    "runtime:verify": "node scripts/verify-runtime.mjs",
+    "runtime:build-layer": "node scripts/build-dsh-layer.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",

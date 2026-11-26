@@ -8,11 +8,13 @@ import {
   TIER_ORDER,
   effectiveTierCounts,
   filterPlugins,
+  parsePluginCatalogJson,
   tierSummary,
   type PluginCompatEntry,
   type PluginFilter,
   type PluginTone,
 } from '../lib/pluginCatalog';
+import { readCachedPluginCatalog } from '../lib/host';
 import { store } from './useStore';
 import { IconButton } from './parts';
 import { Chip, EmptyState } from './components';
@@ -56,9 +58,28 @@ export function PluginsScreen(): React.ReactElement {
   const [tier, setTier] = React.useState<PluginFilter>('all');
   const [expanded, setExpanded] = React.useState<string | null>(null);
   const [importNotice, setImportNotice] = React.useState<string | null>(null);
-  const counts = React.useMemo(() => effectiveTierCounts(), []);
-  const chips = React.useMemo(() => filterChips(PLUGIN_COMPAT.length, counts), [counts]);
-  const results = React.useMemo(() => filterPlugins(PLUGIN_COMPAT, query, tier), [query, tier]);
+  const [catalogEntries, setCatalogEntries] = React.useState<PluginCompatEntry[]>(PLUGIN_COMPAT);
+  const [catalogDshVersion, setCatalogDshVersion] = React.useState<string>(PLUGIN_COMPAT_SNAPSHOT.dsh);
+  const [catalogSynced, setCatalogSynced] = React.useState(false);
+
+  React.useEffect(() => {
+    let active = true;
+    void readCachedPluginCatalog().then((raw) => {
+      if (!active || !raw) return;
+      const parsed = parsePluginCatalogJson(raw);
+      if (!parsed) return;
+      setCatalogEntries(parsed.entries);
+      setCatalogDshVersion(parsed.dshVersion);
+      setCatalogSynced(true);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const counts = React.useMemo(() => effectiveTierCounts(catalogEntries), [catalogEntries]);
+  const chips = React.useMemo(() => filterChips(catalogEntries.length, counts), [catalogEntries.length, counts]);
+  const results = React.useMemo(() => filterPlugins(catalogEntries, query, tier), [catalogEntries, query, tier]);
   const filtering = query.trim().length > 0 || tier !== 'all';
 
   const renderItem = ({ item }: { item: PluginCompatEntry }): React.ReactElement => {
@@ -229,9 +250,11 @@ export function PluginsScreen(): React.ReactElement {
           ) : null}
         </View>
 
-        <Text style={styles.summary}>{tierSummary()}</Text>
+        <Text style={styles.summary}>{tierSummary(catalogEntries)}</Text>
         <Text style={styles.note}>
-          基于内置/已同步 DSH {PLUGIN_COMPAT_SNAPSHOT.dsh} 运行时扫描生成（升级 DSH 内核时同步刷新）。
+          {catalogSynced
+            ? `已同步热更新 DSH ${catalogDshVersion} 运行时清单（${catalogEntries.length} 个包）。`
+            : `基于内置 DSH ${catalogDshVersion} 运行时扫描生成（在「版本与更新」热更新 DSH 内核后自动同步）。`}
           等级按「含依赖」算：L0 WebView / L1 快速模式 / L2 Node / L3 完整模式 / L4 电脑端。点任意包看详情。
         </Text>
 

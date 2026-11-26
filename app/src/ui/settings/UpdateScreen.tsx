@@ -11,6 +11,22 @@ import {
   updateFailureMessage,
   updateRuntimeInfo,
 } from '../../lib/updates';
+import {
+  getDshRuntimeInfo,
+  hostAvailable,
+  installDshRuntimeOverride,
+  onDshUpdateProgress,
+  rollbackDshRuntimeOverride,
+  type DshRuntimeInfo,
+  type DshUpdateProgress,
+} from '../../lib/host';
+import {
+  checkDshRuntimeUpdate,
+  formatBytesCompact,
+  type DshRuntimeManifest,
+} from '../../lib/dshRuntimeUpdate';
+import { PLUGIN_COMPAT_SNAPSHOT } from '../../lib/pluginCatalog';
+import { store } from '../useStore';
 
 /**
  * 版本与更新：显示当前版本 / OTA 状态，并提供一个「检查并更新」动作。
@@ -28,6 +44,102 @@ export function UpdateScreen({ onClose }: { onClose: () => void }): React.ReactE
   const [note, setNote] = React.useState<string | null>(null);
   /** 已经下载好、等重启生效的更新 */
   const [pending, setPending] = React.useState<{ updateId?: string; createdAt?: string } | null>(null);
+  const [dshInfo, setDshInfo] = React.useState<DshRuntimeInfo | null>(null);
+  const [dshManifest, setDshManifest] = React.useState<DshRuntimeManifest | null>(null);
+  const [dshBusy, setDshBusy] = React.useState<'check' | 'install' | 'rollback' | null>(null);
+  const [dshProgress, setDshProgress] = React.useState<DshUpdateProgress | null>(null);
+  const [dshNote, setDshNote] = React.useState<string | null>(null);
+
+  const refreshDshInfo = React.useCallback(async () => {
+    const cur = await getDshRuntimeInfo().catch(() => null);
+    setDshInfo(cur);
+  }, []);
+
+  React.useEffect(() => {
+    if (!hostAvailable) return;
+    void refreshDshInfo();
+    return onDshUpdateProgress((evt) => {
+      setDshProgress(evt);
+    });
+  }, [refreshDshInfo]);
+
+  const activeDshVersion = dshInfo?.activeVersion ?? PLUGIN_COMPAT_SNAPSHOT.dsh;
+
+  const handleCheckDsh = async (): Promise<void> => {
+    if (dshBusy) return;
+    setDshBusy('check');
+    setDshNote('正在检查官方 DSH 运行时更新…');
+    try {
+      const res = await checkDshRuntimeUpdate(activeDshVersion);
+      if (res.error) {
+        setDshManifest(null);
+        setDshNote(res.error);
+        return;
+      }
+      if (!res.hasUpdate || !res.latest) {
+        setDshManifest(null);
+        setDshNote(`当前已是最新 DSH 内核（${activeDshVersion}）。`);
+        return;
+      }
+      setDshManifest(res.latest);
+      setDshNote(
+        `发现新版 DSH ${res.latest.version}（约 ${formatBytesCompact(res.latest.bytes)}），点击下方按钮即可免重装 APK 热更新。`,
+      );
+    } finally {
+      setDshBusy(null);
+    }
+  };
+
+  const handleInstallDsh = async (): Promise<void> => {
+    if (dshBusy || !dshManifest) return;
+    setDshBusy('install');
+    setDshProgress({ phase: `准备下载 DSH ${dshManifest.version}…`, progress: 1, version: dshManifest.version });
+    setDshNote(null);
+    try {
+      const res = await installDshRuntimeOverride(
+        dshManifest.tarUrl,
+        dshManifest.version,
+        dshManifest.sha256,
+        dshManifest.pluginCompatUrl ?? null,
+      );
+      if (!res.ok) {
+        setDshNote(`安装失败：${res.error ?? '未知错误'}`);
+        return;
+      }
+      setDshManifest(null);
+      await refreshDshInfo();
+      setDshNote(`DSH ${dshManifest.version} 已热更新就绪并同步插件库；下次启动完整模式立即生效。`);
+      Alert.alert('DSH 内核更新完成', `已切换至 DSH ${dshManifest.version}（若新版本启动异常会自动回滚到内置版）。现在重启完整模式吗？`, [
+        { text: '稍后', style: 'cancel' },
+        {
+          text: '立即重启完整模式',
+          onPress: () => {
+            void store.reclaimProot('manual').then(() => store.switchEngine('full'));
+          },
+        },
+      ]);
+    } finally {
+      setDshBusy(null);
+      setDshProgress(null);
+    }
+  };
+
+  const handleRollbackDsh = async (): Promise<void> => {
+    if (dshBusy) return;
+    setDshBusy('rollback');
+    try {
+      const ok = await rollbackDshRuntimeOverride();
+      await refreshDshInfo();
+      setDshManifest(null);
+      setDshNote(
+        ok
+          ? `已回滚至 APK 内置 DSH ${dshInfo?.bundledVersion ?? PLUGIN_COMPAT_SNAPSHOT.dsh}。`
+          : '回滚失败，请重试。',
+      );
+    } finally {
+      setDshBusy(null);
+    }
+  };
 
   const refresh = (): void => setInfo(updateRuntimeInfo());
 
@@ -156,8 +268,77 @@ export function UpdateScreen({ onClose }: { onClose: () => void }): React.ReactE
             ) : null}
           </View>
 
+          <View style={styles.card}>
+            <Text style={styles.cardTitle}>完整模式 DSH 内核热更新（免重装 APK）</Text>
+            <Row label="当前运行内核" value={`DSH ${activeDshVersion}`} mono />
+            <Row
+              label="来源"
+              value={
+                dshInfo?.overrideVersion
+                  ? `热更新覆盖层${dshInfo.overrideHealthy ? ' · 已验证稳定' : ' · 待首次启动验证'}`
+                  : `APK 内置（${dshInfo?.bundledVersion ?? PLUGIN_COMPAT_SNAPSHOT.dsh}）`
+              }
+            />
+            {dshManifest ? (
+              <Row
+                label="发现新版"
+                value={`DSH ${dshManifest.version} · ${formatBytesCompact(dshManifest.bytes)}`}
+                mono
+              />
+            ) : null}
+            <Text style={styles.hint}>
+              官方 @deepseek-ai/dsh 发新版后，云端定时构建裁剪校验好的 linux-arm64 运行时层与插件清单；手机端一键下载覆盖生效，若新内核异常会自动回滚到内置版本。
+            </Text>
+            {dshProgress ? (
+              <View style={styles.dshProgressWrap}>
+                <Text style={styles.dshProgressText}>
+                  {dshProgress.phase} {dshProgress.progress > 0 ? `${dshProgress.progress}%` : ''}
+                </Text>
+                <View style={styles.dshProgressTrack}>
+                  <View
+                    style={[
+                      styles.dshProgressFill,
+                      { width: `${Math.max(4, Math.min(100, dshProgress.progress))}%` },
+                    ]}
+                  />
+                </View>
+              </View>
+            ) : null}
+            <View style={styles.actions}>
+              {dshManifest ? (
+                <Btn
+                  label={dshBusy === 'install' ? '安装中…' : `热更新至 ${dshManifest.version}`}
+                  onPress={() => void handleInstallDsh()}
+                  disabled={dshBusy !== null || !hostAvailable}
+                  style={{ flex: 1 }}
+                />
+              ) : (
+                <Btn
+                  label={dshBusy === 'check' ? '检查中…' : '检查 DSH 内核更新'}
+                  kind="ghost"
+                  onPress={() => void handleCheckDsh()}
+                  disabled={dshBusy !== null || !hostAvailable}
+                  style={{ flex: 1 }}
+                />
+              )}
+              {dshInfo?.overrideVersion ? (
+                <Btn
+                  label={dshBusy === 'rollback' ? '回滚中…' : '回滚内置版'}
+                  kind="ghost"
+                  onPress={() => void handleRollbackDsh()}
+                  disabled={dshBusy !== null}
+                />
+              ) : null}
+            </View>
+            {dshNote ? (
+              <Pressable onPress={() => setDshNote(null)}>
+                <Text style={[styles.note, { color: palette.text }]}>{dshNote}</Text>
+              </Pressable>
+            ) : null}
+          </View>
+
           <Text style={styles.footnote}>
-            只有 JS / 图片等资源能热更新，原生改动（Kotlin / 权限 / 原生依赖）需要重新打包 APK。
+            界面与快速模式改动走上方 EAS 热更新；完整模式 DSH 内核与插件兼容库走本卡片独立热更新；仅当原生 Kotlin 代码变更时才需重新安装 APK。
           </Text>
         </ScrollView>
       </SmoothKeyboardAvoid>
@@ -223,5 +404,18 @@ const createStyles = ({ palette: c }: Theme) =>
     rowValueMono: { fontSize: 11, fontFamily: 'monospace' },
     actions: { flexDirection: 'row', gap: space.sm, marginTop: 4 },
     note: { color: c.textDim, fontSize: 12, lineHeight: 17 },
+    dshProgressWrap: { gap: 6, marginTop: 4 },
+    dshProgressText: { color: c.text, fontSize: 12, fontWeight: '500' },
+    dshProgressTrack: {
+      height: 5,
+      borderRadius: 3,
+      backgroundColor: c.glassStrong,
+      overflow: 'hidden',
+    },
+    dshProgressFill: {
+      height: '100%',
+      borderRadius: 3,
+      backgroundColor: c.blue,
+    },
     footnote: { color: c.textFaint, fontSize: 11.5, lineHeight: 17, paddingHorizontal: 2 },
   });

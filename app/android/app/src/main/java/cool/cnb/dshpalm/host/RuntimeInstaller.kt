@@ -2,9 +2,13 @@ package cool.cnb.dshpalm.host
 
 import android.content.Context
 import android.net.ConnectivityManager
+import org.json.JSONObject
 import java.io.File
 import java.io.FilterInputStream
 import java.io.InputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.MessageDigest
 
 /**
  * 运行时镜像的安装与路径解析。
@@ -37,6 +41,27 @@ object RuntimeInstaller {
     // 改过 payload / 基础层就换版本号，手机上的旧镜像会自动重装
     // dsh0.2.2rc5：同步升级至官方 @deepseek-ai/dsh@0.2.2-rc.5
     private const val VERSION = "ubuntu-24.04.5-node24.22.1-dsh0.2.2rc5+frontend+bridge+py1-pruned2"
+
+    /** 当前 APK 内置 payload.bin 里的 @deepseek-ai/dsh 版本 */
+    const val BUNDLED_DSH_VERSION = "0.2.2-rc.5"
+
+    private const val OVERRIDE_DIR = "runtime/dsh-override"
+    private const val OVERRIDE_META = "active.json"
+    private const val OVERRIDE_COMPAT = "plugin-compat.json"
+    private val OVERRIDE_REQUIRED_FILES = listOf(
+        "node_modules/@deepseek-ai/dsh/lib/bin.js",
+        "node_modules/@deepseek-ai/dsh-app-boot/lib/index.js",
+        "node_modules/yaml/dist/index.js",
+        "node_modules/yaml/dist/doc/Document.js",
+    )
+
+    data class DshOverrideInfo(
+        val bundledVersion: String,
+        val activeVersion: String,
+        val overrideVersion: String?,
+        val overrideHealthy: Boolean,
+        val hasPluginCatalog: Boolean,
+    )
 
     /**
      * 解压/裁剪/清理共用的锁。
@@ -554,7 +579,7 @@ object RuntimeInstaller {
         p.workspace.mkdirs()
         p.bridgeData.mkdirs()
         p.dshHome.mkdirs()
-        return listOf(
+        val args = mutableListOf(
             p.proot,
             "-0",
             "-r", p.rootfs.absolutePath,
@@ -566,8 +591,229 @@ object RuntimeInstaller {
             "-b", p.bridgeData.absolutePath + ":/bridge",
             // dsh 的会话/授权/工作区索引：换镜像不丢
             "-b", p.dshHome.absolutePath + ":/root/.dsh",
-            "-w", "/root",
-        ).joinToString(" ")
+        )
+        // 若存在已校验通过的 DSH 运行时热更层，仅 bind 覆盖 /opt/dsh/node_modules，
+        // 保持 /opt/dsh/patch 与 /opt/dsh/bridge 仍走 APK 补丁，随时可秒级回滚。
+        val overrideNodeModules = activeDshOverrideNodeModules(context)
+        if (overrideNodeModules != null) {
+            args.add("-b")
+            args.add(overrideNodeModules.absolutePath + ":/opt/dsh/node_modules")
+        }
+        args.add("-w")
+        args.add("/root")
+        return args.joinToString(" ")
+    }
+
+    private fun overrideRoot(context: Context): File = File(context.filesDir, OVERRIDE_DIR)
+
+    private fun readOverrideMeta(context: Context): JSONObject? {
+        val file = File(overrideRoot(context), OVERRIDE_META)
+        if (!file.isFile) return null
+        return runCatching { JSONObject(file.readText()) }.getOrNull()
+    }
+
+    private fun writeOverrideMeta(context: Context, meta: JSONObject) {
+        val dir = overrideRoot(context)
+        dir.mkdirs()
+        File(dir, OVERRIDE_META).writeText(meta.toString())
+    }
+
+    /** 返回当前可用的热更层 node_modules 目录；校验不通过或连续失败 >=2 次则返回 null（回退内置版） */
+    fun activeDshOverrideNodeModules(context: Context): File? {
+        val meta = readOverrideMeta(context) ?: return null
+        val version = meta.optString("version", "").trim()
+        if (version.isEmpty()) return null
+        val healthy = meta.optBoolean("healthy", false)
+        val failures = meta.optInt("failures", 0)
+        if (!healthy && failures >= 2) return null
+        val currentDir = File(overrideRoot(context), "current")
+        val nm = File(currentDir, "node_modules")
+        if (!nm.isDirectory) return null
+        for (rel in OVERRIDE_REQUIRED_FILES) {
+            if (!File(currentDir, rel).exists()) return null
+        }
+        return nm
+    }
+
+    /** 启动完整引擎前登记一次热更层启动尝试；若尚未健康且已连续失败 >=2 次，自动回滚至内置版 */
+    fun noteDshOverrideBootAttempt(context: Context, log: (String) -> Unit = {}) = withLock {
+        val meta = readOverrideMeta(context) ?: return@withLock
+        if (meta.optBoolean("healthy", false)) return@withLock
+        val failures = meta.optInt("failures", 0)
+        if (failures >= 2) {
+            log("[runtime] DSH 热更层 (${meta.optString("version")}) 连续启动失败，自动回滚到 APK 内置版本 $BUNDLED_DSH_VERSION")
+            rollbackDshOverride(context, log)
+            return@withLock
+        }
+        meta.put("failures", failures + 1)
+        runCatching { writeOverrideMeta(context, meta) }
+        log("[runtime] 使用 DSH 热更层 ${meta.optString("version")}（试跑第 ${failures + 1} 次）")
+    }
+
+    /** 完整引擎进入 ready 后将当前热更层标为健康 */
+    fun markDshOverrideHealthy(context: Context) = withLock {
+        val meta = readOverrideMeta(context) ?: return@withLock
+        if (meta.optBoolean("healthy", false) && meta.optInt("failures", 0) == 0) return@withLock
+        meta.put("healthy", true)
+        meta.put("failures", 0)
+        runCatching { writeOverrideMeta(context, meta) }
+    }
+
+    fun getDshRuntimeInfo(context: Context): DshOverrideInfo {
+        val meta = readOverrideMeta(context)
+        val activeNm = activeDshOverrideNodeModules(context)
+        val overrideVer = if (activeNm != null) meta?.optString("version", "")?.takeIf { it.isNotBlank() } else null
+        val compatFile = File(overrideRoot(context), OVERRIDE_COMPAT)
+        return DshOverrideInfo(
+            bundledVersion = BUNDLED_DSH_VERSION,
+            activeVersion = overrideVer ?: BUNDLED_DSH_VERSION,
+            overrideVersion = overrideVer,
+            overrideHealthy = overrideVer != null && (meta?.optBoolean("healthy", false) == true),
+            hasPluginCatalog = overrideVer != null && compatFile.isFile && compatFile.length() > 16L,
+        )
+    }
+
+    fun readCachedPluginCatalog(context: Context): String? {
+        if (activeDshOverrideNodeModules(context) == null) return null
+        val file = File(overrideRoot(context), OVERRIDE_COMPAT)
+        if (!file.isFile) return null
+        return runCatching { file.readText() }.getOrNull()
+    }
+
+    fun rollbackDshOverride(context: Context, log: (String) -> Unit = {}): Boolean = withLock {
+        val root = overrideRoot(context)
+        val ok = if (root.exists()) runCatching { root.deleteRecursively() }.getOrDefault(false) else true
+        log("[runtime] 已回滚至 APK 内置 DSH $BUNDLED_DSH_VERSION")
+        ok
+    }
+
+    /**
+     * 下载、校验 SHA-256 并原子切换 DSH 运行时热更层（不修改 APK 原生 rootfs，失败自动清理）。
+     */
+    fun installDshOverride(
+        context: Context,
+        tarUrl: String,
+        version: String,
+        expectedSha256: String,
+        pluginCompatUrl: String?,
+        onProgress: (phase: String, progress: Int) -> Unit,
+    ): Pair<Boolean, String?> = withLock {
+        val root = overrideRoot(context)
+        root.mkdirs()
+        val tmpTar = File(root, "download.tar.gz.tmp")
+        val staging = File(root, "staging")
+        val current = File(root, "current")
+        val backup = File(root, "previous")
+        try {
+            if (tmpTar.exists()) tmpTar.delete()
+            if (staging.exists()) staging.deleteRecursively()
+            onProgress("正在下载 DSH $version…", 2)
+
+            val digest = MessageDigest.getInstance("SHA-256")
+            val conn = (URL(tarUrl).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 25_000
+                readTimeout = 45_000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "Crabstack-Android")
+            }
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                return@withLock Pair(false, "下载失败（HTTP $code）")
+            }
+            val totalBytes = conn.contentLengthLong
+            var downloaded = 0L
+            var lastPct = 2
+            conn.inputStream.use { input ->
+                tmpTar.outputStream().use { output ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        output.write(buf, 0, n)
+                        digest.update(buf, 0, n)
+                        downloaded += n.toLong()
+                        if (totalBytes > 0L) {
+                            val pct = 2 + ((downloaded * 66L) / totalBytes).toInt().coerceIn(0, 66)
+                            if (pct >= lastPct + 2) {
+                                lastPct = pct
+                                onProgress("正在下载 DSH $version…", pct)
+                            }
+                        }
+                    }
+                }
+            }
+            conn.disconnect()
+
+            val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
+            if (expectedSha256.isNotBlank() && !actualSha.equals(expectedSha256.trim(), ignoreCase = true)) {
+                tmpTar.delete()
+                return@withLock Pair(false, "SHA-256 校验不通过，已中止安装")
+            }
+
+            onProgress("校验通过，正在解压 DSH $version…", 72)
+            staging.mkdirs()
+            tmpTar.inputStream().use { input ->
+                TarExtractor.extract(input, staging) { line ->
+                    android.util.Log.i("dsh-palm", line)
+                }
+            }
+            tmpTar.delete()
+
+            val missing = OVERRIDE_REQUIRED_FILES.filter { rel -> !File(staging, rel).exists() }
+            if (missing.isNotEmpty()) {
+                staging.deleteRecursively()
+                return@withLock Pair(false, "运行时包不完整，缺少：" + missing.joinToString(", "))
+            }
+
+            onProgress("正在配置执行权限…", 88)
+            chmodTree(File(staging, "node_modules")) { line -> android.util.Log.i("dsh-palm", line) }
+
+            // 原子切换 staging -> current（先挪开旧版以便失败恢复）
+            if (backup.exists()) backup.deleteRecursively()
+            if (current.exists() && !current.renameTo(backup)) {
+                current.deleteRecursively()
+            }
+            if (!staging.renameTo(current)) {
+                if (backup.exists()) backup.renameTo(current)
+                staging.deleteRecursively()
+                return@withLock Pair(false, "切换新运行时目录失败")
+            }
+            if (backup.exists()) backup.deleteRecursively()
+
+            // 可选拉取配套插件兼容清单
+            if (!pluginCompatUrl.isNullOrBlank()) {
+                onProgress("正在同步插件兼容库…", 94)
+                runCatching {
+                    val c = (URL(pluginCompatUrl).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 15_000
+                        readTimeout = 20_000
+                        instanceFollowRedirects = true
+                    }
+                    if (c.responseCode in 200..299) {
+                        val text = c.inputStream.bufferedReader().use { it.readText() }
+                        if (text.trim().startsWith("[")) {
+                            File(root, OVERRIDE_COMPAT).writeText(text)
+                        }
+                    }
+                    c.disconnect()
+                }
+            }
+
+            val meta = JSONObject().apply {
+                put("version", version)
+                put("sha256", actualSha)
+                put("installedAt", System.currentTimeMillis())
+                put("healthy", false)
+                put("failures", 0)
+            }
+            writeOverrideMeta(context, meta)
+            onProgress("DSH $version 安装完成", 100)
+            Pair(true, null)
+        } catch (t: Throwable) {
+            runCatching { tmpTar.delete() }
+            runCatching { staging.deleteRecursively() }
+            Pair(false, t.message ?: t.toString())
+        }
     }
 
     /** 正式命令：rootfs 里的 node 跑 dsh web */

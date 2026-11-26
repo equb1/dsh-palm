@@ -1,0 +1,99 @@
+name: Sync Official DSH Runtime Layer
+
+on:
+  schedule:
+    # 每 6 小时自动巡检一次 npm 上的 @deepseek-ai/dsh 最新版本
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '指定要构建的 @deepseek-ai/dsh 版本或 dist-tag（默认 latest）'
+        required: false
+        default: 'latest'
+      force:
+        description: '即使版本号未变化也强制重建并覆盖发布'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  sync-dsh-runtime:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Install workspace dev tooling
+        run: npm ci --no-audit --no-fund
+
+      - name: Check latest @deepseek-ai/dsh version vs published release
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REQ_VERSION: ${{ github.event.inputs.version || 'latest' }}
+          FORCE_BUILD: ${{ github.event.inputs.force || 'false' }}
+        run: |
+          LATEST=$(npm view "@deepseek-ai/dsh@${REQ_VERSION}" version | tail -n 1 | tr -d '[:space:]')
+          echo "latest=${LATEST}" >> "$GITHUB_OUTPUT"
+          PUBLISHED=""
+          if curl -fsSL "https://github.com/${GITHUB_REPOSITORY}/releases/download/dsh-runtime-latest/dsh-runtime-latest.json" -o /tmp/published.json 2>/dev/null; then
+            PUBLISHED=$(node -e "const j=JSON.parse(require('fs').readFileSync('/tmp/published.json','utf8'));console.log(j.version||'')" || true)
+          fi
+          echo "published=${PUBLISHED}" >> "$GITHUB_OUTPUT"
+          echo "npm latest=${LATEST}, published=${PUBLISHED}, force=${FORCE_BUILD}"
+          if [ "${FORCE_BUILD}" = "true" ] || [ "${LATEST}" != "${PUBLISHED}" ]; then
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build pruned linux-arm64 DSH runtime layer & plugin catalog
+        if: steps.check.outputs.should_build == 'true'
+        run: |
+          node scripts/build-dsh-layer.mjs \
+            --version "${{ steps.check.outputs.latest }}" \
+            --out dist/dsh-runtime \
+            --base-url "https://github.com/${{ github.repository }}/releases/download/dsh-runtime-latest"
+
+      - name: Smoke verify DSH entry & tar integrity
+        if: steps.check.outputs.should_build == 'true'
+        run: |
+          mkdir -p /tmp/smoke-dsh
+          tar -xzf "dist/dsh-runtime/dsh-layer-${{ steps.check.outputs.latest }}.tar.gz" -C /tmp/smoke-dsh
+          test -f /tmp/smoke-dsh/node_modules/@deepseek-ai/dsh/lib/bin.js
+          test -f /tmp/smoke-dsh/node_modules/@deepseek-ai/dsh-app-boot/lib/index.js
+          test -f /tmp/smoke-dsh/node_modules/yaml/dist/doc/Document.js
+          node /tmp/smoke-dsh/node_modules/@deepseek-ai/dsh/lib/bin.js --version
+
+      - name: Publish dsh-runtime-latest GitHub Release
+        if: steps.check.outputs.should_build == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="dsh-runtime-latest"
+          VER="${{ steps.check.outputs.latest }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              "dist/dsh-runtime/dsh-layer-${VER}.tar.gz" \
+              "dist/dsh-runtime/plugin-compat.json" \
+              "dist/dsh-runtime/dsh-runtime-latest.json" \
+              --clobber
+            gh release edit "$TAG" \
+              --title "DSH Runtime Layer ${VER}" \
+              --notes "自动同步官方 @deepseek-ai/dsh@${VER}（linux-arm64 裁剪校验层 + 最新插件兼容清单）。手机端可在「设置 → 版本与更新 → 完整模式 DSH 内核」中一键热更新，无需重装 APK。"
+          else
+            gh release create "$TAG" \
+              "dist/dsh-runtime/dsh-layer-${VER}.tar.gz" \
+              "dist/dsh-runtime/plugin-compat.json" \
+              "dist/dsh-runtime/dsh-runtime-latest.json" \
+              --title "DSH Runtime Layer ${VER}" \
+              --notes "自动同步官方 @deepseek-ai/dsh@${VER}（linux-arm64 裁剪校验层 + 最新插件兼容清单）。手机端可在「设置 → 版本与更新 → 完整模式 DSH 内核」中一键热更新，无需重装 APK。"
+          fi
