@@ -228,8 +228,8 @@ export function PluginsScreen(): React.ReactElement {
 
         <Text style={styles.summary}>{tierSummary()}</Text>
         <Text style={styles.note}>
-          等级按「含依赖」算：L0 WebView / L1 快速模式 / L2 Node 内建 / L3 proot / L4 电脑端。
-          点任意包看判定理由、Node 内建和依赖。
+          基于内置/已同步 DSH {PLUGIN_COMPAT_SNAPSHOT.dshVersion} 运行时扫描生成（升级 DSH 内核时同步刷新）。
+          等级按「含依赖」算：L0 WebView / L1 快速模式 / L2 Node / L3 完整模式 / L4 电脑端。点任意包看详情。
         </Text>
 
         <ScrollView
