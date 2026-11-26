@@ -96,6 +96,9 @@ class HostService : Service() {
 
     /** 进度/状态变化就更新常驻通知：锁屏上也能看到"解压 42%"这种话 */
     private val statusListener: (HostRuntime.Status) -> Unit = { s ->
+        if (s.engine == "ready") {
+            RuntimeInstaller.markDshOverrideHealthy(applicationContext)
+        }
         if (hostStarted) {
             val text = if (runKeepalive && runText.isNotBlank()) runText else statusText(s)
             val progress = if (runKeepalive) runProgress else if (s.engine == "starting") s.progress else Int.MIN_VALUE
@@ -383,6 +386,7 @@ class HostService : Service() {
                 }
                 RuntimeInstaller.ensureShims(applicationContext) { line -> HostRuntime.note(line) }
                 RuntimeInstaller.pruneRuntime(applicationContext) { line -> HostRuntime.note(line) }
+                RuntimeInstaller.noteDshOverrideBootAttempt(applicationContext) { line -> HostRuntime.note(line) }
                 patchAskUserTimeout(applicationContext)
                 // 补丁写完再自检一次：yaml/dist/doc 这类运行时文件缺失会在这里报出来，
                 // 而不是等 60 秒后只说「引擎没打印 token」。

@@ -141,3 +141,45 @@ export function tierSummary(entries: PluginCompatEntry[] = PLUGIN_COMPAT): strin
   );
   return `${entries.length} 个包 · ${parts.join(' / ')}`;
 }
+
+const VALID_TIERS = new Set<string>(['L0', 'L1', 'L2', 'L3', 'L4', 'no-code']);
+
+/** 解析 DSH 运行时热更同步下来的 plugin-compat.json，格式异常时安全返回 null 回退内置快照 */
+export function parsePluginCatalogJson(
+  rawJson: string,
+): { entries: PluginCompatEntry[]; dshVersion: string } | null {
+  try {
+    const parsed = JSON.parse(rawJson);
+    if (!Array.isArray(parsed) || parsed.length === 0) return null;
+    const entries: PluginCompatEntry[] = [];
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object') continue;
+      const obj = item as Record<string, unknown>;
+      if (typeof obj.name !== 'string' || typeof obj.version !== 'string') continue;
+      if (typeof obj.tier !== 'string' || !VALID_TIERS.has(obj.tier)) continue;
+      if (typeof obj.effectiveTier !== 'string' || !VALID_TIERS.has(obj.effectiveTier)) continue;
+      entries.push({
+        name: obj.name,
+        version: obj.version,
+        tier: obj.tier as PluginTier,
+        effectiveTier: obj.effectiveTier as PluginTier,
+        reasons: Array.isArray(obj.reasons) ? obj.reasons.map(String) : [],
+        nodeBuiltins: Array.isArray(obj.nodeBuiltins) ? obj.nodeBuiltins.map(String) : [],
+        dshDeps: Array.isArray(obj.dshDeps) ? obj.dshDeps.map(String) : [],
+        hasNativeAddon: obj.hasNativeAddon === true,
+        hasChildProcess: obj.hasChildProcess === true,
+        hasElectron: obj.hasElectron === true,
+        usesProcess: obj.usesProcess === true,
+        usesDynamicImport: obj.usesDynamicImport === true,
+        jsFiles: typeof obj.jsFiles === 'number' ? obj.jsFiles : 0,
+        ...(typeof obj.engines === 'string' ? { engines: obj.engines } : {}),
+      });
+    }
+    if (entries.length === 0) return null;
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    const dshVersion = entries.find((e) => e.name === '@deepseek-ai/dsh')?.version ?? PLUGIN_COMPAT_SNAPSHOT.dsh;
+    return { entries, dshVersion };
+  } catch {
+    return null;
+  }
+}

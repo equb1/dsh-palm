@@ -1765,6 +1765,93 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
         private const val UI_CACHE_FILE = "ui-cache.json"
     }
 
+    @ReactMethod
+    fun getDshRuntimeInfo(promise: Promise) {
+        try {
+            val info = RuntimeInstaller.getDshRuntimeInfo(ctx.applicationContext)
+            val map = Arguments.createMap().apply {
+                putString("bundledVersion", info.bundledVersion)
+                putString("activeVersion", info.activeVersion)
+                if (info.overrideVersion != null) putString("overrideVersion", info.overrideVersion) else putNull("overrideVersion")
+                putBoolean("overrideHealthy", info.overrideHealthy)
+                putBoolean("hasPluginCatalog", info.hasPluginCatalog)
+            }
+            promise.resolve(map)
+        } catch (t: Throwable) {
+            promise.reject("DSH_RUNTIME_INFO_ERROR", t.message ?: t.toString(), t)
+        }
+    }
+
+    @ReactMethod
+    fun installDshRuntimeOverride(
+        url: String,
+        version: String,
+        sha256: String,
+        pluginCompatUrl: String?,
+        promise: Promise,
+    ) {
+        Thread {
+            try {
+                // 替换覆盖层前先停掉正在运行的 proot，避免文件占用
+                runCatching { ctx.startService(HostService.stopIntent(ctx)) }
+                runCatching { HostRuntime.stop() }
+                val (ok, err) = RuntimeInstaller.installDshOverride(
+                    context = ctx.applicationContext,
+                    tarUrl = url,
+                    version = version,
+                    expectedSha256 = sha256,
+                    pluginCompatUrl = pluginCompatUrl,
+                ) { phase, progress ->
+                    val evt = Arguments.createMap().apply {
+                        putString("phase", phase)
+                        putInt("progress", progress)
+                        putString("version", version)
+                    }
+                    emitJsEvent("dshPalmDshUpdateProgress", evt)
+                }
+                val res = Arguments.createMap().apply {
+                    putBoolean("ok", ok)
+                    if (ok) putString("version", version)
+                    if (!err.isNullOrBlank()) putString("error", err)
+                }
+                promise.resolve(res)
+            } catch (t: Throwable) {
+                val res = Arguments.createMap().apply {
+                    putBoolean("ok", false)
+                    putString("error", t.message ?: t.toString())
+                }
+                promise.resolve(res)
+            }
+        }.start()
+    }
+
+    @ReactMethod
+    fun rollbackDshRuntimeOverride(promise: Promise) {
+        Thread {
+            try {
+                runCatching { ctx.startService(HostService.stopIntent(ctx)) }
+                runCatching { HostRuntime.stop() }
+                val ok = RuntimeInstaller.rollbackDshOverride(ctx.applicationContext) { line ->
+                    HostRuntime.note(line)
+                }
+                promise.resolve(ok)
+            } catch (t: Throwable) {
+                promise.resolve(false)
+            }
+        }.start()
+    }
+
+    @ReactMethod
+    fun readCachedPluginCatalog(promise: Promise) {
+        Thread {
+            try {
+                promise.resolve(RuntimeInstaller.readCachedPluginCatalog(ctx.applicationContext))
+            } catch (_: Throwable) {
+                promise.resolve(null)
+            }
+        }.start()
+    }
+
     private fun toMap(s: HostRuntime.Status): WritableMap = Arguments.createMap().apply {
         putString("engine", s.engine)
         putString("bridge", s.bridge)

@@ -81,6 +81,29 @@ interface HostNativeModule {
     idleTimeoutMs: number,
   ): Promise<boolean>;
   abortNativeSse?(id: string): Promise<boolean>;
+  getDshRuntimeInfo?(): Promise<DshRuntimeInfo | null>;
+  installDshRuntimeOverride?(
+    url: string,
+    version: string,
+    sha256: string,
+    pluginCompatUrl: string | null,
+  ): Promise<{ ok: boolean; version?: string; error?: string }>;
+  rollbackDshRuntimeOverride?(): Promise<boolean>;
+  readCachedPluginCatalog?(): Promise<string | null>;
+}
+
+export interface DshRuntimeInfo {
+  bundledVersion: string;
+  activeVersion: string;
+  overrideVersion: string | null;
+  overrideHealthy: boolean;
+  hasPluginCatalog: boolean;
+}
+
+export interface DshUpdateProgress {
+  phase: string;
+  progress: number;
+  version: string;
 }
 
 const native: HostNativeModule | null =
@@ -488,5 +511,58 @@ export function onNativeSseEvent(listener: (event: NativeSseEventPayload) => voi
 export function onFloatingPetClosed(listener: () => void): () => void {
   if (Platform.OS !== 'android') return () => undefined;
   const sub = DeviceEventEmitter.addListener('dshPalmFloatingPetClosed', () => listener());
+  return () => sub.remove();
+}
+
+export async function getDshRuntimeInfo(): Promise<DshRuntimeInfo | null> {
+  if (!native?.getDshRuntimeInfo) return null;
+  try {
+    return await native.getDshRuntimeInfo();
+  } catch {
+    return null;
+  }
+}
+
+export async function installDshRuntimeOverride(
+  url: string,
+  version: string,
+  sha256: string,
+  pluginCompatUrl?: string | null,
+): Promise<{ ok: boolean; version?: string; error?: string }> {
+  if (!native?.installDshRuntimeOverride) {
+    return { ok: false, error: '当前安装包版本不支持 DSH 运行时热更新' };
+  }
+  try {
+    return await native.installDshRuntimeOverride(url, version, sha256, pluginCompatUrl ?? null);
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export async function rollbackDshRuntimeOverride(): Promise<boolean> {
+  if (!native?.rollbackDshRuntimeOverride) return false;
+  try {
+    return await native.rollbackDshRuntimeOverride();
+  } catch {
+    return false;
+  }
+}
+
+export async function readCachedPluginCatalog(): Promise<string | null> {
+  if (!native?.readCachedPluginCatalog) return null;
+  try {
+    return await native.readCachedPluginCatalog();
+  } catch {
+    return null;
+  }
+}
+
+export function onDshUpdateProgress(listener: (event: DshUpdateProgress) => void): () => void {
+  if (Platform.OS !== 'android') return () => undefined;
+  const sub = DeviceEventEmitter.addListener('dshPalmDshUpdateProgress', (raw: DshUpdateProgress) => {
+    if (raw && typeof raw.phase === 'string') {
+      listener(raw);
+    }
+  });
   return () => sub.remove();
 }

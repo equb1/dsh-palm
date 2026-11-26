@@ -280,6 +280,45 @@ export async function syncDshAccountGrant(
   return false;
 }
 
+export interface DshRuntimeInfo {
+  bundledVersion: string;
+  activeVersion: string;
+  overrideVersion: string | null;
+  overrideHealthy: boolean;
+  hasPluginCatalog: boolean;
+}
+
+export interface DshUpdateProgress {
+  phase: string;
+  progress: number;
+  version: string;
+}
+
+export async function getDshRuntimeInfo(): Promise<DshRuntimeInfo | null> {
+  return null;
+}
+
+export async function installDshRuntimeOverride(
+  _url: string,
+  _version: string,
+  _sha256: string,
+  _pluginCompatUrl?: string | null,
+): Promise<{ ok: boolean; version?: string; error?: string }> {
+  return { ok: false, error: '当前环境不支持本机 DSH 运行时热更新' };
+}
+
+export async function rollbackDshRuntimeOverride(): Promise<boolean> {
+  return false;
+}
+
+export async function readCachedPluginCatalog(): Promise<string | null> {
+  return null;
+}
+
+export function onDshUpdateProgress(_listener: (event: DshUpdateProgress) => void): () => void {
+  return () => undefined;
+}
+
 export async function getBottomInsetDp(): Promise<number> {
   return 0;
 }
