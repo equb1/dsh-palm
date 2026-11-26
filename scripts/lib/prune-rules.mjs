@@ -30,8 +30,12 @@ export const DROP_DIR_NAMES = new Set([
 /** 明确不是运行时需要的大文件 */
 export const DROP_EXTENSIONS = new Set(['.d.ts', '.d.mts', '.d.cts', '.map', '.pdb', '.exe', '.dll']);
 
-/** 运行时永远不直接引用的语音/图片 wasm 兜底层（体积大；手机端没有对应 UI） */
-export const DROP_ALWAYS_DIRS = new Set(['sherpa-onnx-linux-arm64', 'sharp-wasm32']);
+/** 运行时永远不直接引用的语音/图片/桌面 wasm 兜底层（体积大；手机端没有对应 UI） */
+export const DROP_ALWAYS_DIRS = new Set([
+  'sherpa-onnx-linux-arm64',
+  'sharp-wasm32',
+  'libreoffice-kit-wasm',
+]);
 
 export const KEEP_NAMES = new Set(['package.json', 'LICENSE', 'LICENSE.md', 'LICENSE.txt']);
 

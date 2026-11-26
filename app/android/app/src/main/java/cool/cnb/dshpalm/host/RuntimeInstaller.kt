@@ -35,8 +35,8 @@ object RuntimeInstaller {
 
     private const val MARKER = ".installed"
     // 改过 payload / 基础层就换版本号，手机上的旧镜像会自动重装
-    // pruned2：修掉 0.2.8 裁剪误删 yaml/dist/doc 和 linux-arm64 原生模块的问题
-    private const val VERSION = "ubuntu-24.04.5-node24.22.1-dsh0.2.1rc5+frontend+bridge+py1-pruned2"
+    // dsh0.2.2rc5：同步升级至官方 @deepseek-ai/dsh@0.2.2-rc.5
+    private const val VERSION = "ubuntu-24.04.5-node24.22.1-dsh0.2.2rc5+frontend+bridge+py1-pruned2"
 
     /**
      * 解压/裁剪/清理共用的锁。

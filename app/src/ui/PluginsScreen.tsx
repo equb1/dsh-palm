@@ -36,10 +36,13 @@ function tierColors(c: Palette, tone: PluginTone): { bg: string; fg: string } {
   }
 }
 
-function filterChips(counts: Record<string, number>): Array<{ id: PluginFilter; label: string }> {
+function filterChips(
+  entriesCount: number,
+  counts: Record<string, number>,
+): Array<{ id: PluginFilter; label: string }> {
   return [
-    { id: 'all', label: `全部 ${PLUGIN_COMPAT.length}` },
-    ...TIER_ORDER.filter((tier) => tier !== 'L4').map((tier) => ({
+    { id: 'all', label: `全部 ${entriesCount}` },
+    ...TIER_ORDER.filter((tier) => (counts[tier] ?? 0) > 0).map((tier) => ({
       id: tier,
       label: `${TIER_META[tier].short} ${counts[tier] ?? 0}`,
     })),
@@ -54,7 +57,7 @@ export function PluginsScreen(): React.ReactElement {
   const [expanded, setExpanded] = React.useState<string | null>(null);
   const [importNotice, setImportNotice] = React.useState<string | null>(null);
   const counts = React.useMemo(() => effectiveTierCounts(), []);
-  const chips = React.useMemo(() => filterChips(counts), [counts]);
+  const chips = React.useMemo(() => filterChips(PLUGIN_COMPAT.length, counts), [counts]);
   const results = React.useMemo(() => filterPlugins(PLUGIN_COMPAT, query, tier), [query, tier]);
   const filtering = query.trim().length > 0 || tier !== 'all';
 
@@ -228,7 +231,7 @@ export function PluginsScreen(): React.ReactElement {
 
         <Text style={styles.summary}>{tierSummary()}</Text>
         <Text style={styles.note}>
-          基于内置/已同步 DSH {PLUGIN_COMPAT_SNAPSHOT.dshVersion} 运行时扫描生成（升级 DSH 内核时同步刷新）。
+          基于内置/已同步 DSH {PLUGIN_COMPAT_SNAPSHOT.dsh} 运行时扫描生成（升级 DSH 内核时同步刷新）。
           等级按「含依赖」算：L0 WebView / L1 快速模式 / L2 Node / L3 完整模式 / L4 电脑端。点任意包看详情。
         </Text>
 

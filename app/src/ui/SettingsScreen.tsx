@@ -509,7 +509,7 @@ export function SettingsScreen(): React.ReactElement {
         {
           id: 'plugins',
           title: '插件兼容库',
-          value: `DSH ${PLUGIN_COMPAT_SNAPSHOT.dshVersion} · ${PLUGIN_COMPAT_SNAPSHOT.total} 个包`,
+          value: `DSH ${PLUGIN_COMPAT_SNAPSHOT.dsh} · ${PLUGIN_COMPAT_SNAPSHOT.packages} 个包`,
           icon: '插',
           tone: 'amber',
           hint: '内置扩展与手机兼容参考（随 DSH 内核版本同步）',
