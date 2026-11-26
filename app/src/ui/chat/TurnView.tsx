@@ -1137,7 +1137,47 @@ interface TurnViewProps {
   lastStreamActivityAt?: number;
   onOpenNativePlanReview?: (approval: Approval) => void;
   onApproveNativePlan?: (approval: Approval) => void;
+  /** 仅对会话打开后新追加的回合播轻柔 GPU 入场动画，历史消息绝不重播 */
+  animateEntrance?: boolean;
 }
+
+const TurnEntrance = React.memo(function TurnEntrance({
+  animate,
+  children,
+}: {
+  animate?: boolean;
+  children: React.ReactElement;
+}): React.ReactElement {
+  const shouldPlay = React.useRef(Boolean(animate)).current;
+  const progress = React.useRef(new Animated.Value(shouldPlay ? 0 : 1)).current;
+
+  React.useEffect(() => {
+    if (!shouldPlay) return;
+    const anim = Animated.timing(progress, {
+      toValue: 1,
+      duration: 220,
+      easing: Easing.bezier(0.22, 1, 0.36, 1),
+      useNativeDriver: true,
+    });
+    anim.start();
+    return () => anim.stop();
+  }, [progress, shouldPlay]);
+
+  if (!shouldPlay) return children;
+  const opacity = progress.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0.2, 1],
+  });
+  const translateY = progress.interpolate({
+    inputRange: [0, 1],
+    outputRange: [12, 0],
+  });
+  return (
+    <Animated.View style={{ opacity, transform: [{ translateY }] }}>
+      {children}
+    </Animated.View>
+  );
+});
 
 const UserBubble = React.memo(function UserBubble({
   turn,
@@ -1272,6 +1312,7 @@ function TurnViewImpl({
   lastStreamActivityAt,
   onOpenNativePlanReview,
   onApproveNativePlan,
+  animateEntrance = false,
 }: TurnViewProps): React.ReactElement {
   if (turn.role === 'user') {
     const text = turn.blocks
@@ -1286,44 +1327,48 @@ function TurnViewImpl({
           ? '插话'
           : null;
     return (
-      <UserBubble
-        turn={turn}
-        text={text}
-        steerTag={steerTag}
-        fontScale={fontScale}
-        onPressUserTurn={onPressUserTurn}
-        onToggleExpand={onToggleThinking}
-      />
+      <TurnEntrance animate={animateEntrance}>
+        <UserBubble
+          turn={turn}
+          text={text}
+          steerTag={steerTag}
+          fontScale={fontScale}
+          onPressUserTurn={onPressUserTurn}
+          onToggleExpand={onToggleThinking}
+        />
+      </TurnEntrance>
     );
   }
 
   return (
-    <AssistantTurn
-      turn={turn}
-      approvals={approvals}
-      onToggleThinking={onToggleThinking}
-      fallbackDurationMs={fallbackDurationMs}
-      expandProcess={expandProcess}
-      fontScale={fontScale}
-      selectionResetKey={selectionResetKey}
-      previousUserTurnId={previousUserTurnId}
-      previousUserText={previousUserText}
-      sessionTitle={sessionTitle}
-      onRegenerate={onRegenerate}
-      isPlanTurn={isPlanTurn}
-      planApproved={planApproved}
-      planStatus={planStatus}
-      onApprovePlan={onApprovePlan}
-      onOpenPlanReview={onOpenPlanReview}
-      isPastTurn={isPastTurn}
-      interactiveDisabled={interactiveDisabled}
-      lastStreamActivityAt={lastStreamActivityAt}
-      speechSupported={speechSupported}
-      speakingTurnId={speakingTurnId}
-      onToggleSpeak={onToggleSpeak}
-      onOpenNativePlanReview={onOpenNativePlanReview}
-      onApproveNativePlan={onApproveNativePlan}
-    />
+    <TurnEntrance animate={animateEntrance}>
+      <AssistantTurn
+        turn={turn}
+        approvals={approvals}
+        onToggleThinking={onToggleThinking}
+        fallbackDurationMs={fallbackDurationMs}
+        expandProcess={expandProcess}
+        fontScale={fontScale}
+        selectionResetKey={selectionResetKey}
+        previousUserTurnId={previousUserTurnId}
+        previousUserText={previousUserText}
+        sessionTitle={sessionTitle}
+        onRegenerate={onRegenerate}
+        isPlanTurn={isPlanTurn}
+        planApproved={planApproved}
+        planStatus={planStatus}
+        onApprovePlan={onApprovePlan}
+        onOpenPlanReview={onOpenPlanReview}
+        isPastTurn={isPastTurn}
+        interactiveDisabled={interactiveDisabled}
+        lastStreamActivityAt={lastStreamActivityAt}
+        speechSupported={speechSupported}
+        speakingTurnId={speakingTurnId}
+        onToggleSpeak={onToggleSpeak}
+        onOpenNativePlanReview={onOpenNativePlanReview}
+        onApproveNativePlan={onApproveNativePlan}
+      />
+    </TurnEntrance>
   );
 }
 
