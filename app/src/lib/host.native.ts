@@ -46,6 +46,11 @@ interface HostNativeModule {
   /** 当前有没有回合在跑（onTrimMemory 回收 proot 时用） */
   setRunActive?(active: boolean): Promise<boolean>;
   setBackgroundKeepaliveEnabled?(enabled: boolean): Promise<boolean>;
+  ensureLightDaemon?(
+    setupJson: string,
+    installIfMissing: boolean,
+  ): Promise<{ ok: boolean; wsUrl?: string; installing?: boolean; error?: string }>;
+  configureLightDaemon?(setupJson: string): Promise<boolean>;
   updateRunProgress?(text: string | null, progress: number): Promise<boolean>;
   nativeSleep?(ms: number): Promise<boolean>;
   nativeHttpFetch?(
@@ -151,6 +156,38 @@ export async function setHostBackgroundKeepaliveEnabled(enabled: boolean): Promi
   if (!native?.setBackgroundKeepaliveEnabled) return false;
   try {
     return await native.setBackgroundKeepaliveEnabled(enabled);
+  } catch {
+    return false;
+  }
+}
+
+export interface LightDaemonStatus {
+  ok: boolean;
+  wsUrl?: string;
+  installing?: boolean;
+  error?: string;
+}
+
+export async function ensureNativeLightDaemon(
+  setupJson: string,
+  installIfMissing = true,
+): Promise<LightDaemonStatus | null> {
+  if (!native?.ensureLightDaemon) return null;
+  try {
+    return await native.ensureLightDaemon(setupJson, installIfMissing);
+  } catch (err) {
+    return {
+      ok: false,
+      installing: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+export async function configureNativeLightDaemon(setupJson: string): Promise<boolean> {
+  if (!native?.configureLightDaemon) return false;
+  try {
+    return await native.configureLightDaemon(setupJson);
   } catch {
     return false;
   }

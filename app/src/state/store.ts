@@ -5,7 +5,9 @@ import { isLoopbackHost, parsePcConnectInput } from '../lib/pcConnect';
 import { clearDeviceKey, loadDeviceKey, saveDeviceKey } from '../lib/deviceKey';
 import {
   appendHostLog,
+  configureNativeLightDaemon,
   deviceConditions as hostDeviceConditions,
+  ensureNativeLightDaemon,
   getInitialNotificationSession,
   hostAvailable,
   hostLogs,
@@ -2004,39 +2006,60 @@ export class Store {
     this.lightSetup = setup;
     this.emitEngine({ type: 'LIGHT_CONNECTING' });
     let host: LightHost | null = null;
-    let client: LocalEngineClient | null = null;
+    let client: EngineTransport | null = null;
     try {
-      // 两阶段：轻引擎先在后台建好并握手成功，再关旧链路。
-      // createLightHost 是纯进程内操作，几十毫秒；切开时不会闪断。
+      // 优先连接独立 Node 轻守护子进程（pid_<light_node>，天然免疫国产 ROM 对主界面进程的 Cgroup 墓碑冻结）；
+      // 首装尚未解压 Node 运行时或处于测试/Web 环境时，零延迟回退进程内 LocalEngineClient 并在后台静默就绪后平滑升级。
+      const daemon = await ensureNativeLightDaemon(JSON.stringify(setup), true);
+      if (daemon?.ok && daemon.wsUrl) {
+        const daemonClient = new EngineClient({
+          url: daemon.wsUrl,
+          autoReconnect: true,
+          requestTimeoutMs: 45_000,
+        });
+        try {
+          const caps = await withTimeout(daemonClient.connect(), 8_000, 'light-daemon connect');
+          this.lightDaemonWsUrl = daemon.wsUrl;
+          this.client?.close();
+          this.lightHost?.close();
+          this.lightHost = null;
+          this.client = daemonClient;
+          client = daemonClient;
+          appendHostLog('[light] connected via independent Node daemon (cgroup-freeze immune)');
+          this.suppressAutoOpen = true;
+          const ok = await this.attach(daemonClient, 'light', 'light', caps);
+          this.suppressAutoOpen = false;
+          if (ok) {
+            await this.restoreSessionAfterLightConnect(previousKind);
+            await saveLightConfig(setup);
+            await saveLightSetupSkipped(false);
+          }
+          return;
+        } catch (daemonErr) {
+          daemonClient.close();
+          appendHostLog(
+            `[light] daemon WS handshake fallback to in-process: ${daemonErr instanceof Error ? daemonErr.message : String(daemonErr)}`,
+          );
+        }
+      } else if (daemon?.installing) {
+        this.scheduleLightDaemonUpgrade();
+      }
+
+      // 两阶段：进程内轻引擎兜底（首装解压期间或非原生环境），几十毫秒内秒开
       host = await createLightHost(setup);
-      client = new LocalEngineClient(host);
-      const caps = await client.connect();
+      const localClient = new LocalEngineClient(host);
+      client = localClient;
+      const caps = await localClient.connect();
       this.client?.close();
       this.lightHost?.close();
       this.lightHost = host;
-      this.client = client;
+      this.client = localClient;
       // 从完整引擎切回轻引擎时不要自动 reopen 旧完整会话（轻引擎里没有它）
       this.suppressAutoOpen = true;
-      const ok = await this.attach(client, 'light', 'light', caps);
+      const ok = await this.attach(localClient, 'light', 'light', caps);
       this.suppressAutoOpen = false;
       if (ok) {
-        if (this.state.currentId && !this.handoffInFlight) {
-          const link = this.linkForSession(this.state.currentId);
-          const marker = this.state.detailReadOnlyEngine;
-          if (!link) {
-            if (marker === 'light') {
-              // 这个会话本来就属于轻引擎，切回来就恢复可写并立刻刷新正文
-              this.patch({ detailReadOnlyEngine: null });
-              await this.openSession(this.state.currentId);
-            } else if (marker === null && previousKind !== null && previousKind !== 'light') {
-              // 当前是完整引擎会话：在轻引擎里只读
-              this.patch({ detailReadOnlyEngine: 'full' });
-            }
-          } else if (link.activeSide === 'light' && marker === 'light') {
-            this.patch({ detailReadOnlyEngine: null });
-            await this.openSession(this.state.currentId);
-          }
-        }
+        await this.restoreSessionAfterLightConnect(previousKind);
         await saveLightConfig(setup);
         await saveLightSetupSkipped(false);
       }
@@ -2049,6 +2072,62 @@ export class Store {
       this.fail(err);
       this.emitEngine({ type: 'LIGHT_FAILED', error: humanizeError(err) });
     }
+  }
+
+  private lightDaemonWsUrl: string | null = null;
+  private lightDaemonUpgradePolling = false;
+
+  private async restoreSessionAfterLightConnect(previousKind: AppState['engineKind']): Promise<void> {
+    if (!this.state.currentId || this.handoffInFlight) return;
+    const link = this.linkForSession(this.state.currentId);
+    const marker = this.state.detailReadOnlyEngine;
+    if (!link) {
+      if (marker === 'light') {
+        this.patch({ detailReadOnlyEngine: null });
+        await this.openSession(this.state.currentId);
+      } else if (marker === null && previousKind !== null && previousKind !== 'light') {
+        this.patch({ detailReadOnlyEngine: 'full' });
+      }
+    } else if (link.activeSide === 'light' && marker === 'light') {
+      this.patch({ detailReadOnlyEngine: null });
+      await this.openSession(this.state.currentId);
+    }
+  }
+
+  /** 首装后台解压完 Node 运行时后，趁会话空闲时无感从进程内 Hermes 升级到独立防冻结守护进程 */
+  private scheduleLightDaemonUpgrade(): void {
+    if (this.lightDaemonUpgradePolling) return;
+    this.lightDaemonUpgradePolling = true;
+    const poll = async (): Promise<void> => {
+      try {
+        for (let i = 0; i < 45; i += 1) {
+          await sleep(4_000);
+          if (this.lightDaemonWsUrl) return;
+          const setup = this.lightSetup ?? (await this.resolveLightSetup());
+          if (!setup) continue;
+          const res = await ensureNativeLightDaemon(JSON.stringify(setup), false);
+          if (!res) return;
+          if (res.ok && res.wsUrl) {
+            this.lightDaemonWsUrl = res.wsUrl;
+            if (
+              this.state.engine.mode === 'light' &&
+              this.state.engineKind === 'light' &&
+              !this.activeRun &&
+              !this.state.busy &&
+              this.state.detail?.status !== 'running' &&
+              this.state.detail?.status !== 'waiting_approval'
+            ) {
+              await this.connectLight(setup);
+            }
+            return;
+          }
+          if (!res.installing) return;
+        }
+      } finally {
+        this.lightDaemonUpgradePolling = false;
+      }
+    };
+    void poll();
   }
 
   /**
@@ -3415,8 +3494,22 @@ export class Store {
             });
             this.lightSetup = nextSetup;
             await saveLightConfig(nextSetup).catch(() => undefined);
+            if (this.lightDaemonWsUrl) {
+              void configureNativeLightDaemon(JSON.stringify(nextSetup));
+            }
           }
           await this.refreshProviders().catch(() => undefined);
+        } else if (this.lightDaemonWsUrl) {
+          const base = this.lightSetup ?? (await loadLightConfig().catch(() => null));
+          if (!base || isDeepSeekEndpoint(base.baseURL)) {
+            const nextSetup = normalizeSetup({
+              ...(base ?? DEEPSEEK_DEFAULT),
+              apiKey: trimmed,
+            });
+            this.lightSetup = nextSetup;
+            await saveLightConfig(nextSetup).catch(() => undefined);
+            void configureNativeLightDaemon(JSON.stringify(nextSetup));
+          }
         }
       }
       await this.refreshCredentials(ref);
@@ -4667,10 +4760,31 @@ export class Store {
     }
   }
 
+  private async requestViaLightDaemon<M extends Method>(
+    wsUrl: string,
+    method: M,
+    params: RequestParams[M],
+  ): Promise<RequestResults[M]> {
+    const tempClient = new EngineClient({
+      url: wsUrl,
+      autoReconnect: false,
+      requestTimeoutMs: 20_000,
+    });
+    try {
+      await tempClient.connect();
+      return await tempClient.request(method, params);
+    } finally {
+      tempClient.close();
+    }
+  }
+
   private requestLight<M extends Method>(method: M, params: RequestParams[M]): Promise<RequestResults[M]> {
     const injected = this.handoffDeps.requestLight;
     if (injected) return injected(method, params);
     if (this.state.engineKind === 'light' && this.client) return this.client.request(method, params);
+    if (this.lightDaemonWsUrl) {
+      return this.requestViaLightDaemon(this.lightDaemonWsUrl, method, params);
+    }
     // 切到完整引擎后轻引擎 host 仍然活着（见 closeEngines 的 keepLightHost）：
     // 自动回轻的 appendImport、幂等探针都直接走它，不依赖当前链路。
     if (this.lightHost) return this.lightHost.request(method, params);
@@ -4709,6 +4823,17 @@ export class Store {
   ): Promise<RequestResults[M]> {
     const injected = this.handoffDeps.requestLight;
     if (injected) return injected(method, params);
+    if (this.lightDaemonWsUrl) {
+      return this.requestViaLightDaemon(this.lightDaemonWsUrl, method, params);
+    }
+    const setup = await this.resolveLightSetup();
+    if (setup) {
+      const daemon = await ensureNativeLightDaemon(JSON.stringify(setup), false);
+      if (daemon?.ok && daemon.wsUrl) {
+        this.lightDaemonWsUrl = daemon.wsUrl;
+        return this.requestViaLightDaemon(daemon.wsUrl, method, params);
+      }
+    }
     const host = await this.ensureLightHostReady();
     if (!host) throw new Error('快速模式实例还没起来，暂时不能回快；稍后重试');
     return host.request(method, params);
@@ -7689,12 +7814,16 @@ export class Store {
     }
   }
 
-  /** 断线重连或切回前台时，静默把远端/proot 在后台跑完的进度同步回界面，不闪骨架屏 */
+  /** 断线重连或切回前台时，静默把远端/proot/轻守护在后台跑完的进度同步回界面，不闪骨架屏 */
   private async syncActiveSessionAfterRecovery(): Promise<void> {
     if (!this.client || this.state.conn !== 'connected') return;
+    if (this.state.engineKind === 'light') {
+      await this.syncLightSessionAfterForeground();
+      return;
+    }
     await this.refreshSessions().catch(() => undefined);
     const currentId = this.state.currentId;
-    if (!currentId || this.state.engineKind === 'light' || this.state.detailReadOnlyEngine) return;
+    if (!currentId || this.state.detailReadOnlyEngine) return;
     // P0.3 弱网/切后台断点续传：先用最后消费的 seq 拉取增量事件，命中未截断窗口则免全量重建；
     // 若会话是联动逻辑会话，过滤必须用物理 sessionId；若回放后会话仍在 running，继续落到 sessions.get 对齐终态。
     if (this.lastEventSeq > 0) {
@@ -7813,7 +7942,7 @@ export class Store {
     }
   }
 
-  /** 快速模式从后台切回前台时，立即把后台期间已写进 LightHost 的最新回合与审批状态对齐回 UI */
+  /** 快速模式从后台切回前台时，立即把后台独立守护子进程（或 LightHost）已推进的最新回合与审批状态对齐回 UI */
   private async syncLightSessionAfterForeground(): Promise<void> {
     if (!this.client || this.state.engineKind !== 'light') return;
     await this.refreshSessions().catch(() => undefined);
@@ -7822,6 +7951,23 @@ export class Store {
     const link = this.linkForSession(currentId);
     if (link && link.activeSide !== 'light') return;
     const physicalId = link ? link.lightSessionId : currentId;
+    if (this.lastEventSeq > 0) {
+      try {
+        const since = await this.client.request('events.since', {
+          sinceSeq: this.lastEventSeq,
+          sessionId: physicalId,
+        });
+        if (!since.truncated) {
+          for (const ev of since.events) {
+            if (ev.seq > this.lastEventSeq) this.lastEventSeq = ev.seq;
+            this.applyEvent(ev.event, ev.data);
+          }
+          if (since.latestSeq > this.lastEventSeq) this.lastEventSeq = since.latestSeq;
+        }
+      } catch {
+        /* 增量回放异常继续走 sessions.get 全量对账 */
+      }
+    }
     try {
       const { session } = await this.client.request('sessions.get', { sessionId: physicalId });
       if (this.state.currentId !== currentId || this.state.detailReadOnlyEngine) return;
@@ -7887,11 +8033,19 @@ export class Store {
       return;
     }
     const engine = this.state.engine;
-    if (this.client && this.state.engineKind === 'light' && this.state.conn === 'connected') {
-      if (engine.mode === 'light' && !engine.lightReady) {
-        this.emitEngine({ type: 'LIGHT_READY', now: this.now() });
+    if (this.client && this.state.engineKind === 'light') {
+      const alive = this.client.verifyOrReconnect
+        ? await this.client.verifyOrReconnect(3_500).catch(() => false)
+        : this.state.conn === 'connected';
+      if (alive || this.state.conn === 'connected') {
+        if (engine.mode === 'light' && !engine.lightReady) {
+          this.emitEngine({ type: 'LIGHT_READY', now: this.now() });
+        }
+        await this.syncLightSessionAfterForeground();
+      } else if (engine.mode === 'light') {
+        await this.connectLightEffect({ force: true });
+        return;
       }
-      await this.syncLightSessionAfterForeground();
     } else if (engine.mode === 'light' && !engine.lightReady) {
       await this.connectLightFallback();
       return;

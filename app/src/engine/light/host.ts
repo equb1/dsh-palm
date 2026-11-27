@@ -312,6 +312,35 @@ export class LightHost {
     return this.caps;
   }
 
+  hasActiveRuns(): boolean {
+    return this.runs.size > 0;
+  }
+
+  /** 热更新模型与生图配置（独立守护进程热切换渠道/Token 时不中断在途回合） */
+  updateModelConfig(model: LightModelConfig, image?: LightImageConfig): void {
+    this.options.model = model;
+    if (image) {
+      this.options.image = image;
+    } else {
+      delete this.options.image;
+    }
+    this.catalogCache = null;
+    this.agent.updateModelConfig(model, image);
+  }
+
+  /** 增量合并磁盘上新建或更新的会话（不覆盖当前正在活跃运行的内存会话） */
+  async syncDiskSessions(): Promise<void> {
+    await this.ready();
+    const stored = await this.repo.list();
+    for (const diskSession of stored) {
+      if (this.runs.has(diskSession.id)) continue;
+      const existing = this.sessions.get(diskSession.id);
+      if (!existing || diskSession.updatedAt > existing.updatedAt) {
+        this.sessions.set(diskSession.id, diskSession);
+      }
+    }
+  }
+
   private emit<K extends EventName>(event: K, data: EventPayloads[K]): void {
     if (this.closed) return;
     this.seq += 1;
@@ -1172,8 +1201,8 @@ export class LightHost {
       },
       'account.state': async () => {
         // 轻引擎不代表“没登录”：本机 <filesDir>/home/.dsh/.credentials.yaml 里
-        // 有 DeepSeek 账号 token 时，抽屉/设置页必须和完整引擎显示一致。
-        const token = await loadAccountToken();
+        // 有 DeepSeek 账号 token（或守护进程已由 App 注入 authToken）时，抽屉/设置页与完整引擎显示一致。
+        const token = this.options.model.authToken?.trim() || (await loadAccountToken());
         if (token) {
           return {
             account: {

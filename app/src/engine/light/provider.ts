@@ -16,6 +16,7 @@ import { LIGHT_ERROR_HINTS, LightRequestError, classifyStatus } from '../../lib/
 import {
   backgroundSafeSleep,
   isAppBackgrounded,
+  isBackgroundDaemonMode,
   waitForForeground,
   wasBackgroundedSince,
 } from '../../lib/backgroundRecovery';
@@ -453,13 +454,13 @@ export async function streamChat(
       !thinking &&
       partials.size === 0 &&
       !options.signal?.aborted &&
-      (isAppBackgrounded() || wasBackgroundedSince(requestStartedAt))
+      (isBackgroundDaemonMode() || isAppBackgrounded() || wasBackgroundedSince(requestStartedAt))
     ) {
-      // 优先在后台多次退避重连（配合前台保活服务与 WakeLock 直接在后台跑完），仅当后台持续无网才等回前台
-      if (isAppBackgrounded()) {
+      // 优先在后台多次退避重连（独立 Node 守护进程或前台保活服务下直接在后台跑完），仅进程内 RN 模式持续无网才等回前台
+      if (isBackgroundDaemonMode() || isAppBackgrounded()) {
         const bgDelays = [1200, 2500, 5000];
         for (const delayMs of bgDelays) {
-          if (!isAppBackgrounded() || options.signal?.aborted) break;
+          if ((!isBackgroundDaemonMode() && !isAppBackgrounded()) || options.signal?.aborted) break;
           const slept = await backgroundSafeSleep(delayMs, options.signal);
           if (!slept || options.signal?.aborted) throw error;
           try {
@@ -471,6 +472,7 @@ export async function streamChat(
           }
         }
         if (!http) {
+          if (isBackgroundDaemonMode()) throw error;
           const resumed = await waitForForeground(options.signal);
           if (!resumed || options.signal?.aborted) throw error;
           await backgroundSafeSleep(500, options.signal);

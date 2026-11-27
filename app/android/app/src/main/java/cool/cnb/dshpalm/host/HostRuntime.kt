@@ -64,6 +64,10 @@ object HostRuntime {
     /** 进程命令行里的标记：App 被强杀后靠它认出残留的同 uid 进程 */
     private const val BRIDGE_MARKER = "dsh-palm-bridge.cjs"
     private const val ENGINE_MARKER = "@deepseek-ai/dsh/lib/bin.js"
+    private const val LIGHT_DAEMON_MARKER = "dsh-light-daemon.cjs"
+    private const val LIGHT_PORT = 8789
+    private const val LIGHT_TOKEN_FILE = "bridge/light-token"
+    private const val LIGHT_READY_TIMEOUT_MS = 15_000L
 
     /** 落盘日志：超过 MAX 就砍到只剩最后 KEEP 字节，避免无限涨 */
     private const val LOG_FILE = "logs/engine.log"
@@ -80,6 +84,20 @@ object HostRuntime {
 
     @Volatile private var engineProcess: Process? = null
     @Volatile private var bridgeProcess: Process? = null
+    /** 快速模式独立 Node 守护进程（与完整引擎解耦，常驻 8789 端口，不被主界面墓碑冻结） */
+    @Volatile private var lightProcess: Process? = null
+    @Volatile private var lightLoop: Thread? = null
+    @Volatile private var lightStopping = false
+    @Volatile private var lightToken = ""
+    private val lightBgInstallRunning = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val lightLock = Any()
+
+    data class LightDaemonResult(
+        val ok: Boolean,
+        val wsUrl: String? = null,
+        val installing: Boolean = false,
+        val error: String? = null,
+    )
     /** 桥的监督线程；同一时刻只允许一个，token 变了靠杀进程让它换参数重起 */
     @Volatile private var bridgeLoop: Thread? = null
     /** 认领存活进程时的守护线程 */
@@ -148,6 +166,230 @@ object HostRuntime {
 
     fun shouldKeepAliveInBackground(): Boolean =
         backgroundKeepaliveEnabled && (activeRun || engine == "starting" || engine == "ready")
+
+    fun isLightDaemonRunning(): Boolean =
+        lightProcess?.isAlive == true || hasMarkedProcess(LIGHT_DAEMON_MARKER)
+
+    private fun ensureLightSecret(context: Context): String {
+        synchronized(lightLock) {
+            if (lightToken.isNotBlank()) return lightToken
+            val file = File(context.filesDir, LIGHT_TOKEN_FILE)
+            val saved = runCatching { if (file.isFile) file.readText().trim() else "" }.getOrDefault("")
+            if (saved.length >= 16) {
+                lightToken = saved
+                return saved
+            }
+            val bytes = ByteArray(16)
+            java.security.SecureRandom().nextBytes(bytes)
+            val generated = bytes.joinToString("") { "%02x".format(it) }
+            runCatching {
+                file.parentFile?.mkdirs()
+                file.writeText(generated)
+            }
+            lightToken = generated
+            return generated
+        }
+    }
+
+    private fun lightHealthOk(): Boolean {
+        return try {
+            val conn = URL("http://127.0.0.1:$LIGHT_PORT/health").openConnection() as HttpURLConnection
+            conn.connectTimeout = 800
+            conn.readTimeout = 800
+            conn.requestMethod = "GET"
+            val ok = conn.responseCode == 200
+            conn.disconnect()
+            ok
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun configureLightDaemon(context: Context, setupJson: String?): Boolean {
+        if (setupJson.isNullOrBlank()) return true
+        val tok = ensureLightSecret(context)
+        return try {
+            val conn = (URL("http://127.0.0.1:$LIGHT_PORT/configure").openConnection() as HttpURLConnection).apply {
+                connectTimeout = 2_500
+                readTimeout = 4_000
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("x-dsh-light-token", tok)
+            }
+            val payload = setupJson.toByteArray(Charsets.UTF_8)
+            conn.setFixedLengthStreamingMode(payload.size)
+            conn.outputStream.use { out ->
+                out.write(payload)
+                out.flush()
+            }
+            val code = conn.responseCode
+            conn.disconnect()
+            code in 200..299
+        } catch (t: Throwable) {
+            log("[light-daemon] configure failed: ${t.message}")
+            false
+        }
+    }
+
+    private fun killLightDaemon() {
+        val p = lightProcess
+        lightProcess = null
+        if (p != null) killTree(p)
+        killMarked(LIGHT_DAEMON_MARKER)
+    }
+
+    private fun startLightBackgroundInstall(context: Context) {
+        if (!lightBgInstallRunning.compareAndSet(false, true)) return
+        val appCtx = context.applicationContext
+        Thread({
+            try {
+                log("[light-daemon] 首装后台静默准备 Node 运行时…")
+                val ok = RuntimeInstaller.withLock {
+                    val installed = RuntimeInstaller.install(appCtx, { log(it) })
+                    if (!installed) return@withLock false
+                    val p = RuntimeInstaller.paths(appCtx)
+                    RuntimeInstaller.ensureExecutable(appCtx) &&
+                        RuntimeInstaller.ensureLayout(appCtx) { log(it) } &&
+                        RuntimeInstaller.ensurePatch(appCtx) { log(it) } &&
+                        p.rootfs.exists()
+                }
+                if (ok) {
+                    RuntimeInstaller.ensureShims(appCtx) { log(it) }
+                    RuntimeInstaller.pruneRuntime(appCtx) { log(it) }
+                    ensureLightSupervisor(appCtx, ensureLightSecret(appCtx))
+                }
+            } catch (t: Throwable) {
+                log("[light-daemon] 后台准备异常: ${t.message}")
+            } finally {
+                lightBgInstallRunning.set(false)
+            }
+        }, "dsh-light-bg-install").start()
+    }
+
+    private fun ensureLightSupervisor(context: Context, secret: String) {
+        synchronized(lightLock) {
+            lightStopping = false
+            if (lightLoop?.isAlive == true) return
+            val appCtx = context.applicationContext
+            val t = Thread({
+                var attempt = 0
+                while (!lightStopping) {
+                    if (hasMarkedProcess(LIGHT_DAEMON_MARKER) && lightHealthOk()) {
+                        runCatching { Thread.sleep(2_000) }
+                        continue
+                    }
+                    attempt += 1
+                    killLightDaemon()
+                    val runtimePaths = RuntimeInstaller.paths(appCtx)
+                    val envMap = mapOf(
+                        "PROOT_LOADER" to runtimePaths.loader,
+                        "LD_LIBRARY_PATH" to runtimePaths.libDir.absolutePath,
+                        "PATH" to "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                        "HOME" to "/root",
+                        "TERM" to "dumb",
+                        "LANG" to "C.UTF-8",
+                        "NODE_OPTIONS" to "--dns-result-order=ipv4first",
+                        "DSH_LIGHT_TOKEN" to secret,
+                    )
+                    val cmd = RuntimeInstaller.lightDaemonCmd(appCtx, LIGHT_PORT)
+                    try {
+                        RuntimeInstaller.ensureDns(appCtx)
+                        log("[light-daemon] 启动（第 $attempt 次）: port=$LIGHT_PORT")
+                        val p = ProcessBuilder("/system/bin/sh", "-c", cmd)
+                            .redirectErrorStream(true)
+                            .apply { environment().putAll(envMap) }
+                            .start()
+                        lightProcess = p
+                        Thread({ drain("light-daemon", p) }, "dsh-light-daemon-log").start()
+
+                        val deadline = System.currentTimeMillis() + LIGHT_READY_TIMEOUT_MS
+                        var healthy = false
+                        while (!lightStopping && System.currentTimeMillis() < deadline) {
+                            if (!p.isAlive) break
+                            if (lightHealthOk()) {
+                                healthy = true
+                                break
+                            }
+                            runCatching { Thread.sleep(60) }
+                        }
+                        if (!healthy) {
+                            log("[light-daemon] 启动探活未就绪，清理后重试")
+                            killLightDaemon()
+                            if (lightStopping) return@Thread
+                            backoff(attempt)
+                            continue
+                        }
+                        log("[light-daemon] 已就绪 http://127.0.0.1:$LIGHT_PORT")
+                        val exitCode = p.waitFor()
+                        lightProcess = null
+                        if (lightStopping) return@Thread
+                        log("[light-daemon] 进程退出 code=$exitCode，1s 后自动恢复")
+                        attempt = 0
+                        runCatching { Thread.sleep(1_000) }
+                    } catch (err: Throwable) {
+                        lightProcess = null
+                        if (lightStopping) return@Thread
+                        log("[light-daemon] 异常: ${err.message}")
+                        backoff(attempt)
+                    }
+                }
+            }, "dsh-light-supervisor")
+            lightLoop = t
+            t.start()
+        }
+    }
+
+    /**
+     * 确保快速模式独立 Node 守护进程在线并注入最新渠道配置：
+     * - 已存活且 /configure 成功：<10ms 零延迟认领复用；
+     * - rootfs 已装好但未启动：~400-700ms 拉起单文件 Node 守护；
+     * - 全新首装尚未解压 rootfs：立即返回 installing=true，由后台静默解压，前端先用进程内 Hermes 秒开。
+     */
+    fun ensureLightDaemon(
+        context: Context,
+        setupJson: String?,
+        installIfMissing: Boolean = true,
+    ): LightDaemonResult {
+        val appCtx = context.applicationContext
+        attachLogFile(appCtx)
+        val secret = ensureLightSecret(appCtx)
+        val wsUrl = "ws://127.0.0.1:$LIGHT_PORT/ws?token=$secret"
+
+        if (hasMarkedProcess(LIGHT_DAEMON_MARKER) && lightHealthOk()) {
+            if (configureLightDaemon(appCtx, setupJson)) {
+                ensureLightSupervisor(appCtx, secret)
+                return LightDaemonResult(ok = true, wsUrl = wsUrl)
+            }
+            // token 不匹配（旧残留进程）：清掉重起
+            killLightDaemon()
+        }
+
+        val readyToBoot = RuntimeInstaller.prepareLightQuick(appCtx) { log(it) }
+        if (!readyToBoot) {
+            if (installIfMissing) {
+                startLightBackgroundInstall(appCtx)
+            }
+            return LightDaemonResult(
+                ok = false,
+                installing = installIfMissing || lightBgInstallRunning.get(),
+                error = "runtime_not_installed",
+            )
+        }
+
+        ensureLightSupervisor(appCtx, secret)
+        val deadline = System.currentTimeMillis() + LIGHT_READY_TIMEOUT_MS
+        while (System.currentTimeMillis() < deadline) {
+            if (lightHealthOk()) {
+                val configured = configureLightDaemon(appCtx, setupJson)
+                if (configured) {
+                    return LightDaemonResult(ok = true, wsUrl = wsUrl)
+                }
+            }
+            runCatching { Thread.sleep(60) }
+        }
+        return LightDaemonResult(ok = false, error = "light_daemon_timeout")
+    }
 
     /**
      * 这一内存级别要不要停 proot（纯函数，方便日志/测试）。

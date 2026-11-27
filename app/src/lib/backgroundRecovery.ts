@@ -8,10 +8,20 @@
  * 不依赖 react-native，可直接跑在 Node 单测里。
  */
 let foreground = true;
+let daemonMode = false;
 let lastBackgroundedAt = 0;
 let lastResumedAt = 0;
 const foregroundWaiters = new Set<() => void>();
 const resumeListeners = new Set<() => void>();
+
+/** 独立 Node 轻守护进程模式：进程自身不受 Activity 生命周期冻结，瞬时网络切换直接在后台重试，永不阻塞等待回前台 */
+export function setBackgroundDaemonMode(enabled: boolean): void {
+  daemonMode = enabled;
+}
+
+export function isBackgroundDaemonMode(): boolean {
+  return daemonMode;
+}
 
 export function setAppForeground(active: boolean, now = Date.now()): void {
   const prev = foreground;
