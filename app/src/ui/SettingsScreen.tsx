@@ -25,6 +25,7 @@ import {
   isOverlayPermissionGranted,
   openAppSettings,
   openHostBatterySettings,
+  openShortcutPermissionSettings,
   requestAddTile,
   requestOverlayPermission,
   requestPinWidget,
@@ -209,24 +210,38 @@ export function SettingsScreen(): React.ReactElement {
     setWidgetBusy(true);
     setWidgetFeedback(null);
     const before = entryStatus?.widgetCount ?? 0;
+    let systemDialogShown = false;
+    const stateSub = AppState.addEventListener('change', (next) => {
+      if (next !== 'active') systemDialogShown = true;
+    });
     try {
-      const timeout = new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 3500));
+      const timeout = new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 3000));
       const ok = await Promise.race([requestPinWidget(), timeout]);
       if (!ok) {
-        setWidgetFeedback('当前系统桌面未响应一键添加，请按下方步骤长按桌面添加，或先在系统设置开启「桌面快捷方式」。');
+        setWidgetFeedback('当前系统拦截了一键添加，正在为你跳转「桌面快捷方式」权限页…');
+        await openShortcutPermissionSettings();
         return;
       }
-      await new Promise((resolve) => setTimeout(resolve, 1200));
+      await new Promise((resolve) => setTimeout(resolve, 900));
       const next = await systemEntryStatus().catch(() => null);
       if (next) setEntryStatus(next);
       if ((next?.widgetCount ?? before) > before) {
         setWidgetFeedback('已成功添加到手机桌面！');
-      } else {
-        setWidgetFeedback('已向系统桌面发起添加请求；若桌面未弹出确认框，请到系统设置打开「桌面快捷方式」权限或手动长按桌面添加。');
+        return;
       }
+      if (!systemDialogShown) {
+        // ColorOS / HyperOS / OriginOS 在未开启「桌面快捷方式」权限时 requestPinAppWidget 仍返回 true 但静默吞掉弹窗：
+        // 直接跳转到对应系统的权限管理页，不再停在原处没反应。
+        setWidgetFeedback('系统静默拦截了添加弹窗，已为你打开权限页：请开启「桌面快捷方式」后返回再点一次。');
+        await openShortcutPermissionSettings();
+        return;
+      }
+      setWidgetFeedback('请在弹出的系统确认框中点击「添加」；若未看到小组件，可点左侧按钮检查「桌面快捷方式」权限。');
     } catch {
-      setWidgetFeedback('发起添加失败，请按下方步骤手动长按桌面添加。');
+      setWidgetFeedback('发起添加失败，已为你打开系统权限设置页。');
+      await openShortcutPermissionSettings();
     } finally {
+      stateSub.remove();
       setWidgetBusy(false);
     }
   }, [entryStatus?.widgetCount, widgetBusy]);
@@ -693,10 +708,10 @@ export function SettingsScreen(): React.ReactElement {
         <View style={styles.widgetActions}>
           <Pressable
             accessibilityRole="button"
-            onPress={() => void openAppSettings()}
+            onPress={() => void openShortcutPermissionSettings()}
             style={styles.widgetSecondaryBtn}
           >
-            <Text style={styles.widgetSecondaryText}>系统权限设置</Text>
+            <Text style={styles.widgetSecondaryText}>开启桌面快捷方式权限</Text>
           </Pressable>
           <Pressable
             accessibilityRole="button"
@@ -705,7 +720,7 @@ export function SettingsScreen(): React.ReactElement {
             style={[styles.widgetPrimaryBtn, widgetBusy && { opacity: 0.65 }]}
           >
             <Text style={styles.widgetPrimaryText}>
-              {widgetBusy ? '请求中…' : '一键添加到桌面'}
+              {widgetBusy ? '正在唤起…' : '一键添加到桌面'}
             </Text>
           </Pressable>
         </View>

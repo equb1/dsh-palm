@@ -646,6 +646,115 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
         }
     }
 
+    /**
+     * 跳转到各品牌 ROM 的「应用权限 / 创建桌面快捷方式」设置页（ColorOS / HyperOS / OriginOS / MagicOS 等），
+     * 匹配不到时保底打开当前应用详情页，并弹出 Toast 引导开启「桌面快捷方式」权限。
+     */
+    @ReactMethod
+    fun openShortcutPermissionSettings(promise: Promise) {
+        val activity = ctx.currentActivity
+        if (activity == null) {
+            promise.resolve(false)
+            return
+        }
+        val pkg = activity.packageName
+        activity.runOnUiThread {
+            val candidates = listOf(
+                // OPPO / OnePlus / Realme (ColorOS / OxygenOS)
+                Intent().apply {
+                    component = ComponentName(
+                        "com.oplus.safecenter",
+                        "com.oplus.safecenter.permission.singlepage.PermissionSinglePageActivity",
+                    )
+                    putExtra("packageName", pkg)
+                    putExtra("pkg_name", pkg)
+                },
+                Intent().apply {
+                    component = ComponentName(
+                        "com.coloros.safecenter",
+                        "com.coloros.safecenter.permission.singlepage.PermissionSinglePageActivity",
+                    )
+                    putExtra("packageName", pkg)
+                    putExtra("pkg_name", pkg)
+                },
+                Intent().apply {
+                    component = ComponentName(
+                        "com.oplus.safecenter",
+                        "com.oplus.safecenter.permission.PermissionManagerActivity",
+                    )
+                    putExtra("packageName", pkg)
+                },
+                Intent().apply {
+                    component = ComponentName(
+                        "com.coloros.safecenter",
+                        "com.coloros.safecenter.permission.PermissionManagerActivity",
+                    )
+                    putExtra("packageName", pkg)
+                },
+                // Xiaomi / Redmi (MIUI / HyperOS)
+                Intent("miui.intent.action.APP_PERM_EDITOR").apply {
+                    component = ComponentName(
+                        "com.miui.securitycenter",
+                        "com.miui.permcenter.permissions.PermissionsEditorActivity",
+                    )
+                    putExtra("extra_pkgname", pkg)
+                },
+                Intent("miui.intent.action.APP_PERM_EDITOR").apply {
+                    putExtra("extra_pkgname", pkg)
+                },
+                // Vivo / iQOO (OriginOS / FuntouchOS)
+                Intent().apply {
+                    component = ComponentName(
+                        "com.vivo.permissionmanager",
+                        "com.vivo.permissionmanager.activity.SoftPermissionDetailActivity",
+                    )
+                    putExtra("packagename", pkg)
+                },
+                // Honor / Huawei (MagicOS / HarmonyOS)
+                Intent().apply {
+                    component = ComponentName(
+                        "com.hihonor.systemmanager",
+                        "com.hihonor.permissionmanager.ui.MainActivity",
+                    )
+                    putExtra("packageName", pkg)
+                },
+                Intent().apply {
+                    component = ComponentName(
+                        "com.huawei.systemmanager",
+                        "com.huawei.permissionmanager.ui.MainActivity",
+                    )
+                    putExtra("packageName", pkg)
+                },
+                // 标准 Android 应用详情页兜底（点进去 → 权限管理 → 桌面快捷方式）
+                Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    data = Uri.fromParts("package", pkg, null)
+                },
+            )
+            var opened = false
+            for (intent in candidates) {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                val ok = runCatching {
+                    activity.startActivity(intent)
+                    true
+                }.getOrDefault(false)
+                if (ok) {
+                    opened = true
+                    break
+                }
+            }
+            if (opened) {
+                runCatching {
+                    Toast.makeText(
+                        activity,
+                        "请在权限管理中开启「桌面快捷方式」权限后返回重试",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+            }
+            promise.resolve(opened)
+        }
+    }
+
     @ReactMethod
     fun requestAddTile(promise: Promise) {
         val activity = ctx.currentActivity

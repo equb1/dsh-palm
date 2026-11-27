@@ -63,6 +63,7 @@ interface HostNativeModule {
   requestPinShortcut?(): Promise<boolean>;
   requestAddTile?(): Promise<boolean>;
   openAppSettings?(): Promise<boolean>;
+  openShortcutPermissionSettings?(): Promise<boolean>;
   getSystemEntryStatus?(): Promise<{ widgetCount: number; overlayAllowed: boolean; floatingPetActive?: boolean } | null>;
   isOverlayPermissionGranted?(): Promise<boolean>;
   requestOverlayPermission?(): Promise<boolean>;
@@ -238,6 +239,17 @@ export async function openAppSettings(): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+export async function openShortcutPermissionSettings(): Promise<boolean> {
+  if (native?.openShortcutPermissionSettings) {
+    try {
+      return await native.openShortcutPermissionSettings();
+    } catch {
+      // 回退到应用详情页
+    }
+  }
+  return openAppSettings();
 }
 
 export async function requestAddTile(): Promise<boolean> {

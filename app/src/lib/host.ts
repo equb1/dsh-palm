@@ -68,6 +68,10 @@ export async function openAppSettings(): Promise<boolean> {
   return false;
 }
 
+export async function openShortcutPermissionSettings(): Promise<boolean> {
+  return false;
+}
+
 export async function requestAddTile(): Promise<boolean> {
   return false;
 }
