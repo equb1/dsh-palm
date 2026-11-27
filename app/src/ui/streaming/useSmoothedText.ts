@@ -1,5 +1,6 @@
 import React from 'react';
 
+import { isAppBackgrounded, onForegroundResume } from '../../lib/backgroundRecovery';
 import { nextRevealLength, safeMarkdownRevealIndex } from './reveal';
 
 const ACTIVE_OPTIONS = {
@@ -18,7 +19,7 @@ const DRAIN_OPTIONS = {
  * 60fps 流式正文平滑揭示 Hook：
  * - 历史会话/静态文本（`active` 从未为 true）零 RAF、直接返回全文；
  * - 活跃流式期间以 `requestAnimationFrame` 将 64ms 网络批次平滑拆分为连续帧节奏；
- * - 流式刚结束若还有少量未显示尾巴，在 ~100ms 内顺滑收口而非突兀瞬闪。
+ * - 后台运行期间跳过 RAF 直接对齐全文，并在切回前台瞬间立即补齐后台已生成内容，杜绝帧回调冻结导致半截卡死。
  */
 export function useSmoothedText(target: string, active: boolean): string {
   const hasStreamedRef = React.useRef(active);
@@ -26,7 +27,7 @@ export function useSmoothedText(target: string, active: boolean): string {
 
   // 若打开时已有较长内容且正在流式（如切回进行中的长对话），直接从当前长度追最新增量，避免重播历史正文
   const [revealedLen, setRevealedLen] = React.useState<number>(() =>
-    active && target.length <= 48 ? 0 : target.length,
+    active && !isAppBackgrounded() && target.length <= 48 ? 0 : target.length,
   );
   const revealedRef = React.useRef(revealedLen);
   const targetRef = React.useRef(target);
@@ -40,6 +41,17 @@ export function useSmoothedText(target: string, active: boolean): string {
     }
   }
 
+  // 从后台切回前台时，立即把后台期间已产出的全部文本一次性对齐上屏（避免后台被冻结的 RAF 丢帧后卡在旧长度）
+  React.useEffect(() => {
+    return onForegroundResume(() => {
+      const fullLen = targetRef.current.length;
+      if (revealedRef.current < fullLen) {
+        revealedRef.current = fullLen;
+        setRevealedLen(fullLen);
+      }
+    });
+  }, []);
+
   // 非流式历史文本直接对齐，绝不重播打字动画
   React.useEffect(() => {
     if (!hasStreamedRef.current && revealedRef.current !== target.length) {
@@ -52,8 +64,8 @@ export function useSmoothedText(target: string, active: boolean): string {
     if (!hasStreamedRef.current) return;
     if (revealedRef.current >= target.length) return;
 
-    // 流已结束但剩余尾巴过多时直接对齐，防止结束后拖尾等待感
-    if (!active && target.length - revealedRef.current > 160) {
+    // 处于后台或流已结束且剩余尾巴较多时直接对齐全文（后台期间 Android 暂停 Choreographer，挂 RAF 不会执行）
+    if (isAppBackgrounded() || (!active && target.length - revealedRef.current > 160)) {
       revealedRef.current = target.length;
       setRevealedLen(target.length);
       return;

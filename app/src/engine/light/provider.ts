@@ -442,7 +442,7 @@ export async function streamChat(
     });
 
   const requestStartedAt = Date.now();
-  let http;
+  let http: Awaited<ReturnType<typeof runSse>> | undefined;
   try {
     http = await runSse();
   } catch (error) {
@@ -455,25 +455,34 @@ export async function streamChat(
       !options.signal?.aborted &&
       (isAppBackgrounded() || wasBackgroundedSince(requestStartedAt))
     ) {
-      // 优先在后台原地重连一次（配合前台保活服务与 WakeLock 直接在后台跑完），仅当后台重试仍断网才等回前台
+      // 优先在后台多次退避重连（配合前台保活服务与 WakeLock 直接在后台跑完），仅当后台持续无网才等回前台
       if (isAppBackgrounded()) {
-        const slept = await backgroundSafeSleep(1200, options.signal);
-        if (slept && !options.signal?.aborted) {
+        const bgDelays = [1200, 2500, 5000];
+        for (const delayMs of bgDelays) {
+          if (!isAppBackgrounded() || options.signal?.aborted) break;
+          const slept = await backgroundSafeSleep(delayMs, options.signal);
+          if (!slept || options.signal?.aborted) throw error;
           try {
             buffer = '';
             http = await runSse();
-          } catch {
-            const resumed = await waitForForeground(options.signal);
-            if (!resumed || options.signal?.aborted) throw error;
-            buffer = '';
-            http = await runSse();
+            break;
+          } catch (retryErr) {
+            if (options.signal?.aborted) throw retryErr;
           }
-        } else {
-          throw error;
+        }
+        if (!http) {
+          const resumed = await waitForForeground(options.signal);
+          if (!resumed || options.signal?.aborted) throw error;
+          await backgroundSafeSleep(500, options.signal);
+          if (options.signal?.aborted) throw error;
+          buffer = '';
+          http = await runSse();
         }
       } else {
         const resumed = await waitForForeground(options.signal);
         if (resumed && !options.signal?.aborted) {
+          await backgroundSafeSleep(300, options.signal);
+          if (options.signal?.aborted) throw error;
           buffer = '';
           http = await runSse();
         } else {

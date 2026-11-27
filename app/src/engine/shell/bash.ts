@@ -10,6 +10,7 @@
 import type { IFileSystem } from 'just-bash/browser';
 import type { BashOptions } from 'just-bash';
 
+import { backgroundSafeSleep } from '../../lib/backgroundRecovery';
 import { Bash } from './runtime';
 
 /** just-bash 的 ExecutionLimits 没有从包入口导出，从 BashOptions 里取 */
@@ -140,14 +141,23 @@ export class ShellRunner {
     }
 
     let timedOut = false;
+    let settled = false;
     const timer = setTimeout(() => {
       timedOut = true;
       controller.abort(new Error('timeout'));
     }, timeoutMs);
-    // 兜底：即使解释器在纯 JS 循环里没及时响应 abort，也要在超时后交还控制权
+    void backgroundSafeSleep(timeoutMs, controller.signal).then((ok) => {
+      if (!ok || settled) return;
+      timedOut = true;
+      controller.abort(new Error('timeout'));
+    });
+    // 兜底：即使解释器在纯 JS 循环里没及时响应 abort，也要在超时后交还控制权（含后台冻结 setTimeout 场景）
     let guardTimer: ReturnType<typeof setTimeout> | undefined;
     const guard = new Promise<never>((_resolve, reject) => {
       guardTimer = setTimeout(() => reject(new Error('timeout')), timeoutMs + 1_000);
+      void backgroundSafeSleep(timeoutMs + 1_000, controller.signal).then((ok) => {
+        if (!settled && (ok || timedOut)) reject(new Error('timeout'));
+      });
     });
 
     try {
@@ -178,6 +188,7 @@ export class ShellRunner {
         maxOutput,
       );
     } finally {
+      settled = true;
       clearTimeout(timer);
       if (guardTimer) clearTimeout(guardTimer);
       options.signal?.removeEventListener('abort', forwardAbort);

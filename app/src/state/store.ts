@@ -33,7 +33,7 @@ import {
 } from '../lib/deepseekAuth';
 
 import { errorKindOf, humanizeError } from '../lib/errors';
-import { setAppForeground } from '../lib/backgroundRecovery';
+import { isAppBackgrounded, setAppForeground } from '../lib/backgroundRecovery';
 import { modelReadiness } from '../lib/readiness';
 import {
   applyRemoteVaultEntries,
@@ -977,6 +977,17 @@ export class Store {
   }
 
   private scheduleDeltaFlush(): void {
+    if (isAppBackgrounded()) {
+      // Android 退后台后 RN 暂停 requestAnimationFrame 与 setTimeout，
+      // 挂异步回调会导致 deltaScheduled 一直停在 true 锁死后续流式上屏；
+      // 后台改为按 250ms 节流直接合并进状态，切回前台与 run.finished 时再兜底全量刷出。
+      const now = Date.now();
+      if (now - this.lastDeltaFlushAt >= 250) {
+        this.lastDeltaFlushAt = now;
+        this.flushDeltas();
+      }
+      return;
+    }
     if (this.deltaScheduled) return;
     this.deltaScheduled = true;
     const run = (): void => {
@@ -4031,11 +4042,12 @@ export class Store {
         if (ok) this.patch({ pendingAttachments: [] });
         return ok;
       }
-      // 已经是完整引擎：只有显式打开「自动批准命令」才提前切完全权限
+      // 开启「自动批准命令」时：完整引擎按路由信号切完全权限，快速模式也将 workspace-write 升至免逐次审批
       if (
         this.state.autoApproveCommands &&
-        route.target === 'full' &&
-        routeNeedsFullPermission(route.signals)
+        ((route.target === 'full' && routeNeedsFullPermission(route.signals)) ||
+          (this.state.engineKind === 'light' &&
+            (this.state.detail?.permission ?? draftPermission ?? 'workspace-write') === 'workspace-write'))
       ) {
         await this.setPermission('danger-full-access').catch(() => undefined);
       }
@@ -4120,12 +4132,11 @@ export class Store {
         if (ok) this.patch({ pendingAttachments: [] });
         return ok;
       }
-      // 已经在完整引擎：只有显式打开「自动批准命令」才提前切完全权限；
-      // 默认保持 workspace-write，需要时由用户点审批。
+      // 开启「自动批准命令」时：完整引擎按路由信号切完全权限，快速模式也将 workspace-write 升至免逐次审批
       if (
         this.state.autoApproveCommands &&
-        route.target === 'full' &&
-        routeNeedsFullPermission(route.signals)
+        ((route.target === 'full' && routeNeedsFullPermission(route.signals)) ||
+          (this.state.engineKind === 'light' && detail.permission === 'workspace-write'))
       ) {
         await this.setPermission('danger-full-access').catch(() => undefined);
       }
@@ -7766,15 +7777,29 @@ export class Store {
   async onAppBackground(): Promise<void> {
     this.clearForegroundStallTimer();
     setAppForeground(false);
+    // 立即刷掉退后台前可能挂在 RAF/setTimeout 上的流式增量，清零 deltaScheduled 防止锁死
+    this.flushDeltas();
     // 进后台先释放其他会话的详情缓存并立刻落盘待保存的 UI 快照；当前会话保留
     this.trimCaches();
     this.flushPersistUiCache();
     // 默认不做任何权限提升：后台审批保持 pending，回来再点。
     // 只有用户显式打开「自动批准命令」时才放行。
     if (!this.state.autoApproveCommands) return;
-    if (this.state.engine.mode !== 'full' && this.state.engineKind !== 'proot') return;
     const detail = this.state.detail;
     if (!detail || (detail.status !== 'running' && detail.status !== 'waiting_approval')) return;
+    if (this.state.engineKind === 'light') {
+      const pendingLightApprovals = Object.values(this.state.approvals).filter(
+        (approval) => approval.sessionId === detail.id && approval.kind === 'approval' && !approval.intent,
+      );
+      for (const approval of pendingLightApprovals) {
+        await this.resolveApproval(approval.id, 'approve').catch(() => undefined);
+      }
+      if (detail.permission === 'workspace-write') {
+        await this.setPermission('danger-full-access').catch(() => undefined);
+      }
+      return;
+    }
+    if (this.state.engine.mode !== 'full' && this.state.engineKind !== 'proot') return;
     const pendingEscalations = Object.values(this.state.approvals).filter((approval) => {
       if (approval.sessionId !== detail.id) return false;
       const text = `${approval.title} ${approval.summary} ${approval.command ?? ''}`;
@@ -7788,10 +7813,54 @@ export class Store {
     }
   }
 
+  /** 快速模式从后台切回前台时，立即把后台期间已写进 LightHost 的最新回合与审批状态对齐回 UI */
+  private async syncLightSessionAfterForeground(): Promise<void> {
+    if (!this.client || this.state.engineKind !== 'light') return;
+    await this.refreshSessions().catch(() => undefined);
+    const currentId = this.state.currentId;
+    if (!currentId || this.state.detailReadOnlyEngine) return;
+    const link = this.linkForSession(currentId);
+    if (link && link.activeSide !== 'light') return;
+    const physicalId = link ? link.lightSessionId : currentId;
+    try {
+      const { session } = await this.client.request('sessions.get', { sessionId: physicalId });
+      if (this.state.currentId !== currentId || this.state.detailReadOnlyEngine) return;
+      let turns = normalizeTurns(session.turns);
+      const active = session.status === 'running' || session.status === 'waiting_approval';
+      if (!active) {
+        turns = turns.map((t) => (t.status === 'streaming' ? { ...t, status: 'done' as const } : t));
+      }
+      const prevTurns = this.state.detail?.turns ?? [];
+      const syncedDetail: SessionDetail = {
+        ...session,
+        id: currentId,
+        turns: dedupeTurnApprovalBlocks(
+          this.applyResolvedApprovalsToTurns(reconcileTurns(prevTurns, turns)),
+        ),
+      };
+      this.rememberDetail(currentId, syncedDetail);
+      this.persistUiCache();
+      this.patch({
+        detail: syncedDetail,
+        ...(active ? { busy: session.status === 'running' } : { busy: false }),
+      });
+      if (!active) {
+        this.reportRunActive(false);
+      }
+      const { approvals } = await this.client.request('approvals.list', { sessionId: physicalId });
+      if (this.state.currentId !== currentId) return;
+      const map = this.filterUnresolvedApprovals(approvals, link ? currentId : undefined, currentId);
+      this.patch({ approvals: map });
+    } catch {
+      /* 同步异常不打断当前视图 */
+    }
+  }
+
   /** 回到前台：先探活/重连、按档位补预热、同步后台进度并在流已僵死时自动自愈 */
   async onAppForeground(): Promise<void> {
     setAppForeground(true);
     this.noteUserActivity();
+    this.flushDeltas();
     if (!this.engineStarted) return;
     if (this.client && this.state.engineKind !== null && this.state.engineKind !== 'light') {
       // 完整/远程连接先快速探活：打破指数退避或强断后台半开死 Socket
@@ -7818,7 +7887,12 @@ export class Store {
       return;
     }
     const engine = this.state.engine;
-    if (engine.mode === 'light' && !engine.lightReady) {
+    if (this.client && this.state.engineKind === 'light' && this.state.conn === 'connected') {
+      if (engine.mode === 'light' && !engine.lightReady) {
+        this.emitEngine({ type: 'LIGHT_READY', now: this.now() });
+      }
+      await this.syncLightSessionAfterForeground();
+    } else if (engine.mode === 'light' && !engine.lightReady) {
       await this.connectLightFallback();
       return;
     }
@@ -8208,6 +8282,15 @@ export class Store {
 
       case 'approval.requested': {
         const approval = data.approval as Approval;
+        if (
+          this.state.autoApproveCommands &&
+          this.state.engineKind === 'light' &&
+          approval.kind === 'approval' &&
+          !approval.intent
+        ) {
+          void this.resolveApproval(approval.id, 'approve').catch(() => undefined);
+          return;
+        }
         const alreadyKnown = Object.values(this.state.approvals).some((existing) =>
           isSameApproval(existing, approval),
         );

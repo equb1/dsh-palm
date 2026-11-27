@@ -312,7 +312,7 @@ export class Agent {
     let totalToolMs = 0;
     const visionCache = new Map<string, string>();
     let bgResumeCount = 0;
-    const MAX_BG_RESUMES = 4;
+    const MAX_BG_RESUMES = 8;
 
     try {
       for (let step = 0; step < maxSteps; step += 1) {
@@ -555,12 +555,19 @@ export class Agent {
             this.log?.(
               `[bg-resume] light stream interrupted (${errKind}) attempt=${bgResumeCount} bg=${isAppBackgrounded()} sid=${session.id}`,
             );
-            // 在后台时优先直接走原生定时器等待 1.5s 后继续在后台完成续写，不挂起等回前台；
-            // 仅当后台已连续重试 2 次仍断连（如进电梯无信号）才等待回到前台后继续。
-            const resumed =
-              isAppBackgrounded() && bgResumeCount <= 2
-                ? await backgroundSafeSleep(1500, signal)
-                : await waitForForeground(signal);
+            // 在后台时优先直接走原生定时器按渐进退避（最长覆盖 ~30s 网络切换窗口）在后台完成续写，不挂起等回前台；
+            // 仅当后台连续重试 5 次仍无网络（如进电梯/飞行模式）才等待回到前台后继续。
+            const BG_RETRY_DELAYS = [1500, 3000, 5000, 8000, 12000];
+            let resumed: boolean;
+            if (isAppBackgrounded() && bgResumeCount <= BG_RETRY_DELAYS.length) {
+              const delayMs = BG_RETRY_DELAYS[bgResumeCount - 1] ?? 5000;
+              resumed = await backgroundSafeSleep(delayMs, signal);
+            } else {
+              resumed = await waitForForeground(signal);
+              if (resumed && !signal.aborted) {
+                await backgroundSafeSleep(500, signal);
+              }
+            }
             if (!resumed || signal.aborted) {
               turn.status = 'stopped';
               sink.emit('block.appended', { sessionId: session.id, runId: run.runId, turn: cloneTurn(turn) });
