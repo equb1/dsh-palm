@@ -44,7 +44,7 @@ import {
   computeShareTableWeights,
   computeVisibleColumnRange,
 } from './markdown/tableLayout';
-import { splitFlowingTail, withColorAlpha } from './streaming/reveal';
+import { sliceTextWithWaves, withColorAlpha, type TrailingWave } from './streaming/reveal';
 import { useFlowingText } from './streaming/useSmoothedText';
 
 type SyntaxStyles = Record<SyntaxKind, TextStyle>;
@@ -279,33 +279,71 @@ function handleOpenUrl(url?: string): void {
 
 function renderFlowingContent(
   content: string,
-  fadeCount: number,
+  waves: readonly TrailingWave[],
   color: string,
-  extraStyle?: StyleProp<TextStyle>,
 ): React.ReactNode {
-  if (fadeCount <= 0 || content.length === 0) {
-    return extraStyle ? <Text style={extraStyle}>{content}</Text> : content;
+  if (waves.length === 0 || content.length === 0) {
+    return content;
   }
-  const { body, mid, tip } = splitFlowingTail(content, fadeCount);
-  const midColor = withColorAlpha(color, 0.68);
-  const tipColor = withColorAlpha(color, 0.3);
+  const { solid, slices } = sliceTextWithWaves(content, waves);
+  if (slices.length === 0) return content;
   return (
-    <Text style={extraStyle}>
-      {body}
-      {mid ? <Text style={{ color: midColor }}>{mid}</Text> : null}
-      {tip ? <Text style={{ color: tipColor }}>{tip}</Text> : null}
-    </Text>
+    <>
+      {solid}
+      {slices.map((s, idx) => (
+        <Text key={idx} style={{ color: withColorAlpha(color, s.alpha) }}>
+          {s.text}
+        </Text>
+      ))}
+    </>
   );
+}
+
+/** 将尾部渐显波段从右向左分配到末尾的若干行内 token（不破坏粗体/斜体等样式） */
+function distributeWavesToTokens(
+  tokens: readonly InlineToken[],
+  tailWaves: readonly TrailingWave[],
+): Map<number, TrailingWave[]> {
+  const result = new Map<number, TrailingWave[]>();
+  if (tailWaves.length === 0 || tokens.length === 0) return result;
+
+  // 展平需要从末尾消费的波段（按从后往前消费）
+  const remaining = tailWaves.map((w) => ({ len: Math.max(0, Math.floor(w.len)), alpha: w.alpha }));
+  let waveIdx = remaining.length - 1;
+
+  for (let ti = tokens.length - 1; ti >= 0 && waveIdx >= 0; ti -= 1) {
+    const tok = tokens[ti]!;
+    let tokRemain = tok.content.length;
+    if (tokRemain <= 0) continue;
+
+    const assigned: TrailingWave[] = [];
+    while (tokRemain > 0 && waveIdx >= 0) {
+      const w = remaining[waveIdx]!;
+      if (w.len <= 0) {
+        waveIdx -= 1;
+        continue;
+      }
+      const take = Math.min(tokRemain, w.len);
+      assigned.unshift({ len: take, alpha: w.alpha });
+      w.len -= take;
+      tokRemain -= take;
+      if (w.len <= 0) waveIdx -= 1;
+    }
+    if (assigned.length > 0) {
+      result.set(ti, assigned);
+    }
+  }
+  return result;
 }
 
 const InlineTokenSpans = React.memo(function InlineTokenSpans({
   text,
   baseStyle,
-  flowFadeCount = 0,
+  tailWaves,
 }: {
   text: string;
   baseStyle?: StyleProp<TextStyle>;
-  flowFadeCount?: number;
+  tailWaves?: readonly TrailingWave[];
 }): React.ReactElement {
   const { styles, forShareCard, textColor } = useMarkdownStyles();
   const tokens = parseInlineTokens(text);
@@ -314,26 +352,27 @@ const InlineTokenSpans = React.memo(function InlineTokenSpans({
     typeof flatBase?.color === 'string' && flatBase.color.length > 0
       ? flatBase.color
       : textColor;
-  const lastIdx = tokens.length - 1;
+  const wavesByToken =
+    tailWaves && tailWaves.length > 0 ? distributeWavesToTokens(tokens, tailWaves) : null;
 
   return (
     <Text style={baseStyle}>
       {tokens.map((token, idx) => {
-        const tailFade = idx === lastIdx && flowFadeCount > 0 ? flowFadeCount : 0;
+        const tokWaves = wavesByToken?.get(idx);
         switch (token.type) {
           case 'bold':
             return (
               <Text key={idx} style={styles.bold}>
-                {tailFade > 0
-                  ? renderFlowingContent(token.content, tailFade, resolvedColor)
+                {tokWaves
+                  ? renderFlowingContent(token.content, tokWaves, resolvedColor)
                   : token.content}
               </Text>
             );
           case 'italic':
             return (
               <Text key={idx} style={styles.italic}>
-                {tailFade > 0
-                  ? renderFlowingContent(token.content, tailFade, resolvedColor)
+                {tokWaves
+                  ? renderFlowingContent(token.content, tokWaves, resolvedColor)
                   : token.content}
               </Text>
             );
@@ -385,8 +424,8 @@ const InlineTokenSpans = React.memo(function InlineTokenSpans({
           default:
             return (
               <Text key={idx}>
-                {tailFade > 0
-                  ? renderFlowingContent(token.content, tailFade, resolvedColor)
+                {tokWaves
+                  ? renderFlowingContent(token.content, tokWaves, resolvedColor)
                   : token.content}
               </Text>
             );
@@ -399,15 +438,15 @@ const InlineTokenSpans = React.memo(function InlineTokenSpans({
 const InlineText = React.memo(function InlineText({
   text,
   baseStyle,
-  flowFadeCount = 0,
+  tailWaves,
 }: {
   text: string;
   baseStyle?: StyleProp<TextStyle>;
-  flowFadeCount?: number;
+  tailWaves?: readonly TrailingWave[];
 }): React.ReactElement {
   return (
     <Text style={baseStyle}>
-      <InlineTokenSpans text={text} baseStyle={baseStyle} flowFadeCount={flowFadeCount} />
+      <InlineTokenSpans text={text} baseStyle={baseStyle} tailWaves={tailWaves} />
     </Text>
   );
 });
@@ -1268,6 +1307,10 @@ export interface MarkdownViewProps {
   isStreaming?: boolean;
   /** 当前回合刚刚结束但块首次挂载时也允许柔润流入（历史回合为 false，零动画） */
   allowInitialFlow?: boolean;
+  /** 块级稳定标识（用于单调高水位去重，防止思考/工具穿插后重播上文动画） */
+  blockKey?: string;
+  /** 回合稳定标识（用于前缀去重，避免服务端改 blockId 后重复播放动画） */
+  turnKey?: string;
   /** U7 对话字号倍率（1 = 标准） */
   fontScale?: number;
   /** 选中重置标识：改变时强制卸载原生选择器，快速取消选中 */
@@ -1281,15 +1324,27 @@ export interface MarkdownViewProps {
 type ProseBlockItem = Extract<BlockItem, { type: 'quote' | 'ul' | 'ol' | 'p' }>;
 
 type RenderSection =
-  | { kind: 'prose'; items: Array<{ block: ProseBlockItem; flowFadeCount?: number }> }
-  | { kind: 'block'; block: BlockItem; flowFadeCount?: number };
+  | { kind: 'prose'; items: Array<{ block: ProseBlockItem; tailWaves?: readonly TrailingWave[] }> }
+  | { kind: 'block'; block: BlockItem; tailWaves?: readonly TrailingWave[] };
+
+function sameTailWaves(a?: readonly TrailingWave[], b?: readonly TrailingWave[]): boolean {
+  const al = a?.length ?? 0;
+  const bl = b?.length ?? 0;
+  if (al !== bl) return false;
+  for (let i = 0; i < al; i += 1) {
+    if (a![i]!.len !== b![i]!.len || Math.abs(a![i]!.alpha - b![i]!.alpha) > 0.005) {
+      return false;
+    }
+  }
+  return true;
+}
 
 function groupBlocksForContinuousSelection(
   blocks: BlockItem[],
-  flowFadeCount: number,
+  tailWaves?: readonly TrailingWave[],
 ): RenderSection[] {
   const sections: RenderSection[] = [];
-  let currentProse: Array<{ block: ProseBlockItem; flowFadeCount?: number }> = [];
+  let currentProse: Array<{ block: ProseBlockItem; tailWaves?: readonly TrailingWave[] }> = [];
 
   const flushProse = (): void => {
     if (currentProse.length > 0) {
@@ -1301,7 +1356,7 @@ function groupBlocksForContinuousSelection(
   for (let i = 0; i < blocks.length; i++) {
     const block = blocks[i]!;
     const isLast = i === blocks.length - 1;
-    const itemFade = isLast && flowFadeCount > 0 ? flowFadeCount : 0;
+    const itemWaves = isLast && tailWaves && tailWaves.length > 0 ? tailWaves : undefined;
 
     if (
       block.type === 'p' ||
@@ -1309,10 +1364,10 @@ function groupBlocksForContinuousSelection(
       block.type === 'ul' ||
       block.type === 'ol'
     ) {
-      currentProse.push({ block, flowFadeCount: itemFade });
+      currentProse.push({ block, tailWaves: itemWaves });
     } else {
       flushProse();
-      sections.push({ kind: 'block', block, flowFadeCount: itemFade });
+      sections.push({ kind: 'block', block, tailWaves: itemWaves });
     }
   }
   flushProse();
@@ -1365,12 +1420,12 @@ function sameBlockItem(a: BlockItem, b: BlockItem): boolean {
 
 function areContinuousProsePropsEqual(
   prev: {
-    items: Array<{ block: ProseBlockItem; flowFadeCount?: number }>;
+    items: Array<{ block: ProseBlockItem; tailWaves?: readonly TrailingWave[] }>;
     selectionResetKey?: number;
     selectable?: boolean;
   },
   next: {
-    items: Array<{ block: ProseBlockItem; flowFadeCount?: number }>;
+    items: Array<{ block: ProseBlockItem; tailWaves?: readonly TrailingWave[] }>;
     selectionResetKey?: number;
     selectable?: boolean;
   },
@@ -1385,7 +1440,7 @@ function areContinuousProsePropsEqual(
   for (let i = 0; i < prev.items.length; i += 1) {
     const a = prev.items[i]!;
     const b = next.items[i]!;
-    if ((a.flowFadeCount ?? 0) !== (b.flowFadeCount ?? 0)) return false;
+    if (!sameTailWaves(a.tailWaves, b.tailWaves)) return false;
     if (!sameBlockItem(a.block, b.block)) return false;
   }
   return true;
@@ -1395,7 +1450,7 @@ const ContinuousProseText = React.memo(function ContinuousProseText({
   items,
   selectable = false,
 }: {
-  items: Array<{ block: ProseBlockItem; flowFadeCount?: number }>;
+  items: Array<{ block: ProseBlockItem; tailWaves?: readonly TrailingWave[] }>;
   selectionResetKey?: number;
   selectable?: boolean;
 }): React.ReactElement {
@@ -1405,7 +1460,7 @@ const ContinuousProseText = React.memo(function ContinuousProseText({
     <View style={styles.proseContainer}>
       <Text selectable={selectable} style={styles.proseRootText}>
         {items.map((item, idx) => {
-          const { block, flowFadeCount = 0 } = item;
+          const { block, tailWaves } = item;
           const isNotFirst = idx > 0;
           const leadingNewlines = isNotFirst ? '\n\n' : '';
 
@@ -1418,7 +1473,7 @@ const ContinuousProseText = React.memo(function ContinuousProseText({
                   <InlineTokenSpans
                     text={block.text}
                     baseStyle={styles.quoteText}
-                    flowFadeCount={flowFadeCount}
+                    tailWaves={tailWaves}
                   />
                 </Text>
               );
@@ -1433,7 +1488,7 @@ const ContinuousProseText = React.memo(function ContinuousProseText({
                       <InlineTokenSpans
                         text={li}
                         baseStyle={styles.paragraph}
-                        flowFadeCount={lIdx === block.items.length - 1 ? flowFadeCount : 0}
+                        tailWaves={lIdx === block.items.length - 1 ? tailWaves : undefined}
                       />
                     </Text>
                   ))}
@@ -1450,7 +1505,7 @@ const ContinuousProseText = React.memo(function ContinuousProseText({
                       <InlineTokenSpans
                         text={li}
                         baseStyle={styles.paragraph}
-                        flowFadeCount={lIdx === block.items.length - 1 ? flowFadeCount : 0}
+                        tailWaves={lIdx === block.items.length - 1 ? tailWaves : undefined}
                       />
                     </Text>
                   ))}
@@ -1464,7 +1519,7 @@ const ContinuousProseText = React.memo(function ContinuousProseText({
                   <InlineTokenSpans
                     text={block.text}
                     baseStyle={styles.paragraph}
-                    flowFadeCount={flowFadeCount}
+                    tailWaves={tailWaves}
                   />
                 </Text>
               );
@@ -1476,24 +1531,24 @@ const ContinuousProseText = React.memo(function ContinuousProseText({
 }, areContinuousProsePropsEqual);
 
 function areMarkdownBlockPropsEqual(
-  prev: { block: BlockItem; flowFadeCount?: number; animateEntrance?: boolean; fontScale?: number },
-  next: { block: BlockItem; flowFadeCount?: number; animateEntrance?: boolean; fontScale?: number },
+  prev: { block: BlockItem; tailWaves?: readonly TrailingWave[]; animateEntrance?: boolean; fontScale?: number },
+  next: { block: BlockItem; tailWaves?: readonly TrailingWave[]; animateEntrance?: boolean; fontScale?: number },
 ): boolean {
   return (
     prev.fontScale === next.fontScale &&
-    (prev.flowFadeCount ?? 0) === (next.flowFadeCount ?? 0) &&
+    sameTailWaves(prev.tailWaves, next.tailWaves) &&
     sameBlockItem(prev.block, next.block)
   );
 }
 
 const MarkdownBlock = React.memo(function MarkdownBlock({
   block,
-  flowFadeCount = 0,
+  tailWaves,
   animateEntrance = false,
   fontScale: _fontScale,
 }: {
   block: BlockItem;
-  flowFadeCount?: number;
+  tailWaves?: readonly TrailingWave[];
   animateEntrance?: boolean;
   fontScale?: number;
 }): React.ReactElement {
@@ -1503,19 +1558,19 @@ const MarkdownBlock = React.memo(function MarkdownBlock({
       case 'h1':
         return (
           <View style={styles.h1Wrap}>
-            <InlineText text={block.text} baseStyle={styles.h1Text} flowFadeCount={flowFadeCount} />
+            <InlineText text={block.text} baseStyle={styles.h1Text} tailWaves={tailWaves} />
           </View>
         );
       case 'h2':
         return (
           <View style={styles.h2Wrap}>
-            <InlineText text={block.text} baseStyle={styles.h2Text} flowFadeCount={flowFadeCount} />
+            <InlineText text={block.text} baseStyle={styles.h2Text} tailWaves={tailWaves} />
           </View>
         );
       case 'h3':
         return (
           <View style={styles.h3Wrap}>
-            <InlineText text={block.text} baseStyle={styles.h3Text} flowFadeCount={flowFadeCount} />
+            <InlineText text={block.text} baseStyle={styles.h3Text} tailWaves={tailWaves} />
           </View>
         );
       case 'codeblock':
@@ -1527,7 +1582,7 @@ const MarkdownBlock = React.memo(function MarkdownBlock({
       case 'quote':
         return (
           <View style={styles.quoteWrap}>
-            <InlineText text={block.text} baseStyle={styles.quoteText} flowFadeCount={flowFadeCount} />
+            <InlineText text={block.text} baseStyle={styles.quoteText} tailWaves={tailWaves} />
           </View>
         );
       case 'ul':
@@ -1540,7 +1595,7 @@ const MarkdownBlock = React.memo(function MarkdownBlock({
                   <InlineText
                     text={item}
                     baseStyle={styles.paragraph}
-                    flowFadeCount={idx === block.items.length - 1 ? flowFadeCount : 0}
+                    tailWaves={idx === block.items.length - 1 ? tailWaves : undefined}
                   />
                 </View>
               </View>
@@ -1557,7 +1612,7 @@ const MarkdownBlock = React.memo(function MarkdownBlock({
                   <InlineText
                     text={item}
                     baseStyle={styles.paragraph}
-                    flowFadeCount={idx === block.items.length - 1 ? flowFadeCount : 0}
+                    tailWaves={idx === block.items.length - 1 ? tailWaves : undefined}
                   />
                 </View>
               </View>
@@ -1573,7 +1628,7 @@ const MarkdownBlock = React.memo(function MarkdownBlock({
             <InlineText
               text={block.text}
               baseStyle={styles.paragraph}
-              flowFadeCount={flowFadeCount}
+              tailWaves={tailWaves}
             />
           </View>
         );
@@ -1585,22 +1640,22 @@ const MarkdownBlock = React.memo(function MarkdownBlock({
 const MarkdownSectionList = React.memo(function MarkdownSectionList({
   text,
   selectable,
-  flowFadeCount = 0,
+  tailWaves,
   animateBlocks = false,
   fontScale,
   selectionResetKey,
 }: {
   text: string;
   selectable: boolean;
-  flowFadeCount?: number;
+  tailWaves?: readonly TrailingWave[];
   animateBlocks?: boolean;
   fontScale: number;
   selectionResetKey?: number;
 }): React.ReactElement | null {
   const blocks = React.useMemo(() => parseMarkdownBlocks(text), [text]);
   const sections = React.useMemo(
-    () => groupBlocksForContinuousSelection(blocks, flowFadeCount),
-    [blocks, flowFadeCount],
+    () => groupBlocksForContinuousSelection(blocks, tailWaves),
+    [blocks, tailWaves],
   );
   if (sections.length === 0) return null;
   return (
@@ -1616,8 +1671,8 @@ const MarkdownSectionList = React.memo(function MarkdownSectionList({
           <MarkdownBlock
             key={`block-${idx}-${section.block.type}`}
             block={section.block}
-            flowFadeCount={section.flowFadeCount}
-            animateEntrance={animateBlocks}
+            tailWaves={section.tailWaves}
+            animateEntrance={animateBlocks && idx === sections.length - 1}
             fontScale={fontScale}
           />
         ),
@@ -1632,6 +1687,8 @@ function MarkdownViewImpl({
   streaming,
   isStreaming,
   allowInitialFlow = false,
+  blockKey,
+  turnKey,
   fontScale = 1,
   selectionResetKey,
   selectable,
@@ -1642,17 +1699,18 @@ function MarkdownViewImpl({
   const styles = React.useMemo(() => scaleStyles(baseStyles, fontScale), [baseStyles, fontScale]);
   const syntax = React.useMemo(() => syntaxStyles(theme.palette), [theme.palette]);
   const activeStreaming = Boolean(streaming || isStreaming);
-  const { text: visibleText, flowing, fadeCount } = useFlowingText(
+  const { text: visibleText, flowing, tailWaves } = useFlowingText(
     text,
     activeStreaming,
     allowInitialFlow,
+    blockKey,
+    turnKey,
   );
   const allowSelection = selectable ?? !flowing;
 
-  // 流式及平滑收尾期间保持 splitStableMarkdown 结构稳定，避免流结束瞬间重排闪烁；
-  // 全部定格后再切回单棵完整树，支持跨段自由选区。
+  // 仅超长流式回复（>600 字）启用前后段拆分以控解析耗时；中等回复全程单棵树，零切树闪烁。
   const split = React.useMemo(
-    () => (flowing && visibleText.length > 200 ? splitStableMarkdown(visibleText) : null),
+    () => (flowing && visibleText.length > 600 ? splitStableMarkdown(visibleText) : null),
     [flowing, visibleText],
   );
   // 关键：Provider value 不能每帧新建，否则内部消费方全部重渲染。
@@ -1675,8 +1733,8 @@ function MarkdownViewImpl({
               <MarkdownSectionList
                 text={split.tail}
                 selectable={false}
-                flowFadeCount={fadeCount}
-                animateBlocks={flowing}
+                tailWaves={tailWaves}
+                animateBlocks={flowing && tailWaves.length > 0}
                 fontScale={fontScale}
               />
             ) : null}
@@ -1685,8 +1743,8 @@ function MarkdownViewImpl({
           <MarkdownSectionList
             text={visibleText}
             selectable={allowSelection}
-            flowFadeCount={fadeCount}
-            animateBlocks={flowing}
+            tailWaves={tailWaves}
+            animateBlocks={flowing && tailWaves.length > 0}
             fontScale={fontScale}
             selectionResetKey={selectionResetKey}
           />
