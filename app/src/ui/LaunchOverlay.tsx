@@ -12,8 +12,8 @@ interface Props {
   active?: boolean;
 }
 
-/** 热切引擎通常在 100–280ms 内连上；超过该宽限期才淡入全屏启动遮罩，杜绝热切瞬间闪白 */
-const OVERLAY_GRACE_MS = 300;
+/** 热切引擎通常在 100–650ms 内连上；超过该宽限期才淡入全屏启动遮罩，杜绝热切瞬间闪屏 */
+const OVERLAY_GRACE_MS = 750;
 
 /**
  * 开屏启动层（对齐 dsh-Go 的 LaunchLayer）：
