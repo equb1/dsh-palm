@@ -125,8 +125,39 @@ export async function captureAndSaveView(_reactTag: number, _title?: string): Pr
  * 告诉原生层「当前有没有回合在跑」。
  * onTrimMemory 回收 proot 时，有活跃回合就先不动（老 APK 上没有这个接口，调用会安全降级）。
  */
+export interface NativeHttpResponse {
+  ok: boolean;
+  status: number;
+  statusText: string;
+  contentType: string;
+  text: string;
+  error?: string;
+}
+
 export async function setHostRunActive(_active: boolean): Promise<boolean> {
   return false;
+}
+
+export async function setHostBackgroundKeepaliveEnabled(_enabled: boolean): Promise<boolean> {
+  return false;
+}
+
+export function hasNativeBackgroundHttp(): boolean {
+  return false;
+}
+
+export async function nativeSleep(_ms: number): Promise<boolean> {
+  return false;
+}
+
+export async function nativeHttpFetch(
+  _url: string,
+  _method: string,
+  _headers: Record<string, string>,
+  _body: string | null,
+  _timeoutMs: number,
+): Promise<NativeHttpResponse | null> {
+  return null;
 }
 
 export async function updateHostRunProgress(_text: string, _progress = -1): Promise<boolean> {

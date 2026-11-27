@@ -13,6 +13,7 @@ import {
   onHostStopRunRequest,
   onScreenshotCaptured,
   readHostUiCache,
+  setHostBackgroundKeepaliveEnabled,
   setHostRunActive as setNativeHostRunActive,
   startHost,
   stopHost,
@@ -1176,6 +1177,7 @@ export class Store {
   setBackgroundKeepalive(enabled: boolean): void {
     this.patch({ backgroundKeepalive: enabled });
     this.persistUiCache();
+    void setHostBackgroundKeepaliveEnabled(enabled);
     if (!enabled) {
       void Promise.resolve(this.engineDeps.setRunActive(false)).catch(() => undefined);
     } else if (
@@ -1429,7 +1431,8 @@ export class Store {
   private foregroundStallTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly foregroundRecoveredTurnKeys = new Set<string>();
   /** 允许测试覆盖回前台僵尸流探测窗口（默认 10s） */
-  private foregroundStallProbeMs = 10_000;
+  private foregroundStallProbeMs = 40_000;
+  private ignoreStoppedRunUntil = new Map<string, number>();
   /** 已处理/回答过的审批/提问持久化记录，避免重启加载服务端旧快照后卡片再度变回可点击 */
   private resolvedApprovalCache: Record<string, ApprovalResolution> = {};
 
@@ -1616,6 +1619,7 @@ export class Store {
         }
         if (typeof parsed.backgroundKeepalive === 'boolean') {
           nextPatch.backgroundKeepalive = parsed.backgroundKeepalive;
+          void setHostBackgroundKeepaliveEnabled(parsed.backgroundKeepalive);
         }
         if (typeof parsed.collapseProcess === 'boolean') {
           nextPatch.collapseProcess = parsed.collapseProcess;
@@ -7621,6 +7625,11 @@ export class Store {
         id: sessionId,
         turns: normalizeTurns(session.turns),
       };
+      // 若最后一个回合有正在执行的工具调用（如 bash / python / 联网抓取），说明沙箱正在干活，绝不误判为僵尸流强杀
+      const latestRemoteTurn = remoteNorm.turns[remoteNorm.turns.length - 1];
+      if (latestRemoteTurn?.blocks.some((b) => b.kind === 'tool' && b.state === 'running')) {
+        return;
+      }
       const link = this.linkForSession(sessionId);
       let effectiveRemote = remoteNorm;
       if (link && link.activeSide === 'full') {
@@ -7641,6 +7650,9 @@ export class Store {
       appendHostLog(
         `[bg-resume] full stream stalled after foreground; stopping zombie run and continuing sid=${sessionId}`,
       );
+      // 屏蔽接下来 3s 内旧回合因 cancel 迟到推过来的 run.finished(stopped)，防止把刚发起的续写回合误杀成“已停止”
+      this.ignoreStoppedRunUntil.set(sessionId, Date.now() + 3_000);
+      this.ignoreStoppedRunUntil.set(physicalId, Date.now() + 3_000);
       await this.client.request('sessions.stop', { sessionId: physicalId }).catch(() => undefined);
       await new Promise((r) => setTimeout(r, 350));
       if (this.state.currentId !== sessionId || this.state.detailReadOnlyEngine) return;
@@ -8331,6 +8343,13 @@ export class Store {
 
       case 'run.finished': {
         this.flushDeltas();
+        const finishReasonRaw = (data as { reason?: string }).reason;
+        const ignoreUntil = this.ignoreStoppedRunUntil.get(data.sessionId) ?? 0;
+        if (finishReasonRaw === 'stopped' && ignoreUntil > Date.now()) {
+          // 僵尸流自愈 stop 触发的迟到 stopped 回执：此时新续写回合已在在途或刚发出，直接忽略旧 stopped
+          this.ignoreStoppedRunUntil.delete(data.sessionId);
+          return;
+        }
         this.detailCache.delete(data.sessionId);
         const anyDetail = this.state.detail;
         const runId = (data as { runId?: string }).runId;

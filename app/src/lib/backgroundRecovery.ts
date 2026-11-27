@@ -68,9 +68,10 @@ export function resetBackgroundRecoveryForTests(): void {
   resumeListeners.clear();
 }
 
+import { nativeSleep } from './host';
+
 export function waitForForeground(
   signal?: AbortSignal,
-  maxWaitMs = 15 * 60_000,
 ): Promise<boolean> {
   if (foreground) return Promise.resolve(true);
   if (signal?.aborted) return Promise.resolve(false);
@@ -79,15 +80,35 @@ export function waitForForeground(
     const finish = (ok: boolean): void => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);
       foregroundWaiters.delete(onForeground);
       resolve(ok);
     };
     const onForeground = (): void => finish(true);
     const onAbort = (): void => finish(false);
-    const timer = setTimeout(() => finish(false), maxWaitMs);
+    // 不设 15 分钟强杀超时：用户切后台再久回来也应继续完成，除非用户主动点击停止（signal.aborted）
     foregroundWaiters.add(onForeground);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+/**
+ * 后台安全的异步等待：Android 真机退后台后 RN JavaTimerManager 会冻结 JS setTimeout，
+ * 优先走原生 ScheduledExecutor 唤醒 Hermes Promise，测试/Web 环境回退 setTimeout。
+ */
+export async function backgroundSafeSleep(ms: number, signal?: AbortSignal): Promise<boolean> {
+  if (signal?.aborted) return false;
+  const ok = await nativeSleep(ms);
+  if (ok) return !signal?.aborted;
+  return new Promise<boolean>((resolve) => {
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve(!signal?.aborted);
+    }, ms);
     signal?.addEventListener('abort', onAbort, { once: true });
   });
 }

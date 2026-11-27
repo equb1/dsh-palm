@@ -241,7 +241,21 @@ class HostService : Service() {
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
-        android.util.Log.w("dsh-palm", "[service] onTimeout startId=$startId fgsType=$fgsType")
+        android.util.Log.w("dsh-palm", "[service] onTimeout startId=$startId fgsType=$fgsType activeRun=${HostRuntime.hasActiveRun()} hostStarted=$hostStarted")
+        if (HostRuntime.hasActiveRun() || hostStarted) {
+            // specialUse 类型无短超时限制；若旧系统或复合类型回调 onTimeout 但任务仍在跑，尝试以 specialUse 重新维持前台，绝不强杀正在跑的会话
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                val ok = runCatching {
+                    startForeground(
+                        NOTIFICATION_ID,
+                        buildNotification(lastNotification.ifBlank { "正在后台继续运行…" }, lastProgress, lastIncludeStop),
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+                    )
+                    true
+                }.getOrDefault(false)
+                if (ok) return
+            }
+        }
         runKeepalive = false
         releaseWakeLock()
         releaseWifiLock()
@@ -341,6 +355,7 @@ class HostService : Service() {
             ?: 8788
 
         startInForeground()
+        acquireWakeLock()
         acquireWifiLock()
         acquireMulticastLock()
         applySafeModeIfRequested()
@@ -488,7 +503,10 @@ class HostService : Service() {
         lastIncludeStop = includeStopRun
         foregroundStarted = true
         val notification = buildNotification(initialText, progress, includeStopRun)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            // Android 14/15/16 使用 specialUse 前台服务豁免 Cgroup UID 冻结与 dataSync 后台时长/网络配额限制
+            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         } else {
             startForeground(NOTIFICATION_ID, notification)

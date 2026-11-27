@@ -45,7 +45,16 @@ interface HostNativeModule {
   getInitialNotificationSession?(): Promise<string | null>;
   /** 当前有没有回合在跑（onTrimMemory 回收 proot 时用） */
   setRunActive?(active: boolean): Promise<boolean>;
+  setBackgroundKeepaliveEnabled?(enabled: boolean): Promise<boolean>;
   updateRunProgress?(text: string | null, progress: number): Promise<boolean>;
+  nativeSleep?(ms: number): Promise<boolean>;
+  nativeHttpFetch?(
+    url: string,
+    method: string,
+    headersJson: string,
+    body: string | null,
+    timeoutMs: number,
+  ): Promise<NativeHttpResponse>;
   requestAudioPermission?(): Promise<boolean>;
   startAudioRecord?(): Promise<boolean>;
   stopAudioRecord?(): Promise<{ path: string; uri: string; bytes: number; durationMs: number } | null>;
@@ -119,6 +128,15 @@ export interface DeviceConditions {
   wifi: boolean;
 }
 
+export interface NativeHttpResponse {
+  ok: boolean;
+  status: number;
+  statusText: string;
+  contentType: string;
+  text: string;
+  error?: string;
+}
+
 /** 告诉原生层当前有没有回合在跑；老 APK 没这个方法时静默跳过 */
 export async function setHostRunActive(active: boolean): Promise<boolean> {
   if (!native?.setRunActive) return false;
@@ -126,6 +144,49 @@ export async function setHostRunActive(active: boolean): Promise<boolean> {
     return await native.setRunActive(active);
   } catch {
     return false;
+  }
+}
+
+export async function setHostBackgroundKeepaliveEnabled(enabled: boolean): Promise<boolean> {
+  if (!native?.setBackgroundKeepaliveEnabled) return false;
+  try {
+    return await native.setBackgroundKeepaliveEnabled(enabled);
+  } catch {
+    return false;
+  }
+}
+
+export function hasNativeBackgroundHttp(): boolean {
+  return typeof native?.nativeHttpFetch === 'function';
+}
+
+export async function nativeSleep(ms: number): Promise<boolean> {
+  if (!native?.nativeSleep) return false;
+  try {
+    return await native.nativeSleep(Math.max(1, Math.trunc(ms)));
+  } catch {
+    return false;
+  }
+}
+
+export async function nativeHttpFetch(
+  url: string,
+  method: string,
+  headers: Record<string, string>,
+  body: string | null,
+  timeoutMs: number,
+): Promise<NativeHttpResponse | null> {
+  if (!native?.nativeHttpFetch) return null;
+  try {
+    return await native.nativeHttpFetch(
+      url,
+      method,
+      JSON.stringify(headers),
+      body,
+      Math.max(2_000, Math.trunc(timeoutMs)),
+    );
+  } catch {
+    return null;
   }
 }
 

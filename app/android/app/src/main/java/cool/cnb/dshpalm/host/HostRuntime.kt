@@ -98,6 +98,8 @@ object HostRuntime {
     @Volatile private var lastPublished = ""
     /** 有没有回合在跑（JS 的 run.started / run.finished 会同步过来） */
     @Volatile private var activeRun = false
+    /** 用户是否开启了「后台持续运行（不中断）」开关（供 MainActivity.onPause 同步拉起前台服务免抛异常） */
+    @Volatile private var backgroundKeepaliveEnabled = true
     /** 后台长任务期间保 CPU：run.started 拿，run.finished / stop 放 */
     private var runWakeLock: PowerManager.WakeLock? = null
     /** 连续启动失败次数：到 3 次就标记"下次安全模式" */
@@ -139,6 +141,13 @@ object HostRuntime {
     }
 
     fun hasActiveRun(): Boolean = activeRun
+
+    fun setBackgroundKeepaliveEnabled(enabled: Boolean) {
+        backgroundKeepaliveEnabled = enabled
+    }
+
+    fun shouldKeepAliveInBackground(): Boolean =
+        backgroundKeepaliveEnabled && (activeRun || engine == "starting" || engine == "ready")
 
     /**
      * 这一内存级别要不要停 proot（纯函数，方便日志/测试）。
