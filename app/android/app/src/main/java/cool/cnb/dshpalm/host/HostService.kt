@@ -16,6 +16,7 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import cool.cnb.dshpalm.AppVisibility
 import cool.cnb.dshpalm.system.DshWidgetProvider
 
 /**
@@ -42,6 +43,7 @@ class HostService : Service() {
         const val EXTRA_RUN_ACTIVE = "active"
         const val EXTRA_RUN_TEXT = "runText"
         const val EXTRA_RUN_PROGRESS = "runProgress"
+        const val EXTRA_BACKGROUND = "background"
 
         fun startIntent(context: Context, engineCmd: String?, bridgeCmd: String?, port: Int): Intent =
             Intent(context, HostService::class.java).apply {
@@ -51,10 +53,11 @@ class HostService : Service() {
                 if (port > 0) putExtra(EXTRA_PORT, port)
             }
 
-        fun runKeepaliveIntent(context: Context, active: Boolean): Intent =
+        fun runKeepaliveIntent(context: Context, active: Boolean, background: Boolean = false): Intent =
             Intent(context, HostService::class.java).apply {
                 action = ACTION_RUN_KEEPALIVE
                 putExtra(EXTRA_RUN_ACTIVE, active)
+                if (background) putExtra(EXTRA_BACKGROUND, true)
             }
 
         fun runProgressIntent(context: Context, text: String, progress: Int): Intent =
@@ -82,9 +85,15 @@ class HostService : Service() {
     private var runProgress = -1
     /** startForeground 之后才允许 notify()：之前发通知会被系统当成后台通知 */
     private var foregroundStarted = false
+    /** 当前前台服务是否已附加 mediaPlayback 类型（供后台防冻结静音音轨使用） */
+    private var mediaPlaybackForeground = false
     /** 是否已经启动完整引擎（proot）；轻引擎仅保活时为 false，结束后需自行停止前台服务 */
     @Volatile private var hostStarted = false
     @Volatile private var runKeepalive = false
+    /** 前后台切换时联动防冻结静音音轨：仅后台且有活跃任务时开启，回前台立即释放 */
+    private val visibilityListener: (Boolean) -> Unit = { fg ->
+        syncSilentKeepaliveAudio(inBackground = !fg)
+    }
     /** proot 里的桥要发 mDNS；Android 默认会过滤组播包 */
     private var multicastLock: WifiManager.MulticastLock? = null
     /** 后台生成/绘图期间保持 WiFi 连接不被系统休眠断开 */
@@ -113,10 +122,13 @@ class HostService : Service() {
         super.onCreate()
         createChannel()
         HostRuntime.addListener(statusListener)
+        AppVisibility.addListener(visibilityListener)
         registerDnsWatcher()
     }
 
     override fun onDestroy() {
+        AppVisibility.removeListener(visibilityListener)
+        SilentKeepaliveAudio.stop()
         unregisterDnsWatcher()
         releaseWakeLock()
         releaseWifiLock()
@@ -124,8 +136,30 @@ class HostService : Service() {
         hostStarted = false
         runKeepalive = false
         foregroundStarted = false
+        mediaPlaybackForeground = false
         HostRuntime.removeListener(statusListener)
         super.onDestroy()
+    }
+
+    private fun syncSilentKeepaliveAudio(inBackground: Boolean) {
+        val shouldPlay = inBackground &&
+            HostRuntime.shouldHoldBackgroundAudio() &&
+            (runKeepalive || hostStarted || HostRuntime.hasActiveRun())
+        if (shouldPlay) {
+            if (foregroundStarted && !mediaPlaybackForeground && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                runCatching {
+                    startForeground(
+                        NOTIFICATION_ID,
+                        buildNotification(lastNotification.ifBlank { runText }, lastProgress, lastIncludeStop),
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+                    )
+                    mediaPlaybackForeground = true
+                }
+            }
+            SilentKeepaliveAudio.start()
+        } else {
+            SilentKeepaliveAudio.stop()
+        }
     }
 
     private fun registerDnsWatcher() {
@@ -257,9 +291,11 @@ class HostService : Service() {
             }
         }
         runKeepalive = false
+        SilentKeepaliveAudio.stop()
         releaseWakeLock()
         releaseWifiLock()
         foregroundStarted = false
+        mediaPlaybackForeground = false
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         runCatching { stopSelf(startId) }
     }
@@ -270,6 +306,8 @@ class HostService : Service() {
             hostStarted = false
             runKeepalive = false
             foregroundStarted = false
+            mediaPlaybackForeground = false
+            SilentKeepaliveAudio.stop()
             HostRuntime.stop()
             releaseWakeLock()
             releaseWifiLock()
@@ -283,11 +321,14 @@ class HostService : Service() {
             runKeepalive = false
             runText = "正在后台继续生成…"
             runProgress = -1
+            SilentKeepaliveAudio.stop()
             releaseWakeLock()
             releaseWifiLock()
             sendBroadcast(Intent(BROADCAST_STOP_RUN).setPackage(packageName))
             if (!hostStarted) {
                 foregroundStarted = false
+                mediaPlaybackForeground = false
+                releaseMulticastLock()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
             } else {
@@ -302,6 +343,7 @@ class HostService : Service() {
             if (!nextText.isNullOrEmpty()) runText = nextText
             runProgress = intent.getIntExtra(EXTRA_RUN_PROGRESS, -1)
             acquireWakeLock()
+            syncSilentKeepaliveAudio(inBackground = !AppVisibility.foreground)
             if (foregroundStarted) {
                 updateNotification(runText, runProgress, true)
             }
@@ -310,24 +352,31 @@ class HostService : Service() {
 
         if (intent?.action == ACTION_RUN_KEEPALIVE) {
             val active = intent.getBooleanExtra(EXTRA_RUN_ACTIVE, false)
+            val inBg = intent.getBooleanExtra(EXTRA_BACKGROUND, false) || !AppVisibility.foreground
             runKeepalive = active
             if (active) {
                 runText = "正在后台继续生成…"
                 runProgress = -1
-                if (!foregroundStarted) {
-                    startInForeground(runText, runProgress, true)
+                val wantMedia = inBg && HostRuntime.shouldHoldBackgroundAudio()
+                if (!foregroundStarted || (wantMedia && !mediaPlaybackForeground)) {
+                    startInForeground(runText, runProgress, true, includeMediaPlayback = wantMedia)
                 } else {
                     updateNotification(runText, runProgress, true)
                 }
                 acquireWakeLock()
                 acquireWifiLock()
+                acquireMulticastLock()
+                syncSilentKeepaliveAudio(inBackground = inBg)
             } else {
                 runText = "正在后台继续生成…"
                 runProgress = -1
+                SilentKeepaliveAudio.stop()
                 releaseWakeLock()
                 releaseWifiLock()
                 if (!hostStarted) {
                     foregroundStarted = false
+                    mediaPlaybackForeground = false
+                    releaseMulticastLock()
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
                 } else {
@@ -497,6 +546,7 @@ class HostService : Service() {
         initialText: String = "引擎启动中…",
         progress: Int = Int.MIN_VALUE,
         includeStopRun: Boolean = false,
+        includeMediaPlayback: Boolean = false,
     ) {
         lastNotification = initialText
         lastProgress = progress
@@ -504,11 +554,32 @@ class HostService : Service() {
         foregroundStarted = true
         val notification = buildNotification(initialText, progress, includeStopRun)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            // Android 14/15/16 使用 specialUse 前台服务豁免 Cgroup UID 冻结与 dataSync 后台时长/网络配额限制
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            // Android 14/15/16：活跃后台任务时同时声明 specialUse + mediaPlayback，
+            // 配合零焦点静音音轨稳定豁免国产 ROM（Hans/Millet/Pem）的 Cgroup v2 进程树冻结。
+            val fgsType = if (includeMediaPlayback) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            }
+            val ok = runCatching {
+                startForeground(NOTIFICATION_ID, notification, fgsType)
+                mediaPlaybackForeground = includeMediaPlayback
+                true
+            }.getOrDefault(false)
+            if (!ok && includeMediaPlayback) {
+                mediaPlaybackForeground = false
+                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            }
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            val fgsType = if (includeMediaPlayback) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            }
+            mediaPlaybackForeground = includeMediaPlayback
+            startForeground(NOTIFICATION_ID, notification, fgsType)
         } else {
+            mediaPlaybackForeground = includeMediaPlayback
             startForeground(NOTIFICATION_ID, notification)
         }
     }

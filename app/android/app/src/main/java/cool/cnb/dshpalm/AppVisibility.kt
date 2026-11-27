@@ -1,16 +1,34 @@
 package cool.cnb.dshpalm
 
-/** 进程内前台状态：由 ActivityLifecycleCallbacks 维护，悬浮窗据此显隐。 */
+import java.util.concurrent.CopyOnWriteArrayList
+
+/** 进程内前台状态：由 ActivityLifecycleCallbacks 维护，悬浮窗与后台保活据此联动。 */
 object AppVisibility {
     @Volatile
     var foreground: Boolean = false
 
     private var resumed = 0
     private var listener: ((Boolean) -> Unit)? = null
+    private val extraListeners = CopyOnWriteArrayList<(Boolean) -> Unit>()
 
     @Synchronized
     fun setListener(cb: ((Boolean) -> Unit)?) {
         listener = cb
+    }
+
+    fun addListener(cb: (Boolean) -> Unit) {
+        extraListeners.addIfAbsent(cb)
+    }
+
+    fun removeListener(cb: (Boolean) -> Unit) {
+        extraListeners.remove(cb)
+    }
+
+    private fun notifyChanged(fg: Boolean) {
+        listener?.invoke(fg)
+        for (l in extraListeners) {
+            runCatching { l.invoke(fg) }
+        }
     }
 
     @Synchronized
@@ -18,7 +36,7 @@ object AppVisibility {
         resumed += 1
         val changed = !foreground
         foreground = true
-        if (changed) listener?.invoke(true)
+        if (changed) notifyChanged(true)
     }
 
     @Synchronized
@@ -27,6 +45,6 @@ object AppVisibility {
         val next = resumed > 0
         val changed = foreground != next
         foreground = next
-        if (changed) listener?.invoke(next)
+        if (changed) notifyChanged(false)
     }
 }
