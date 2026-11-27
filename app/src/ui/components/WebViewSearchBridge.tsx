@@ -1,7 +1,8 @@
 import React from 'react';
-import { Platform, StyleSheet, View } from 'react-native';
+import { AppState, Platform, StyleSheet, View } from 'react-native';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 
+import { backgroundSafeSleep, isAppBackgrounded } from '../../lib/backgroundRecovery';
 import {
   setWebViewSearchHandler,
   type WebSearchBridgeResult,
@@ -186,23 +187,47 @@ export function WebViewSearchBridge(): React.ReactElement | null {
         });
         return;
       }
+      if (isAppBackgrounded()) {
+        finishJob({
+          source: 'WebView',
+          items: [],
+          error: '应用处于后台，已跳过 WebView 搜索',
+        });
+        return;
+      }
       job.targetIndex = nextIndex;
       setActive({ jobId: job.id, targetIndex: nextIndex, target: nextTarget });
       timerRef.current = setTimeout(() => {
         advanceTarget('页面加载超时');
       }, WEBVIEW_PER_ENGINE_TIMEOUT_MS);
+      const expectedId = job.id;
+      void backgroundSafeSleep(WEBVIEW_PER_ENGINE_TIMEOUT_MS, job.signal).then((ok) => {
+        if (ok && jobRef.current?.id === expectedId && jobRef.current.targetIndex === nextIndex) {
+          advanceTarget('页面加载超时');
+        }
+      });
     },
     [clearTimer, finishJob],
   );
 
   React.useEffect(() => {
     if (Platform.OS === 'web') return;
+    const appStateSub = AppState.addEventListener('change', (next) => {
+      // 退到后台时系统暂停 WebView 渲染且 JS 定时器被冻结，立即释放搜索槽位避免阻塞轻引擎 Agent 循环
+      if (next === 'background' && jobRef.current) {
+        finishJob({ source: 'WebView', items: [], error: '切入后台跳过 WebView 搜索' });
+      }
+    });
     setWebViewSearchHandler((query, limit, signal) => {
       const nextRun = queueRef.current.then(
         () =>
           new Promise<WebSearchBridgeResult>((resolve) => {
             if (signal.aborted) {
               resolve({ source: 'WebView', items: [], error: '请求已取消' });
+              return;
+            }
+            if (isAppBackgrounded()) {
+              resolve({ source: 'WebView', items: [], error: '应用处于后台，跳过 WebView 搜索' });
               return;
             }
             const encoded = encodeURIComponent(query);
@@ -234,6 +259,11 @@ export function WebViewSearchBridge(): React.ReactElement | null {
             timerRef.current = setTimeout(() => {
               if (jobRef.current?.id === id) advanceTarget('页面加载超时');
             }, WEBVIEW_PER_ENGINE_TIMEOUT_MS);
+            void backgroundSafeSleep(WEBVIEW_PER_ENGINE_TIMEOUT_MS, signal).then((ok) => {
+              if (ok && jobRef.current?.id === id && jobRef.current.targetIndex === 0) {
+                advanceTarget('页面加载超时');
+              }
+            });
           }),
       );
       queueRef.current = nextRun.then(
@@ -243,6 +273,7 @@ export function WebViewSearchBridge(): React.ReactElement | null {
       return nextRun;
     });
     return () => {
+      appStateSub.remove();
       setWebViewSearchHandler(null);
       if (jobRef.current) {
         finishJob({ source: 'WebView', items: [], error: '组件已卸载' });

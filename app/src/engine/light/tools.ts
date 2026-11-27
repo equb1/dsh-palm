@@ -19,6 +19,7 @@ import { generateImage, extensionForImageMime, pngSize } from './image';
 import { joinPath, normalizePath } from '../fs/path';
 import { truncateMiddle } from '../shell/bash';
 import { sanitizeSandboxPath } from '../../lib/filenames';
+import { isAppBackgrounded } from '../../lib/backgroundRecovery';
 import { hasNativeBackgroundHttp, nativeHttpFetch } from '../../lib/host';
 import { deepSeekAuthHeaders, deepSeekRootUrl, supportsDeepSeekWebTools } from './deepseekCaps';
 import { runWebViewSearch, type WebSearchItem } from './webSearchBridge';
@@ -1062,6 +1063,13 @@ const webSearchTool: Tool = {
       parse: (html: string, max: number) => WebSearchItem[];
     }> = [
       {
+        label: '必应搜索',
+        url: `https://cn.bing.com/search?q=${encoded}&ensearch=0`,
+        timeoutMs: WEB_SEARCH_TIMEOUT_MS,
+        ua: SEARCH_DESKTOP_UA,
+        parse: parseBingSearchHtml,
+      },
+      {
         label: '百度搜索',
         url: `https://m.baidu.com/s?word=${encoded}`,
         timeoutMs: WEB_SEARCH_TIMEOUT_MS,
@@ -1117,12 +1125,15 @@ const webSearchTool: Tool = {
     }
 
     if (ctx.signal.aborted) return '[错误] 请求已取消';
-    const bridgeResult = await runWebViewSearch(query, limit, ctx.signal);
-    if (bridgeResult) {
-      if (bridgeResult.items.length > 0) {
-        return formatSearchResults(query, bridgeResult.source, bridgeResult.items);
+    // 处于后台时 Android 已暂停隐藏 WebView 渲染且 JS 定时器受限，跳过 WebView 兜底防止死锁挂起
+    if (!isAppBackgrounded()) {
+      const bridgeResult = await runWebViewSearch(query, limit, ctx.signal);
+      if (bridgeResult) {
+        if (bridgeResult.items.length > 0) {
+          return formatSearchResults(query, bridgeResult.source, bridgeResult.items);
+        }
+        if (bridgeResult.error) errors.push(bridgeResult.error);
       }
-      if (bridgeResult.error) errors.push(bridgeResult.error);
     }
 
     return `[未获取到有效搜索结果] ${errors.join('；')}。可尝试换一组更简短的中文或英文关键词用 web_search 重试，请勿凭猜测直接 web_fetch 未经验证的域名。`;

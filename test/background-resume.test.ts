@@ -18,6 +18,8 @@ import { ShellRunner } from '../app/src/engine/shell/bash';
 import { LightHost } from '../app/src/engine/light/host';
 import { LocalEngineClient } from '../app/src/engine/light/localClient';
 import { DEEPSEEK_DEFAULT } from '../app/src/engine/light/config';
+import { toolByName } from '../app/src/engine/light/tools';
+import { setWebViewSearchHandler } from '../app/src/engine/light/webSearchBridge';
 import type { LightModelConfig } from '../app/src/engine/light/types';
 import type { StreamHandlers, StreamOptions, StreamResult } from '../app/src/engine/light/provider';
 import { Store } from '../app/src/state/store';
@@ -414,6 +416,202 @@ describe('后台切回全模式恢复（轻 / 完整·临时 / 完整·待回轻
       resetBackgroundRecoveryForTests();
       await rm(wsDir, { recursive: true, force: true });
       await rm(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('Store.onAppForeground（轻引擎）：后台冻结 requestAnimationFrame 时不锁死 deltaScheduled，回前台立即刷出积压流式内容并对齐会话状态', async () => {
+    resetBackgroundRecoveryForTests();
+    const origRaf = (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame;
+    // 模拟 Android 后台挂起 Choreographer：requestAnimationFrame 永远不触发回调
+    (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame = () => 999;
+    try {
+      const store = new Store();
+      let remoteStatus: 'running' | 'idle' = 'running';
+      let remoteText = '第一段已输出';
+      const fakeTransport: EngineTransport = {
+        connectionState: 'connected',
+        caps: CAPS,
+        lastSeq: 1,
+        async connect() {
+          return CAPS;
+        },
+        async request(method) {
+          if (method === 'sessions.list') {
+            return {
+              sessions: [
+                {
+                  id: 's-light-raf',
+                  title: '快速模式后台流式',
+                  presetId: 'light',
+                  workspaceId: 'local',
+                  hostId: 'light-local',
+                  status: remoteStatus,
+                  updatedAt: 2000,
+                  unread: 0,
+                  preview: remoteText,
+                },
+              ],
+            } as never;
+          }
+          if (method === 'sessions.get') {
+            return {
+              session: {
+                id: 's-light-raf',
+                title: '快速模式后台流式',
+                presetId: 'light',
+                workspaceId: 'local',
+                hostId: 'light-local',
+                status: remoteStatus,
+                updatedAt: 2000,
+                unread: 0,
+                preview: remoteText,
+                contract: { tools: [], net: 'allow' },
+                turns: [
+                  {
+                    id: 't-light-1',
+                    role: 'assistant',
+                    createdAt: 1500,
+                    status: remoteStatus === 'running' ? 'streaming' : 'done',
+                    blocks: [{ kind: 'text', id: 'txt-1', text: remoteText }],
+                  },
+                ],
+              },
+            } as never;
+          }
+          if (method === 'approvals.list') {
+            return { approvals: [] } as never;
+          }
+          return {} as never;
+        },
+        on() {
+          return () => undefined;
+        },
+        onAny() {
+          return () => undefined;
+        },
+        onStateChange() {
+          return () => undefined;
+        },
+        close() {},
+      };
+
+      const internal = store as unknown as {
+        client: EngineTransport | null;
+        engineStarted: boolean;
+        applyEvent: (name: string, data: unknown) => void;
+        patch: (next: Partial<ReturnType<Store['getSnapshot']>>) => void;
+        deltaScheduled: boolean;
+      };
+      internal.client = fakeTransport;
+      internal.engineStarted = true;
+      internal.patch({
+        conn: 'connected',
+        engineKind: 'light',
+        caps: CAPS,
+        currentId: 's-light-raf',
+        detail: {
+          id: 's-light-raf',
+          title: '快速模式后台流式',
+          presetId: 'light',
+          workspaceId: 'local',
+          hostId: 'light-local',
+          status: 'running',
+          updatedAt: 1500,
+          unread: 0,
+          preview: '',
+          contract: { tools: [], net: 'allow' },
+          turns: [
+            {
+              id: 't-light-1',
+              role: 'assistant',
+              createdAt: 1500,
+              status: 'streaming',
+              blocks: [{ kind: 'text', id: 'txt-1', text: '' }],
+            },
+          ],
+        },
+      });
+
+      await store.onAppBackground();
+      internal.applyEvent('block.delta', {
+        sessionId: 's-light-raf',
+        runId: 'r-1',
+        turnId: 't-light-1',
+        blockId: 'txt-1',
+        op: 'append',
+        text: '后台增量A',
+      });
+      internal.applyEvent('block.delta', {
+        sessionId: 's-light-raf',
+        runId: 'r-1',
+        turnId: 't-light-1',
+        blockId: 'txt-1',
+        op: 'append',
+        text: '后台增量B',
+      });
+      assert.equal(internal.deltaScheduled, false, '后台态不应挂起 RAF 导致 deltaScheduled 卡在 true');
+
+      remoteStatus = 'idle';
+      remoteText = '后台增量A后台增量B（后台已全部完成）';
+      await store.onAppForeground();
+
+      const snap = store.getSnapshot();
+      assert.equal(snap.detail?.status, 'idle');
+      assert.equal(snap.busy, false);
+      const textBlock = snap.detail?.turns[0]?.blocks[0];
+      assert.equal(textBlock?.kind, 'text');
+      if (textBlock?.kind === 'text') {
+        assert.equal(textBlock.text, '后台增量A后台增量B（后台已全部完成）');
+      }
+    } finally {
+      (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame = origRaf;
+      resetBackgroundRecoveryForTests();
+    }
+  });
+
+  it('轻引擎 web_search：处于后台时跳过挂起的隐藏 WebView 兜底，绝不死锁', async () => {
+    resetBackgroundRecoveryForTests();
+    const origFetch = globalThis.fetch;
+    let webViewCalled = false;
+    setWebViewSearchHandler(() => {
+      webViewCalled = true;
+      // 模拟后台冻结的 WebView + setTimeout 永远不 resolve
+      return new Promise(() => undefined);
+    });
+    globalThis.fetch = (async () =>
+      new Response('<html><body>安全验证 wappass.baidu.com</body></html>', {
+        status: 200,
+        headers: { 'content-type': 'text/html' },
+      })) as typeof fetch;
+
+    try {
+      setAppForeground(false, Date.now());
+      const searchTool = toolByName('web_search');
+      assert.ok(searchTool);
+      const wsDir = await mkdtemp(join(tmpdir(), 'dsh-bg-websearch-'));
+      try {
+        const mount = await createWorkspaceMount({ backend: new NodeBackend({ root: wsDir }) });
+        const shell = new ShellRunner({ fs: mount.fs });
+        const out = await searchTool.execute(
+          { query: '后台搜索防死锁测试' },
+          {
+            fs: mount.workspace,
+            bash: shell,
+            permission: 'read-only',
+            signal: new AbortController().signal,
+            requestApproval: async () => 'approve',
+            askUser: async () => ({ id: 'q', selected: [] }),
+          },
+        );
+        assert.equal(webViewCalled, false, '后台态必须跳过 WebView 搜索桥接');
+        assert.match(out, /未获取到有效搜索结果/);
+      } finally {
+        await rm(wsDir, { recursive: true, force: true });
+      }
+    } finally {
+      globalThis.fetch = origFetch;
+      setWebViewSearchHandler(null);
+      resetBackgroundRecoveryForTests();
     }
   });
 });

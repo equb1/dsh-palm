@@ -11,7 +11,7 @@ import {
   isOffline,
   lightTimeoutMessage,
 } from '../../lib/errors';
-import { onForegroundResume } from '../../lib/backgroundRecovery';
+import { backgroundSafeSleep, onForegroundResume } from '../../lib/backgroundRecovery';
 import {
   abortNativeSse,
   hasNativeSse,
@@ -46,14 +46,11 @@ async function postSseNative(request: SseRequest, idleMs: number): Promise<SseHt
     let settled = false;
     let unsubSse: (() => void) | null = null;
     let unsubResume: (() => void) | null = null;
-    let resumeTimer: ReturnType<typeof setTimeout> | undefined;
+    let resumeToken = 0;
     let lastDataAt = Date.now();
 
     const clearResumeTimer = (): void => {
-      if (resumeTimer !== undefined) {
-        clearTimeout(resumeTimer);
-        resumeTimer = undefined;
-      }
+      resumeToken += 1;
     };
 
     const cleanup = (): void => {
@@ -131,11 +128,13 @@ async function postSseNative(request: SseRequest, idleMs: number): Promise<SseHt
       if (settled) return;
       if (Date.now() - lastDataAt >= FOREGROUND_QUIET_THRESHOLD_MS) {
         clearResumeTimer();
+        const myToken = resumeToken;
         const graceMs = Math.min(idleMs, FOREGROUND_STALE_GRACE_MS);
-        resumeTimer = setTimeout(() => {
+        void backgroundSafeSleep(graceMs, request.signal).then((ok) => {
+          if (!ok || settled || myToken !== resumeToken) return;
           void abortNativeSse(reqId);
           finishReject(new LightRequestError('timeout', lightTimeoutMessage(graceMs)));
-        }, graceMs);
+        });
       }
     });
 
