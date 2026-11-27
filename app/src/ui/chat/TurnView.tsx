@@ -419,6 +419,7 @@ function renderBlock(
   onOpenNativePlanReview?: (approval: Approval) => void,
   onApproveNativePlan?: (approval: Approval) => void,
   onToggleExpand?: () => void,
+  allowInitialFlow = false,
 ): React.ReactElement | null {
   switch (block.kind) {
     case 'thinking':
@@ -448,6 +449,7 @@ function renderBlock(
           key={block.id}
           text={block.text}
           streaming={live}
+          allowInitialFlow={allowInitialFlow}
           fontScale={fontScale}
           selectionResetKey={selectionResetKey}
         />
@@ -775,6 +777,8 @@ const AssistantTurn = React.memo(function AssistantTurn({
   );
 
   const completed = turn.status !== 'streaming';
+  const wasLiveTurnRef = React.useRef(!completed);
+  if (!completed) wasLiveTurnRef.current = true;
   const visibleBlocks = React.useMemo(
     () => turn.blocks.filter((b) => !(b.kind === 'thinking' && !b.text.trim())),
     [turn.blocks],
@@ -946,6 +950,7 @@ const AssistantTurn = React.memo(function AssistantTurn({
                   onOpenNativePlanReview,
                   onApproveNativePlan,
                   onToggleThinking,
+                  wasLiveTurnRef.current,
                 )}
               </React.Fragment>
             )),
@@ -971,6 +976,12 @@ const AssistantTurn = React.memo(function AssistantTurn({
                       undefined,
                       fontScale,
                       selectionResetKey,
+                      undefined,
+                      undefined,
+                      undefined,
+                      undefined,
+                      undefined,
+                      wasLiveTurnRef.current,
                     )}
                   </React.Fragment>
                 ))),
@@ -993,6 +1004,7 @@ const AssistantTurn = React.memo(function AssistantTurn({
                   onOpenNativePlanReview,
                   onApproveNativePlan,
                   onToggleThinking,
+                  wasLiveTurnRef.current,
                 )}
               </React.Fragment>
             )),

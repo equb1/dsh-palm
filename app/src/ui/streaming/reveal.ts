@@ -31,11 +31,11 @@ export function nextRevealLength(
   if (backlog > jumpBacklog) {
     return Math.max(current, targetLength - jumpTail);
   }
-  const lag = Math.max(80, options.targetLagMs ?? 320);
+  const lag = Math.max(80, options.targetLagMs ?? 340);
   const dt = Math.max(1, Math.min(50, elapsedMs));
   const step = Math.max(1, Math.ceil((backlog * dt) / lag));
-  // 小积压时不让单帧一次吞掉全部残余（>=2 字符至少分帧流出），保证连续流动性
-  const maxStep = backlog >= 2 ? Math.max(1, Math.ceil(backlog * 0.45)) : 1;
+  // 小积压时不让单帧一次吞掉全部残余（>=2 字符分帧流出），呈现如墨水般连续流动感
+  const maxStep = backlog >= 2 ? Math.max(1, Math.ceil(backlog * 0.36)) : 1;
   const capped = Math.max(1, Math.min(step, maxStep));
   return Math.min(targetLength, current + capped);
 }
@@ -48,6 +48,55 @@ export function safeRevealIndex(text: string, index: number): number {
     if (code >= 0xd800 && code <= 0xdbff) end -= 1;
   }
   return end;
+}
+
+/**
+ * 将流式前沿拆成「实色正文 + 柔和过渡段 + 墨尖淡入段」三段，
+ * 配合 60/120fps 逐帧推进形成连续流动显影效果（不插入占位字符，零换行抖动）。
+ */
+export function splitFlowingTail(
+  text: string,
+  fadeCount: number,
+): { body: string; mid: string; tip: string } {
+  const count = Math.max(0, Math.min(text.length, Math.floor(fadeCount)));
+  if (count === 0 || text.length === 0) {
+    return { body: text, mid: '', tip: '' };
+  }
+  const tipLen = Math.max(1, Math.round(count * 0.45));
+  const bodyEnd = safeRevealIndex(text, text.length - count);
+  const midEnd = Math.max(bodyEnd, safeRevealIndex(text, text.length - tipLen));
+  return {
+    body: text.slice(0, bodyEnd),
+    mid: text.slice(bodyEnd, midEnd),
+    tip: text.slice(midEnd),
+  };
+}
+
+/** 将 hex / rgb / rgba 颜色转为指定透明度 rgba（Android 嵌套 <Text> 需用 color alpha 生效） */
+export function withColorAlpha(color: string | undefined, alpha: number): string {
+  const a = Math.max(0, Math.min(1, alpha));
+  const c = (color ?? '').trim();
+  const hex3 = /^#([0-9a-f]{3})$/i.exec(c);
+  if (hex3) {
+    const h = hex3[1]!;
+    const r = parseInt(h[0]! + h[0]!, 16);
+    const g = parseInt(h[1]! + h[1]!, 16);
+    const b = parseInt(h[2]! + h[2]!, 16);
+    return `rgba(${r}, ${g}, ${b}, ${a.toFixed(2)})`;
+  }
+  const hex6 = /^#([0-9a-f]{6})$/i.exec(c);
+  if (hex6) {
+    const h = hex6[1]!;
+    const r = parseInt(h.slice(0, 2), 16);
+    const g = parseInt(h.slice(2, 4), 16);
+    const b = parseInt(h.slice(4, 6), 16);
+    return `rgba(${r}, ${g}, ${b}, ${a.toFixed(2)})`;
+  }
+  const rgb = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i.exec(c);
+  if (rgb) {
+    return `rgba(${rgb[1]}, ${rgb[2]}, ${rgb[3]}, ${a.toFixed(2)})`;
+  }
+  return `rgba(128, 128, 128, ${a.toFixed(2)})`;
 }
 
 const TRAILING_MD_PUNCT = /[*_`~[]/;
