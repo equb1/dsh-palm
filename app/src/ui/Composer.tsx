@@ -2,6 +2,7 @@ import React from 'react';
 import {
   Animated,
   AppState,
+  Easing,
   Keyboard,
   Modal,
   PanResponder,
@@ -87,6 +88,52 @@ function presetIcon(presetId?: string): BrandIconName {
   if (presetId === 'cordis') return 'puzzle';
   return 'sparkles';
 }
+
+const SpinningLoader = React.memo(function SpinningLoader({
+  size = 15,
+  color,
+  strokeWidth = 2,
+}: {
+  size?: number;
+  color: string;
+  strokeWidth?: number;
+}): React.ReactElement {
+  const spinAnim = React.useRef(new Animated.Value(0)).current;
+
+  React.useEffect(() => {
+    spinAnim.setValue(0);
+    const loop = Animated.loop(
+      Animated.timing(spinAnim, {
+        toValue: 1,
+        duration: 850,
+        easing: Easing.linear,
+        useNativeDriver: true,
+        isInteraction: false,
+      }),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [spinAnim]);
+
+  const rotate = spinAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: ['0deg', '360deg'],
+  });
+
+  return (
+    <Animated.View
+      style={{
+        width: size,
+        height: size,
+        alignItems: 'center',
+        justifyContent: 'center',
+        transform: [{ rotate }],
+      }}
+    >
+      <BrandIcon name="loader" size={size} color={color} strokeWidth={strokeWidth} />
+    </Animated.View>
+  );
+});
 
 /**
  * 输入区按 dsh-go 的几何：单行 56 高、28 圆角，左右各一颗 40 圆键（+ / 发送），
@@ -802,7 +849,7 @@ export function Composer({
                 >
                   {transcribingVoice ? (
                     <>
-                      <BrandIcon name="loader" size={15} color={palette.blue} strokeWidth={2} />
+                      <SpinningLoader size={15} color={palette.blue} strokeWidth={2} />
                       <Text style={[styles.voiceHoldText, { color: palette.blue }]}>正在识别发送…</Text>
                     </>
                   ) : (
@@ -895,12 +942,16 @@ export function Composer({
                     { opacity: transcribingVoice ? 0.5 : pressed ? 0.7 : 1 },
                   ]}
                 >
-                  <BrandIcon
-                    name={recordingVoice ? 'square' : transcribingVoice ? 'loader' : 'mic'}
-                    size={recordingVoice ? 14 : 17}
-                    color={recordingVoice ? palette.danger : palette.textDim}
-                    strokeWidth={2}
-                  />
+                  {transcribingVoice && !recordingVoice ? (
+                    <SpinningLoader size={17} color={palette.blue} strokeWidth={2} />
+                  ) : (
+                    <BrandIcon
+                      name={recordingVoice ? 'square' : 'mic'}
+                      size={recordingVoice ? 14 : 17}
+                      color={recordingVoice ? palette.danger : palette.textDim}
+                      strokeWidth={2}
+                    />
+                  )}
                 </Pressable>
               ) : null}
 
