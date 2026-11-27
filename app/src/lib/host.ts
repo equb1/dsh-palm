@@ -142,6 +142,24 @@ export async function setHostBackgroundKeepaliveEnabled(_enabled: boolean): Prom
   return false;
 }
 
+export interface LightDaemonStatus {
+  ok: boolean;
+  wsUrl?: string;
+  installing?: boolean;
+  error?: string;
+}
+
+export async function ensureNativeLightDaemon(
+  _setupJson: string,
+  _installIfMissing = true,
+): Promise<LightDaemonStatus | null> {
+  return null;
+}
+
+export async function configureNativeLightDaemon(_setupJson: string): Promise<boolean> {
+  return false;
+}
+
 export function hasNativeBackgroundHttp(): boolean {
   return false;
 }

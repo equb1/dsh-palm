@@ -278,6 +278,40 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
         promise.resolve(true)
     }
 
+    @ReactMethod
+    fun ensureLightDaemon(setupJson: String, installIfMissing: Boolean, promise: Promise) {
+        bgHttpPool.execute {
+            try {
+                val res = HostRuntime.ensureLightDaemon(ctx.applicationContext, setupJson, installIfMissing)
+                val map = Arguments.createMap().apply {
+                    putBoolean("ok", res.ok)
+                    if (res.wsUrl != null) putString("wsUrl", res.wsUrl)
+                    putBoolean("installing", res.installing)
+                    if (res.error != null) putString("error", res.error)
+                }
+                promise.resolve(map)
+            } catch (t: Throwable) {
+                promise.resolve(
+                    Arguments.createMap().apply {
+                        putBoolean("ok", false)
+                        putBoolean("installing", false)
+                        putString("error", t.message ?: t.javaClass.simpleName)
+                    },
+                )
+            }
+        }
+    }
+
+    @ReactMethod
+    fun configureLightDaemon(setupJson: String, promise: Promise) {
+        bgHttpPool.execute {
+            val ok = runCatching {
+                HostRuntime.configureLightDaemon(ctx.applicationContext, setupJson)
+            }.getOrDefault(false)
+            promise.resolve(ok)
+        }
+    }
+
     /**
      * 原生后台定时器（不经过 RN JavaTimerManager）：
      * Activity 退后台后 Choreographer 停摆会导致 JS setTimeout 永久挂起，

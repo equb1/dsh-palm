@@ -51,6 +51,7 @@ import { errorKindOf, errorStatusOf } from '../../lib/errors';
 import {
   backgroundSafeSleep,
   isAppBackgrounded,
+  isBackgroundDaemonMode,
   waitForForeground,
   wasBackgroundedSince,
 } from '../../lib/backgroundRecovery';
@@ -225,6 +226,15 @@ export class Agent {
     this.stream = deps.stream ?? streamChat;
     this.now = deps.now ?? (() => Date.now());
     this.log = deps.log;
+  }
+
+  updateModelConfig(model: LightModelConfig, image?: AgentDeps['image']): void {
+    this.deps.model = model;
+    if (image) {
+      this.deps.image = image;
+    } else {
+      delete this.deps.image;
+    }
   }
 
   private visionEnabled(config: LightModelConfig): boolean {
@@ -549,19 +559,21 @@ export class Agent {
           if (
             (errKind === 'timeout' || errKind === 'offline') &&
             bgResumeCount < MAX_BG_RESUMES &&
-            (isAppBackgrounded() || wasBackgroundedSince(streamStartedAt))
+            (isBackgroundDaemonMode() || isAppBackgrounded() || wasBackgroundedSince(streamStartedAt))
           ) {
             bgResumeCount += 1;
             this.log?.(
-              `[bg-resume] light stream interrupted (${errKind}) attempt=${bgResumeCount} bg=${isAppBackgrounded()} sid=${session.id}`,
+              `[bg-resume] light stream interrupted (${errKind}) attempt=${bgResumeCount} daemon=${isBackgroundDaemonMode()} bg=${isAppBackgrounded()} sid=${session.id}`,
             );
-            // 在后台时优先直接走原生定时器按渐进退避（最长覆盖 ~30s 网络切换窗口）在后台完成续写，不挂起等回前台；
-            // 仅当后台连续重试 5 次仍无网络（如进电梯/飞行模式）才等待回到前台后继续。
+            // 独立 Node 守护进程或后台保活下优先按渐进退避（最长覆盖 ~30s 网络切换窗口）直接在后台完成续写；
+            // 守护进程永不调用 waitForForeground 阻塞，连续无网耗尽重试后如实报错。
             const BG_RETRY_DELAYS = [1500, 3000, 5000, 8000, 12000];
             let resumed: boolean;
-            if (isAppBackgrounded() && bgResumeCount <= BG_RETRY_DELAYS.length) {
+            if ((isBackgroundDaemonMode() || isAppBackgrounded()) && bgResumeCount <= BG_RETRY_DELAYS.length) {
               const delayMs = BG_RETRY_DELAYS[bgResumeCount - 1] ?? 5000;
               resumed = await backgroundSafeSleep(delayMs, signal);
+            } else if (isBackgroundDaemonMode()) {
+              throw error;
             } else {
               resumed = await waitForForeground(signal);
               if (resumed && !signal.aborted) {

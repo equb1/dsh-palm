@@ -117,6 +117,8 @@ object RuntimeInstaller {
         val bridgeData: File,
         /** dsh 的 home（会话、凭据、工作区索引）：bind 到客体 /root/.dsh */
         val dshHome: File,
+        /** 快速模式会话与状态目录：bind 到客体 /light-data，与进程内 ExpoBackend 共用同一份会话文件 */
+        val lightData: File,
     )
 
     fun paths(context: Context): Paths {
@@ -130,6 +132,7 @@ object RuntimeInstaller {
             workspace = File(files, "workspace"),
             bridgeData = File(files, "bridge"),
             dshHome = File(files, "home/.dsh"),
+            lightData = File(files, ".dsh-light"),
         )
     }
 
@@ -205,7 +208,7 @@ object RuntimeInstaller {
      */
     fun cleanupStale(context: Context, log: (String) -> Unit = {}): Long = withLock {
         val status = HostRuntime.status()
-        if (status.engine != "stopped" || status.bridge != "stopped") {
+        if (status.engine != "stopped" || status.bridge != "stopped" || HostRuntime.isLightDaemonRunning()) {
             log("[runtime] cleanupStale 跳过：宿主仍在运行")
             return@withLock 0L
         }
@@ -383,9 +386,11 @@ object RuntimeInstaller {
             p.workspace.mkdirs()
             p.bridgeData.mkdirs()
             p.dshHome.mkdirs()
+            p.lightData.mkdirs()
             File(p.rootfs, "root/work").mkdirs()
             File(p.rootfs, "bridge").mkdirs()
             File(p.rootfs, "root/.dsh").mkdirs()
+            File(p.rootfs, "light-data").mkdirs()
             ensureDns(context, log)
             migrateWorkspace(p, log)
             migrateDeviceKeys(p, log)
@@ -579,6 +584,7 @@ object RuntimeInstaller {
         p.workspace.mkdirs()
         p.bridgeData.mkdirs()
         p.dshHome.mkdirs()
+        p.lightData.mkdirs()
         val args = mutableListOf(
             p.proot,
             "-0",
@@ -591,6 +597,8 @@ object RuntimeInstaller {
             "-b", p.bridgeData.absolutePath + ":/bridge",
             // dsh 的会话/授权/工作区索引：换镜像不丢
             "-b", p.dshHome.absolutePath + ":/root/.dsh",
+            // 快速模式会话目录：与进程内 ExpoBackend 共享同一份 <filesDir>/.dsh-light
+            "-b", p.lightData.absolutePath + ":/light-data",
         )
         // 若存在已校验通过的 DSH 运行时热更层，仅 bind 覆盖 /opt/dsh/node_modules，
         // 保持 /opt/dsh/patch 与 /opt/dsh/bridge 仍走 APK 补丁，随时可秒级回滚。
@@ -828,6 +836,26 @@ object RuntimeInstaller {
     fun bridgeCmd(context: Context): String =
         prootPrefix(context) + " /opt/node/bin/node /opt/dsh/bridge/dsh-palm-bridge.cjs {url} {token} {port}"
 
+    /** 快速模式独立 Node 守护进程（单文件 ~2MB，不拉起 dsh，毫秒级冷起并免疫主进程墓碑冻结） */
+    fun lightDaemonCmd(context: Context, port: Int = 8789): String =
+        prootPrefix(context) +
+            " /opt/node/bin/node --require /opt/dsh/patch/fs-link-fallback.cjs" +
+            " /opt/dsh/bridge/dsh-light-daemon.cjs --port $port --workspace /root/work --data /light-data"
+
+    /**
+     * 快速模式秒级准备：仅在运行时已安装时同步最新补丁与 DNS（耗时 <25ms），
+     * 首装尚未解压时立即返回 false，不阻塞首屏冷启动。
+     */
+    fun prepareLightQuick(context: Context, log: (String) -> Unit = {}): Boolean = withLock {
+        if (!installed(context)) return@withLock false
+        installLibs(context, paths(context), log)
+        if (!ensureExecutable(context)) return@withLock false
+        if (!ensureLayout(context, log)) return@withLock false
+        if (!ensurePatch(context, log)) return@withLock false
+        ensureShims(context, log)
+        true
+    }
+
     /**
      * 每次启动补一次执行位。
      * Windows 上打的 tar 里权限是 0644，proot 会拒绝 exec；
@@ -885,7 +913,7 @@ object RuntimeInstaller {
         val rootfs = paths(context).rootfs
         val ok = writeAssetPatch(context, rootfs, "patch/fs-link-fallback.cjs", "opt/dsh/patch/fs-link-fallback.cjs", log)
         val profile = writeAssetPatch(context, rootfs, "patch/phone.yml", "opt/dsh/patch/phone.yml", log)
-        // 桥也走 APK 补丁：改完脚本重打 APK 就行，不必再重打 150MB 的 payload
+        // 桥与快速模式独立守护进程均走 APK 补丁：改完脚本重打 APK 即可同步，不必重打 150MB payload
         val bridge = writeAssetPatch(
             context,
             rootfs,
@@ -893,7 +921,14 @@ object RuntimeInstaller {
             "opt/dsh/bridge/dsh-palm-bridge.cjs",
             log,
         )
-        return ok && profile && bridge
+        val lightDaemon = writeAssetPatch(
+            context,
+            rootfs,
+            "patch/dsh-light-daemon.cjs",
+            "opt/dsh/bridge/dsh-light-daemon.cjs",
+            log,
+        )
+        return ok && profile && bridge && lightDaemon
     }
 
     /** 把 assets 里的补丁同步进 rootfs；内容一样就跳过，脚本类顺手补 +x */
