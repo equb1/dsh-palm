@@ -351,7 +351,69 @@ describe('后台切回全模式恢复（轻 / 完整·临时 / 完整·待回轻
     assert.deepEqual(activeEvents, [true, false]);
     const sendPromise2 = store.send('关闭后发送', { skipRoute: true });
     assert.deepEqual(activeEvents, [true, false], '关闭后不应再触发 setRunActive(true)');
+    assert.equal(sendPromise2 !== null, true);
     (releaseSend as (() => void) | null)?.();
     await sendPromise2;
+  });
+
+  it('轻引擎：应用持续留在后台时遇到瞬时断流，无需切回前台即可直接在后台自动续写跑完', async () => {
+    resetBackgroundRecoveryForTests();
+    const wsDir = await mkdtemp(join(tmpdir(), 'dsh-bg-stay-ws-'));
+    const dataDir = await mkdtemp(join(tmpdir(), 'dsh-bg-stay-data-'));
+    try {
+      const mount = await createWorkspaceMount({ backend: new NodeBackend({ root: wsDir }) });
+      const dataFs = await createDataSandbox(new NodeBackend({ root: dataDir }));
+      const shell = new ShellRunner({ fs: mount.fs, beforeRun: () => mount.workspace.refreshIndex() });
+
+      let callCount = 0;
+      const streamImpl = async (
+        _config: LightModelConfig,
+        _options: StreamOptions,
+        handlers: StreamHandlers,
+      ): Promise<StreamResult> => {
+        callCount += 1;
+        if (callCount === 1) {
+          handlers.onText?.('后台任务第一部分');
+          // 模拟一直留在后台，并未回到前台
+          setAppForeground(false, Date.now());
+          throw new LightRequestError('timeout', '后台瞬时网络抖动');
+        }
+        handlers.onText?.('，后台直接续写完成全部任务。');
+        return { text: '，后台直接续写完成全部任务。', thinking: '', toolCalls: [] };
+      };
+
+      const host = new LightHost({
+        workspace: mount.workspace,
+        shell,
+        dataFs,
+        model: { ...DEEPSEEK_DEFAULT, apiKey: 'sk-test' },
+        stream: streamImpl as unknown as (typeof import('../app/src/engine/light/provider'))['streamChat'],
+      });
+      const client = new LocalEngineClient(host);
+      await client.connect();
+      const { session } = await client.request('sessions.create', {
+        presetId: 'light',
+        title: '纯后台续跑测试',
+      });
+
+      const finished = new Promise<string>((resolve) => {
+        const unsub = client.on('run.finished', (d) => {
+          if (d.sessionId === session.id) {
+            unsub();
+            resolve(d.reason);
+          }
+        });
+      });
+
+      await client.request('sessions.send', { sessionId: session.id, text: '在后台帮我整理完' });
+      const reason = await finished;
+      assert.equal(reason, 'done');
+      assert.equal(callCount, 2);
+      client.close();
+    } finally {
+      resetBackgroundRecoveryForTests();
+      await rm(wsDir, { recursive: true, force: true });
+      await rm(dataDir, { recursive: true, force: true });
+    }
   });
 });

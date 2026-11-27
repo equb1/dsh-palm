@@ -58,6 +58,12 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
     @Volatile private var pendingPickPromise: Promise? = null
     @Volatile private var pendingSpeechDialogPromise: Promise? = null
     private val runKeepaliveStarted = AtomicBoolean(false)
+    private val bgScheduler = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "dsh-palm-bg-timer").apply { isDaemon = true }
+    }
+    private val bgHttpPool = java.util.concurrent.Executors.newCachedThreadPool { r ->
+        Thread(r, "dsh-palm-bg-http").apply { isDaemon = true }
+    }
     private val nativeSse = NativeSseClient(
         emit = { evt -> emitJsEvent("dshPalmSseEvent", evt) },
         onActivity = {
@@ -264,6 +270,116 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
     @ReactMethod
     fun playAudioFile(pathOrUri: String, promise: Promise) {
         hostAudio.playFile(pathOrUri, promise)
+    }
+
+    @ReactMethod
+    fun setBackgroundKeepaliveEnabled(enabled: Boolean, promise: Promise) {
+        HostRuntime.setBackgroundKeepaliveEnabled(enabled)
+        promise.resolve(true)
+    }
+
+    /**
+     * 原生后台定时器（不经过 RN JavaTimerManager）：
+     * Activity 退后台后 Choreographer 停摆会导致 JS setTimeout 永久挂起，
+     * 后台重试与轮询通过原生 ScheduledExecutor 直接唤醒 Hermes Promise。
+     */
+    @ReactMethod
+    fun nativeSleep(ms: Int, promise: Promise) {
+        val delay = ms.toLong().coerceIn(1L, 600_000L)
+        bgScheduler.schedule(
+            { runCatching { promise.resolve(true) } },
+            delay,
+            java.util.concurrent.TimeUnit.MILLISECONDS,
+        )
+    }
+
+    /**
+     * 原生后台 HTTP 请求（脱离 RN XMLHttpRequest + JavaTimerManager setTimeout(0) 冻结）：
+     * 供快速模式在后台继续执行 web_search / web_fetch 等工具调用。
+     */
+    @ReactMethod
+    fun nativeHttpFetch(
+        urlString: String,
+        method: String,
+        headersJson: String,
+        body: String?,
+        timeoutMs: Int,
+        promise: Promise,
+    ) {
+        bgHttpPool.execute {
+            var conn: java.net.HttpURLConnection? = null
+            try {
+                val safeTimeout = timeoutMs.coerceIn(2_000, 120_000)
+                conn = (java.net.URL(urlString).openConnection() as java.net.HttpURLConnection).apply {
+                    requestMethod = method.uppercase().ifBlank { "GET" }
+                    connectTimeout = safeTimeout.coerceAtMost(20_000)
+                    readTimeout = safeTimeout
+                    instanceFollowRedirects = true
+                    useCaches = false
+                }
+                if (headersJson.isNotBlank()) {
+                    runCatching {
+                        val obj = org.json.JSONObject(headersJson)
+                        val keys = obj.keys()
+                        while (keys.hasNext()) {
+                            val k = keys.next()
+                            val v = obj.optString(k, "")
+                            if (k.isNotEmpty()) conn.setRequestProperty(k, v)
+                        }
+                    }
+                }
+                if (!body.isNullOrEmpty() && conn.requestMethod != "GET" && conn.requestMethod != "HEAD") {
+                    conn.doOutput = true
+                    val bytes = body.toByteArray(Charsets.UTF_8)
+                    conn.setFixedLengthStreamingMode(bytes.size)
+                    conn.outputStream.use { out ->
+                        out.write(bytes)
+                        out.flush()
+                    }
+                }
+                val status = conn.responseCode
+                val statusText = conn.responseMessage ?: ""
+                val contentType = conn.contentType ?: ""
+                val stream = if (status in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+                val text = if (stream != null) {
+                    val maxBytes = 2 * 1024 * 1024
+                    val out = java.io.ByteArrayOutputStream()
+                    val buf = ByteArray(16 * 1024)
+                    var total = 0
+                    stream.use { ins ->
+                        while (total < maxBytes) {
+                            val n = ins.read(buf, 0, minOf(buf.size, maxBytes - total))
+                            if (n <= 0) break
+                            out.write(buf, 0, n)
+                            total += n
+                        }
+                    }
+                    out.toString(Charsets.UTF_8.name())
+                } else {
+                    ""
+                }
+                val res = Arguments.createMap().apply {
+                    putBoolean("ok", status in 200..299)
+                    putInt("status", status)
+                    putString("statusText", statusText)
+                    putString("contentType", contentType)
+                    putString("text", text)
+                }
+                promise.resolve(res)
+            } catch (t: Throwable) {
+                val res = Arguments.createMap().apply {
+                    putBoolean("ok", false)
+                    putInt("status", 0)
+                    putString("statusText", "")
+                    putString("contentType", "")
+                    putString("text", "")
+                    putString("error", t.message ?: t.javaClass.simpleName)
+                }
+                promise.resolve(res)
+            } finally {
+                runCatching { conn?.disconnect() }
+            }
+        }
     }
 
     @ReactMethod

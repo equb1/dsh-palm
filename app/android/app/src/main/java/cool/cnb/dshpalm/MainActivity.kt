@@ -42,6 +42,19 @@ class MainActivity : ReactActivity() {
     }
   }
 
+  override fun onPause() {
+    // 在退后台瞬间（仍享有前台豁免权）同步确保前台保活服务与 WakeLock 就位，
+    // 彻底杜绝异步 JS 桥晚到几十毫秒在 Android 14+ 触发 ForegroundServiceStartNotAllowedException
+    if (cool.cnb.dshpalm.host.HostRuntime.shouldKeepAliveInBackground()) {
+      runCatching {
+        startForegroundService(
+          cool.cnb.dshpalm.host.HostService.runKeepaliveIntent(this, true),
+        )
+      }
+    }
+    super.onPause()
+  }
+
   override fun onStop() {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
       val cb = screenCaptureCallback as? Activity.ScreenCaptureCallback

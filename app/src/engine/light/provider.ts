@@ -14,6 +14,7 @@ import type { AgentTool, ChatMessage, LightModelConfig, ToolCall } from './types
 import { postSse } from './transport';
 import { LIGHT_ERROR_HINTS, LightRequestError, classifyStatus } from '../../lib/errors';
 import {
+  backgroundSafeSleep,
   isAppBackgrounded,
   waitForForeground,
   wasBackgroundedSince,
@@ -454,12 +455,30 @@ export async function streamChat(
       !options.signal?.aborted &&
       (isAppBackgrounded() || wasBackgroundedSince(requestStartedAt))
     ) {
-      const resumed = await waitForForeground(options.signal);
-      if (resumed && !options.signal?.aborted) {
-        buffer = '';
-        http = await runSse();
+      // 优先在后台原地重连一次（配合前台保活服务与 WakeLock 直接在后台跑完），仅当后台重试仍断网才等回前台
+      if (isAppBackgrounded()) {
+        const slept = await backgroundSafeSleep(1200, options.signal);
+        if (slept && !options.signal?.aborted) {
+          try {
+            buffer = '';
+            http = await runSse();
+          } catch {
+            const resumed = await waitForForeground(options.signal);
+            if (!resumed || options.signal?.aborted) throw error;
+            buffer = '';
+            http = await runSse();
+          }
+        } else {
+          throw error;
+        }
       } else {
-        throw error;
+        const resumed = await waitForForeground(options.signal);
+        if (resumed && !options.signal?.aborted) {
+          buffer = '';
+          http = await runSse();
+        } else {
+          throw error;
+        }
       }
     } else {
       throw error;

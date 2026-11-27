@@ -49,6 +49,7 @@ import {
 } from './vision';
 import { errorKindOf, errorStatusOf } from '../../lib/errors';
 import {
+  backgroundSafeSleep,
   isAppBackgrounded,
   waitForForeground,
   wasBackgroundedSince,
@@ -311,7 +312,7 @@ export class Agent {
     let totalToolMs = 0;
     const visionCache = new Map<string, string>();
     let bgResumeCount = 0;
-    const MAX_BG_RESUMES = 2;
+    const MAX_BG_RESUMES = 4;
 
     try {
       for (let step = 0; step < maxSteps; step += 1) {
@@ -552,9 +553,14 @@ export class Agent {
           ) {
             bgResumeCount += 1;
             this.log?.(
-              `[bg-resume] light stream interrupted (${errKind}) attempt=${bgResumeCount} sid=${session.id}`,
+              `[bg-resume] light stream interrupted (${errKind}) attempt=${bgResumeCount} bg=${isAppBackgrounded()} sid=${session.id}`,
             );
-            const resumed = await waitForForeground(signal);
+            // 在后台时优先直接走原生定时器等待 1.5s 后继续在后台完成续写，不挂起等回前台；
+            // 仅当后台已连续重试 2 次仍断连（如进电梯无信号）才等待回到前台后继续。
+            const resumed =
+              isAppBackgrounded() && bgResumeCount <= 2
+                ? await backgroundSafeSleep(1500, signal)
+                : await waitForForeground(signal);
             if (!resumed || signal.aborted) {
               turn.status = 'stopped';
               sink.emit('block.appended', { sessionId: session.id, runId: run.runId, turn: cloneTurn(turn) });

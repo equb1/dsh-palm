@@ -19,6 +19,7 @@ import { generateImage, extensionForImageMime, pngSize } from './image';
 import { joinPath, normalizePath } from '../fs/path';
 import { truncateMiddle } from '../shell/bash';
 import { sanitizeSandboxPath } from '../../lib/filenames';
+import { hasNativeBackgroundHttp, nativeHttpFetch } from '../../lib/host';
 import { deepSeekAuthHeaders, deepSeekRootUrl, supportsDeepSeekWebTools } from './deepseekCaps';
 import { runWebViewSearch, type WebSearchItem } from './webSearchBridge';
 
@@ -850,14 +851,29 @@ export function parseDuckDuckGoHtml(html: string, limit: number): WebSearchItem[
   return results;
 }
 
-async function fetchSearchPage(
+async function backgroundSafeHttp(
   url: string,
+  options: { method?: string; headers?: Record<string, string>; body?: string },
   signal: AbortSignal,
-  timeoutMs = WEB_SEARCH_TIMEOUT_MS,
-  userAgent = SEARCH_DESKTOP_UA,
-): Promise<{ ok: boolean; status: number; html: string; error?: string }> {
+  timeoutMs: number,
+): Promise<{ ok: boolean; status: number; statusText: string; contentType: string; text: string; error?: string }> {
+  if (signal.aborted) {
+    return { ok: false, status: 0, statusText: 'aborted', contentType: '', text: '', error: '请求已取消' };
+  }
+  if (hasNativeBackgroundHttp()) {
+    const nativeRes = await nativeHttpFetch(
+      url,
+      options.method ?? 'GET',
+      options.headers ?? {},
+      options.body ?? null,
+      timeoutMs,
+    );
+    if (nativeRes) {
+      return nativeRes;
+    }
+  }
   if (typeof fetch !== 'function') {
-    return { ok: false, status: 0, html: '', error: '当前运行环境不支持 fetch' };
+    return { ok: false, status: 0, statusText: '', contentType: '', text: '', error: '当前运行环境不支持 fetch' };
   }
   const controller = new AbortController();
   const onAbort = (): void => controller.abort();
@@ -865,27 +881,54 @@ async function fetchSearchPage(
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(url, {
-      method: 'GET',
-      headers: {
-        'User-Agent': userAgent,
-        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-        'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
-      },
+      method: options.method ?? 'GET',
+      headers: options.headers,
+      ...(options.body !== undefined ? { body: options.body } : {}),
       signal: controller.signal as unknown as RequestInit['signal'],
     });
-    const html = await res.text();
-    return { ok: res.ok, status: res.status, html };
+    const text = await res.text();
+    return {
+      ok: res.ok,
+      status: res.status,
+      statusText: res.statusText ?? '',
+      contentType: res.headers.get('content-type') ?? '',
+      text,
+    };
   } catch (error) {
     return {
       ok: false,
       status: 0,
-      html: '',
+      statusText: '',
+      contentType: '',
+      text: '',
       error: error instanceof Error ? error.message : String(error),
     };
   } finally {
     clearTimeout(timer);
     signal.removeEventListener('abort', onAbort);
   }
+}
+
+async function fetchSearchPage(
+  url: string,
+  signal: AbortSignal,
+  timeoutMs = WEB_SEARCH_TIMEOUT_MS,
+  userAgent = SEARCH_DESKTOP_UA,
+): Promise<{ ok: boolean; status: number; html: string; error?: string }> {
+  const res = await backgroundSafeHttp(
+    url,
+    {
+      method: 'GET',
+      headers: {
+        'User-Agent': userAgent,
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+      },
+    },
+    signal,
+    timeoutMs,
+  );
+  return { ok: res.ok, status: res.status, html: res.text, ...(res.error ? { error: res.error } : {}) };
 }
 
 function stripHtmlForModel(html: string): string {
@@ -906,25 +949,26 @@ async function runDeepSeekSearchTier0(
   limit: number,
   ctx: ToolContext,
 ): Promise<{ items?: WebSearchItem[]; error?: string }> {
-  if (!ctx.model || !supportsDeepSeekWebTools(ctx.model) || typeof fetch !== 'function') {
+  if (!ctx.model || !supportsDeepSeekWebTools(ctx.model)) {
     return {};
   }
-  const controller = new AbortController();
-  const onAbort = (): void => controller.abort();
-  ctx.signal.addEventListener('abort', onAbort, { once: true });
-  const timer = setTimeout(() => controller.abort(), WEB_SEARCH_TIMEOUT_MS);
-  try {
-    const res = await fetch(`${deepSeekRootUrl(ctx.model.baseURL)}/v1/tools/search`, {
+  const res = await backgroundSafeHttp(
+    `${deepSeekRootUrl(ctx.model.baseURL)}/v1/tools/search`,
+    {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         ...deepSeekAuthHeaders(ctx.model),
       },
       body: JSON.stringify({ query: query.slice(0, 128), count: limit }),
-      signal: controller.signal as unknown as RequestInit['signal'],
-    });
-    if (!res.ok) return { error: `DeepSeek 搜索: HTTP ${res.status}` };
-    const json = (await res.json()) as {
+    },
+    ctx.signal,
+    WEB_SEARCH_TIMEOUT_MS,
+  );
+  if (res.error) return { error: `DeepSeek 搜索: ${res.error}` };
+  if (!res.ok) return { error: `DeepSeek 搜索: HTTP ${res.status}` };
+  try {
+    const json = JSON.parse(res.text) as {
       results?: Array<{ title?: string; url?: string; summary?: string; snippet?: string; content?: string; site_name?: string }>;
     };
     const rows = Array.isArray(json.results) ? json.results : [];
@@ -947,9 +991,6 @@ async function runDeepSeekSearchTier0(
     return items.length > 0 ? { items } : { error: 'DeepSeek 搜索未返回条目' };
   } catch (error) {
     return { error: `DeepSeek 搜索: ${error instanceof Error ? error.message : String(error)}` };
-  } finally {
-    clearTimeout(timer);
-    ctx.signal.removeEventListener('abort', onAbort);
   }
 }
 
@@ -957,34 +998,32 @@ async function runDeepSeekFetchTier0(
   url: string,
   ctx: ToolContext,
 ): Promise<{ content?: string; error?: string }> {
-  if (!ctx.model || !supportsDeepSeekWebTools(ctx.model) || typeof fetch !== 'function') {
+  if (!ctx.model || !supportsDeepSeekWebTools(ctx.model)) {
     return {};
   }
-  const controller = new AbortController();
-  const onAbort = (): void => controller.abort();
-  ctx.signal.addEventListener('abort', onAbort, { once: true });
-  const timer = setTimeout(() => controller.abort(), WEB_FETCH_TIMEOUT_MS);
-  try {
-    const res = await fetch(`${deepSeekRootUrl(ctx.model.baseURL)}/v1/tools/fetch`, {
+  const res = await backgroundSafeHttp(
+    `${deepSeekRootUrl(ctx.model.baseURL)}/v1/tools/fetch`,
+    {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         ...deepSeekAuthHeaders(ctx.model),
       },
       body: JSON.stringify({ url: url.slice(0, 8192) }),
-      signal: controller.signal as unknown as RequestInit['signal'],
-    });
-    if (!res.ok) return { error: `DeepSeek Fetch: HTTP ${res.status}` };
-    const json = (await res.json()) as { content?: unknown; title?: unknown };
+    },
+    ctx.signal,
+    WEB_FETCH_TIMEOUT_MS,
+  );
+  if (res.error) return { error: `DeepSeek Fetch: ${res.error}` };
+  if (!res.ok) return { error: `DeepSeek Fetch: HTTP ${res.status}` };
+  try {
+    const json = JSON.parse(res.text) as { content?: unknown; title?: unknown };
     const content = typeof json.content === 'string' ? json.content.trim() : '';
     if (!content) return { error: 'DeepSeek Fetch 返回正文为空' };
     const title = typeof json.title === 'string' && json.title.trim() ? `# ${json.title.trim()}\n\n` : '';
     return { content: `${title}${content}` };
   } catch (error) {
     return { error: `DeepSeek Fetch: ${error instanceof Error ? error.message : String(error)}` };
-  } finally {
-    clearTimeout(timer);
-    ctx.signal.removeEventListener('abort', onAbort);
   }
 }
 
@@ -1123,8 +1162,6 @@ const webFetchTool: Tool = {
       return '[错误] 当前运行环境不支持 fetch';
     }
     const maxChars = Math.min(Math.max(asInt(args.max_chars, 16_000), 500), WEB_FETCH_MAX_CHARS);
-    const controller = new AbortController();
-    const onAbort = (): void => controller.abort();
     if (ctx.signal.aborted) {
       return '[错误] 请求已取消';
     }
@@ -1133,34 +1170,31 @@ const webFetchTool: Tool = {
       const clipped = truncateMiddle(tier0.content, maxChars);
       return `URL: ${rawUrl}\n来源: DeepSeek 网页抓取\n\n${clipped.text}`;
     }
-    ctx.signal.addEventListener('abort', onAbort, { once: true });
-    const timer = setTimeout(() => controller.abort(), WEB_FETCH_TIMEOUT_MS);
-    try {
-      const res = await fetch(rawUrl, {
+    const res = await backgroundSafeHttp(
+      rawUrl,
+      {
         method: 'GET',
         headers: {
           'User-Agent': WEB_BROWSER_UA,
           Accept: 'text/html,application/xhtml+xml,application/json,text/plain;q=0.9,*/*;q=0.5',
           'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
         },
-        signal: controller.signal as unknown as RequestInit['signal'],
-      });
-      const contentType = res.headers.get('content-type') ?? '';
-      const rawText = await res.text();
-      if (!res.ok) {
-        const errBody = truncateMiddle(rawText.replace(/\s+/g, ' ').trim(), 1_000).text;
-        return `[错误] HTTP ${res.status} ${res.statusText || ''}\n${errBody}`.trim();
-      }
-      const normalized = /html/i.test(contentType) ? stripHtmlForModel(rawText) : rawText.trim();
-      const clipped = truncateMiddle(normalized || '（响应正文为空）', maxChars);
-      return `URL: ${rawUrl}\nHTTP ${res.status}${contentType ? ` (${contentType.split(';')[0]})` : ''}\n\n${clipped.text}`;
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      return `[错误] 拉取失败：${msg}。如果该域名无法直连，请改用 web_search 获取可访问的文章/百科/新闻链接后再读取，不要猜测网址。`;
-    } finally {
-      clearTimeout(timer);
-      ctx.signal.removeEventListener('abort', onAbort);
+      },
+      ctx.signal,
+      WEB_FETCH_TIMEOUT_MS,
+    );
+    if (res.error) {
+      return `[错误] 拉取失败：${res.error}。如果该域名无法直连，请改用 web_search 获取可访问的文章/百科/新闻链接后再读取，不要猜测网址。`;
     }
+    const contentType = res.contentType;
+    const rawText = res.text;
+    if (!res.ok) {
+      const errBody = truncateMiddle(rawText.replace(/\s+/g, ' ').trim(), 1_000).text;
+      return `[错误] HTTP ${res.status} ${res.statusText || ''}\n${errBody}`.trim();
+    }
+    const normalized = /html/i.test(contentType) ? stripHtmlForModel(rawText) : rawText.trim();
+    const clipped = truncateMiddle(normalized || '（响应正文为空）', maxChars);
+    return `URL: ${rawUrl}\nHTTP ${res.status}${contentType ? ` (${contentType.split(';')[0]})` : ''}\n\n${clipped.text}`;
   },
 };
 

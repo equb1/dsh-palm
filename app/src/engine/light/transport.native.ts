@@ -20,9 +20,9 @@ import {
 } from '../../lib/host';
 import { SSE_IDLE_TIMEOUT_MS, type SseHttpResult, type SseRequest } from './transport.shared';
 
-/** 从后台切回前台后，若已沉寂的连接在 6 秒内仍无新分片，立即判定为半开死 Socket 触发自愈 */
-const FOREGROUND_STALE_GRACE_MS = 6_000;
-const FOREGROUND_QUIET_THRESHOLD_MS = 2_500;
+/** 从后台切回前台后，留足 45 秒宽限期（兼容深度思考与联网检索），避免误杀仍在正常生成的连接 */
+const FOREGROUND_STALE_GRACE_MS = 45_000;
+const FOREGROUND_QUIET_THRESHOLD_MS = 15_000;
 
 let nativeSseSeq = 0;
 
