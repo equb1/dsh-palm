@@ -493,6 +493,12 @@ function ChatScreenInner({
   }, [session.id, turns.length]);
 
   const isHeavySession = turns.length > 4 || totalCharacters > 1200 || state.detailLoading;
+  const isHeavyRef = React.useRef(isHeavySession);
+  isHeavyRef.current = isHeavySession;
+  const prevSessionIdRef = React.useRef<string | null>(null);
+  const hadPositionedTurnsRef = React.useRef(false);
+  const linksRef = React.useRef(state.links);
+  linksRef.current = state.links;
   const [transitionReady, setTransitionReady] = React.useState(!isHeavySession);
   const [metricsModalOpen, setMetricsModalOpen] = React.useState(false);
   const sessionMetrics = React.useMemo(() => computeSessionMetrics(session), [session]);
@@ -508,8 +514,22 @@ function ChatScreenInner({
     return parts.join(' · ');
   }, [sessionMetrics]);
 
+  // 仅在切换到「全新的独立会话」时才走重型会话延后挂载，
+  // 同一会话增长超过阈值或同一逻辑对话跨引擎交接/切换时绝不卸载 FlatList 闪骨架屏
   React.useEffect(() => {
-    if (!isHeavySession) {
+    const prevId = prevSessionIdRef.current;
+    const sameLogical =
+      prevId !== null &&
+      (prevId === session.id ||
+        linksRef.current.some((l) => {
+          const ids = [l.id, l.lightSessionId, l.fullSessionId];
+          return ids.includes(prevId) && ids.includes(session.id);
+        }));
+    if (sameLogical && hadPositionedTurnsRef.current) {
+      setTransitionReady(true);
+      return;
+    }
+    if (!isHeavyRef.current) {
       setTransitionReady(true);
       return;
     }
@@ -526,7 +546,7 @@ function ChatScreenInner({
       cancelAnimationFrame(frame);
       if (timer) clearTimeout(timer);
     };
-  }, [session.id, isHeavySession]);
+  }, [session.id]);
 
   // 头部模型徽标：优先会话自己选的，其次宿主默认；名字太长就把 DeepSeek- 前缀砍掉
   const activeModel = session.model ?? state.defaultModel;
@@ -666,6 +686,26 @@ function ChatScreenInner({
   }, [scrollToLatest]);
 
   React.useEffect(() => {
+    if (initialPositioned && turns.length > 0) {
+      hadPositionedTurnsRef.current = true;
+    }
+  }, [initialPositioned, turns.length]);
+
+  React.useEffect(() => {
+    const prevId = prevSessionIdRef.current;
+    prevSessionIdRef.current = session.id;
+    const sameLogical =
+      prevId !== null &&
+      (prevId === session.id ||
+        linksRef.current.some((l) => {
+          const ids = [l.id, l.lightSessionId, l.fullSessionId];
+          return ids.includes(prevId) && ids.includes(session.id);
+        }));
+    if (sameLogical && hadPositionedTurnsRef.current && turns.length > 0) {
+      // 会话详情页内切换引擎 / 复制上下文到轻引擎时保持原位展示，绝不重置骨架屏闪屏
+      return;
+    }
+    hadPositionedTurnsRef.current = false;
     setInitialPositioned(false);
     smoothScrollUntilRef.current = 0;
     initialTurnIdsRef.current = new Set();
@@ -678,6 +718,7 @@ function ChatScreenInner({
       clearTimeout(positionFallbackTimer.current);
       positionFallbackTimer.current = null;
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session.id]);
 
   // 会话首次就位后快照已有回合 ID，之后新追加的回合（续聊发送/新回复）才播轻柔入场动画
@@ -1524,6 +1565,33 @@ function ChatScreenInner({
       </View>
 
       <SmoothKeyboardAvoid style={[styles.bodyWrap, { marginTop: headerH }]}>
+        {state.engine.mode === 'starting-proot' ? (
+          <View style={styles.engineSwitchBanner}>
+            <View style={styles.engineSwitchRow}>
+              <Text style={styles.engineSwitchText}>
+                {state.engine.host?.phase && state.engine.host.phase.includes('解压')
+                  ? `${state.engine.host.phase}…`
+                  : '正在平滑切换至完整模式…'}
+              </Text>
+              {state.engine.progress > 0 && state.engine.progress < 100 ? (
+                <Text style={styles.engineSwitchPct}>{Math.round(state.engine.progress)}%</Text>
+              ) : null}
+            </View>
+            <View style={styles.engineSwitchTrack}>
+              <View
+                style={[
+                  styles.engineSwitchFill,
+                  {
+                    width: `${Math.max(
+                      12,
+                      Math.min(98, state.engine.progress > 0 ? state.engine.progress : 32),
+                    )}%`,
+                  },
+                ]}
+              />
+            </View>
+          </View>
+        ) : null}
         {readOnly ? (
           <View style={styles.readOnlyWrap}>
             <Pressable onPress={resumeOnActiveSide}>
@@ -1888,6 +1956,34 @@ const createStyles = ({ palette: c, resolved }: Theme) =>
   StyleSheet.create({
   root: { flex: 1, backgroundColor: resolved === 'seaside' ? 'transparent' : c.bg, paddingTop: topInset },
   bodyWrap: { flex: 1 },
+  engineSwitchBanner: {
+    marginHorizontal: space.lg,
+    marginTop: 4,
+    marginBottom: 4,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: radius.md,
+    backgroundColor: c.blueSoft,
+    gap: 5,
+  },
+  engineSwitchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  engineSwitchText: { color: c.blue, fontSize: 12, fontWeight: '600' },
+  engineSwitchPct: { color: c.blue, fontSize: 11.5, fontWeight: '600' },
+  engineSwitchTrack: {
+    height: 3,
+    borderRadius: 2,
+    backgroundColor: c.glassStrong,
+    overflow: 'hidden',
+  },
+  engineSwitchFill: {
+    height: '100%',
+    borderRadius: 2,
+    backgroundColor: c.blue,
+  },
 
   header: {
     position: 'absolute',
