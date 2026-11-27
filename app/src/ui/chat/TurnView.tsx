@@ -420,6 +420,7 @@ function renderBlock(
   onApproveNativePlan?: (approval: Approval) => void,
   onToggleExpand?: () => void,
   allowInitialFlow = false,
+  turnKey?: string,
 ): React.ReactElement | null {
   switch (block.kind) {
     case 'thinking':
@@ -448,8 +449,10 @@ function renderBlock(
         <MarkdownView
           key={block.id}
           text={block.text}
-          streaming={live}
+          streaming={live && !block.done}
           allowInitialFlow={allowInitialFlow}
+          blockKey={turnKey ? `${turnKey}:${block.id}` : block.id}
+          turnKey={turnKey}
           fontScale={fontScale}
           selectionResetKey={selectionResetKey}
         />
@@ -982,6 +985,7 @@ const AssistantTurn = React.memo(function AssistantTurn({
                       undefined,
                       undefined,
                       wasLiveTurnRef.current,
+                      turn.id,
                     )}
                   </React.Fragment>
                 ))),
@@ -1005,6 +1009,7 @@ const AssistantTurn = React.memo(function AssistantTurn({
                   onApproveNativePlan,
                   onToggleThinking,
                   wasLiveTurnRef.current,
+                  turn.id,
                 )}
               </React.Fragment>
             )),

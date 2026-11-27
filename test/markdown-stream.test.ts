@@ -4,9 +4,12 @@ import { describe, it } from 'node:test';
 import { splitStableMarkdown } from '../app/src/ui/markdown/split';
 import { computeShareTableWeights } from '../app/src/ui/markdown/tableLayout';
 import {
+  easeOutCubic,
   nextRevealLength,
+  nextWaveBoundary,
   safeMarkdownRevealIndex,
   safeRevealIndex,
+  sliceTextWithWaves,
   splitFlowingTail,
   withColorAlpha,
 } from '../app/src/ui/streaming/reveal';
@@ -89,6 +92,29 @@ describe('流式 Markdown · reveal', () => {
     assert.equal(withColorAlpha('#102030', 0.5), 'rgba(16, 32, 48, 0.50)');
     assert.equal(withColorAlpha('#abc', 0.3), 'rgba(170, 187, 204, 0.30)');
     assert.equal(withColorAlpha('rgb(10, 20, 30)', 0.68), 'rgba(10, 20, 30, 0.68)');
+  });
+
+  it('nextWaveBoundary 与 sliceTextWithWaves 按词组自然断句并无损拆分渐显波段', () => {
+    const sample = 'Hello world streaming animation 测试自然断句，然后继续流畅输出！';
+    const b1 = nextWaveBoundary(sample, 0);
+    assert.ok(b1 > 4 && b1 <= sample.length);
+    // 英文单词中间不会硬切
+    const wordSample = 'internationalization works smoothly';
+    const wb = nextWaveBoundary(wordSample, 0);
+    assert.ok(wb >= 'internationalization'.length);
+
+    const { solid, slices } = sliceTextWithWaves('一二三四五六七八九十', [
+      { len: 3, alpha: 0.8 },
+      { len: 2, alpha: 0.3 },
+    ]);
+    assert.equal(solid, '一二三四五');
+    assert.deepEqual(slices, [
+      { text: '六七八', alpha: 0.8 },
+      { text: '九十', alpha: 0.3 },
+    ]);
+    assert.equal(easeOutCubic(0), 0);
+    assert.equal(easeOutCubic(1), 1);
+    assert.ok(easeOutCubic(0.5) > 0.8);
   });
 });
 

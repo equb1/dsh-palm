@@ -1,189 +1,229 @@
 import React from 'react';
 
 import { isAppBackgrounded, onForegroundResume } from '../../lib/backgroundRecovery';
-import { nextRevealLength, safeMarkdownRevealIndex } from './reveal';
+import {
+  easeOutCubic,
+  nextWaveBoundary,
+  safeRevealIndex,
+  type TrailingWave,
+} from './reveal';
 
-const ACTIVE_OPTIONS = {
-  targetLagMs: 340,
-  jumpBacklog: 3600,
-  jumpTail: 220,
-} as const;
-
-const DRAIN_OPTIONS = {
-  targetLagMs: 140,
-  jumpBacklog: 2400,
-  jumpTail: 200,
-} as const;
-
-/** 首帧突发块在此长度内始终从 0 平滑流入，避免思考结束后整段瞬间弹出 */
+/** 每一波新浮现文字从完全透明到实色定格的缓动时长（毫秒） */
+const WAVE_FADE_MS = 340;
+/** 活跃流式期间释放新波段的最小间隔（毫秒），形成词组级柔润波浪 */
+const WAVE_INTERVAL_MS = 42;
+/** 流结束后加快收尾释放间隔，250ms 左右干净收口 */
+const DRAIN_WAVE_INTERVAL_MS = 24;
+/** 首包突发长度阈值：在此以内从头柔润流入；超大重进长文仅对末尾衔接流动 */
 const FRESH_FLOW_START_LIMIT = 480;
-/** 切回已进行中的超长流式回复时，保留末尾这一小段继续流动衔接 */
-const REJOIN_FLOW_TAIL = 120;
-const BASE_FADE_CHARS = 12;
-const MAX_FADE_CHARS = 22;
+const REJOIN_FLOW_TAIL = 96;
+
+/**
+ * 模块级单调高水位记录（按 blockKey 与回合前缀双索引）：
+ * 保证任何已经展示过的正文块在后续出现思考/工具块、turn 完成折叠、列表复用或重挂载时，
+ * 绝对不会把旧文字重新播一遍流动动画！
+ */
+const HIGH_WATER_LIMIT = 300;
+const highWaterByKey = new Map<string, number>();
+
+function rememberHighWater(key: string | undefined, len: number): void {
+  if (!key || len <= 0) return;
+  const prev = highWaterByKey.get(key) ?? 0;
+  if (len <= prev) return;
+  highWaterByKey.delete(key);
+  highWaterByKey.set(key, len);
+  if (highWaterByKey.size > HIGH_WATER_LIMIT) {
+    const oldest = highWaterByKey.keys().next().value;
+    if (oldest !== undefined) highWaterByKey.delete(oldest);
+  }
+}
+
+function readHighWater(blockKey?: string, prefixKey?: string): number {
+  const a = blockKey ? (highWaterByKey.get(blockKey) ?? 0) : 0;
+  const b = prefixKey ? (highWaterByKey.get(prefixKey) ?? 0) : 0;
+  return Math.max(a, b);
+}
+
+interface ActiveWave {
+  start: number;
+  end: number;
+  bornAt: number;
+}
 
 export interface FlowingTextState {
   text: string;
-  /** 是否仍处于活跃流式或平滑收尾阶段 */
+  /** 是否仍处于活跃流式或平滑渐显收尾阶段 */
   flowing: boolean;
-  /** 前沿渐变淡入字符数（0 表示已完全定格为实色正文） */
-  fadeCount: number;
+  /** 按顺序排列的尾部渐显波段（alpha 从接近 1 平滑过渡到接近 0） */
+  tailWaves: TrailingWave[];
 }
 
 /**
- * 60/120fps 流式正文「墨水流动」平滑显影 Hook：
- * - 历史会话/静态文本（`active` 从未为 true）零 RAF、直接返回实色全文；
- * - 活跃流式期间即使首包突发达数百字也从头平滑流入，绝不整块闪现；
- * - 生成结束（`active: true -> false`）后按加速曲线柔和收尾，随后将前沿渐隐窗口平滑收敛至 0；
- * - 后台运行期间跳过 RAF 直接对齐全文，切回前台瞬间立即补齐后台已生成内容。
+ * Antigravity / Gemini 风格「波浪渐显流淌」Hook：
+ * - 按自然词组/意群边界每 ~42ms 释放一波新文字，每波独立从 opacity 0 -> 1 做 340ms 三次缓出显影；
+ * - 连续多波叠加形成肉眼可见的柔润墨水流动波浪，零机械逐字打字感、零常驻灰尾巴；
+ * - 借助单调高水位缓存，思考/工具穿插或回合结束切换时，已定格的上文绝不重播动画；
+ * - 历史会话/静态正文零 RAF、零开销直接返回全文。
  */
 export function useFlowingText(
   target: string,
   active: boolean,
   allowInitialFlow = false,
+  blockKey?: string,
+  turnKey?: string,
 ): FlowingTextState {
-  const initialFlow = active || allowInitialFlow;
-  const hasStreamedRef = React.useRef(initialFlow);
-  if (active) hasStreamedRef.current = true;
+  const prefixKey =
+    turnKey && target.length >= 16 ? `${turnKey}:p:${target.slice(0, 48)}` : undefined;
+  const knownHighWater = readHighWater(blockKey, prefixKey);
+  const alreadyRevealedAll = knownHighWater > 0 && knownHighWater >= target.length;
 
-  const [revealedLen, setRevealedLen] = React.useState<number>(() => {
-    if (!initialFlow || isAppBackgrounded()) return target.length;
+  const initialShouldFlow = (active || allowInitialFlow) && !alreadyRevealedAll;
+  const hasStreamedRef = React.useRef(initialShouldFlow);
+  if (active && target.length > knownHighWater) {
+    hasStreamedRef.current = true;
+  }
+
+  const initialSettled = (() => {
+    if (!initialShouldFlow || isAppBackgrounded()) return target.length;
+    if (knownHighWater > 0) return Math.min(target.length, knownHighWater);
     if (target.length <= FRESH_FLOW_START_LIMIT) return 0;
-    return Math.max(0, target.length - REJOIN_FLOW_TAIL);
-  });
-  const [fadeCount, setFadeCount] = React.useState<number>(() =>
-    initialFlow && !isAppBackgrounded() && target.length > 0 ? BASE_FADE_CHARS : 0,
-  );
+    return safeRevealIndex(target, Math.max(0, target.length - REJOIN_FLOW_TAIL));
+  })();
 
-  const revealedRef = React.useRef(revealedLen);
-  const fadeRef = React.useRef(fadeCount);
-  const targetRef = React.useRef(target);
+  const settledRef = React.useRef<number>(initialSettled);
+  const wavesRef = React.useRef<ActiveWave[]>([]);
+  const lastWaveAtRef = React.useRef<number>(0);
+  const targetRef = React.useRef<string>(target);
   targetRef.current = target;
 
+  const [snapshot, setSnapshot] = React.useState<{
+    revealedLen: number;
+    tailWaves: TrailingWave[];
+  }>(() => ({
+    revealedLen: initialSettled,
+    tailWaves: [],
+  }));
+
   // target 缩短/被替换时立刻同步，避免切回合或纠错重写残留旧切片
-  if (target.length < revealedRef.current) {
-    revealedRef.current = target.length;
-    if (revealedLen !== target.length) {
-      setRevealedLen(target.length);
+  if (target.length < settledRef.current) {
+    settledRef.current = target.length;
+    wavesRef.current = [];
+    if (snapshot.revealedLen !== target.length || snapshot.tailWaves.length > 0) {
+      setSnapshot({ revealedLen: target.length, tailWaves: [] });
     }
   }
 
-  // 从后台切回前台时，立即把后台期间已产出的全部文本一次性对齐上屏
+  // 从后台切回前台时，直接把后台已产出的文本一次性实色定格上屏
   React.useEffect(() => {
     return onForegroundResume(() => {
       const fullLen = targetRef.current.length;
-      if (revealedRef.current < fullLen) {
-        revealedRef.current = fullLen;
-        setRevealedLen(fullLen);
-      }
-      if (!active && fadeRef.current > 0) {
-        fadeRef.current = 0;
-        setFadeCount(0);
-      }
+      settledRef.current = fullLen;
+      wavesRef.current = [];
+      rememberHighWater(blockKey, fullLen);
+      rememberHighWater(prefixKey, fullLen);
+      setSnapshot((prev) =>
+        prev.revealedLen === fullLen && prev.tailWaves.length === 0
+          ? prev
+          : { revealedLen: fullLen, tailWaves: [] },
+      );
     });
-  }, [active]);
+  }, [blockKey, prefixKey]);
 
-  // 非流式历史文本直接对齐，绝不重播动画
+  // 静态历史正文直接对齐并记录高水位，绝不重播动画
   React.useEffect(() => {
-    if (!hasStreamedRef.current && revealedRef.current !== target.length) {
-      revealedRef.current = target.length;
-      setRevealedLen(target.length);
-      if (fadeRef.current !== 0) {
-        fadeRef.current = 0;
-        setFadeCount(0);
-      }
+    if (!hasStreamedRef.current) {
+      const fullLen = target.length;
+      settledRef.current = fullLen;
+      wavesRef.current = [];
+      rememberHighWater(blockKey, fullLen);
+      rememberHighWater(prefixKey, fullLen);
+      setSnapshot((prev) =>
+        prev.revealedLen === fullLen && prev.tailWaves.length === 0
+          ? prev
+          : { revealedLen: fullLen, tailWaves: [] },
+      );
     }
-  }, [target.length]);
+  }, [blockKey, prefixKey, target.length]);
 
   React.useEffect(() => {
     if (!hasStreamedRef.current) return;
 
-    // 后台期间 Android 暂停 Choreographer，直接对齐全文并关闭渐变前沿
+    const currentLen =
+      wavesRef.current.length > 0
+        ? wavesRef.current[wavesRef.current.length - 1]!.end
+        : settledRef.current;
+
     if (isAppBackgrounded()) {
-      if (revealedRef.current !== target.length) {
-        revealedRef.current = target.length;
-        setRevealedLen(target.length);
-      }
-      if (fadeRef.current !== 0) {
-        fadeRef.current = 0;
-        setFadeCount(0);
-      }
+      const fullLen = target.length;
+      settledRef.current = fullLen;
+      wavesRef.current = [];
+      rememberHighWater(blockKey, fullLen);
+      rememberHighWater(prefixKey, fullLen);
+      setSnapshot({ revealedLen: fullLen, tailWaves: [] });
       return;
     }
 
-    if (revealedRef.current >= target.length && !active && fadeRef.current === 0) {
+    // 所有文本已释放且全部波段均已定格（无残余渐显） -> 零 RAF 空转
+    if (currentLen >= target.length && wavesRef.current.length === 0) {
+      rememberHighWater(blockKey, target.length);
+      rememberHighWater(prefixKey, target.length);
       return;
     }
 
     let raf = 0;
-    let lastTs = Date.now();
     let cancelled = false;
 
     const tick = (): void => {
       if (cancelled) return;
-      const currentTarget = targetRef.current;
-      const cur = revealedRef.current;
       const now = Date.now();
-      const dt = Math.max(8, now - lastTs);
-      lastTs = now;
+      const curTarget = targetRef.current;
 
-      if (cur < currentTarget.length) {
-        let nextLen: number;
-        if (!active && currentTarget.length - cur <= 2) {
-          nextLen = currentTarget.length;
+      // 1. 清理已经完成 340ms 渐显的旧波段，并入实色 settledRef
+      while (wavesRef.current.length > 0) {
+        const head = wavesRef.current[0]!;
+        if (now - head.bornAt >= WAVE_FADE_MS) {
+          settledRef.current = Math.max(settledRef.current, head.end);
+          wavesRef.current.shift();
         } else {
-          const rawNext = nextRevealLength(
-            cur,
-            currentTarget.length,
-            dt,
-            active ? ACTIVE_OPTIONS : DRAIN_OPTIONS,
-          );
-          nextLen =
-            active && rawNext < currentTarget.length
-              ? safeMarkdownRevealIndex(currentTarget, rawNext, cur)
-              : rawNext;
+          break;
         }
-
-        const backlogAfter = Math.max(0, currentTarget.length - nextLen);
-        const desiredFade = Math.min(
-          MAX_FADE_CHARS,
-          Math.max(BASE_FADE_CHARS, Math.round(backlogAfter * 0.45) + BASE_FADE_CHARS),
-        );
-
-        if (nextLen !== cur) {
-          revealedRef.current = nextLen;
-          setRevealedLen(nextLen);
-        }
-        if (fadeRef.current !== desiredFade) {
-          fadeRef.current = desiredFade;
-          setFadeCount(desiredFade);
-        }
-
-        if (nextLen < currentTarget.length || !active) {
-          raf = requestAnimationFrame(tick);
-        }
-        return;
       }
 
-      // 文本已追平 target：若流已结束，让末尾前沿渐变平滑收敛至 0（实色定格）
-      if (!active) {
-        if (fadeRef.current > 0) {
-          const step = Math.max(1, Math.ceil((fadeRef.current * dt) / 110));
-          const nextFade = Math.max(0, fadeRef.current - step);
-          fadeRef.current = nextFade;
-          setFadeCount(nextFade);
-          if (nextFade > 0) {
-            raf = requestAnimationFrame(tick);
+      // 2. 按自然词组节奏释放下一波新文字
+      const tip =
+        wavesRef.current.length > 0
+          ? wavesRef.current[wavesRef.current.length - 1]!.end
+          : settledRef.current;
+
+      if (tip < curTarget.length) {
+        const interval = active ? WAVE_INTERVAL_MS : DRAIN_WAVE_INTERVAL_MS;
+        if (wavesRef.current.length === 0 || now - lastWaveAtRef.current >= interval) {
+          const nextEnd = nextWaveBoundary(curTarget, tip, { draining: !active });
+          if (nextEnd > tip) {
+            wavesRef.current.push({ start: tip, end: nextEnd, bornAt: now });
+            lastWaveAtRef.current = now;
           }
         }
-        return;
       }
 
-      // 仍在流式但当前无积压（等待下一批 token）：轻度收敛前沿等待态，保持温润衔接
-      if (fadeRef.current > 6) {
-        const nextFade = Math.max(6, fadeRef.current - 1);
-        fadeRef.current = nextFade;
-        setFadeCount(nextFade);
+      const nextRevealed =
+        wavesRef.current.length > 0
+          ? wavesRef.current[wavesRef.current.length - 1]!.end
+          : Math.min(curTarget.length, settledRef.current);
+
+      rememberHighWater(blockKey, nextRevealed);
+      rememberHighWater(prefixKey, nextRevealed);
+
+      const nextTailWaves: TrailingWave[] = wavesRef.current.map((w) => {
+        const progress = (now - w.bornAt) / WAVE_FADE_MS;
+        // 最小 0.04 避免首帧跳变，三次缓出平滑到 1.0
+        const alpha = Math.max(0.04, Math.min(1, easeOutCubic(progress)));
+        return { len: w.end - w.start, alpha };
+      });
+
+      setSnapshot({ revealedLen: nextRevealed, tailWaves: nextTailWaves });
+
+      if (nextRevealed < curTarget.length || wavesRef.current.length > 0) {
         raf = requestAnimationFrame(tick);
       }
     };
@@ -193,14 +233,15 @@ export function useFlowingText(
       cancelled = true;
       if (raf) cancelAnimationFrame(raf);
     };
-  }, [active, target]);
+  }, [active, blockKey, prefixKey, target]);
 
   if (!hasStreamedRef.current) {
-    return { text: target, flowing: false, fadeCount: 0 };
+    return { text: target, flowing: false, tailWaves: [] };
   }
-  const text = revealedLen >= target.length ? target : target.slice(0, revealedLen);
-  const flowing = active || revealedLen < target.length || fadeCount > 0;
-  return { text, flowing, fadeCount: flowing ? fadeCount : 0 };
+  const clampedLen = Math.min(target.length, snapshot.revealedLen);
+  const text = clampedLen >= target.length ? target : target.slice(0, clampedLen);
+  const flowing = active || clampedLen < target.length || snapshot.tailWaves.length > 0;
+  return { text, flowing, tailWaves: snapshot.tailWaves };
 }
 
 /** 兼容旧调用方：仅返回平滑揭示后的可见字符串 */

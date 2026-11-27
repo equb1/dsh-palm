@@ -72,6 +72,99 @@ export function splitFlowingTail(
   };
 }
 
+/** 三次缓出曲线（0 -> 1）：起始快速舒展，末段柔和定格 */
+export function easeOutCubic(t: number): number {
+  const clamped = Math.max(0, Math.min(1, t));
+  const inv = 1 - clamped;
+  return 1 - inv * inv * inv;
+}
+
+const WORD_CHAR_RE = /[A-Za-z0-9_]/;
+const NATURAL_BREAK_RE = /[\s，。、；：！？,.!?;:)\]】》」”\n]/;
+
+/**
+ * 计算下一波自然词组/意群边界（不切裂英文单词、UTF-16 代理对或半截 Markdown 标记），
+ * 替代机械逐字蹦出的打字机感。
+ */
+export function nextWaveBoundary(
+  text: string,
+  from: number,
+  options: { draining?: boolean } = {},
+): number {
+  const start = Math.max(0, Math.min(from, text.length));
+  const backlog = text.length - start;
+  if (backlog <= 0) return text.length;
+  if (backlog <= 5) return text.length;
+
+  const ratio = options.draining ? 0.42 : 0.28;
+  const minChunk = options.draining ? 6 : 4;
+  const maxChunk = options.draining ? 36 : 22;
+  const baseStep = Math.max(minChunk, Math.min(maxChunk, Math.ceil(backlog * ratio)));
+  let end = Math.min(text.length, start + baseStep);
+
+  // 优先顺延至附近自然断句/空格/标点，避免英文单词被从中间硬切
+  if (end < text.length) {
+    if (WORD_CHAR_RE.test(text[end - 1] ?? '') && WORD_CHAR_RE.test(text[end] ?? '')) {
+      const wordLimit = Math.min(text.length, end + 16);
+      let cursor = end;
+      while (cursor < wordLimit && WORD_CHAR_RE.test(text[cursor] ?? '')) {
+        cursor += 1;
+      }
+      if (cursor < text.length && text[cursor] === ' ') cursor += 1;
+      end = cursor;
+    } else {
+      const lookaheadLimit = Math.min(text.length, end + 6);
+      for (let i = end; i < lookaheadLimit; i += 1) {
+        if (NATURAL_BREAK_RE.test(text[i] ?? '')) {
+          end = i + 1;
+          break;
+        }
+      }
+    }
+  }
+
+  return safeMarkdownRevealIndex(text, safeRevealIndex(text, end), start);
+}
+
+export interface TrailingWave {
+  /** 该波段占用的字符数 */
+  len: number;
+  /** 当前缓动透明度（0..1） */
+  alpha: number;
+}
+
+/**
+ * 按尾部波段长度表把一段文本拆分为「实色主体 + 若干渐隐波段」，
+ * 供嵌套 <Text style={{ color: rgba }}> 实现无换行抖动的柔润流淌显影。
+ */
+export function sliceTextWithWaves(
+  text: string,
+  waves: readonly TrailingWave[],
+): { solid: string; slices: Array<{ text: string; alpha: number }> } {
+  if (!text || waves.length === 0) {
+    return { solid: text, slices: [] };
+  }
+  const totalWaveChars = waves.reduce((sum, w) => sum + Math.max(0, Math.floor(w.len)), 0);
+  if (totalWaveChars <= 0) {
+    return { solid: text, slices: [] };
+  }
+  const solidEnd = safeRevealIndex(text, Math.max(0, text.length - totalWaveChars));
+  const solid = text.slice(0, solidEnd);
+  const slices: Array<{ text: string; alpha: number }> = [];
+  let cursor = solidEnd;
+  for (let i = 0; i < waves.length && cursor < text.length; i += 1) {
+    const w = waves[i]!;
+    const isLast = i === waves.length - 1;
+    const rawNext = isLast ? text.length : Math.min(text.length, cursor + Math.max(0, Math.floor(w.len)));
+    const next = isLast ? text.length : Math.max(cursor, safeRevealIndex(text, rawNext));
+    if (next > cursor) {
+      slices.push({ text: text.slice(cursor, next), alpha: w.alpha });
+      cursor = next;
+    }
+  }
+  return { solid, slices };
+}
+
 /** 将 hex / rgb / rgba 颜色转为指定透明度 rgba（Android 嵌套 <Text> 需用 color alpha 生效） */
 export function withColorAlpha(color: string | undefined, alpha: number): string {
   const a = Math.max(0, Math.min(1, alpha));
