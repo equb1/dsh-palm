@@ -43,12 +43,13 @@ class MainActivity : ReactActivity() {
   }
 
   override fun onPause() {
-    // 在退后台瞬间（仍享有前台豁免权）同步确保前台保活服务与 WakeLock 就位，
+    // 在退后台瞬间（仍享有前台豁免权）同步确保前台保活服务、WakeLock 与防冻结静音保活就位，
     // 彻底杜绝异步 JS 桥晚到几十毫秒在 Android 14+ 触发 ForegroundServiceStartNotAllowedException
+    // 以及国产 ROM（Hans/Millet/Pem）对整个 uid/cgroup（含 proot/node 子进程）写入冻结。
     if (cool.cnb.dshpalm.host.HostRuntime.shouldKeepAliveInBackground()) {
       runCatching {
         startForegroundService(
-          cool.cnb.dshpalm.host.HostService.runKeepaliveIntent(this, true),
+          cool.cnb.dshpalm.host.HostService.runKeepaliveIntent(this, true, background = true),
         )
       }
     }
@@ -68,6 +69,8 @@ class MainActivity : ReactActivity() {
 
   override fun onResume() {
     super.onResume()
+    // 回到前台立即释放后台防冻结静音音轨，确保零多余占用
+    cool.cnb.dshpalm.host.SilentKeepaliveAudio.stop()
     applyPreferredHighRefreshRate()
     runCatching { DshWidgetProvider.refresh(this) }
   }

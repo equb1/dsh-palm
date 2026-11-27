@@ -206,13 +206,18 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
         try {
             HostRuntime.setActiveRun(active)
             if (active) {
+                val inBg = !cool.cnb.dshpalm.AppVisibility.foreground
                 runCatching {
-                    ctx.startForegroundService(HostService.runKeepaliveIntent(ctx, true))
+                    ctx.startForegroundService(HostService.runKeepaliveIntent(ctx, true, background = inBg))
                     runKeepaliveStarted.set(true)
                 }
-            } else if (runKeepaliveStarted.compareAndSet(true, false)) {
-                runCatching {
-                    ctx.startService(HostService.runKeepaliveIntent(ctx, false))
+            } else {
+                val wasAudio = SilentKeepaliveAudio.isPlaying()
+                SilentKeepaliveAudio.stop()
+                if (runKeepaliveStarted.compareAndSet(true, false) || wasAudio) {
+                    runCatching {
+                        ctx.startService(HostService.runKeepaliveIntent(ctx, false))
+                    }
                 }
             }
             promise.resolve(true)

@@ -853,7 +853,7 @@ object RuntimeInstaller {
         if (!ensureLayout(context, log)) return@withLock false
         if (!ensurePatch(context, log)) return@withLock false
         ensureShims(context, log)
-        true
+        File(paths(context).rootfs, "opt/dsh/bridge/dsh-light-daemon.cjs").isFile
     }
 
     /**

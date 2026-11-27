@@ -67,7 +67,7 @@ object HostRuntime {
     private const val LIGHT_DAEMON_MARKER = "dsh-light-daemon.cjs"
     private const val LIGHT_PORT = 8789
     private const val LIGHT_TOKEN_FILE = "bridge/light-token"
-    private const val LIGHT_READY_TIMEOUT_MS = 15_000L
+    private const val LIGHT_READY_TIMEOUT_MS = 25_000L
 
     /** 落盘日志：超过 MAX 就砍到只剩最后 KEEP 字节，避免无限涨 */
     private const val LOG_FILE = "logs/engine.log"
@@ -166,6 +166,12 @@ object HostRuntime {
 
     fun shouldKeepAliveInBackground(): Boolean =
         backgroundKeepaliveEnabled && (activeRun || engine == "starting" || engine == "ready")
+
+    /** 仅在有活跃生成任务或引擎正在启动时才启用后台防冻结静音音轨，空闲时绝不常驻 */
+    fun shouldHoldBackgroundAudio(): Boolean =
+        backgroundKeepaliveEnabled && (activeRun || engine == "starting")
+
+    fun isBackgroundKeepaliveEnabled(): Boolean = backgroundKeepaliveEnabled
 
     fun isLightDaemonRunning(): Boolean =
         lightProcess?.isAlive == true || hasMarkedProcess(LIGHT_DAEMON_MARKER)
