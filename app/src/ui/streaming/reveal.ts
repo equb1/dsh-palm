@@ -1,12 +1,13 @@
 /**
- * 流式正文的显示节流：接收速率与显示速率解耦。
+ * 流式正文的显示节流与前沿墨尖渐变（纯逻辑，便于单测）。
  *
- * 目标不是“慢慢打字”，而是让文本以稳定的帧节奏出现：
- * - 正常 token：每帧平滑推进至少 1 个字符，拆分底层 64ms 批处理块；
- * - 网络突发积压：按积压量自适应追赶，视觉滞后约 320ms 内收敛；
- * - 超大积压：直接跳到尾部附近，避免动画尾巴拖太久；
- * - 文本变短/替换：立即 snap 到目标；
- * - 流结束：若尾字少量积压则快速收口，大积压立即全量对齐。
+ * 设计原则（参考 Antigravity / Claude 沉稳顺滑的流式正文）：
+ * - 速度阻尼 + 亚字符浮点累加：避免 `Math.ceil` 在 60fps 下强行每帧 >=1 字（60 字/秒过急），
+ *   也避免按大块整行弹出，实现连贯、从容、无突发卡顿的 60fps 流动；
+ * - 3 段轻柔墨尖渐隐：仅在正在生长的末尾 8~10 字做透明度渐变，不使用生硬 `▍` 光标，
+ *   零额外宽度、零中文换行抖动；
+ * - 回合级已显影台账：即使中途穿插思考/工具块、引擎切换 blockId 或回合完成重排，
+ *   已经显影过的正文绝不重播流动动画。
  */
 export interface RevealOptions {
   /** 目标视觉滞后（毫秒），越小追得越快 */
@@ -38,6 +39,69 @@ export function nextRevealLength(
   const maxStep = backlog >= 2 ? Math.max(1, Math.ceil(backlog * 0.45)) : 1;
   const capped = Math.max(1, Math.min(step, maxStep));
   return Math.min(targetLength, current + capped);
+}
+
+export interface VelocityRevealState {
+  /** 亚字符浮点游标（展示时向下取整并做代理对/Markdown 边界保护） */
+  cursor: number;
+  /** 当前平滑后的显影速率（字符/秒） */
+  velocity: number;
+}
+
+export interface VelocityRevealOptions {
+  /** 视觉缓冲滞后（秒），越大越从容 */
+  lagSec?: number;
+  /** 最低巡航速率（字符/秒），保证小积压时平稳推进不卡顿 */
+  minRate?: number;
+  /** 常规上限速率（字符/秒） */
+  maxRate?: number;
+  /** 速度惯性时间常数（秒），吸收网络突发与停顿 */
+  smoothingSec?: number;
+  /** 超大积压安全阀：超过后直接跳至尾部附近 */
+  jumpBacklog?: number;
+  /** 跳跃后保留的尾部字符数 */
+  jumpTail?: number;
+}
+
+export function stepVelocityReveal(
+  state: VelocityRevealState,
+  targetLength: number,
+  elapsedMs: number,
+  options: VelocityRevealOptions = {},
+): VelocityRevealState {
+  const current = Math.max(0, Math.min(state.cursor, targetLength));
+  if (targetLength <= current) {
+    return { cursor: targetLength, velocity: 0 };
+  }
+
+  const backlog = targetLength - current;
+  const jumpBacklog = options.jumpBacklog ?? 4000;
+  const jumpTail = options.jumpTail ?? 220;
+  const minRate = Math.max(12, options.minRate ?? 34);
+  const maxRate = Math.max(minRate, options.maxRate ?? 320);
+  const lagSec = Math.max(0.15, options.lagSec ?? 0.56);
+  const smoothingSec = Math.max(0.05, options.smoothingSec ?? 0.16);
+
+  if (backlog > jumpBacklog) {
+    const jumped = Math.max(current, targetLength - jumpTail);
+    return { cursor: jumped, velocity: Math.min(maxRate, Math.max(minRate, jumpTail / lagSec)) };
+  }
+
+  const dtSec = Math.max(0.004, Math.min(0.05, elapsedMs / 1000));
+  const desiredRate = Math.max(minRate, Math.min(maxRate, backlog / lagSec));
+  const blend = Math.min(1, dtSec / smoothingSec);
+  // 首帧从柔和巡航速度起步，避免首包突发 80~150 字时瞬间猛冲
+  const nextVelocity =
+    state.velocity > 0
+      ? state.velocity + (desiredRate - state.velocity) * blend
+      : Math.min(desiredRate, minRate * 1.25);
+
+  const rawCursor = current + nextVelocity * dtSec;
+  const nextCursor = targetLength - rawCursor <= 0.05 ? targetLength : Math.min(targetLength, rawCursor);
+  return {
+    cursor: nextCursor,
+    velocity: nextCursor >= targetLength ? 0 : nextVelocity,
+  };
 }
 
 /** UTF-16 切片不能切开 emoji/代理对；返回安全的 slice 下标 */
@@ -75,4 +139,182 @@ export function safeMarkdownRevealIndex(
     return safeRevealIndex(text, trimmed);
   }
   return end;
+}
+
+export interface FlowingTailSegments {
+  /** 100% 实色正文 */
+  body: string;
+  /** 近前沿柔过渡（约 76% 不透明度） */
+  mid: string;
+  /** 中前沿渐隐（约 48% 不透明度） */
+  soft: string;
+  /** 墨尖最前沿（约 22% 不透明度） */
+  tip: string;
+}
+
+/**
+ * 将正在流式生长的末段拆分为「实色主体 + 3 段轻柔墨尖渐隐」，
+ * 保证切点绝不拆开 UTF-16 代理对（emoji）。
+ */
+export function splitFlowingTail(text: string, fadeCount: number): FlowingTailSegments {
+  const count = Math.min(text.length, Math.max(0, Math.floor(fadeCount)));
+  if (count <= 0 || text.length === 0) {
+    return { body: text, mid: '', soft: '', tip: '' };
+  }
+
+  const tailStart = safeRevealIndex(text, text.length - count);
+  const tailLen = text.length - tailStart;
+  if (tailLen <= 0) {
+    return { body: text, mid: '', soft: '', tip: '' };
+  }
+
+  const tipChars = Math.max(1, Math.round(tailLen * 0.24));
+  const softChars = tailLen >= 3 ? Math.max(1, Math.round(tailLen * 0.34)) : 0;
+
+  const tipStart = Math.max(tailStart, safeRevealIndex(text, text.length - tipChars));
+  const softStart =
+    softChars > 0
+      ? Math.max(tailStart, Math.min(tipStart, safeRevealIndex(text, tipStart - softChars)))
+      : tipStart;
+
+  return {
+    body: text.slice(0, tailStart),
+    mid: text.slice(tailStart, softStart),
+    soft: text.slice(softStart, tipStart),
+    tip: text.slice(tipStart),
+  };
+}
+
+/** 为十六进制或 rgb/rgba 颜色叠加透明度，用于 Android 原生 ForegroundColorSpan 渐隐 */
+export function withColorAlpha(color: string, alpha: number): string {
+  const clamped = Math.max(0, Math.min(1, alpha));
+  const a = Number(clamped.toFixed(3));
+  const raw = color.trim();
+
+  if (raw.startsWith('#')) {
+    const hex = raw.slice(1);
+    if (hex.length === 3) {
+      const r = parseInt(hex[0]! + hex[0]!, 16);
+      const g = parseInt(hex[1]! + hex[1]!, 16);
+      const b = parseInt(hex[2]! + hex[2]!, 16);
+      return `rgba(${r}, ${g}, ${b}, ${a})`;
+    }
+    if (hex.length === 6 || hex.length === 8) {
+      const r = parseInt(hex.slice(0, 2), 16);
+      const g = parseInt(hex.slice(2, 4), 16);
+      const b = parseInt(hex.slice(4, 6), 16);
+      const baseAlpha = hex.length === 8 ? parseInt(hex.slice(6, 8), 16) / 255 : 1;
+      return `rgba(${r}, ${g}, ${b}, ${Number((baseAlpha * a).toFixed(3))})`;
+    }
+  }
+
+  const rgbMatch = raw.match(
+    /^rgba?\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)(?:\s*,\s*(\d+(?:\.\d+)?))?\s*\)$/i,
+  );
+  if (rgbMatch) {
+    const r = Math.round(Number(rgbMatch[1]));
+    const g = Math.round(Number(rgbMatch[2]));
+    const b = Math.round(Number(rgbMatch[3]));
+    const baseAlpha = rgbMatch[4] !== undefined ? Number(rgbMatch[4]) : 1;
+    return `rgba(${r}, ${g}, ${b}, ${Number((baseAlpha * a).toFixed(3))})`;
+  }
+
+  return raw;
+}
+
+/* ------------------------------------------------------------------ *
+ * 回合级已显影台账：杜绝「穿插思考/工具、blockId 切换或回合收口」
+ * 导致上方已经显示过的正文重复播放流动动画。
+ * ------------------------------------------------------------------ */
+
+interface TurnRevealEntry {
+  byBlock: Map<string, number>;
+  settled: string[];
+}
+
+const MAX_TRACKED_TURNS = 24;
+const MAX_SETTLED_PER_TURN = 16;
+const turnRevealLedger = new Map<string, TurnRevealEntry>();
+
+function touchTurnEntry(turnId: string): TurnRevealEntry {
+  let entry = turnRevealLedger.get(turnId);
+  if (entry) {
+    turnRevealLedger.delete(turnId);
+    turnRevealLedger.set(turnId, entry);
+    return entry;
+  }
+  entry = { byBlock: new Map(), settled: [] };
+  turnRevealLedger.set(turnId, entry);
+  if (turnRevealLedger.size > MAX_TRACKED_TURNS) {
+    const oldest = turnRevealLedger.keys().next().value;
+    if (oldest !== undefined) turnRevealLedger.delete(oldest);
+  }
+  return entry;
+}
+
+/**
+ * 查询当前正文块在本回合内已显影过的字符长度；
+ * 未命中返回 `null`。即使 `blockId` 在流式与终态之间改名（如 `live:` → `msg:`），
+ * 也能通过同回合前缀匹配接续已显示长度，绝不从头重播。
+ */
+export function lookupRevealedLength(
+  turnId: string | undefined,
+  streamKey: string | undefined,
+  target: string,
+): number | null {
+  if (!turnId || target.length === 0) return null;
+  const entry = turnRevealLedger.get(turnId);
+  if (!entry) return null;
+
+  if (streamKey) {
+    const exact = entry.byBlock.get(streamKey);
+    if (exact !== undefined) {
+      return Math.min(target.length, exact);
+    }
+  }
+
+  let best = -1;
+  for (const prev of entry.settled) {
+    if (prev.length < 4) continue;
+    if (target === prev || target.startsWith(prev)) {
+      if (prev.length > best) best = prev.length;
+    }
+  }
+  return best >= 0 ? Math.min(target.length, best) : null;
+}
+
+export function recordRevealedText(
+  turnId: string | undefined,
+  streamKey: string | undefined,
+  visibleText: string,
+): void {
+  if (!turnId || visibleText.length === 0) return;
+  const entry = touchTurnEntry(turnId);
+  if (streamKey) {
+    const prev = entry.byBlock.get(streamKey) ?? 0;
+    if (visibleText.length > prev) {
+      entry.byBlock.set(streamKey, visibleText.length);
+    }
+  }
+
+  // 合并同前缀文本，保持每个正文块仅占 1 个槽位
+  for (let i = 0; i < entry.settled.length; i += 1) {
+    const existing = entry.settled[i]!;
+    if (existing === visibleText) return;
+    if (visibleText.startsWith(existing)) {
+      entry.settled[i] = visibleText;
+      return;
+    }
+    if (existing.startsWith(visibleText)) {
+      return;
+    }
+  }
+  entry.settled.push(visibleText);
+  if (entry.settled.length > MAX_SETTLED_PER_TURN) {
+    entry.settled.shift();
+  }
+}
+
+export function clearRevealedLedgerForTest(): void {
+  turnRevealLedger.clear();
 }

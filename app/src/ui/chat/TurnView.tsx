@@ -419,6 +419,7 @@ function renderBlock(
   onOpenNativePlanReview?: (approval: Approval) => void,
   onApproveNativePlan?: (approval: Approval) => void,
   onToggleExpand?: () => void,
+  turnId?: string,
 ): React.ReactElement | null {
   switch (block.kind) {
     case 'thinking':
@@ -447,7 +448,9 @@ function renderBlock(
         <MarkdownView
           key={block.id}
           text={block.text}
-          streaming={live}
+          streaming={live && !block.done}
+          turnId={turnId}
+          streamKey={block.id}
           fontScale={fontScale}
           selectionResetKey={selectionResetKey}
         />
@@ -968,9 +971,15 @@ const AssistantTurn = React.memo(function AssistantTurn({
                       approvals,
                       expandedThinking,
                       toggleThinkingId,
-                      undefined,
+                      false,
                       fontScale,
                       selectionResetKey,
+                      undefined,
+                      undefined,
+                      undefined,
+                      undefined,
+                      undefined,
+                      turn.id,
                     )}
                   </React.Fragment>
                 ))),
@@ -984,6 +993,7 @@ const AssistantTurn = React.memo(function AssistantTurn({
                   expandedThinking,
                   toggleThinkingId,
                   turn.status === 'streaming' &&
+                    !('done' in b && b.done) &&
                     i === streamingBlocks.length - 1 &&
                     !(isPlanTurn && answerBlocks.length > 0),
                   fontScale,
@@ -993,6 +1003,7 @@ const AssistantTurn = React.memo(function AssistantTurn({
                   onOpenNativePlanReview,
                   onApproveNativePlan,
                   onToggleThinking,
+                  turn.id,
                 )}
               </React.Fragment>
             )),

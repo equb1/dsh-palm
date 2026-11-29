@@ -42,7 +42,8 @@ import {
   computeShareTableWeights,
   computeVisibleColumnRange,
 } from './markdown/tableLayout';
-import { useSmoothedText } from './streaming/useSmoothedText';
+import { splitFlowingTail, withColorAlpha } from './streaming/reveal';
+import { useFlowingText } from './streaming/useSmoothedText';
 
 type SyntaxStyles = Record<SyntaxKind, TextStyle>;
 
@@ -67,9 +68,15 @@ const MarkdownStylesContext = React.createContext<{
   styles: MarkdownStyles;
   syntax: SyntaxStyles;
   forShareCard: boolean;
+  textColor: string;
 } | null>(null);
 
-function useMarkdownStyles(): { styles: MarkdownStyles; syntax: SyntaxStyles; forShareCard: boolean } {
+function useMarkdownStyles(): {
+  styles: MarkdownStyles;
+  syntax: SyntaxStyles;
+  forShareCard: boolean;
+  textColor: string;
+} {
   const value = React.useContext(MarkdownStylesContext);
   if (!value) throw new Error('MarkdownView must be rendered inside its styles provider');
   return value;
@@ -237,38 +244,84 @@ function handleOpenUrl(url?: string): void {
     });
 }
 
+function renderFlowingContent(
+  content: string,
+  fadeCount: number,
+  color: string,
+): React.ReactNode {
+  if (fadeCount <= 0 || content.length === 0) {
+    return content;
+  }
+  const { body, mid, soft, tip } = splitFlowingTail(content, fadeCount);
+  return (
+    <>
+      {body}
+      {mid ? <Text style={{ color: withColorAlpha(color, 0.76) }}>{mid}</Text> : null}
+      {soft ? <Text style={{ color: withColorAlpha(color, 0.48) }}>{soft}</Text> : null}
+      {tip ? <Text style={{ color: withColorAlpha(color, 0.22) }}>{tip}</Text> : null}
+    </>
+  );
+}
+
 const InlineTokenSpans = React.memo(function InlineTokenSpans({
   text,
   baseStyle,
-  trailingCursor,
+  flowFadeCount = 0,
 }: {
   text: string;
-  baseStyle?: object;
-  trailingCursor?: boolean;
+  baseStyle?: StyleProp<TextStyle>;
+  flowFadeCount?: number;
 }): React.ReactElement {
-  const { styles, forShareCard } = useMarkdownStyles();
+  const { styles, forShareCard, textColor } = useMarkdownStyles();
   const tokens = parseInlineTokens(text);
+  const flatBase = StyleSheet.flatten(baseStyle);
+  const resolvedColor =
+    typeof flatBase?.color === 'string' && flatBase.color.length > 0
+      ? flatBase.color
+      : textColor;
+
+  // 将末尾墨尖渐隐配额从最后一个 token 向前回溯分配，避免末尾仅 1 个标点时渐隐截断
+  const tokenFadeCounts = React.useMemo(() => {
+    if (flowFadeCount <= 0 || tokens.length === 0) return null;
+    const out = new Array<number>(tokens.length).fill(0);
+    let remaining = flowFadeCount;
+    for (let i = tokens.length - 1; i >= 0 && remaining > 0; i -= 1) {
+      const tok = tokens[i]!;
+      if (tok.type === 'code' || tok.type === 'image') break;
+      const take = Math.min(tok.content.length, remaining);
+      out[i] = take;
+      remaining -= take;
+    }
+    return out;
+  }, [flowFadeCount, tokens]);
 
   return (
     <Text style={baseStyle}>
       {tokens.map((token, idx) => {
+        const tailFade = tokenFadeCounts ? tokenFadeCounts[idx]! : 0;
         switch (token.type) {
           case 'bold':
             return (
               <Text key={idx} style={styles.bold}>
-                {token.content}
+                {tailFade > 0
+                  ? renderFlowingContent(token.content, tailFade, resolvedColor)
+                  : token.content}
               </Text>
             );
           case 'italic':
             return (
               <Text key={idx} style={styles.italic}>
-                {token.content}
+                {tailFade > 0
+                  ? renderFlowingContent(token.content, tailFade, resolvedColor)
+                  : token.content}
               </Text>
             );
           case 'strike':
             return (
               <Text key={idx} style={styles.strike}>
-                {token.content}
+                {tailFade > 0
+                  ? renderFlowingContent(token.content, tailFade, resolvedColor)
+                  : token.content}
               </Text>
             );
           case 'code': {
@@ -311,10 +364,15 @@ const InlineTokenSpans = React.memo(function InlineTokenSpans({
               </Text>
             );
           default:
-            return <Text key={idx}>{token.content}</Text>;
+            return (
+              <Text key={idx}>
+                {tailFade > 0
+                  ? renderFlowingContent(token.content, tailFade, resolvedColor)
+                  : token.content}
+              </Text>
+            );
         }
       })}
-      {trailingCursor ? <Text style={styles.cursorText}>{' ▍'}</Text> : null}
     </Text>
   );
 });
@@ -322,15 +380,15 @@ const InlineTokenSpans = React.memo(function InlineTokenSpans({
 const InlineText = React.memo(function InlineText({
   text,
   baseStyle,
-  trailingCursor,
+  flowFadeCount = 0,
 }: {
   text: string;
-  baseStyle?: object;
-  trailingCursor?: boolean;
+  baseStyle?: StyleProp<TextStyle>;
+  flowFadeCount?: number;
 }): React.ReactElement {
   return (
     <Text style={baseStyle}>
-      <InlineTokenSpans text={text} trailingCursor={trailingCursor} />
+      <InlineTokenSpans text={text} baseStyle={baseStyle} flowFadeCount={flowFadeCount} />
     </Text>
   );
 });
@@ -1189,6 +1247,10 @@ export interface MarkdownViewProps {
   streaming?: boolean;
   /** 兼容 isStreaming 属性 */
   isStreaming?: boolean;
+  /** 所属回合 ID（用于回合级已显影台账，杜绝穿插思考后上方旧文字重播流动动画） */
+  turnId?: string;
+  /** 正文块唯一键 */
+  streamKey?: string;
   /** U7 对话字号倍率（1 = 标准） */
   fontScale?: number;
   /** 选中重置标识：改变时强制卸载原生选择器，快速取消选中 */
@@ -1202,15 +1264,15 @@ export interface MarkdownViewProps {
 type ProseBlockItem = Extract<BlockItem, { type: 'quote' | 'ul' | 'ol' | 'p' }>;
 
 type RenderSection =
-  | { kind: 'prose'; items: Array<{ block: ProseBlockItem; trailingCursor?: boolean }> }
-  | { kind: 'block'; block: BlockItem; trailingCursor?: boolean };
+  | { kind: 'prose'; items: Array<{ block: ProseBlockItem; flowFadeCount?: number }> }
+  | { kind: 'block'; block: BlockItem; flowFadeCount?: number };
 
 function groupBlocksForContinuousSelection(
   blocks: BlockItem[],
-  streaming: boolean,
+  flowFadeCount: number,
 ): RenderSection[] {
   const sections: RenderSection[] = [];
-  let currentProse: Array<{ block: ProseBlockItem; trailingCursor?: boolean }> = [];
+  let currentProse: Array<{ block: ProseBlockItem; flowFadeCount?: number }> = [];
 
   const flushProse = (): void => {
     if (currentProse.length > 0) {
@@ -1222,7 +1284,7 @@ function groupBlocksForContinuousSelection(
   for (let i = 0; i < blocks.length; i++) {
     const block = blocks[i]!;
     const isLast = i === blocks.length - 1;
-    const isTrailing = streaming && isLast;
+    const tailFade = isLast && flowFadeCount > 0 ? flowFadeCount : 0;
 
     if (
       block.type === 'p' ||
@@ -1230,10 +1292,10 @@ function groupBlocksForContinuousSelection(
       block.type === 'ul' ||
       block.type === 'ol'
     ) {
-      currentProse.push({ block, trailingCursor: isTrailing });
+      currentProse.push({ block, flowFadeCount: tailFade });
     } else {
       flushProse();
-      sections.push({ kind: 'block', block, trailingCursor: isTrailing });
+      sections.push({ kind: 'block', block, flowFadeCount: tailFade });
     }
   }
   flushProse();
@@ -1286,12 +1348,12 @@ function sameBlockItem(a: BlockItem, b: BlockItem): boolean {
 
 function areContinuousProsePropsEqual(
   prev: {
-    items: Array<{ block: ProseBlockItem; trailingCursor?: boolean }>;
+    items: Array<{ block: ProseBlockItem; flowFadeCount?: number }>;
     selectionResetKey?: number;
     selectable?: boolean;
   },
   next: {
-    items: Array<{ block: ProseBlockItem; trailingCursor?: boolean }>;
+    items: Array<{ block: ProseBlockItem; flowFadeCount?: number }>;
     selectionResetKey?: number;
     selectable?: boolean;
   },
@@ -1306,7 +1368,7 @@ function areContinuousProsePropsEqual(
   for (let i = 0; i < prev.items.length; i += 1) {
     const a = prev.items[i]!;
     const b = next.items[i]!;
-    if (Boolean(a.trailingCursor) !== Boolean(b.trailingCursor)) return false;
+    if ((a.flowFadeCount ?? 0) !== (b.flowFadeCount ?? 0)) return false;
     if (!sameBlockItem(a.block, b.block)) return false;
   }
   return true;
@@ -1316,7 +1378,7 @@ const ContinuousProseText = React.memo(function ContinuousProseText({
   items,
   selectable = false,
 }: {
-  items: Array<{ block: ProseBlockItem; trailingCursor?: boolean }>;
+  items: Array<{ block: ProseBlockItem; flowFadeCount?: number }>;
   selectionResetKey?: number;
   selectable?: boolean;
 }): React.ReactElement {
@@ -1326,7 +1388,7 @@ const ContinuousProseText = React.memo(function ContinuousProseText({
     <View style={styles.proseContainer}>
       <Text selectable={selectable} style={styles.proseRootText}>
         {items.map((item, idx) => {
-          const { block, trailingCursor } = item;
+          const { block, flowFadeCount = 0 } = item;
           const isNotFirst = idx > 0;
           const leadingNewlines = isNotFirst ? '\n\n' : '';
 
@@ -1339,7 +1401,7 @@ const ContinuousProseText = React.memo(function ContinuousProseText({
                   <InlineTokenSpans
                     text={block.text}
                     baseStyle={styles.quoteText}
-                    trailingCursor={trailingCursor}
+                    flowFadeCount={flowFadeCount}
                   />
                 </Text>
               );
@@ -1354,7 +1416,7 @@ const ContinuousProseText = React.memo(function ContinuousProseText({
                       <InlineTokenSpans
                         text={li}
                         baseStyle={styles.paragraph}
-                        trailingCursor={trailingCursor && lIdx === block.items.length - 1}
+                        flowFadeCount={lIdx === block.items.length - 1 ? flowFadeCount : 0}
                       />
                     </Text>
                   ))}
@@ -1371,7 +1433,7 @@ const ContinuousProseText = React.memo(function ContinuousProseText({
                       <InlineTokenSpans
                         text={li}
                         baseStyle={styles.paragraph}
-                        trailingCursor={trailingCursor && lIdx === block.items.length - 1}
+                        flowFadeCount={lIdx === block.items.length - 1 ? flowFadeCount : 0}
                       />
                     </Text>
                   ))}
@@ -1385,7 +1447,7 @@ const ContinuousProseText = React.memo(function ContinuousProseText({
                   <InlineTokenSpans
                     text={block.text}
                     baseStyle={styles.paragraph}
-                    trailingCursor={trailingCursor}
+                    flowFadeCount={flowFadeCount}
                   />
                 </Text>
               );
@@ -1397,23 +1459,23 @@ const ContinuousProseText = React.memo(function ContinuousProseText({
 }, areContinuousProsePropsEqual);
 
 function areMarkdownBlockPropsEqual(
-  prev: { block: BlockItem; trailingCursor?: boolean; fontScale?: number },
-  next: { block: BlockItem; trailingCursor?: boolean; fontScale?: number },
+  prev: { block: BlockItem; flowFadeCount?: number; fontScale?: number },
+  next: { block: BlockItem; flowFadeCount?: number; fontScale?: number },
 ): boolean {
   return (
     prev.fontScale === next.fontScale &&
-    Boolean(prev.trailingCursor) === Boolean(next.trailingCursor) &&
+    (prev.flowFadeCount ?? 0) === (next.flowFadeCount ?? 0) &&
     sameBlockItem(prev.block, next.block)
   );
 }
 
 const MarkdownBlock = React.memo(function MarkdownBlock({
   block,
-  trailingCursor,
+  flowFadeCount = 0,
   fontScale: _fontScale,
 }: {
   block: BlockItem;
-  trailingCursor?: boolean;
+  flowFadeCount?: number;
   fontScale?: number;
 }): React.ReactElement {
   const { styles } = useMarkdownStyles();
@@ -1421,19 +1483,19 @@ const MarkdownBlock = React.memo(function MarkdownBlock({
     case 'h1':
       return (
         <View style={styles.h1Wrap}>
-          <InlineText text={block.text} baseStyle={styles.h1Text} trailingCursor={trailingCursor} />
+          <InlineText text={block.text} baseStyle={styles.h1Text} flowFadeCount={flowFadeCount} />
         </View>
       );
     case 'h2':
       return (
         <View style={styles.h2Wrap}>
-          <InlineText text={block.text} baseStyle={styles.h2Text} trailingCursor={trailingCursor} />
+          <InlineText text={block.text} baseStyle={styles.h2Text} flowFadeCount={flowFadeCount} />
         </View>
       );
     case 'h3':
       return (
         <View style={styles.h3Wrap}>
-          <InlineText text={block.text} baseStyle={styles.h3Text} trailingCursor={trailingCursor} />
+          <InlineText text={block.text} baseStyle={styles.h3Text} flowFadeCount={flowFadeCount} />
         </View>
       );
     case 'codeblock':
@@ -1445,7 +1507,7 @@ const MarkdownBlock = React.memo(function MarkdownBlock({
     case 'quote':
       return (
         <View style={styles.quoteWrap}>
-          <InlineText text={block.text} baseStyle={styles.quoteText} />
+          <InlineText text={block.text} baseStyle={styles.quoteText} flowFadeCount={flowFadeCount} />
         </View>
       );
     case 'ul':
@@ -1455,7 +1517,11 @@ const MarkdownBlock = React.memo(function MarkdownBlock({
             <View key={idx} style={styles.listItem}>
               <Text style={styles.bullet}>•</Text>
               <View style={styles.listContent}>
-                <InlineText text={item} baseStyle={styles.paragraph} />
+                <InlineText
+                  text={item}
+                  baseStyle={styles.paragraph}
+                  flowFadeCount={idx === block.items.length - 1 ? flowFadeCount : 0}
+                />
               </View>
             </View>
           ))}
@@ -1468,7 +1534,11 @@ const MarkdownBlock = React.memo(function MarkdownBlock({
             <View key={idx} style={styles.listItem}>
               <Text style={styles.orderNumber}>{idx + 1}.</Text>
               <View style={styles.listContent}>
-                <InlineText text={item} baseStyle={styles.paragraph} />
+                <InlineText
+                  text={item}
+                  baseStyle={styles.paragraph}
+                  flowFadeCount={idx === block.items.length - 1 ? flowFadeCount : 0}
+                />
               </View>
             </View>
           ))}
@@ -1483,7 +1553,7 @@ const MarkdownBlock = React.memo(function MarkdownBlock({
           <InlineText
             text={block.text}
             baseStyle={styles.paragraph}
-            trailingCursor={trailingCursor}
+            flowFadeCount={flowFadeCount}
           />
         </View>
       );
@@ -1493,20 +1563,20 @@ const MarkdownBlock = React.memo(function MarkdownBlock({
 const MarkdownSectionList = React.memo(function MarkdownSectionList({
   text,
   selectable,
-  trailingCursor,
+  flowFadeCount = 0,
   fontScale,
   selectionResetKey,
 }: {
   text: string;
   selectable: boolean;
-  trailingCursor?: boolean;
+  flowFadeCount?: number;
   fontScale: number;
   selectionResetKey?: number;
 }): React.ReactElement | null {
   const blocks = React.useMemo(() => parseMarkdownBlocks(text), [text]);
   const sections = React.useMemo(
-    () => groupBlocksForContinuousSelection(blocks, Boolean(trailingCursor)),
-    [blocks, trailingCursor],
+    () => groupBlocksForContinuousSelection(blocks, flowFadeCount),
+    [blocks, flowFadeCount],
   );
   if (sections.length === 0) return null;
   return (
@@ -1522,7 +1592,7 @@ const MarkdownSectionList = React.memo(function MarkdownSectionList({
           <MarkdownBlock
             key={`block-${idx}-${section.block.type}`}
             block={section.block}
-            trailingCursor={section.trailingCursor}
+            flowFadeCount={section.flowFadeCount}
             fontScale={fontScale}
           />
         ),
@@ -1536,6 +1606,8 @@ function MarkdownViewImpl({
   style,
   streaming,
   isStreaming,
+  turnId,
+  streamKey,
   fontScale = 1,
   selectionResetKey,
   selectable,
@@ -1546,23 +1618,29 @@ function MarkdownViewImpl({
   const styles = React.useMemo(() => scaleStyles(baseStyles, fontScale), [baseStyles, fontScale]);
   const syntax = React.useMemo(() => syntaxStyles(theme.palette), [theme.palette]);
   const activeStreaming = Boolean(streaming || isStreaming);
-  const visibleText = useSmoothedText(text, activeStreaming);
-  const showCursor = activeStreaming || visibleText.length < text.length;
-  const allowSelection = selectable ?? !showCursor;
+  const streamMeta = React.useMemo(
+    () => (turnId || streamKey ? { turnId, streamKey } : undefined),
+    [streamKey, turnId],
+  );
+  const { text: visibleText, flowing, fadeCount } = useFlowingText(
+    text,
+    activeStreaming,
+    streamMeta,
+  );
+  const allowSelection = selectable ?? !flowing;
 
-  // 流式阶段利用 splitStableMarkdown 把已闭合前缀段冻结在独立的 React.memo 子树中，
-  // 仅重解析末尾正在生长的 tail；完成后切换为单棵完整树以保障跨段自由选区。
+  // 流式及平滑收尾期间保持 splitStableMarkdown 结构稳定，全部实色定格后再切回单棵完整树支持自由选区。
   const split = React.useMemo(
     () =>
-      activeStreaming && visibleText.length > 200
+      flowing && visibleText.length > 200
         ? splitStableMarkdown(visibleText)
         : null,
-    [activeStreaming, visibleText],
+    [flowing, visibleText],
   );
   // 关键：Provider value 不能每帧新建，否则内部消费方全部重渲染。
   const markdownContext = React.useMemo(
-    () => ({ styles, syntax, forShareCard }),
-    [styles, syntax, forShareCard],
+    () => ({ styles, syntax, forShareCard, textColor: theme.palette.text }),
+    [styles, syntax, forShareCard, theme.palette.text],
   );
 
   return (
@@ -1579,20 +1657,16 @@ function MarkdownViewImpl({
               <MarkdownSectionList
                 text={split.tail}
                 selectable={false}
-                trailingCursor={showCursor}
+                flowFadeCount={fadeCount}
                 fontScale={fontScale}
               />
-            ) : showCursor ? (
-              <View style={styles.trailingCursorWrap}>
-                <Text style={styles.cursorText}>▍</Text>
-              </View>
             ) : null}
           </>
         ) : (
           <MarkdownSectionList
             text={visibleText}
             selectable={allowSelection}
-            trailingCursor={showCursor}
+            flowFadeCount={fadeCount}
             fontScale={fontScale}
             selectionResetKey={selectionResetKey}
           />
