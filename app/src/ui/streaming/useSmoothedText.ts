@@ -8,12 +8,12 @@ import {
   type TrailingWave,
 } from './reveal';
 
-/** 每一波新浮现文字从完全透明到实色定格的缓动时长（毫秒） */
-const WAVE_FADE_MS = 340;
-/** 活跃流式期间释放新波段的最小间隔（毫秒），形成词组级柔润波浪 */
-const WAVE_INTERVAL_MS = 42;
-/** 流结束后加快收尾释放间隔，250ms 左右干净收口 */
-const DRAIN_WAVE_INTERVAL_MS = 24;
+/** 每一波新浮现文字从完全透明到实色定格的缓动时长（毫秒），舒缓温润 */
+const WAVE_FADE_MS = 460;
+/** 活跃流式期间释放新波段的最小间隔（毫秒），形成从容词组级波浪 */
+const WAVE_INTERVAL_MS = 62;
+/** 流结束后平滑收尾释放间隔，自然定格而不急冲 */
+const DRAIN_WAVE_INTERVAL_MS = 42;
 /** 首包突发长度阈值：在此以内从头柔润流入；超大重进长文仅对末尾衔接流动 */
 const FRESH_FLOW_START_LIMIT = 480;
 const REJOIN_FLOW_TAIL = 96;

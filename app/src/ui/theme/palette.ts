@@ -90,11 +90,11 @@ export const motion = {
       restDisplacementThreshold: 0.001,
       restSpeedThreshold: 0.001,
     },
-    /** 底部面板与侧栏抽屉：从容轻盈滑出 */
+    /** 底部面板与侧栏抽屉：从容轻盈滑出，柔和长尾阻尼 */
     sheet: {
-      stiffness: 290,
-      damping: 31,
-      mass: 0.95,
+      stiffness: 210,
+      damping: 28,
+      mass: 1.0,
       overshootClamping: true,
       restDisplacementThreshold: 0.001,
       restSpeedThreshold: 0.001,

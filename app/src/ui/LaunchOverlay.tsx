@@ -35,9 +35,20 @@ export function LaunchOverlay({ state: propState, active: propActive }: Props): 
   const [smoothPct, setSmoothPct] = React.useState(12);
   const fadeAnim = React.useRef(new Animated.Value(0)).current;
   const pulseAnim = React.useRef(new Animated.Value(0)).current;
+  const progressAnim = React.useRef(new Animated.Value(12)).current;
   const startTsRef = React.useRef(Date.now());
   const fadingOutRef = React.useRef(false);
   const fadeAnimRef = React.useRef<Animated.CompositeAnimation | null>(null);
+
+  React.useEffect(() => {
+    const target = Math.max(4, Math.min(100, smoothPct));
+    Animated.timing(progressAnim, {
+      toValue: target,
+      duration: 280,
+      easing: Easing.bezier(0.22, 1, 0.36, 1),
+      useNativeDriver: false,
+    }).start();
+  }, [progressAnim, smoothPct]);
 
   const host = state.host ?? state.engine.host;
   const isConnected = state.engine.mode === 'full';
@@ -53,8 +64,8 @@ export function LaunchOverlay({ state: propState, active: propActive }: Props): 
       fadeAnimRef.current?.stop();
       const anim = Animated.timing(fadeAnim, {
         toValue: 0,
-        duration: fast ? 180 : 220,
-        easing: Easing.out(Easing.cubic),
+        duration: fast ? 260 : 320,
+        easing: Easing.bezier(0.22, 1, 0.36, 1),
         useNativeDriver: true,
       });
       fadeAnimRef.current = anim;
@@ -110,8 +121,8 @@ export function LaunchOverlay({ state: propState, active: propActive }: Props): 
       fadeAnimRef.current?.stop();
       const anim = Animated.timing(fadeAnim, {
         toValue: 1,
-        duration: 200,
-        easing: Easing.out(Easing.cubic),
+        duration: 280,
+        easing: Easing.bezier(0.22, 1, 0.36, 1),
         useNativeDriver: true,
       });
       fadeAnimRef.current = anim;
@@ -264,11 +275,14 @@ export function LaunchOverlay({ state: propState, active: propActive }: Props): 
 
         {!isFailed ? (
           <View style={styles.progressTrack}>
-            <View
+            <Animated.View
               style={[
                 styles.progressFill,
                 {
-                  width: `${Math.max(4, Math.min(100, smoothPct))}%`,
+                  width: progressAnim.interpolate({
+                    inputRange: [0, 100],
+                    outputRange: ['0%', '100%'],
+                  }),
                   backgroundColor: isConnected ? palette.ok : palette.gold,
                 },
               ]}

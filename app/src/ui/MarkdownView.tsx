@@ -99,15 +99,15 @@ const FlowBlockEntrance = React.memo(function FlowBlockEntrance({
     if (!animatedRef.current) return;
     Animated.timing(progress, {
       toValue: 1,
-      duration: 210,
-      easing: Easing.out(Easing.cubic),
+      duration: 300,
+      easing: Easing.bezier(0.22, 1, 0.36, 1),
       useNativeDriver: true,
     }).start();
   }, [progress]);
 
   if (!animatedRef.current) return <>{children}</>;
-  const opacity = progress.interpolate({ inputRange: [0, 1], outputRange: [0.22, 1] });
-  const translateY = progress.interpolate({ inputRange: [0, 1], outputRange: [4, 0] });
+  const opacity = progress.interpolate({ inputRange: [0, 1], outputRange: [0.08, 1] });
+  const translateY = progress.interpolate({ inputRange: [0, 1], outputRange: [3, 0] });
   return (
     <Animated.View style={{ opacity, transform: [{ translateY }] }}>
       {children}
