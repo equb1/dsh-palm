@@ -42,7 +42,13 @@ import {
   computeShareTableWeights,
   computeVisibleColumnRange,
 } from './markdown/tableLayout';
-import { splitFlowingTail, withColorAlpha } from './streaming/reveal';
+import {
+  safeRevealIndex,
+  sameTailFadeSpans,
+  sliceTailFadeSpansFromEnd,
+  withColorAlpha,
+  type TailFadeSpan,
+} from './streaming/reveal';
 import { useFlowingText } from './streaming/useSmoothedText';
 
 type SyntaxStyles = Record<SyntaxKind, TextStyle>;
@@ -244,33 +250,69 @@ function handleOpenUrl(url?: string): void {
     });
 }
 
-function renderFlowingContent(
+function renderTailFadeSpans(
   content: string,
-  fadeCount: number,
+  spans: readonly TailFadeSpan[] | undefined,
   color: string,
 ): React.ReactNode {
-  if (fadeCount <= 0 || content.length === 0) {
+  if (!spans || spans.length === 0 || content.length === 0) {
     return content;
   }
-  const { body, mid, soft, tip } = splitFlowingTail(content, fadeCount);
-  return (
-    <>
-      {body}
-      {mid ? <Text style={{ color: withColorAlpha(color, 0.76) }}>{mid}</Text> : null}
-      {soft ? <Text style={{ color: withColorAlpha(color, 0.48) }}>{soft}</Text> : null}
-      {tip ? <Text style={{ color: withColorAlpha(color, 0.22) }}>{tip}</Text> : null}
-    </>
-  );
+  let total = 0;
+  for (const s of spans) total += s.length;
+  if (total <= 0) return content;
+
+  const tailStart = safeRevealIndex(content, Math.max(0, content.length - total));
+  const body = content.slice(0, tailStart);
+  const nodes: React.ReactNode[] = [];
+  if (body) nodes.push(body);
+
+  let cursor = tailStart;
+  for (let i = 0; i < spans.length && cursor < content.length; i += 1) {
+    const s = spans[i]!;
+    const end =
+      i === spans.length - 1
+        ? content.length
+        : Math.max(cursor, safeRevealIndex(content, Math.min(content.length, cursor + s.length)));
+    if (end <= cursor) continue;
+    const part = content.slice(cursor, end);
+    nodes.push(
+      s.alpha >= 0.99 ? (
+        part
+      ) : (
+        <Text key={`f-${i}`} style={{ color: withColorAlpha(color, s.alpha) }}>
+          {part}
+        </Text>
+      ),
+    );
+    cursor = end;
+  }
+  return <>{nodes}</>;
+}
+
+function distributeListItemSpans(
+  items: readonly string[],
+  tailSpans: readonly TailFadeSpan[] | undefined,
+): Array<TailFadeSpan[] | undefined> | null {
+  if (!tailSpans || tailSpans.length === 0 || items.length === 0) return null;
+  const out = new Array<TailFadeSpan[] | undefined>(items.length);
+  let remaining: TailFadeSpan[] = tailSpans.slice();
+  for (let i = items.length - 1; i >= 0 && remaining.length > 0; i -= 1) {
+    const { slice, remaining: next } = sliceTailFadeSpansFromEnd(remaining, items[i]!.length);
+    if (slice.length > 0) out[i] = slice;
+    remaining = next;
+  }
+  return out;
 }
 
 const InlineTokenSpans = React.memo(function InlineTokenSpans({
   text,
   baseStyle,
-  flowFadeCount = 0,
+  tailSpans,
 }: {
   text: string;
   baseStyle?: StyleProp<TextStyle>;
-  flowFadeCount?: number;
+  tailSpans?: TailFadeSpan[];
 }): React.ReactElement {
   const { styles, forShareCard, textColor } = useMarkdownStyles();
   const tokens = parseInlineTokens(text);
@@ -280,47 +322,47 @@ const InlineTokenSpans = React.memo(function InlineTokenSpans({
       ? flatBase.color
       : textColor;
 
-  // 将末尾墨尖渐隐配额从最后一个 token 向前回溯分配，避免末尾仅 1 个标点时渐隐截断
-  const tokenFadeCounts = React.useMemo(() => {
-    if (flowFadeCount <= 0 || tokens.length === 0) return null;
-    const out = new Array<number>(tokens.length).fill(0);
-    let remaining = flowFadeCount;
-    for (let i = tokens.length - 1; i >= 0 && remaining > 0; i -= 1) {
+  // 从最后一个行内 token 向前回溯分配原地柔光淡入片段
+  const tokenFadeSpans = React.useMemo(() => {
+    if (!tailSpans || tailSpans.length === 0 || tokens.length === 0) return null;
+    const out = new Array<TailFadeSpan[] | undefined>(tokens.length);
+    let remaining: TailFadeSpan[] = tailSpans.slice();
+    for (let i = tokens.length - 1; i >= 0 && remaining.length > 0; i -= 1) {
       const tok = tokens[i]!;
       if (tok.type === 'code' || tok.type === 'image') break;
-      const take = Math.min(tok.content.length, remaining);
-      out[i] = take;
-      remaining -= take;
+      const { slice, remaining: next } = sliceTailFadeSpansFromEnd(remaining, tok.content.length);
+      if (slice.length > 0) out[i] = slice;
+      remaining = next;
     }
     return out;
-  }, [flowFadeCount, tokens]);
+  }, [tailSpans, tokens]);
 
   return (
     <Text style={baseStyle}>
       {tokens.map((token, idx) => {
-        const tailFade = tokenFadeCounts ? tokenFadeCounts[idx]! : 0;
+        const spans = tokenFadeSpans ? tokenFadeSpans[idx] : undefined;
         switch (token.type) {
           case 'bold':
             return (
               <Text key={idx} style={styles.bold}>
-                {tailFade > 0
-                  ? renderFlowingContent(token.content, tailFade, resolvedColor)
+                {spans
+                  ? renderTailFadeSpans(token.content, spans, resolvedColor)
                   : token.content}
               </Text>
             );
           case 'italic':
             return (
               <Text key={idx} style={styles.italic}>
-                {tailFade > 0
-                  ? renderFlowingContent(token.content, tailFade, resolvedColor)
+                {spans
+                  ? renderTailFadeSpans(token.content, spans, resolvedColor)
                   : token.content}
               </Text>
             );
           case 'strike':
             return (
               <Text key={idx} style={styles.strike}>
-                {tailFade > 0
-                  ? renderFlowingContent(token.content, tailFade, resolvedColor)
+                {spans
+                  ? renderTailFadeSpans(token.content, spans, resolvedColor)
                   : token.content}
               </Text>
             );
@@ -366,8 +408,8 @@ const InlineTokenSpans = React.memo(function InlineTokenSpans({
           default:
             return (
               <Text key={idx}>
-                {tailFade > 0
-                  ? renderFlowingContent(token.content, tailFade, resolvedColor)
+                {spans
+                  ? renderTailFadeSpans(token.content, spans, resolvedColor)
                   : token.content}
               </Text>
             );
@@ -380,15 +422,15 @@ const InlineTokenSpans = React.memo(function InlineTokenSpans({
 const InlineText = React.memo(function InlineText({
   text,
   baseStyle,
-  flowFadeCount = 0,
+  tailSpans,
 }: {
   text: string;
   baseStyle?: StyleProp<TextStyle>;
-  flowFadeCount?: number;
+  tailSpans?: TailFadeSpan[];
 }): React.ReactElement {
   return (
     <Text style={baseStyle}>
-      <InlineTokenSpans text={text} baseStyle={baseStyle} flowFadeCount={flowFadeCount} />
+      <InlineTokenSpans text={text} baseStyle={baseStyle} tailSpans={tailSpans} />
     </Text>
   );
 });
@@ -1251,6 +1293,8 @@ export interface MarkdownViewProps {
   turnId?: string;
   /** 正文块唯一键 */
   streamKey?: string;
+  /** 流式正文全部淡入定格后的通知，用于延后展示操作按钮栏避免提前抢跑 */
+  onSettled?: () => void;
   /** U7 对话字号倍率（1 = 标准） */
   fontScale?: number;
   /** 选中重置标识：改变时强制卸载原生选择器，快速取消选中 */
@@ -1264,15 +1308,46 @@ export interface MarkdownViewProps {
 type ProseBlockItem = Extract<BlockItem, { type: 'quote' | 'ul' | 'ol' | 'p' }>;
 
 type RenderSection =
-  | { kind: 'prose'; items: Array<{ block: ProseBlockItem; flowFadeCount?: number }> }
-  | { kind: 'block'; block: BlockItem; flowFadeCount?: number };
+  | { kind: 'prose'; items: Array<{ block: ProseBlockItem; tailSpans?: TailFadeSpan[] }> }
+  | { kind: 'block'; block: BlockItem; tailSpans?: TailFadeSpan[] };
+
+function blockTextCharLength(block: BlockItem): number {
+  switch (block.type) {
+    case 'h1':
+    case 'h2':
+    case 'h3':
+    case 'quote':
+    case 'p':
+      return block.text.length;
+    case 'ul':
+    case 'ol': {
+      let sum = 0;
+      for (const item of block.items) sum += item.length;
+      return sum;
+    }
+    default:
+      return 0;
+  }
+}
 
 function groupBlocksForContinuousSelection(
   blocks: BlockItem[],
-  flowFadeCount: number,
+  tailSpans: readonly TailFadeSpan[],
 ): RenderSection[] {
+  const blockSpans = new Array<TailFadeSpan[] | undefined>(blocks.length);
+  if (tailSpans.length > 0) {
+    let remaining: TailFadeSpan[] = tailSpans.slice();
+    for (let i = blocks.length - 1; i >= 0 && remaining.length > 0; i -= 1) {
+      const len = blockTextCharLength(blocks[i]!);
+      if (len <= 0) break;
+      const { slice, remaining: next } = sliceTailFadeSpansFromEnd(remaining, len);
+      if (slice.length > 0) blockSpans[i] = slice;
+      remaining = next;
+    }
+  }
+
   const sections: RenderSection[] = [];
-  let currentProse: Array<{ block: ProseBlockItem; flowFadeCount?: number }> = [];
+  let currentProse: Array<{ block: ProseBlockItem; tailSpans?: TailFadeSpan[] }> = [];
 
   const flushProse = (): void => {
     if (currentProse.length > 0) {
@@ -1283,8 +1358,7 @@ function groupBlocksForContinuousSelection(
 
   for (let i = 0; i < blocks.length; i++) {
     const block = blocks[i]!;
-    const isLast = i === blocks.length - 1;
-    const tailFade = isLast && flowFadeCount > 0 ? flowFadeCount : 0;
+    const spans = blockSpans[i];
 
     if (
       block.type === 'p' ||
@@ -1292,10 +1366,10 @@ function groupBlocksForContinuousSelection(
       block.type === 'ul' ||
       block.type === 'ol'
     ) {
-      currentProse.push({ block, flowFadeCount: tailFade });
+      currentProse.push({ block, tailSpans: spans });
     } else {
       flushProse();
-      sections.push({ kind: 'block', block, flowFadeCount: tailFade });
+      sections.push({ kind: 'block', block, tailSpans: spans });
     }
   }
   flushProse();
@@ -1348,12 +1422,12 @@ function sameBlockItem(a: BlockItem, b: BlockItem): boolean {
 
 function areContinuousProsePropsEqual(
   prev: {
-    items: Array<{ block: ProseBlockItem; flowFadeCount?: number }>;
+    items: Array<{ block: ProseBlockItem; tailSpans?: TailFadeSpan[] }>;
     selectionResetKey?: number;
     selectable?: boolean;
   },
   next: {
-    items: Array<{ block: ProseBlockItem; flowFadeCount?: number }>;
+    items: Array<{ block: ProseBlockItem; tailSpans?: TailFadeSpan[] }>;
     selectionResetKey?: number;
     selectable?: boolean;
   },
@@ -1368,7 +1442,7 @@ function areContinuousProsePropsEqual(
   for (let i = 0; i < prev.items.length; i += 1) {
     const a = prev.items[i]!;
     const b = next.items[i]!;
-    if ((a.flowFadeCount ?? 0) !== (b.flowFadeCount ?? 0)) return false;
+    if (!sameTailFadeSpans(a.tailSpans, b.tailSpans)) return false;
     if (!sameBlockItem(a.block, b.block)) return false;
   }
   return true;
@@ -1378,7 +1452,7 @@ const ContinuousProseText = React.memo(function ContinuousProseText({
   items,
   selectable = false,
 }: {
-  items: Array<{ block: ProseBlockItem; flowFadeCount?: number }>;
+  items: Array<{ block: ProseBlockItem; tailSpans?: TailFadeSpan[] }>;
   selectionResetKey?: number;
   selectable?: boolean;
 }): React.ReactElement {
@@ -1388,7 +1462,7 @@ const ContinuousProseText = React.memo(function ContinuousProseText({
     <View style={styles.proseContainer}>
       <Text selectable={selectable} style={styles.proseRootText}>
         {items.map((item, idx) => {
-          const { block, flowFadeCount = 0 } = item;
+          const { block, tailSpans } = item;
           const isNotFirst = idx > 0;
           const leadingNewlines = isNotFirst ? '\n\n' : '';
 
@@ -1401,11 +1475,12 @@ const ContinuousProseText = React.memo(function ContinuousProseText({
                   <InlineTokenSpans
                     text={block.text}
                     baseStyle={styles.quoteText}
-                    flowFadeCount={flowFadeCount}
+                    tailSpans={tailSpans}
                   />
                 </Text>
               );
-            case 'ul':
+            case 'ul': {
+              const liSpans = distributeListItemSpans(block.items, tailSpans);
               return (
                 <Text key={idx}>
                   {leadingNewlines}
@@ -1416,13 +1491,15 @@ const ContinuousProseText = React.memo(function ContinuousProseText({
                       <InlineTokenSpans
                         text={li}
                         baseStyle={styles.paragraph}
-                        flowFadeCount={lIdx === block.items.length - 1 ? flowFadeCount : 0}
+                        tailSpans={liSpans ? liSpans[lIdx] : undefined}
                       />
                     </Text>
                   ))}
                 </Text>
               );
-            case 'ol':
+            }
+            case 'ol': {
+              const liSpans = distributeListItemSpans(block.items, tailSpans);
               return (
                 <Text key={idx}>
                   {leadingNewlines}
@@ -1433,12 +1510,13 @@ const ContinuousProseText = React.memo(function ContinuousProseText({
                       <InlineTokenSpans
                         text={li}
                         baseStyle={styles.paragraph}
-                        flowFadeCount={lIdx === block.items.length - 1 ? flowFadeCount : 0}
+                        tailSpans={liSpans ? liSpans[lIdx] : undefined}
                       />
                     </Text>
                   ))}
                 </Text>
               );
+            }
             case 'p':
             default:
               return (
@@ -1447,7 +1525,7 @@ const ContinuousProseText = React.memo(function ContinuousProseText({
                   <InlineTokenSpans
                     text={block.text}
                     baseStyle={styles.paragraph}
-                    flowFadeCount={flowFadeCount}
+                    tailSpans={tailSpans}
                   />
                 </Text>
               );
@@ -1459,23 +1537,23 @@ const ContinuousProseText = React.memo(function ContinuousProseText({
 }, areContinuousProsePropsEqual);
 
 function areMarkdownBlockPropsEqual(
-  prev: { block: BlockItem; flowFadeCount?: number; fontScale?: number },
-  next: { block: BlockItem; flowFadeCount?: number; fontScale?: number },
+  prev: { block: BlockItem; tailSpans?: TailFadeSpan[]; fontScale?: number },
+  next: { block: BlockItem; tailSpans?: TailFadeSpan[]; fontScale?: number },
 ): boolean {
   return (
     prev.fontScale === next.fontScale &&
-    (prev.flowFadeCount ?? 0) === (next.flowFadeCount ?? 0) &&
+    sameTailFadeSpans(prev.tailSpans, next.tailSpans) &&
     sameBlockItem(prev.block, next.block)
   );
 }
 
 const MarkdownBlock = React.memo(function MarkdownBlock({
   block,
-  flowFadeCount = 0,
+  tailSpans,
   fontScale: _fontScale,
 }: {
   block: BlockItem;
-  flowFadeCount?: number;
+  tailSpans?: TailFadeSpan[];
   fontScale?: number;
 }): React.ReactElement {
   const { styles } = useMarkdownStyles();
@@ -1483,19 +1561,19 @@ const MarkdownBlock = React.memo(function MarkdownBlock({
     case 'h1':
       return (
         <View style={styles.h1Wrap}>
-          <InlineText text={block.text} baseStyle={styles.h1Text} flowFadeCount={flowFadeCount} />
+          <InlineText text={block.text} baseStyle={styles.h1Text} tailSpans={tailSpans} />
         </View>
       );
     case 'h2':
       return (
         <View style={styles.h2Wrap}>
-          <InlineText text={block.text} baseStyle={styles.h2Text} flowFadeCount={flowFadeCount} />
+          <InlineText text={block.text} baseStyle={styles.h2Text} tailSpans={tailSpans} />
         </View>
       );
     case 'h3':
       return (
         <View style={styles.h3Wrap}>
-          <InlineText text={block.text} baseStyle={styles.h3Text} flowFadeCount={flowFadeCount} />
+          <InlineText text={block.text} baseStyle={styles.h3Text} tailSpans={tailSpans} />
         </View>
       );
     case 'codeblock':
@@ -1507,10 +1585,11 @@ const MarkdownBlock = React.memo(function MarkdownBlock({
     case 'quote':
       return (
         <View style={styles.quoteWrap}>
-          <InlineText text={block.text} baseStyle={styles.quoteText} flowFadeCount={flowFadeCount} />
+          <InlineText text={block.text} baseStyle={styles.quoteText} tailSpans={tailSpans} />
         </View>
       );
-    case 'ul':
+    case 'ul': {
+      const liSpans = distributeListItemSpans(block.items, tailSpans);
       return (
         <View style={styles.listWrap}>
           {block.items.map((item, idx) => (
@@ -1520,14 +1599,16 @@ const MarkdownBlock = React.memo(function MarkdownBlock({
                 <InlineText
                   text={item}
                   baseStyle={styles.paragraph}
-                  flowFadeCount={idx === block.items.length - 1 ? flowFadeCount : 0}
+                  tailSpans={liSpans ? liSpans[idx] : undefined}
                 />
               </View>
             </View>
           ))}
         </View>
       );
-    case 'ol':
+    }
+    case 'ol': {
+      const liSpans = distributeListItemSpans(block.items, tailSpans);
       return (
         <View style={styles.listWrap}>
           {block.items.map((item, idx) => (
@@ -1537,13 +1618,14 @@ const MarkdownBlock = React.memo(function MarkdownBlock({
                 <InlineText
                   text={item}
                   baseStyle={styles.paragraph}
-                  flowFadeCount={idx === block.items.length - 1 ? flowFadeCount : 0}
+                  tailSpans={liSpans ? liSpans[idx] : undefined}
                 />
               </View>
             </View>
           ))}
         </View>
       );
+    }
     case 'hr':
       return <View style={styles.hr} />;
     case 'p':
@@ -1553,30 +1635,32 @@ const MarkdownBlock = React.memo(function MarkdownBlock({
           <InlineText
             text={block.text}
             baseStyle={styles.paragraph}
-            flowFadeCount={flowFadeCount}
+            tailSpans={tailSpans}
           />
         </View>
       );
   }
 }, areMarkdownBlockPropsEqual);
 
+const EMPTY_TAIL_SPANS: TailFadeSpan[] = [];
+
 const MarkdownSectionList = React.memo(function MarkdownSectionList({
   text,
   selectable,
-  flowFadeCount = 0,
+  tailSpans = EMPTY_TAIL_SPANS,
   fontScale,
   selectionResetKey,
 }: {
   text: string;
   selectable: boolean;
-  flowFadeCount?: number;
+  tailSpans?: TailFadeSpan[];
   fontScale: number;
   selectionResetKey?: number;
 }): React.ReactElement | null {
   const blocks = React.useMemo(() => parseMarkdownBlocks(text), [text]);
   const sections = React.useMemo(
-    () => groupBlocksForContinuousSelection(blocks, flowFadeCount),
-    [blocks, flowFadeCount],
+    () => groupBlocksForContinuousSelection(blocks, tailSpans),
+    [blocks, tailSpans],
   );
   if (sections.length === 0) return null;
   return (
@@ -1592,7 +1676,7 @@ const MarkdownSectionList = React.memo(function MarkdownSectionList({
           <MarkdownBlock
             key={`block-${idx}-${section.block.type}`}
             block={section.block}
-            flowFadeCount={section.flowFadeCount}
+            tailSpans={section.tailSpans}
             fontScale={fontScale}
           />
         ),
@@ -1608,6 +1692,7 @@ function MarkdownViewImpl({
   isStreaming,
   turnId,
   streamKey,
+  onSettled,
   fontScale = 1,
   selectionResetKey,
   selectable,
@@ -1619,10 +1704,10 @@ function MarkdownViewImpl({
   const syntax = React.useMemo(() => syntaxStyles(theme.palette), [theme.palette]);
   const activeStreaming = Boolean(streaming || isStreaming);
   const streamMeta = React.useMemo(
-    () => (turnId || streamKey ? { turnId, streamKey } : undefined),
-    [streamKey, turnId],
+    () => (turnId || streamKey || onSettled ? { turnId, streamKey, onSettled } : undefined),
+    [onSettled, streamKey, turnId],
   );
-  const { text: visibleText, flowing, fadeCount } = useFlowingText(
+  const { text: visibleText, flowing, tailSpans } = useFlowingText(
     text,
     activeStreaming,
     streamMeta,
@@ -1657,7 +1742,7 @@ function MarkdownViewImpl({
               <MarkdownSectionList
                 text={split.tail}
                 selectable={false}
-                flowFadeCount={fadeCount}
+                tailSpans={tailSpans}
                 fontScale={fontScale}
               />
             ) : null}
@@ -1666,7 +1751,7 @@ function MarkdownViewImpl({
           <MarkdownSectionList
             text={visibleText}
             selectable={allowSelection}
-            flowFadeCount={fadeCount}
+            tailSpans={tailSpans}
             fontScale={fontScale}
             selectionResetKey={selectionResetKey}
           />

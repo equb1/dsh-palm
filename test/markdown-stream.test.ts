@@ -4,12 +4,16 @@ import { describe, it } from 'node:test';
 import { splitStableMarkdown } from '../app/src/ui/markdown/split';
 import { computeShareTableWeights } from '../app/src/ui/markdown/tableLayout';
 import {
+  appendFadeChunks,
+  CHUNK_FADE_DURATION_MS,
   clearRevealedLedgerForTest,
+  computeTailFadeSpans,
   lookupRevealedLength,
   nextRevealLength,
   recordRevealedText,
   safeMarkdownRevealIndex,
   safeRevealIndex,
+  sliceTailFadeSpansFromEnd,
   splitFlowingTail,
   stepVelocityReveal,
   withColorAlpha,
@@ -121,6 +125,46 @@ describe('流式 Markdown · reveal', () => {
     // 思考结束后新输出的第二段正文不误命中，返回 null 以便正常平滑流入
     const secondPart = '检查完毕，现在开始修改入口文件。';
     assert.equal(lookupRevealedLength('turn-1', 'run1:live:1:b0', secondPart), null);
+  });
+
+  it('Antigravity 原地柔光淡入：新到达片段独立渐显、大突发柔和错峰、超过 360ms 自动并入实色', () => {
+    const c1 = appendFadeChunks([], 0, 6, 1000);
+    const c2 = appendFadeChunks(c1, 6, 12, 1080);
+
+    // 1080ms 时第一段已在渐显中段，第二段刚起淡
+    const mid = computeTailFadeSpans(c2, 0, 12, 1080, CHUNK_FADE_DURATION_MS);
+    assert.equal(mid.solidEnd, 0);
+    assert.equal(mid.tailSpans.length, 2);
+    assert.ok(mid.tailSpans[0]!.alpha > mid.tailSpans[1]!.alpha);
+
+    // 1360ms 时第一段满 360ms 并入实色，只剩第二段在收尾
+    const half = computeTailFadeSpans(mid.chunks, mid.solidEnd, 12, 1360, CHUNK_FADE_DURATION_MS);
+    assert.equal(half.solidEnd, 6);
+    assert.equal(half.tailSpans.length, 1);
+
+    // 1500ms 时全部实色定格，tailSpans 为空
+    const done = computeTailFadeSpans(half.chunks, half.solidEnd, 12, 1500, CHUNK_FADE_DURATION_MS);
+    assert.equal(done.solidEnd, 12);
+    assert.equal(done.tailSpans.length, 0);
+
+    // 60 字大突发自动拆为多段柔和错峰（总错峰 <= 180ms）
+    const burst = appendFadeChunks([], 0, 60, 2000);
+    assert.ok(burst.length >= 3);
+    assert.ok(burst[burst.length - 1]!.bornAt - burst[0]!.bornAt <= 180);
+
+    // 末尾跨块/跨 token 反向切片保持总字符数守恒
+    const sliced = sliceTailFadeSpansFromEnd(
+      [
+        { length: 5, alpha: 0.7 },
+        { length: 4, alpha: 0.2 },
+      ],
+      6,
+    );
+    assert.deepEqual(sliced.slice, [
+      { length: 2, alpha: 0.7 },
+      { length: 4, alpha: 0.2 },
+    ]);
+    assert.deepEqual(sliced.remaining, [{ length: 3, alpha: 0.7 }]);
   });
 });
 

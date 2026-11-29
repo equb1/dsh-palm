@@ -2,58 +2,44 @@ import React from 'react';
 
 import { isAppBackgrounded, onForegroundResume } from '../../lib/backgroundRecovery';
 import {
+  appendFadeChunks,
+  CHUNK_FADE_DURATION_MS,
+  computeTailFadeSpans,
   lookupRevealedLength,
   recordRevealedText,
-  safeMarkdownRevealIndex,
-  stepVelocityReveal,
-  type VelocityRevealOptions,
+  sameTailFadeSpans,
+  type ChunkFadeEntry,
+  type TailFadeSpan,
 } from './reveal';
 
-const ACTIVE_VELOCITY: VelocityRevealOptions = {
-  lagSec: 0.56,
-  minRate: 34,
-  maxRate: 320,
-  smoothingSec: 0.16,
-  jumpBacklog: 4000,
-  jumpTail: 220,
-};
-
-const DRAIN_VELOCITY: VelocityRevealOptions = {
-  lagSec: 0.34,
-  minRate: 48,
-  maxRate: 360,
-  smoothingSec: 0.14,
-  jumpBacklog: 1400,
-  jumpTail: 0,
-};
-
-/** 首次挂载且处于活跃流式时，在此长度内的首包从 0 柔和流入；超长说明是切回进行中的会话，直接追增量 */
-const FRESH_FLOW_START_LIMIT = 180;
-/** 精炼墨尖渐隐字符数（3 段渐变：mid / soft / tip），避免整行发虚 */
-const BASE_FADE_CHARS = 8;
-const MAX_FADE_CHARS = 10;
-/** 流式停顿超过此时间（例如模型卡顿/即将转入思考）时，前沿渐隐柔润收敛至实色 */
-const IDLE_SETTLE_MS = 180;
+/** 首次挂载且处于活跃流式时，在此长度内的首包做柔光淡入；超长说明是切回进行中的长会话，直接实色展示 */
+const FRESH_BLOOM_LIMIT = 240;
+/** 约 30fps（30ms/帧）刷新透明度：360ms 内约 12 级细腻淡入，视觉丝滑且相比 60fps 减半桥接开销 */
+const FADE_TICK_INTERVAL_MS = 30;
+const EMPTY_SPANS: TailFadeSpan[] = [];
 
 export interface FlowingStreamMeta {
   turnId?: string;
   streamKey?: string;
+  /** 本段正文全部淡入定格（不再活跃且无残留淡入片段）时的回调 */
+  onSettled?: () => void;
 }
 
 export interface FlowingTextState {
+  /** 始终为完整已到达文本（无打字机队列滞后，消除「急迫追赶」与「按钮提前抢跑」） */
   text: string;
-  /** 是否仍处于活跃流式或平滑收尾阶段 */
+  /** 是否仍处于活跃流式或末尾淡入收尾中 */
   flowing: boolean;
-  /** 当前末尾墨尖渐隐字符数（0 表示完全实色定格） */
-  fadeCount: number;
+  /** 末尾最近 ~360ms 到达片段的独立柔光淡入表（空数组表示全部 100% 实色定格） */
+  tailSpans: TailFadeSpan[];
 }
 
 /**
- * 60fps 速度阻尼流式显影 Hook：
- * - 历史静态正文（`active` 从未为 true）零 RAF、直接返回全文；
- * - 活跃流式期间用持续不中断的 VSync RAF + 亚字符浮点游标 + 速度惯性把网络批次化为从容连贯的墨水流动；
- * - 穿插思考/工具或回合结束重排时，通过回合台账接续已显影长度，绝不对上方旧文字重播动画；
- * - 后台运行期间跳过 RAF 直接对齐全文，切回前台瞬间立即补齐后台已生成内容。
+ * Antigravity 式原地柔光淡入流式 Hook：
+ * - 历史静态正文（`active` 从未为 true）零 RAF、零淡入、直接返回全文；
+ * - 新到达的词句按模型真实节奏原地就位，仅对刚到达片段做 360ms cubic-out 柔光淡入（0.06 → 1.0）；
+ * - 穿插思考/工具或回合完成重排时，通过回合台账直接锁定已显影文本为实色，绝不重播旧文字动画；
+ * - 流结束后无积压排队，末段在 <=360ms 内优雅定格并触发 `onSettled`，让操作按钮不提前抢跑。
  */
 export function useFlowingText(
   target: string,
@@ -62,36 +48,73 @@ export function useFlowingText(
 ): FlowingTextState {
   const turnId = meta?.turnId;
   const streamKey = meta?.streamKey;
+  const onSettledRef = React.useRef(meta?.onSettled);
+  onSettledRef.current = meta?.onSettled;
 
   const hasStreamedRef = React.useRef(active);
   if (active) hasStreamedRef.current = true;
 
-  const [revealedLen, setRevealedLen] = React.useState<number>(() => {
+  // 计算挂载初始状态：已在回合台账中的旧正文直接 100% 实色，绝不重播
+  const initState = React.useRef<{
+    solidEnd: number;
+    trackedEnd: number;
+    chunks: ChunkFadeEntry[];
+    tailSpans: TailFadeSpan[];
+  } | null>(null);
+
+  if (initState.current === null) {
+    const now = Date.now();
     const remembered = lookupRevealedLength(turnId, streamKey, target);
-    if (remembered !== null) return remembered;
-    if (active && !isAppBackgrounded() && target.length <= FRESH_FLOW_START_LIMIT) {
-      return 0;
+    if (remembered !== null) {
+      const solid = Math.min(target.length, remembered);
+      const chunks =
+        active && !isAppBackgrounded() && target.length > solid
+          ? appendFadeChunks([], solid, target.length, now)
+          : [];
+      const computed =
+        chunks.length > 0
+          ? computeTailFadeSpans(chunks, solid, target.length, now, CHUNK_FADE_DURATION_MS)
+          : { solidEnd: target.length, chunks: [], tailSpans: EMPTY_SPANS };
+      initState.current = {
+        solidEnd: computed.solidEnd,
+        trackedEnd: target.length,
+        chunks: computed.chunks,
+        tailSpans: computed.tailSpans,
+      };
+    } else if (active && !isAppBackgrounded() && target.length > 0 && target.length <= FRESH_BLOOM_LIMIT) {
+      const chunks = appendFadeChunks([], 0, target.length, now);
+      const computed = computeTailFadeSpans(chunks, 0, target.length, now, CHUNK_FADE_DURATION_MS);
+      initState.current = {
+        solidEnd: computed.solidEnd,
+        trackedEnd: target.length,
+        chunks: computed.chunks,
+        tailSpans: computed.tailSpans,
+      };
+    } else {
+      initState.current = {
+        solidEnd: target.length,
+        trackedEnd: target.length,
+        chunks: [],
+        tailSpans: EMPTY_SPANS,
+      };
     }
-    return target.length;
-  });
+  }
 
-  const [fadeCount, setFadeCount] = React.useState<number>(() =>
-    active && !isAppBackgrounded() && revealedLen < target.length ? BASE_FADE_CHARS : 0,
-  );
+  const solidEndRef = React.useRef(initState.current.solidEnd);
+  const trackedEndRef = React.useRef(initState.current.trackedEnd);
+  const chunksRef = React.useRef<ChunkFadeEntry[]>(initState.current.chunks);
+  const [tailSpans, setTailSpans] = React.useState<TailFadeSpan[]>(initState.current.tailSpans);
+  const tailSpansRef = React.useRef<TailFadeSpan[]>(initState.current.tailSpans);
 
-  const revealedRef = React.useRef(revealedLen);
-  const cursorRef = React.useRef(revealedLen);
-  const velocityRef = React.useRef(0);
-  const fadeRef = React.useRef(fadeCount);
-  const lastAdvanceAtRef = React.useRef(Date.now());
   const targetRef = React.useRef(target);
   targetRef.current = target;
   const activeRef = React.useRef(active);
   activeRef.current = active;
 
   const rafRef = React.useRef<number>(0);
-  const lastTsRef = React.useRef<number>(0);
+  const lastFrameAtRef = React.useRef<number>(0);
   const unmountedRef = React.useRef(false);
+  const settledNotifiedRef = React.useRef(false);
 
   const stopLoop = React.useCallback((): void => {
     if (rafRef.current) {
@@ -100,17 +123,49 @@ export function useFlowingText(
     }
   }, []);
 
-  // target 缩短/被替换时立刻同步，避免切回合或纠错重写残留旧切片
-  if (target.length < revealedRef.current) {
-    revealedRef.current = target.length;
-    cursorRef.current = target.length;
-    velocityRef.current = 0;
-    if (revealedLen !== target.length) {
-      setRevealedLen(target.length);
+  const commitTailSpans = React.useCallback((next: TailFadeSpan[]): void => {
+    if (sameTailFadeSpans(tailSpansRef.current, next)) return;
+    tailSpansRef.current = next;
+    setTailSpans(next);
+  }, []);
+
+  // 同步检测 target 长度变化：在 render 阶段把新到达的 delta 入队为柔和淡入 chunk
+  if (target.length < trackedEndRef.current) {
+    // 文本被替换/缩短：立刻对齐为实色
+    solidEndRef.current = target.length;
+    trackedEndRef.current = target.length;
+    chunksRef.current = [];
+    if (tailSpansRef.current.length > 0) {
+      tailSpansRef.current = EMPTY_SPANS;
+      setTailSpans(EMPTY_SPANS);
     }
-    if (fadeRef.current !== 0) {
-      fadeRef.current = 0;
-      setFadeCount(0);
+  } else if (target.length > trackedEndRef.current) {
+    if (hasStreamedRef.current && !isAppBackgrounded()) {
+      const now = Date.now();
+      const nextChunks = appendFadeChunks(chunksRef.current, trackedEndRef.current, target.length, now);
+      const computed = computeTailFadeSpans(
+        nextChunks,
+        solidEndRef.current,
+        target.length,
+        now,
+        CHUNK_FADE_DURATION_MS,
+      );
+      solidEndRef.current = computed.solidEnd;
+      chunksRef.current = computed.chunks;
+      trackedEndRef.current = target.length;
+      settledNotifiedRef.current = false;
+      if (!sameTailFadeSpans(tailSpansRef.current, computed.tailSpans)) {
+        tailSpansRef.current = computed.tailSpans;
+        setTailSpans(computed.tailSpans);
+      }
+    } else {
+      solidEndRef.current = target.length;
+      trackedEndRef.current = target.length;
+      chunksRef.current = [];
+      if (tailSpansRef.current.length > 0) {
+        tailSpansRef.current = EMPTY_SPANS;
+        setTailSpans(EMPTY_SPANS);
+      }
     }
   }
 
@@ -123,156 +178,105 @@ export function useFlowingText(
     };
   }, [stopLoop]);
 
-  // 记录已显影内容到回合台账，防止后续思考/工具插入或终态切换导致旧正文重播
+  // 持续登记已展示文本到回合台账，避免后续思考/工具穿插或终态重排引起旧正文重播
   React.useEffect(() => {
-    if (!turnId || revealedLen <= 0) return;
-    const shown = revealedLen >= target.length ? target : target.slice(0, revealedLen);
-    recordRevealedText(turnId, streamKey, shown);
-  }, [revealedLen, streamKey, target, turnId]);
+    if (!turnId || target.length === 0) return;
+    recordRevealedText(turnId, streamKey, target);
+  }, [streamKey, target, turnId]);
 
-  // 从后台切回前台时，立即把后台期间已产出的全部文本一次性对齐上屏并收起渐隐前沿
+  // 从后台切回前台时立即全部定格实色，防止后台挂起的淡入残留半透明
   React.useEffect(() => {
     return onForegroundResume(() => {
       stopLoop();
-      const fullLen = targetRef.current.length;
-      if (revealedRef.current < fullLen) {
-        revealedRef.current = fullLen;
-        cursorRef.current = fullLen;
-        velocityRef.current = 0;
-        setRevealedLen(fullLen);
-      }
-      if (fadeRef.current !== 0) {
-        fadeRef.current = 0;
-        setFadeCount(0);
+      const len = targetRef.current.length;
+      solidEndRef.current = len;
+      trackedEndRef.current = len;
+      chunksRef.current = [];
+      commitTailSpans(EMPTY_SPANS);
+      if (!activeRef.current && !settledNotifiedRef.current) {
+        settledNotifiedRef.current = true;
+        onSettledRef.current?.();
       }
     });
-  }, [stopLoop]);
-
-  // 非流式历史文本直接对齐，绝不重播动画
-  React.useEffect(() => {
-    if (!hasStreamedRef.current) {
-      if (revealedRef.current !== target.length) {
-        revealedRef.current = target.length;
-        cursorRef.current = target.length;
-        velocityRef.current = 0;
-        setRevealedLen(target.length);
-      }
-      if (fadeRef.current !== 0) {
-        fadeRef.current = 0;
-        setFadeCount(0);
-      }
-    }
-  }, [target.length]);
+  }, [commitTailSpans, stopLoop]);
 
   const tickRef = React.useRef<() => void>(() => {});
   tickRef.current = (): void => {
     rafRef.current = 0;
     if (unmountedRef.current) return;
 
-    const currentTarget = targetRef.current;
-    const isActive = activeRef.current;
-    const cur = revealedRef.current;
     const now = Date.now();
-    const dt = lastTsRef.current > 0 ? Math.max(8, now - lastTsRef.current) : 16;
-    lastTsRef.current = now;
-
-    if (cur < currentTarget.length) {
-      const stepped = stepVelocityReveal(
-        { cursor: cursorRef.current, velocity: velocityRef.current },
-        currentTarget.length,
-        dt,
-        isActive ? ACTIVE_VELOCITY : DRAIN_VELOCITY,
-      );
-      cursorRef.current = stepped.cursor;
-      velocityRef.current = stepped.velocity;
-
-      const floorIdx = Math.floor(stepped.cursor);
-      const safeNext =
-        isActive && floorIdx < currentTarget.length
-          ? safeMarkdownRevealIndex(currentTarget, floorIdx, cur)
-          : floorIdx;
-
-      const backlogAfter = Math.max(0, currentTarget.length - safeNext);
-      const desiredFade =
-        backlogAfter > 0 || isActive
-          ? Math.min(MAX_FADE_CHARS, BASE_FADE_CHARS + (backlogAfter > 24 ? 2 : 0))
-          : Math.min(BASE_FADE_CHARS, fadeRef.current || BASE_FADE_CHARS);
-
-      if (safeNext > cur) {
-        revealedRef.current = safeNext;
-        lastAdvanceAtRef.current = now;
-        setRevealedLen(safeNext);
-      }
-      if (fadeRef.current !== desiredFade) {
-        fadeRef.current = desiredFade;
-        setFadeCount(desiredFade);
-      }
-
-      if (safeNext < currentTarget.length || fadeRef.current > 0) {
+    if (lastFrameAtRef.current > 0 && now - lastFrameAtRef.current < FADE_TICK_INTERVAL_MS) {
+      if (chunksRef.current.length > 0) {
         rafRef.current = requestAnimationFrame(() => tickRef.current());
       }
       return;
     }
+    lastFrameAtRef.current = now;
 
-    // 文本已追平 target：流已结束，或活跃流式停顿超过 IDLE_SETTLE_MS，平滑收敛墨尖至实色
-    const shouldSettleFade = !isActive || now - lastAdvanceAtRef.current >= IDLE_SETTLE_MS;
-    if (shouldSettleFade) {
-      if (fadeRef.current > 0) {
-        const step = Math.max(1, Math.ceil((fadeRef.current * dt) / 130));
-        const nextFade = Math.max(0, fadeRef.current - step);
-        fadeRef.current = nextFade;
-        setFadeCount(nextFade);
-        if (nextFade > 0) {
-          rafRef.current = requestAnimationFrame(() => tickRef.current());
-        }
-      }
-      velocityRef.current = 0;
-      return;
+    const computed = computeTailFadeSpans(
+      chunksRef.current,
+      solidEndRef.current,
+      targetRef.current.length,
+      now,
+      CHUNK_FADE_DURATION_MS,
+    );
+    solidEndRef.current = computed.solidEnd;
+    chunksRef.current = computed.chunks;
+    commitTailSpans(computed.tailSpans);
+
+    if (computed.chunks.length > 0) {
+      rafRef.current = requestAnimationFrame(() => tickRef.current());
+    } else if (!activeRef.current && !settledNotifiedRef.current) {
+      settledNotifiedRef.current = true;
+      onSettledRef.current?.();
     }
-
-    // 刚追平但仍在活跃流式：短等 IDLE_SETTLE_MS，等待下一批 token 无缝衔接
-    rafRef.current = requestAnimationFrame(() => tickRef.current());
   };
 
   React.useEffect(() => {
-    if (!hasStreamedRef.current) return;
+    if (!hasStreamedRef.current) {
+      if (!active && !settledNotifiedRef.current) {
+        settledNotifiedRef.current = true;
+        onSettledRef.current?.();
+      }
+      return;
+    }
 
-    // 后台或流结束后剩余超大积压直接对齐全文（后台期间 Android 暂停 Choreographer）
-    if (isAppBackgrounded() || (!active && target.length - revealedRef.current > 1400)) {
+    if (isAppBackgrounded()) {
       stopLoop();
-      if (revealedRef.current !== target.length) {
-        revealedRef.current = target.length;
-        cursorRef.current = target.length;
-        velocityRef.current = 0;
-        setRevealedLen(target.length);
-      }
-      if (fadeRef.current !== 0) {
-        fadeRef.current = 0;
-        setFadeCount(0);
+      solidEndRef.current = target.length;
+      trackedEndRef.current = target.length;
+      chunksRef.current = [];
+      commitTailSpans(EMPTY_SPANS);
+      if (!active && !settledNotifiedRef.current) {
+        settledNotifiedRef.current = true;
+        onSettledRef.current?.();
       }
       return;
     }
 
-    if (revealedRef.current >= target.length && fadeRef.current === 0) {
+    if (chunksRef.current.length === 0) {
+      if (!active && !settledNotifiedRef.current) {
+        settledNotifiedRef.current = true;
+        onSettledRef.current?.();
+      }
       return;
     }
 
-    // 关键：若 RAF 循环已在运行，不拆毁重启，下一帧 VSync 直接读取最新 targetRef / activeRef
     if (rafRef.current === 0) {
-      lastTsRef.current = Date.now();
+      lastFrameAtRef.current = 0;
       rafRef.current = requestAnimationFrame(() => tickRef.current());
     }
-  }, [active, stopLoop, target]);
+  }, [active, commitTailSpans, stopLoop, target]);
 
   if (!hasStreamedRef.current) {
-    return { text: target, flowing: false, fadeCount: 0 };
+    return { text: target, flowing: false, tailSpans: EMPTY_SPANS };
   }
-  const text = revealedLen >= target.length ? target : target.slice(0, revealedLen);
-  const flowing = active || revealedLen < target.length || fadeCount > 0;
-  return { text, flowing, fadeCount: flowing ? fadeCount : 0 };
+  const flowing = active || tailSpans.length > 0;
+  return { text: target, flowing, tailSpans: flowing ? tailSpans : EMPTY_SPANS };
 }
 
-/** 兼容旧调用方：仅返回平滑揭示后的可见字符串 */
+/** 兼容旧调用方：直接返回可见文本 */
 export function useSmoothedText(target: string, active: boolean): string {
   return useFlowingText(target, active).text;
 }

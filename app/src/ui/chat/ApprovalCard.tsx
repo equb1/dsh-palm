@@ -1,7 +1,8 @@
 import React from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Animated, Easing, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import type { Approval } from '../../protocol';
+import type { QaView } from '../../protocol/qa';
 import { store } from '../useStore';
 import { Btn } from '../parts';
 import { font, radius, riskTone, useTheme, useThemedStyles, type Theme } from '../theme';
@@ -123,6 +124,12 @@ function badgeTone(approval: Approval): ChatCardTone {
   return 'success';
 }
 
+function readonlyTone(qa: QaView): ChatCardTone {
+  if (qa.status === 'answered' || qa.status === 'approved') return 'success';
+  if (qa.status === 'rejected') return 'danger';
+  return 'neutral';
+}
+
 export function ApprovalCard({
   approval,
   disabled = false,
@@ -130,64 +137,193 @@ export function ApprovalCard({
   approval: Approval;
   disabled?: boolean;
 }): React.ReactElement {
+  return <ApprovalCardSlot view={{ mode: 'interactive', approval }} disabled={disabled} />;
+}
+
+export type ApprovalSlotView =
+  | { mode: 'interactive'; approval: Approval }
+  | { mode: 'readonly'; qa: QaView };
+
+/**
+ * 同壳原地审批/提问卡槽：
+ * - 实时弹出的交互卡带轻柔 GPU 淡入上浮（220ms），历史只读卡零动画直接展示；
+ * - 点击「批准 / 拒绝」立即锁定并反馈状态，决议完成后在同一张 `<ChatCard>` 外壳内原地转为只读态，
+ *   不卸载重挂，彻底消除点击同意瞬间的闪屏与高度硬跳。
+ */
+export const ApprovalCardSlot = React.memo(function ApprovalCardSlot({
+  view,
+  disabled = false,
+}: {
+  view: ApprovalSlotView;
+  disabled?: boolean;
+}): React.ReactElement {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
-  const isQuestion = approval.kind === 'question';
-  const risk = riskTone(approval.risk, palette);
-  return (
-    <ChatCard
-      title={approval.title}
-      tone={cardTone(approval)}
-      badge={
-        isQuestion
-          ? { label: disabled ? '只读' : '等你选', tone: badgeTone(approval) }
-          : { label: risk.label, tone: badgeTone(approval) }
-      }
-      actions={
-        isQuestion ? undefined : (
-          <>
-            <Btn
-              label="拒绝"
-              kind="ghost"
-              disabled={disabled}
-              onPress={() => void store.resolveApproval(approval.id, 'reject')}
-              style={{ flex: 1 }}
-            />
-            <Btn
-              label="批准"
-              disabled={disabled}
-              onPress={() => void store.resolveApproval(approval.id, 'approve')}
-              style={{ flex: 1.2 }}
-            />
-          </>
-        )
-      }
-    >
-      {approval.command ? <ChatCardCodeBox>{approval.command}</ChatCardCodeBox> : null}
+  const [submitting, setSubmitting] = React.useState<'approve' | 'reject' | null>(null);
 
-      <Text style={styles.summary}>{approval.summary}</Text>
+  const animateOnMount = React.useRef(view.mode === 'interactive').current;
+  const entrance = React.useRef(new Animated.Value(animateOnMount ? 0 : 1)).current;
 
-      {approval.diff ? (
-        <ChatCardCodeBox>
-          {approval.diff.split('\n').map((line, i) => (
-            <Text
-              key={i}
-              style={[
-                styles.diffLine,
-                line.startsWith('+') && { color: palette.ok },
-                line.startsWith('-') && { color: palette.danger },
-              ]}
-            >
-              {line}
-            </Text>
-          ))}
-        </ChatCardCodeBox>
-      ) : null}
+  React.useEffect(() => {
+    if (!animateOnMount) return;
+    const anim = Animated.timing(entrance, {
+      toValue: 1,
+      duration: 220,
+      easing: Easing.bezier(0.22, 1, 0.36, 1),
+      useNativeDriver: true,
+    });
+    anim.start();
+    return () => anim.stop();
+  }, [animateOnMount, entrance]);
 
-      {isQuestion ? <QuestionActions approval={approval} disabled={disabled} /> : null}
-    </ChatCard>
+  React.useEffect(() => {
+    if (view.mode === 'readonly') {
+      setSubmitting(null);
+    }
+  }, [view.mode]);
+
+  const handleDecision = React.useCallback(
+    (approvalId: string, decision: 'approve' | 'reject'): void => {
+      if (disabled || submitting) return;
+      setSubmitting(decision);
+      void store.resolveApproval(approvalId, decision).finally(() => {
+        setSubmitting((cur) => (cur === decision ? null : cur));
+      });
+    },
+    [disabled, submitting],
   );
-}
+
+  let cardElement: React.ReactElement;
+  if (view.mode === 'interactive') {
+    const { approval } = view;
+    const isQuestion = approval.kind === 'question';
+    const risk = riskTone(approval.risk, palette);
+    const locked = disabled || submitting !== null;
+
+    cardElement = (
+      <ChatCard
+        title={approval.title}
+        tone={cardTone(approval)}
+        badge={
+          isQuestion
+            ? { label: disabled ? '只读' : '等你选', tone: badgeTone(approval) }
+            : {
+                label:
+                  submitting === 'approve'
+                    ? '批准中…'
+                    : submitting === 'reject'
+                      ? '拒绝中…'
+                      : risk.label,
+                tone: badgeTone(approval),
+              }
+        }
+        actions={
+          isQuestion ? undefined : (
+            <>
+              <Btn
+                label={submitting === 'reject' ? '拒绝中…' : '拒绝'}
+                kind="ghost"
+                disabled={locked}
+                onPress={() => handleDecision(approval.id, 'reject')}
+                style={{ flex: 1 }}
+              />
+              <Btn
+                label={submitting === 'approve' ? '批准中…' : '批准'}
+                disabled={locked}
+                onPress={() => handleDecision(approval.id, 'approve')}
+                style={{ flex: 1.2 }}
+              />
+            </>
+          )
+        }
+      >
+        {approval.command ? <ChatCardCodeBox>{approval.command}</ChatCardCodeBox> : null}
+
+        <Text style={styles.summary}>{approval.summary}</Text>
+
+        {approval.diff ? (
+          <ChatCardCodeBox>
+            {approval.diff.split('\n').map((line, i) => (
+              <Text
+                key={i}
+                style={[
+                  styles.diffLine,
+                  line.startsWith('+') && { color: palette.ok },
+                  line.startsWith('-') && { color: palette.danger },
+                ]}
+              >
+                {line}
+              </Text>
+            ))}
+          </ChatCardCodeBox>
+        ) : null}
+
+        {isQuestion ? <QuestionActions approval={approval} disabled={disabled} /> : null}
+      </ChatCard>
+    );
+  } else {
+    const { qa } = view;
+    const tone = readonlyTone(qa);
+    const hasAnswer = qa.selected.length > 0 || Boolean(qa.custom);
+    cardElement = (
+      <ChatCard title={qa.title} tone={tone} badge={{ label: qa.statusLabel, tone }}>
+        {qa.kind === 'approval' && qa.command ? (
+          <ChatCardCodeBox>{qa.command}</ChatCardCodeBox>
+        ) : null}
+
+        {qa.question ? <Text style={styles.roQuestion}>{qa.question}</Text> : null}
+        {qa.kind === 'approval' && qa.summary && qa.summary !== qa.question ? (
+          <Text style={styles.summary}>{qa.summary}</Text>
+        ) : null}
+
+        {qa.selected.length > 0 ? (
+          <View style={styles.roAnswerBlock}>
+            <Text style={styles.roAnswerLabel}>你的选择</Text>
+            <View style={styles.roChoiceRow}>
+              {qa.selected.map((item) => (
+                <View key={item} style={styles.roChoice}>
+                  <Text style={styles.roChoiceText}>{item}</Text>
+                </View>
+              ))}
+            </View>
+          </View>
+        ) : null}
+
+        {qa.custom ? (
+          <View style={styles.roAnswerBlock}>
+            <Text style={styles.roAnswerLabel}>
+              {qa.selected.length > 0 ? '你的补充' : '你的回答'}
+            </Text>
+            <Text style={styles.roCustom} selectable>
+              {qa.custom}
+            </Text>
+          </View>
+        ) : null}
+
+        {!hasAnswer ? (
+          <Text style={styles.roEmpty}>
+            {qa.kind === 'approval'
+              ? qa.status === 'approved'
+                ? '已批准本次操作'
+                : '已拒绝本次操作'
+              : qa.status === 'rejected'
+                ? '已拒绝回答'
+                : '已跳过，没有作答'}
+          </Text>
+        ) : null}
+      </ChatCard>
+    );
+  }
+
+  if (!animateOnMount) return cardElement;
+  const opacity = entrance.interpolate({ inputRange: [0, 1], outputRange: [0, 1] });
+  const translateY = entrance.interpolate({ inputRange: [0, 1], outputRange: [8, 0] });
+  return (
+    <Animated.View style={{ opacity, transform: [{ translateY }] }}>
+      {cardElement}
+    </Animated.View>
+  );
+});
 
 const createStyles = ({ palette: c }: Theme) =>
   StyleSheet.create({
@@ -239,4 +375,29 @@ const createStyles = ({ palette: c }: Theme) =>
   qSendText: { color: c.onAccent, fontSize: 13, fontWeight: '600' },
   qSkip: { alignSelf: 'flex-start', paddingVertical: 4 },
   qSkipText: { color: c.textFaint, fontSize: 12.5 },
+  roQuestion: { color: c.text, fontSize: 13.5, lineHeight: 20 },
+  roAnswerBlock: { gap: 6, marginTop: 2 },
+  roAnswerLabel: { color: c.textFaint, fontSize: 11, fontWeight: '600' },
+  roChoiceRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  roChoice: {
+    backgroundColor: c.glassStrong,
+    borderRadius: radius.pill,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: c.borderStrong,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+  },
+  roChoiceText: { color: c.text, fontSize: 12.5 },
+  roCustom: {
+    color: c.text,
+    fontSize: 13,
+    lineHeight: 20,
+    backgroundColor: c.bgElevated,
+    borderRadius: radius.sm,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: c.border,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+  },
+  roEmpty: { color: c.textFaint, fontSize: 12, lineHeight: 18 },
 });

@@ -318,3 +318,166 @@ export function recordRevealedText(
 export function clearRevealedLedgerForTest(): void {
   turnRevealLedger.clear();
 }
+
+/* ------------------------------------------------------------------ *
+ * Antigravity 式原地柔光淡入（Chunk Opacity Bloom）：
+ * - 不使用人为滞后的逐字打字机队列，正文按模型真实节奏原地就位；
+ * - 刚到达的词句在原地以 360ms 缓出透明度（0.06 → 1.0）轻柔浮现；
+ * - 偶发大块网络突发自动拆成柔和微错峰（<=180ms）光波扫过，不整段硬闪。
+ * ------------------------------------------------------------------ */
+
+export const CHUNK_FADE_DURATION_MS = 360;
+const BURST_SLICE_CHARS = 12;
+const BURST_STAGGER_STEP_MS = 36;
+const BURST_MAX_STAGGER_MS = 180;
+
+export interface ChunkFadeEntry {
+  /** 该 chunk 在 target 中的结束下标（不含） */
+  end: number;
+  /** 该 chunk 开始淡入的时间戳（ms） */
+  bornAt: number;
+}
+
+export interface TailFadeSpan {
+  /** 该片段覆盖的字符数（UTF-16 长度） */
+  length: number;
+  /** 当前不透明度（0.06 .. 1） */
+  alpha: number;
+}
+
+export function appendFadeChunks(
+  existing: readonly ChunkFadeEntry[],
+  prevEnd: number,
+  nextEnd: number,
+  now: number,
+): ChunkFadeEntry[] {
+  if (nextEnd <= prevEnd) return existing.slice();
+  const delta = nextEnd - prevEnd;
+  const out = existing.slice();
+
+  if (delta <= BURST_SLICE_CHARS + 2) {
+    const last = out[out.length - 1];
+    if (last && Math.abs(now - last.bornAt) < 22 && nextEnd - prevEnd <= 6) {
+      out[out.length - 1] = { end: nextEnd, bornAt: last.bornAt };
+    } else {
+      out.push({ end: nextEnd, bornAt: now });
+    }
+    return out;
+  }
+
+  // 单次大块突发拆分为柔和微错峰光波，既不滞后也不整段硬弹
+  const sliceCount = Math.min(6, Math.max(2, Math.ceil(delta / BURST_SLICE_CHARS)));
+  const stepChars = Math.ceil(delta / sliceCount);
+  const stepMs =
+    sliceCount > 1
+      ? Math.min(BURST_STAGGER_STEP_MS, Math.floor(BURST_MAX_STAGGER_MS / (sliceCount - 1)))
+      : 0;
+
+  let cursor = prevEnd;
+  for (let i = 0; i < sliceCount && cursor < nextEnd; i += 1) {
+    const end = i === sliceCount - 1 ? nextEnd : Math.min(nextEnd, cursor + stepChars);
+    out.push({ end, bornAt: now + i * stepMs });
+    cursor = end;
+  }
+  return out;
+}
+
+export function computeTailFadeSpans(
+  chunks: readonly ChunkFadeEntry[],
+  solidEnd: number,
+  targetLength: number,
+  now: number,
+  durationMs = CHUNK_FADE_DURATION_MS,
+): {
+  solidEnd: number;
+  chunks: ChunkFadeEntry[];
+  tailSpans: TailFadeSpan[];
+} {
+  let nextSolid = Math.max(0, Math.min(solidEnd, targetLength));
+  const activeChunks: ChunkFadeEntry[] = [];
+  const tailSpans: TailFadeSpan[] = [];
+
+  for (const chunk of chunks) {
+    const clampedEnd = Math.min(targetLength, chunk.end);
+    if (clampedEnd <= nextSolid) continue;
+
+    const age = now - chunk.bornAt;
+    if (age >= durationMs) {
+      if (activeChunks.length === 0) {
+        nextSolid = clampedEnd;
+        continue;
+      }
+      // 前方还有未完成 chunk 时保持顺序完整
+      activeChunks.push({ end: clampedEnd, bornAt: chunk.bornAt });
+      const prevEnd = activeChunks.length === 1 ? nextSolid : activeChunks[activeChunks.length - 2]!.end;
+      const len = clampedEnd - prevEnd;
+      if (len > 0) tailSpans.push({ length: len, alpha: 1 });
+      continue;
+    }
+
+    const prevEnd = activeChunks.length === 0 ? nextSolid : activeChunks[activeChunks.length - 1]!.end;
+    const len = clampedEnd - prevEnd;
+    if (len <= 0) continue;
+
+    activeChunks.push({ end: clampedEnd, bornAt: chunk.bornAt });
+    const p = Math.max(0, Math.min(1, age / durationMs));
+    // cubic-out 柔光淡入：从 0.06 轻柔浮现至 1.0
+    const eased = 1 - Math.pow(1 - p, 3);
+    const alpha = Number((0.06 + eased * 0.94).toFixed(2));
+    const prevSpan = tailSpans[tailSpans.length - 1];
+    if (prevSpan && Math.abs(prevSpan.alpha - alpha) < 0.02) {
+      prevSpan.length += len;
+    } else {
+      tailSpans.push({ length: len, alpha });
+    }
+  }
+
+  return { solidEnd: nextSolid, chunks: activeChunks, tailSpans };
+}
+
+/**
+ * 从末尾消耗 `charCount` 个字符对应的淡入 span（用于跨 Markdown 块与行内 token 无缝衔接）。
+ */
+export function sliceTailFadeSpansFromEnd(
+  spans: readonly TailFadeSpan[],
+  charCount: number,
+): {
+  slice: TailFadeSpan[];
+  remaining: TailFadeSpan[];
+} {
+  if (spans.length === 0 || charCount <= 0) {
+    return { slice: [], remaining: spans.slice() };
+  }
+  const takenRev: TailFadeSpan[] = [];
+  const rem = spans.map((s) => ({ ...s }));
+  let need = charCount;
+
+  while (rem.length > 0 && need > 0) {
+    const last = rem[rem.length - 1]!;
+    if (last.length <= need) {
+      takenRev.push(rem.pop()!);
+      need -= last.length;
+    } else {
+      takenRev.push({ length: need, alpha: last.alpha });
+      last.length -= need;
+      need = 0;
+    }
+  }
+
+  takenRev.reverse();
+  return { slice: takenRev, remaining: rem };
+}
+
+export function sameTailFadeSpans(
+  a: readonly TailFadeSpan[] | undefined,
+  b: readonly TailFadeSpan[] | undefined,
+): boolean {
+  const lenA = a?.length ?? 0;
+  const lenB = b?.length ?? 0;
+  if (lenA !== lenB) return false;
+  for (let i = 0; i < lenA; i += 1) {
+    if (a![i]!.length !== b![i]!.length || a![i]!.alpha !== b![i]!.alpha) return false;
+  }
+  return true;
+}
+
