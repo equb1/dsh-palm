@@ -4,9 +4,15 @@ import { describe, it } from 'node:test';
 import { splitStableMarkdown } from '../app/src/ui/markdown/split';
 import { computeShareTableWeights } from '../app/src/ui/markdown/tableLayout';
 import {
+  clearRevealedLedgerForTest,
+  lookupRevealedLength,
   nextRevealLength,
+  recordRevealedText,
   safeMarkdownRevealIndex,
   safeRevealIndex,
+  splitFlowingTail,
+  stepVelocityReveal,
+  withColorAlpha,
 } from '../app/src/ui/streaming/reveal';
 
 describe('流式 Markdown · stable/tail', () => {
@@ -73,6 +79,48 @@ describe('流式 Markdown · reveal', () => {
     assert.equal(safeMarkdownRevealIndex(text, 5, 0), 3);
     // 若已推进到星号之后且无可回退空间，直接向前推进防止卡死
     assert.equal(safeMarkdownRevealIndex(text, 5, 4), 5);
+  });
+
+  it('速度阻尼显影：首包突发平滑缓启不整段弹出，大积压平滑加速', () => {
+    const first = stepVelocityReveal({ cursor: 0, velocity: 0 }, 120, 16);
+    // 首帧缓启，不一次吐出整行
+    assert.ok(first.cursor > 0 && first.cursor < 2);
+    assert.ok(first.velocity > 0);
+
+    // 连续多帧推进后速率逐步抬升追平积压
+    let state = first;
+    for (let i = 0; i < 12; i += 1) {
+      state = stepVelocityReveal(state, 200, 16);
+    }
+    assert.ok(state.velocity > first.velocity);
+    assert.ok(state.cursor > 10 && state.cursor < 200);
+
+    // 超大积压安全跳至尾部附近
+    const jumped = stepVelocityReveal({ cursor: 0, velocity: 40 }, 10_000, 16);
+    assert.ok(jumped.cursor >= 9_750 && jumped.cursor <= 10_000);
+  });
+
+  it('前沿 3 段墨尖拆分无字符丢失且不切开 emoji 代理对', () => {
+    const sample = '这是一段平稳流动的中文回复😀测试';
+    const segs = splitFlowingTail(sample, 9);
+    assert.equal(segs.body + segs.mid + segs.soft + segs.tip, sample);
+    assert.ok(segs.mid.length > 0 && segs.soft.length > 0 && segs.tip.length > 0);
+    assert.equal(withColorAlpha('#102030', 0.48), 'rgba(16, 32, 48, 0.48)');
+    assert.equal(withColorAlpha('rgb(10, 20, 30)', 0.22), 'rgba(10, 20, 30, 0.22)');
+  });
+
+  it('回合已显影台账：穿插思考或 blockId 改名后不重播旧正文，新正文段照常流入', () => {
+    clearRevealedLedgerForTest();
+    const firstPart = '我先检查一下配置文件里的关键字段。';
+    recordRevealedText('turn-1', 'run1:live:0:b0', firstPart);
+
+    // 同 blockId 与改名后的 msg blockId 均命中已显影长度
+    assert.equal(lookupRevealedLength('turn-1', 'run1:live:0:b0', firstPart), firstPart.length);
+    assert.equal(lookupRevealedLength('turn-1', 'run1:msg:0:b0', firstPart), firstPart.length);
+
+    // 思考结束后新输出的第二段正文不误命中，返回 null 以便正常平滑流入
+    const secondPart = '检查完毕，现在开始修改入口文件。';
+    assert.equal(lookupRevealedLength('turn-1', 'run1:live:1:b0', secondPart), null);
   });
 });
 
