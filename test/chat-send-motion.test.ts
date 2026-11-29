@@ -2,9 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  INITIAL_VISIBLE_TURNS,
   SMOOTH_SEND_SCROLL_LOCK_MS,
   shouldAnimateTurnEntrance,
   shouldDeferHardScroll,
+  sliceRecentTurnsWindow,
 } from '../app/src/ui/chat/sendMotion';
 
 test('shouldDeferHardScroll blocks un-animated snaps during smooth send scroll window', () => {
@@ -24,4 +26,20 @@ test('shouldAnimateTurnEntrance animates only newly appended turns after session
   assert.equal(shouldAnimateTurnEntrance('u-2', initial, false), false);
   assert.equal(shouldAnimateTurnEntrance('u-2', initial, true), true);
   assert.equal(shouldAnimateTurnEntrance('', initial, true), false);
+});
+
+test('sliceRecentTurnsWindow keeps tail turns rendered first so long sessions land on true bottom', () => {
+  const shortList = Array.from({ length: 6 }, (_, i) => `t-${i}`);
+  assert.deepEqual(sliceRecentTurnsWindow(shortList, INITIAL_VISIBLE_TURNS), {
+    items: shortList,
+    startIndex: 0,
+    hiddenCount: 0,
+  });
+
+  const longList = Array.from({ length: 30 }, (_, i) => `t-${i}`);
+  const win = sliceRecentTurnsWindow(longList, INITIAL_VISIBLE_TURNS);
+  assert.equal(win.items.length, INITIAL_VISIBLE_TURNS);
+  assert.equal(win.startIndex, 30 - INITIAL_VISIBLE_TURNS);
+  assert.equal(win.hiddenCount, 30 - INITIAL_VISIBLE_TURNS);
+  assert.equal(win.items[win.items.length - 1], 't-29');
 });
