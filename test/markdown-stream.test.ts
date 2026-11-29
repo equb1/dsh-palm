@@ -94,14 +94,14 @@ describe('流式 Markdown · reveal', () => {
     assert.equal(withColorAlpha('rgb(10, 20, 30)', 0.68), 'rgba(10, 20, 30, 0.68)');
   });
 
-  it('nextWaveBoundary 与 sliceTextWithWaves 按词组自然断句并无损拆分渐显波段', () => {
+  it('nextWaveBoundary 与 sliceTextWithWaves 按部就班小步释放并无损拆分渐显波段', () => {
     const sample = 'Hello world streaming animation 测试自然断句，然后继续流畅输出！';
     const b1 = nextWaveBoundary(sample, 0);
-    assert.ok(b1 > 4 && b1 <= sample.length);
-    // 英文单词中间不会硬切
-    const wordSample = 'internationalization works smoothly';
+    assert.ok(b1 >= 3 && b1 <= 12);
+    // 常规英文单词不会从中间硬切
+    const wordSample = 'streaming works smoothly';
     const wb = nextWaveBoundary(wordSample, 0);
-    assert.ok(wb >= 'internationalization'.length);
+    assert.ok(wb >= 'streaming'.length);
 
     const { solid, slices } = sliceTextWithWaves('一二三四五六七八九十', [
       { len: 3, alpha: 0.8 },
