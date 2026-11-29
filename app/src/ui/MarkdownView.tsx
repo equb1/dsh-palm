@@ -1339,10 +1339,58 @@ function sameTailWaves(a?: readonly TrailingWave[], b?: readonly TrailingWave[])
   return true;
 }
 
+function blockVisibleTextLength(block: BlockItem): number {
+  switch (block.type) {
+    case 'p':
+    case 'quote':
+    case 'h1':
+    case 'h2':
+    case 'h3':
+      return block.text.length;
+    case 'ul':
+    case 'ol':
+      return block.items.reduce((sum, item) => sum + item.length + 1, 0);
+    case 'codeblock':
+      return block.code.length;
+    default:
+      return 0;
+  }
+}
+
 function groupBlocksForContinuousSelection(
   blocks: BlockItem[],
   tailWaves?: readonly TrailingWave[],
 ): RenderSection[] {
+  // 把尾部渐显波段从最后一个块向左分配到跨段落块上，换行建新段落时上一段不会瞬间硬闪为 100% 实色
+  const wavesByBlock = new Map<number, TrailingWave[]>();
+  if (tailWaves && tailWaves.length > 0 && blocks.length > 0) {
+    const remaining = tailWaves.map((w) => ({ len: Math.max(0, Math.floor(w.len)), alpha: w.alpha }));
+    let waveIdx = remaining.length - 1;
+    for (let bi = blocks.length - 1; bi >= 0 && waveIdx >= 0; bi -= 1) {
+      let blockRemain = blockVisibleTextLength(blocks[bi]!);
+      if (blockRemain <= 0) continue;
+      const assigned: TrailingWave[] = [];
+      while (blockRemain > 0 && waveIdx >= 0) {
+        const w = remaining[waveIdx]!;
+        if (w.len <= 0) {
+          waveIdx -= 1;
+          continue;
+        }
+        const take = Math.min(blockRemain, w.len);
+        assigned.unshift({ len: take, alpha: w.alpha });
+        w.len -= take;
+        blockRemain -= take;
+        if (w.len <= 0) waveIdx -= 1;
+      }
+      if (assigned.length > 0) wavesByBlock.set(bi, assigned);
+      // 跨段落空行消耗 2 字符估算
+      if (waveIdx >= 0 && remaining[waveIdx]!.len > 0) {
+        remaining[waveIdx]!.len = Math.max(0, remaining[waveIdx]!.len - 2);
+        if (remaining[waveIdx]!.len <= 0) waveIdx -= 1;
+      }
+    }
+  }
+
   const sections: RenderSection[] = [];
   let currentProse: Array<{ block: ProseBlockItem; tailWaves?: readonly TrailingWave[] }> = [];
 
@@ -1355,8 +1403,7 @@ function groupBlocksForContinuousSelection(
 
   for (let i = 0; i < blocks.length; i++) {
     const block = blocks[i]!;
-    const isLast = i === blocks.length - 1;
-    const itemWaves = isLast && tailWaves && tailWaves.length > 0 ? tailWaves : undefined;
+    const itemWaves = wavesByBlock.get(i);
 
     if (
       block.type === 'p' ||

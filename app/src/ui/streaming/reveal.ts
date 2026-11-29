@@ -83,8 +83,9 @@ const WORD_CHAR_RE = /[A-Za-z0-9_]/;
 const NATURAL_BREAK_RE = /[\s，。、；：！？,.!?;:)\]】》」”\n]/;
 
 /**
- * 计算下一波自然词组/意群边界（不切裂英文单词、UTF-16 代理对或半截 Markdown 标记），
- * 替代机械逐字蹦出的打字机感。
+ * 按部就班计算下一小波流式边界：
+ * - 正常流式每拍固定释放 2~4 字符（大积压时平滑升至最多 7 字符），绝不一拍砸出整行；
+ * - 英文短词自动补齐边界（最多前探 8 字符），避免半截单词和代理对被切裂。
  */
 export function nextWaveBoundary(
   text: string,
@@ -94,18 +95,19 @@ export function nextWaveBoundary(
   const start = Math.max(0, Math.min(from, text.length));
   const backlog = text.length - start;
   if (backlog <= 0) return text.length;
-  if (backlog <= 5) return text.length;
+  if (backlog <= 3) return text.length;
 
-  const ratio = options.draining ? 0.30 : 0.20;
-  const minChunk = options.draining ? 5 : 3;
-  const maxChunk = options.draining ? 22 : 14;
-  const baseStep = Math.max(minChunk, Math.min(maxChunk, Math.ceil(backlog * ratio)));
+  let baseStep: number;
+  if (options.draining) {
+    baseStep = backlog > 240 ? Math.min(10, Math.ceil(backlog / 24)) : Math.min(6, Math.max(3, Math.ceil(backlog / 18)));
+  } else {
+    baseStep = backlog > 300 ? Math.min(8, Math.ceil(backlog / 45)) : backlog > 80 ? 4 : 3;
+  }
   let end = Math.min(text.length, start + baseStep);
 
-  // 优先顺延至附近自然断句/空格/标点，避免英文单词被从中间硬切
   if (end < text.length) {
     if (WORD_CHAR_RE.test(text[end - 1] ?? '') && WORD_CHAR_RE.test(text[end] ?? '')) {
-      const wordLimit = Math.min(text.length, end + 16);
+      const wordLimit = Math.min(text.length, end + 8);
       let cursor = end;
       while (cursor < wordLimit && WORD_CHAR_RE.test(text[cursor] ?? '')) {
         cursor += 1;
@@ -113,7 +115,7 @@ export function nextWaveBoundary(
       if (cursor < text.length && text[cursor] === ' ') cursor += 1;
       end = cursor;
     } else {
-      const lookaheadLimit = Math.min(text.length, end + 6);
+      const lookaheadLimit = Math.min(text.length, end + 2);
       for (let i = end; i < lookaheadLimit; i += 1) {
         if (NATURAL_BREAK_RE.test(text[i] ?? '')) {
           end = i + 1;
