@@ -96,9 +96,9 @@ export function nextWaveBoundary(
   if (backlog <= 0) return text.length;
   if (backlog <= 5) return text.length;
 
-  const ratio = options.draining ? 0.42 : 0.28;
-  const minChunk = options.draining ? 6 : 4;
-  const maxChunk = options.draining ? 36 : 22;
+  const ratio = options.draining ? 0.30 : 0.20;
+  const minChunk = options.draining ? 5 : 3;
+  const maxChunk = options.draining ? 22 : 14;
   const baseStep = Math.max(minChunk, Math.min(maxChunk, Math.ceil(backlog * ratio)));
   let end = Math.min(text.length, start + baseStep);
 

@@ -3,6 +3,7 @@ import {
   Alert,
   Animated,
   AppState,
+  Easing,
   FlatList,
   Keyboard,
   Pressable,
@@ -35,9 +36,13 @@ import {
   shouldSuppressAutoScroll,
 } from './chat/collapsibleMotion';
 import {
+  INITIAL_PIN_LOCK_MS,
   SMOOTH_SEND_SCROLL_LOCK_MS,
+  computeSmoothScrollDuration,
+  easeOutQuart,
   shouldAnimateTurnEntrance,
   shouldDeferHardScroll,
+  shouldStayPinnedToBottom,
 } from './chat/sendMotion';
 import { CollapsibleReveal, useCollapsibleMotion } from './chat/useCollapsibleMotion';
 import {
@@ -309,9 +314,16 @@ function ChatScreenInner({
   const settleScrollTimers = React.useRef<ReturnType<typeof setTimeout>[]>([]);
   const viewportHeight = React.useRef(0);
   const contentHeight = React.useRef(0);
+  const scrollOffsetY = React.useRef(0);
   const distanceFromAnswers = React.useRef(0);
   const touchActive = React.useRef(false);
   const userDragging = React.useRef(false);
+  const userInteractedRef = React.useRef(false);
+  const footerLaidOutRef = React.useRef(false);
+  const initialPinUntilRef = React.useRef(0);
+  const smoothScrollRafRef = React.useRef<number | null>(null);
+  const trailingScrollTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const planApproveScrollTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const programmaticUntil = React.useRef(0);
   const preset = state.caps?.presets.find((p) => p.id === session.presetId);
   const running = session.status === 'running' || session.status === 'waiting_approval';
@@ -578,33 +590,136 @@ function ChatScreenInner({
   );
   const errorMotion = useCollapsibleMotion(errorExpanded && canExpandError, 110);
 
-  const scrollToLatest = React.useCallback((animated = false, force = false): void => {
-    const nowCheck = Date.now();
-    if (shouldSuppressAutoScroll(nowCheck, suppressAutoScrollUntilRef.current, force)) return;
-    if (!animated && !force && shouldDeferHardScroll(nowCheck, smoothScrollUntilRef.current)) return;
-    if (!force && !following.current) return;
-    if (force) pendingScrollForce.current = true;
-    if (animated) pendingScrollAnimated.current = true;
-    if (scrollScheduled.current) return;
-    scrollScheduled.current = true;
-    scrollFrame.current = requestAnimationFrame(() => {
-      const nextForce = pendingScrollForce.current;
-      const nextAnimated = pendingScrollAnimated.current;
-      pendingScrollForce.current = false;
-      pendingScrollAnimated.current = false;
-      scrollScheduled.current = false;
-      scrollFrame.current = null;
-      const now = Date.now();
-      if (shouldSuppressAutoScroll(now, suppressAutoScrollUntilRef.current, nextForce)) return;
-      if (!nextAnimated && !nextForce && shouldDeferHardScroll(now, smoothScrollUntilRef.current)) return;
-      if (!nextForce && !following.current) return;
-      // 流式阶段节流贴底滚动，避免每次文本或展开状态微变都抢占 UI 线程帧
-      if (!nextForce && !nextAnimated && now - lastAutoScrollAt.current < 90) return;
-      lastAutoScrollAt.current = now;
-      programmaticUntil.current = now + (nextAnimated ? 700 : 150);
-      listRef.current?.scrollToEnd({ animated: nextAnimated });
-    });
+  const cancelSmoothScroll = React.useCallback((): void => {
+    if (smoothScrollRafRef.current !== null) {
+      cancelAnimationFrame(smoothScrollRafRef.current);
+      smoothScrollRafRef.current = null;
+    }
   }, []);
+
+  /** 自定义 60/120fps 四次缓出滚底：告别 Android 原生 scrollToEnd 的匀速急冲急刹 */
+  const smoothScrollToBottom = React.useCallback(
+    (durationOverrideMs?: number): void => {
+      cancelSmoothScroll();
+      following.current = true;
+      userDragging.current = false;
+      setShowJump(false);
+      const targetY = Math.max(0, contentHeight.current - viewportHeight.current);
+      const currentY = Math.max(0, scrollOffsetY.current);
+      const rawDistance = Math.max(0, targetY - currentY);
+      if (rawDistance <= 4 || contentHeight.current <= 0 || viewportHeight.current <= 0) {
+        programmaticUntil.current = Date.now() + 180;
+        if (targetY > 0) {
+          scrollOffsetY.current = targetY;
+          listRef.current?.scrollToOffset({ offset: targetY, animated: false });
+        } else {
+          listRef.current?.scrollToEnd({ animated: false });
+        }
+        return;
+      }
+      // 距底超过数屏时先无感拉近至距底 2200px，再以丝滑长尾减速滑完末段
+      const startY = rawDistance > 3200 ? Math.max(currentY, targetY - 2200) : currentY;
+      const duration = durationOverrideMs ?? computeSmoothScrollDuration(targetY - startY);
+      const startedAt = Date.now();
+      smoothScrollUntilRef.current = startedAt + duration + 140;
+      programmaticUntil.current = startedAt + duration + 240;
+
+      const step = (): void => {
+        if (touchActive.current || userDragging.current) {
+          smoothScrollRafRef.current = null;
+          return;
+        }
+        const now = Date.now();
+        const latestTarget = Math.max(0, contentHeight.current - viewportHeight.current);
+        const t = Math.min(1, (now - startedAt) / duration);
+        const eased = easeOutQuart(t);
+        const nextY = startY + (latestTarget - startY) * eased;
+        scrollOffsetY.current = nextY;
+        listRef.current?.scrollToOffset({ offset: nextY, animated: false });
+        if (t < 1) {
+          smoothScrollRafRef.current = requestAnimationFrame(step);
+        } else {
+          smoothScrollRafRef.current = null;
+          scrollOffsetY.current = latestTarget;
+          listRef.current?.scrollToOffset({ offset: latestTarget, animated: false });
+        }
+      };
+      smoothScrollRafRef.current = requestAnimationFrame(step);
+    },
+    [cancelSmoothScroll],
+  );
+
+  const scrollToLatest = React.useCallback(
+    (animated = false, force = false): void => {
+      const nowCheck = Date.now();
+      const inInitialPin = shouldStayPinnedToBottom(
+        nowCheck,
+        initialPinUntilRef.current,
+        userInteractedRef.current,
+      );
+      if (shouldSuppressAutoScroll(nowCheck, suppressAutoScrollUntilRef.current, force)) return;
+      if (!animated && !force && !inInitialPin && shouldDeferHardScroll(nowCheck, smoothScrollUntilRef.current)) {
+        return;
+      }
+      if (!force && !following.current && !inInitialPin) return;
+      if (force) pendingScrollForce.current = true;
+      if (animated) pendingScrollAnimated.current = true;
+      if (scrollScheduled.current) return;
+      scrollScheduled.current = true;
+      scrollFrame.current = requestAnimationFrame(() => {
+        const nextForce = pendingScrollForce.current;
+        const nextAnimated = pendingScrollAnimated.current;
+        pendingScrollForce.current = false;
+        pendingScrollAnimated.current = false;
+        scrollScheduled.current = false;
+        scrollFrame.current = null;
+        const now = Date.now();
+        const pinNow = shouldStayPinnedToBottom(
+          now,
+          initialPinUntilRef.current,
+          userInteractedRef.current,
+        );
+        if (shouldSuppressAutoScroll(now, suppressAutoScrollUntilRef.current, nextForce)) return;
+        if (!nextAnimated && !nextForce && !pinNow && shouldDeferHardScroll(now, smoothScrollUntilRef.current)) {
+          return;
+        }
+        if (!nextForce && !following.current && !pinNow) return;
+        if (nextAnimated) {
+          lastAutoScrollAt.current = now;
+          smoothScrollToBottom();
+          return;
+        }
+        // 流式阶段节流改为「尾随补帧」而非直接丢弃，杜绝最后一次高度增长被吞掉
+        const throttleMs = pinNow ? 0 : 120;
+        const sinceLast = now - lastAutoScrollAt.current;
+        if (!nextForce && throttleMs > 0 && sinceLast < throttleMs) {
+          if (!trailingScrollTimerRef.current) {
+            trailingScrollTimerRef.current = setTimeout(() => {
+              trailingScrollTimerRef.current = null;
+              scrollToLatest(false, false);
+            }, throttleMs - sinceLast);
+          }
+          return;
+        }
+        lastAutoScrollAt.current = now;
+        const targetY = Math.max(0, contentHeight.current - viewportHeight.current);
+        const delta = targetY - scrollOffsetY.current;
+        // 流式追底期间，温和增幅（<=140px）走 220ms 轻柔跟随，告别折行硬跳
+        if (!pinNow && !nextForce && delta > 2 && delta <= 140 && contentHeight.current > 0 && viewportHeight.current > 0) {
+          smoothScrollToBottom(220);
+          return;
+        }
+        programmaticUntil.current = now + 180;
+        if (contentHeight.current > 0 && viewportHeight.current > 0) {
+          scrollOffsetY.current = targetY;
+          listRef.current?.scrollToOffset({ offset: targetY, animated: false });
+        } else {
+          listRef.current?.scrollToEnd({ animated: false });
+        }
+      });
+    },
+    [smoothScrollToBottom],
+  );
 
   const scheduleSettleScroll = React.useCallback(
     (delays: number[], animated = false, force = false): void => {
@@ -624,18 +739,41 @@ function ChatScreenInner({
     userDragging.current = false;
     touchActive.current = false;
     setShowJump(false);
-    // 锁住无动画贴底，让平滑滑到底部的动画完整播放，不再一瞬间闪现到最后一行
+    // 锁住无动画贴底，让平滑缓动滚底动画完整播放，不再一瞬间闪现到最后一行
     smoothScrollUntilRef.current = Date.now() + SMOOTH_SEND_SCROLL_LOCK_MS;
-    scrollToLatest(true, true);
-    scheduleSettleScroll([160], true, true);
-  }, [scrollToLatest, scheduleSettleScroll]);
+    smoothScrollToBottom();
+    scheduleSettleScroll([200], true, true);
+  }, [smoothScrollToBottom, scheduleSettleScroll]);
+
+  const scheduleSmoothScrollAfterPlanApprove = React.useCallback((): void => {
+    following.current = true;
+    userDragging.current = false;
+    touchActive.current = false;
+    setShowJump(false);
+    // 先锁住硬跳，等 Plan 弹窗柔和滑落约 150ms 后再从容缓动滚底承接执行消息
+    smoothScrollUntilRef.current = Date.now() + 720;
+    if (planApproveScrollTimerRef.current) clearTimeout(planApproveScrollTimerRef.current);
+    planApproveScrollTimerRef.current = setTimeout(() => {
+      planApproveScrollTimerRef.current = null;
+      smoothScrollToBottom(440);
+    }, 150);
+  }, [smoothScrollToBottom]);
 
   React.useEffect(() => {
     return () => {
+      cancelSmoothScroll();
+      if (trailingScrollTimerRef.current) {
+        clearTimeout(trailingScrollTimerRef.current);
+        trailingScrollTimerRef.current = null;
+      }
+      if (planApproveScrollTimerRef.current) {
+        clearTimeout(planApproveScrollTimerRef.current);
+        planApproveScrollTimerRef.current = null;
+      }
       for (const timer of settleScrollTimers.current) clearTimeout(timer);
       settleScrollTimers.current = [];
     };
-  }, []);
+  }, [cancelSmoothScroll]);
 
   const prevRunning = React.useRef(running);
   React.useEffect(() => {
@@ -649,12 +787,17 @@ function ChatScreenInner({
 
   // 打开会话时先由骨架遮罩接管并在底层完成贴底定位，避免 160ms/420ms 在可见状态下二次抢跳
   React.useEffect(() => {
+    cancelSmoothScroll();
     following.current = true;
     distanceFromAnswers.current = 0;
     contentHeight.current = 0;
     viewportHeight.current = 0;
+    scrollOffsetY.current = 0;
+    footerLaidOutRef.current = false;
+    userInteractedRef.current = false;
+    initialPinUntilRef.current = 0;
     setShowJump(false);
-  }, [session.id]);
+  }, [cancelSmoothScroll, session.id]);
 
   // App 从后台回来时，如果原本就在追底，再贴一次
   React.useEffect(() => {
@@ -731,20 +874,39 @@ function ChatScreenInner({
     }
   }, [initialPositioned, state.detailLoading, turns]);
 
+  const commitInitialPosition = React.useCallback((): void => {
+    if (contentHeight.current > 0 && viewportHeight.current > 0) {
+      const finalOffset = Math.max(0, contentHeight.current - viewportHeight.current);
+      scrollOffsetY.current = finalOffset;
+      programmaticUntil.current = Date.now() + 260;
+      listRef.current?.scrollToOffset({ offset: finalOffset, animated: false });
+    } else {
+      programmaticUntil.current = Date.now() + 260;
+      listRef.current?.scrollToEnd({ animated: false });
+    }
+    following.current = true;
+    setShowJump(false);
+    // 揭开骨架后继续开启 900ms 延迟追底保护，承接冷启动缓存快照升级为完整详情时的高度补涨
+    initialPinUntilRef.current = Date.now() + INITIAL_PIN_LOCK_MS;
+    setInitialPositioned(true);
+  }, []);
+
   const schedulePositionCommit = React.useCallback((): void => {
     if (initialPositioned || !transitionReady || state.detailLoading || turns.length === 0) return;
     if (contentHeight.current <= 0 || viewportHeight.current <= 0) return;
     const offset = Math.max(0, contentHeight.current - viewportHeight.current);
+    scrollOffsetY.current = offset;
+    programmaticUntil.current = Date.now() + 200;
     listRef.current?.scrollToOffset({ offset, animated: false });
+    // 必须等到 ListFooterComponent 真实挂载完成（代表最后一条助手消息已进树），
+    // 再等 96ms 高度稳定窗后才揭开骨架，杜绝停在最后一条用户输入上
+    if (!footerLaidOutRef.current) return;
     if (positionSettleTimer.current) clearTimeout(positionSettleTimer.current);
-    // 等待短稳定窗口，让连续 batch 渲染导致的高度增长在骨架罩底下一次对齐，揭开后不二次跳动
     positionSettleTimer.current = setTimeout(() => {
       positionSettleTimer.current = null;
-      const finalOffset = Math.max(0, contentHeight.current - viewportHeight.current);
-      listRef.current?.scrollToOffset({ offset: finalOffset, animated: false });
-      setInitialPositioned(true);
-    }, 48);
-  }, [initialPositioned, transitionReady, state.detailLoading, turns.length]);
+      commitInitialPosition();
+    }, 96);
+  }, [commitInitialPosition, initialPositioned, transitionReady, state.detailLoading, turns.length]);
 
   // 仅在 FlatList 已真实挂载且不再 detailLoading 后才启动兜底超时，彻底消除挂载瞬间抢跑闪烁
   React.useEffect(() => {
@@ -756,14 +918,8 @@ function ChatScreenInner({
         clearTimeout(positionSettleTimer.current);
         positionSettleTimer.current = null;
       }
-      if (contentHeight.current > 0 && viewportHeight.current > 0) {
-        const finalOffset = Math.max(0, contentHeight.current - viewportHeight.current);
-        listRef.current?.scrollToOffset({ offset: finalOffset, animated: false });
-      } else {
-        listRef.current?.scrollToEnd({ animated: false });
-      }
-      setInitialPositioned(true);
-    }, 260);
+      commitInitialPosition();
+    }, 520);
     return () => {
       if (positionFallbackTimer.current) {
         clearTimeout(positionFallbackTimer.current);
@@ -774,7 +930,15 @@ function ChatScreenInner({
         positionSettleTimer.current = null;
       }
     };
-  }, [initialPositioned, transitionReady, session.id, state.detailLoading, turns.length, schedulePositionCommit]);
+  }, [
+    commitInitialPosition,
+    initialPositioned,
+    transitionReady,
+    session.id,
+    state.detailLoading,
+    turns.length,
+    schedulePositionCommit,
+  ]);
 
   const skeletonShouldCover =
     !transitionReady ||
@@ -791,7 +955,8 @@ function ChatScreenInner({
     if (!skeletonMounted) return;
     const anim = Animated.timing(skeletonOpacity, {
       toValue: 0,
-      duration: 130,
+      duration: 220,
+      easing: Easing.bezier(0.22, 1, 0.36, 1),
       useNativeDriver: true,
     });
     anim.start(({ finished }) => {
@@ -827,6 +992,7 @@ function ChatScreenInner({
   const handleScroll = React.useCallback(
     (event: NativeSyntheticEvent<NativeScrollEvent>): void => {
       const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
+      scrollOffsetY.current = contentOffset.y;
       const distance = Math.max(
         0,
         contentSize.height - contentOffset.y - layoutMeasurement.height,
@@ -834,7 +1000,12 @@ function ChatScreenInner({
       distanceFromAnswers.current = distance;
       // 只有列表真实收到触摸后才认拖拽，避免测量修正/程序滚动误冻结追底。
       if (userDragging.current && distance > 24) following.current = false;
-      const nextJump = distance > 220;
+      const inInitialPin = shouldStayPinnedToBottom(
+        Date.now(),
+        initialPinUntilRef.current,
+        userInteractedRef.current,
+      );
+      const nextJump = !inInitialPin && distance > 220;
       setShowJump((current) => (current === nextJump ? current : nextJump));
       const nextScrolled = contentOffset.y > 8;
       setScrolled((current) => (current === nextScrolled ? current : nextScrolled));
@@ -844,8 +1015,11 @@ function ChatScreenInner({
 
   const handleTouchStart = React.useCallback((): void => {
     touchActive.current = true;
+    userInteractedRef.current = true;
+    initialPinUntilRef.current = 0;
     programmaticUntil.current = 0;
-  }, []);
+    cancelSmoothScroll();
+  }, [cancelSmoothScroll]);
 
   const handleTouchEnd = React.useCallback((): void => {
     touchActive.current = false;
@@ -1045,6 +1219,7 @@ function ChatScreenInner({
     markPlanTurnApprovedId(turnId);
     setApprovedPlanTurnIds((prev) => ({ ...prev, [turnId]: true }));
     setActivePlanTurnId(null);
+    scheduleSmoothScrollAfterPlanApprove();
 
     // 必须在 send 之前由 store.approveAndExecutePlan await setPermission，避免完整宿主权限竞态
     const saved = planRestore.current;
@@ -1073,7 +1248,7 @@ function ChatScreenInner({
       .finally(() => {
         approvingPlanRef.current = false;
       });
-  }, []);
+  }, [scheduleSmoothScrollAfterPlanApprove]);
 
   const revisePlanTurn = React.useCallback((): void => {
     if (!planMode) enterPlanMode();
@@ -1301,10 +1476,14 @@ function ChatScreenInner({
   const handleOpenNativePlanReview = React.useCallback((approval: Approval): void => {
     setActiveNativePlanApproval(approval);
   }, []);
-  const handleApproveNativePlan = React.useCallback((approval: Approval): void => {
-    setActiveNativePlanApproval(null);
-    void store.answerPlanReview(approval.id, 'approve');
-  }, []);
+  const handleApproveNativePlan = React.useCallback(
+    (approval: Approval): void => {
+      setActiveNativePlanApproval(null);
+      scheduleSmoothScrollAfterPlanApprove();
+      void store.answerPlanReview(approval.id, 'approve');
+    },
+    [scheduleSmoothScrollAfterPlanApprove],
+  );
 
   const renderTurn = React.useCallback(
     ({ item, index }: { item: Turn; index: number }): React.ReactElement => {
@@ -1442,6 +1621,27 @@ function ChatScreenInner({
     [approvedPlanTurnIds, planTurnIds, state.approvals],
   );
 
+  const engineSwitchMotion = useCollapsibleMotion(state.engine.mode === 'starting-proot', 52);
+  const readOnlyBannerMotion = useCollapsibleMotion(readOnly || Boolean(pendingReturn), 54);
+  const planBannerMotion = useCollapsibleMotion(effectivePlanMode, 52);
+  const engineSwitchProgressAnim = React.useRef(new Animated.Value(32)).current;
+  React.useEffect(() => {
+    if (state.engine.mode !== 'starting-proot') return;
+    const pct = Math.max(12, Math.min(98, state.engine.progress > 0 ? state.engine.progress : 32));
+    Animated.timing(engineSwitchProgressAnim, {
+      toValue: pct,
+      duration: 320,
+      easing: Easing.bezier(0.22, 1, 0.36, 1),
+      useNativeDriver: false,
+    }).start();
+  }, [engineSwitchProgressAnim, state.engine.mode, state.engine.progress]);
+
+  const handleFooterLayout = React.useCallback((): void => {
+    if (footerLaidOutRef.current) return;
+    footerLaidOutRef.current = true;
+    schedulePositionCommit();
+  }, [schedulePositionCommit]);
+
   return (
     <View style={styles.root}>
       <View
@@ -1565,7 +1765,7 @@ function ChatScreenInner({
       </View>
 
       <SmoothKeyboardAvoid style={[styles.bodyWrap, { marginTop: headerH }]}>
-        {state.engine.mode === 'starting-proot' ? (
+        <CollapsibleReveal motion={engineSwitchMotion}>
           <View style={styles.engineSwitchBanner}>
             <View style={styles.engineSwitchRow}>
               <Text style={styles.engineSwitchText}>
@@ -1578,74 +1778,75 @@ function ChatScreenInner({
               ) : null}
             </View>
             <View style={styles.engineSwitchTrack}>
-              <View
+              <Animated.View
                 style={[
                   styles.engineSwitchFill,
                   {
-                    width: `${Math.max(
-                      12,
-                      Math.min(98, state.engine.progress > 0 ? state.engine.progress : 32),
-                    )}%`,
+                    width: engineSwitchProgressAnim.interpolate({
+                      inputRange: [0, 100],
+                      outputRange: ['0%', '100%'],
+                    }),
                   },
                 ]}
               />
             </View>
           </View>
-        ) : null}
-        {readOnly ? (
-          <View style={styles.readOnlyWrap}>
-            <Pressable onPress={resumeOnActiveSide}>
-              <Text style={styles.readOnly}>{readOnlyText}</Text>
-            </Pressable>
-            {!link && foreignEngine === 'light' ? (
+        </CollapsibleReveal>
+        <CollapsibleReveal motion={readOnlyBannerMotion}>
+          {readOnly ? (
+            <View style={styles.readOnlyWrap}>
+              <Pressable onPress={resumeOnActiveSide}>
+                <Text style={styles.readOnly}>{readOnlyText}</Text>
+              </Pressable>
+              {!link && foreignEngine === 'light' ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="用完整模式继续这个会话"
+                  onPress={continueInFull}
+                  style={({ pressed }) => [styles.readOnlyAction, pressed && { opacity: 0.7 }]}
+                >
+                  <Text style={styles.readOnlyActionText}>用完整模式继续这个会话 ›</Text>
+                </Pressable>
+              ) : null}
+              {link?.activeSide === 'full' && state.engine.mode === 'light' ? (
+                link.pendingReturn ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="重试自动切回快速"
+                    onPress={() => void store.retryPendingReturn(link.id)}
+                    style={({ pressed }) => [styles.readOnlyAction, pressed && { opacity: 0.7 }]}
+                  >
+                    <Text style={styles.readOnlyActionText}>重试切回快速（不会重复追加）›</Text>
+                  </Pressable>
+                ) : (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="用快速模式继续这个会话"
+                    onPress={() => void store.continueFullInLightFromLight(link.fullSessionId ?? link.id)}
+                    style={({ pressed }) => [styles.readOnlyAction, pressed && { opacity: 0.7 }]}
+                  >
+                    <Text style={styles.readOnlyActionText}>用快速模式继续这个会话（复制上下文）›</Text>
+                  </Pressable>
+                )
+              ) : null}
+            </View>
+          ) : pendingReturn ? (
+            <View style={styles.readOnlyWrap}>
+              <Text style={styles.readOnly}>
+                自动切回快速未完成：{pendingReturn.error ?? '未知原因'}。这一轮正文仍在完整会话里，重试不会重复追加。
+              </Text>
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="用完整模式继续这个会话"
-                onPress={continueInFull}
+                accessibilityLabel="重试自动切回快速"
+                onPress={() => void store.retryPendingReturn(link?.id)}
                 style={({ pressed }) => [styles.readOnlyAction, pressed && { opacity: 0.7 }]}
               >
-                <Text style={styles.readOnlyActionText}>用完整模式继续这个会话 ›</Text>
+                <Text style={styles.readOnlyActionText}>重试切回快速 ›</Text>
               </Pressable>
-            ) : null}
-            {link?.activeSide === 'full' && state.engine.mode === 'light' ? (
-              link.pendingReturn ? (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="重试自动切回快速"
-                  onPress={() => void store.retryPendingReturn(link.id)}
-                  style={({ pressed }) => [styles.readOnlyAction, pressed && { opacity: 0.7 }]}
-                >
-                  <Text style={styles.readOnlyActionText}>重试切回快速（不会重复追加）›</Text>
-                </Pressable>
-              ) : (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="用快速模式继续这个会话"
-                  onPress={() => void store.continueFullInLightFromLight(link.fullSessionId ?? link.id)}
-                  style={({ pressed }) => [styles.readOnlyAction, pressed && { opacity: 0.7 }]}
-                >
-                  <Text style={styles.readOnlyActionText}>用快速模式继续这个会话（复制上下文）›</Text>
-                </Pressable>
-              )
-            ) : null}
-          </View>
-        ) : null}
-        {!readOnly && pendingReturn ? (
-          <View style={styles.readOnlyWrap}>
-            <Text style={styles.readOnly}>
-              自动切回快速未完成：{pendingReturn.error ?? '未知原因'}。这一轮正文仍在完整会话里，重试不会重复追加。
-            </Text>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="重试自动切回快速"
-              onPress={() => void store.retryPendingReturn(link?.id)}
-              style={({ pressed }) => [styles.readOnlyAction, pressed && { opacity: 0.7 }]}
-            >
-              <Text style={styles.readOnlyActionText}>重试切回快速 ›</Text>
-            </Pressable>
-          </View>
-        ) : null}
-        {effectivePlanMode ? (
+            </View>
+          ) : null}
+        </CollapsibleReveal>
+        <CollapsibleReveal motion={planBannerMotion}>
           <View style={styles.planBanner}>
             <Text style={styles.planBannerText}>
               {state.engineKind === 'light'
@@ -1673,6 +1874,7 @@ function ChatScreenInner({
                   clearSessionPlanPending(session.id);
                   setPlanMode(false);
                   setPlanEnforced(true);
+                  scheduleSmoothScrollAfterPlanApprove();
                   const fallbackRestore =
                     !saved?.permission && state.engineKind !== 'light' && session.permission === 'plan'
                       ? state.defaultPermission && state.defaultPermission !== 'plan'
@@ -1705,7 +1907,7 @@ function ChatScreenInner({
               </Pressable>
             </View>
           </View>
-        ) : null}
+        </CollapsibleReveal>
         <View style={styles.listWrap}>
           {transitionReady ? (
             <FlatList
@@ -1730,13 +1932,25 @@ function ChatScreenInner({
               scrollEventThrottle={8}
               keyboardShouldPersistTaps="handled"
               keyboardDismissMode="on-drag"
-              initialNumToRender={Math.max(6, Math.min(turns.length, 10))}
-              maxToRenderPerBatch={4}
+              initialNumToRender={Math.max(8, Math.min(turns.length, 16))}
+              maxToRenderPerBatch={initialPositioned ? 4 : 12}
               windowSize={5}
               updateCellsBatchingPeriod={16}
               removeClippedSubviews={false}
-              ListFooterComponent={<View style={styles.listFooter} />}
-              maintainVisibleContentPosition={initialPositioned && showJump ? { minIndexForVisible: 0 } : undefined}
+              ListFooterComponent={
+                <View style={styles.listFooter} onLayout={handleFooterLayout} />
+              }
+              maintainVisibleContentPosition={
+                initialPositioned &&
+                showJump &&
+                !shouldStayPinnedToBottom(
+                  Date.now(),
+                  initialPinUntilRef.current,
+                  userInteractedRef.current,
+                )
+                  ? { minIndexForVisible: 0 }
+                  : undefined
+              }
             />
           ) : null}
 
@@ -1754,10 +1968,7 @@ function ChatScreenInner({
               visible={showJump}
               running={running}
               onPress={() => {
-                following.current = true;
-                userDragging.current = false;
-                setShowJump(false);
-                scrollToLatest(true, true);
+                smoothScrollToBottom();
               }}
             />
           </View>
@@ -1875,6 +2086,7 @@ function ChatScreenInner({
               ? () => {
                   const target = activeNativePlanApproval;
                   setActiveNativePlanApproval(null);
+                  scheduleSmoothScrollAfterPlanApprove();
                   void store.answerPlanReview(target.id, 'approve');
                 }
               : activePlanReview && activePlanReview.status === 'pending' && !running
