@@ -35,9 +35,12 @@ import {
   shouldSuppressAutoScroll,
 } from './chat/collapsibleMotion';
 import {
+  INITIAL_VISIBLE_TURNS,
+  LOAD_OLDER_TURNS_STEP,
   SMOOTH_SEND_SCROLL_LOCK_MS,
   shouldAnimateTurnEntrance,
   shouldDeferHardScroll,
+  sliceRecentTurnsWindow,
 } from './chat/sendMotion';
 import { CollapsibleReveal, useCollapsibleMotion } from './chat/useCollapsibleMotion';
 import {
@@ -293,6 +296,10 @@ function ChatScreenInner({
   const approvingPlanRef = React.useRef(false);
   const [selectionResetKey, setSelectionResetKey] = React.useState(0);
   const [initialPositioned, setInitialPositioned] = React.useState(false);
+  const [visibleTurnLimit, setVisibleTurnLimit] = React.useState(INITIAL_VISIBLE_TURNS);
+  const footerLaidOutRef = React.useRef(false);
+  const footerBottomRef = React.useRef(0);
+  const trailingScrollTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const [skeletonMounted, setSkeletonMounted] = React.useState(false);
   const skeletonOpacity = React.useRef(new Animated.Value(1)).current;
   const positionSettleTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -390,6 +397,14 @@ function ChatScreenInner({
     () => (state.engineKind === 'remote' ? stripEngineNoticeTurns(session.turns) : session.turns),
     [session.turns, state.engineKind],
   );
+  // 尾窗优先渲染：默认挂载最近 16 轮，保证末条长助手回复首帧完整测量直接落底，更早历史按需展开
+  const turnWindow = React.useMemo(
+    () => sliceRecentTurnsWindow(turns, visibleTurnLimit),
+    [turns, visibleTurnLimit],
+  );
+  const visibleTurns = turnWindow.items;
+  const turnWindowStart = turnWindow.startIndex;
+  const hiddenOlderTurns = turnWindow.hiddenCount;
   // 生成文件面板：打开时才算，避免每个 token 扫全历史工具结果，并校验文件是否仍存在。
   const openGeneratedFiles = React.useCallback((): void => {
     setFilesOpen(true);
@@ -598,11 +613,29 @@ function ChatScreenInner({
       if (shouldSuppressAutoScroll(now, suppressAutoScrollUntilRef.current, nextForce)) return;
       if (!nextAnimated && !nextForce && shouldDeferHardScroll(now, smoothScrollUntilRef.current)) return;
       if (!nextForce && !following.current) return;
-      // 流式阶段节流贴底滚动，避免每次文本或展开状态微变都抢占 UI 线程帧
-      if (!nextForce && !nextAnimated && now - lastAutoScrollAt.current < 90) return;
+      // 流式阶段节流改为尾随补帧而非直接丢弃，避免重开后 sessions.get 补齐高度时吞掉最后一次滚底
+      const sinceLast = now - lastAutoScrollAt.current;
+      if (!nextForce && !nextAnimated && sinceLast < 90) {
+        if (!trailingScrollTimerRef.current) {
+          trailingScrollTimerRef.current = setTimeout(() => {
+            trailingScrollTimerRef.current = null;
+            scrollToLatest(false, false);
+          }, 90 - sinceLast);
+        }
+        return;
+      }
       lastAutoScrollAt.current = now;
       programmaticUntil.current = now + (nextAnimated ? 700 : 150);
-      listRef.current?.scrollToEnd({ animated: nextAnimated });
+      // 绕开 FlatList.scrollToEnd 内部的 getCellMetricsApprox 估算误差，优先按真实内容高度滚到底
+      const targetHeight = Math.max(contentHeight.current, footerBottomRef.current);
+      if (targetHeight > 0 && viewportHeight.current > 0) {
+        listRef.current?.scrollToOffset({
+          offset: Math.max(0, targetHeight - viewportHeight.current),
+          animated: nextAnimated,
+        });
+      } else {
+        listRef.current?.scrollToEnd({ animated: nextAnimated });
+      }
     });
   }, []);
 
@@ -632,6 +665,10 @@ function ChatScreenInner({
 
   React.useEffect(() => {
     return () => {
+      if (trailingScrollTimerRef.current) {
+        clearTimeout(trailingScrollTimerRef.current);
+        trailingScrollTimerRef.current = null;
+      }
       for (const timer of settleScrollTimers.current) clearTimeout(timer);
       settleScrollTimers.current = [];
     };
@@ -653,6 +690,9 @@ function ChatScreenInner({
     distanceFromAnswers.current = 0;
     contentHeight.current = 0;
     viewportHeight.current = 0;
+    footerLaidOutRef.current = false;
+    footerBottomRef.current = 0;
+    setVisibleTurnLimit(INITIAL_VISIBLE_TURNS);
     setShowJump(false);
   }, [session.id]);
 
@@ -734,16 +774,26 @@ function ChatScreenInner({
   const schedulePositionCommit = React.useCallback((): void => {
     if (initialPositioned || !transitionReady || state.detailLoading || turns.length === 0) return;
     if (contentHeight.current <= 0 || viewportHeight.current <= 0) return;
-    const offset = Math.max(0, contentHeight.current - viewportHeight.current);
-    listRef.current?.scrollToOffset({ offset, animated: false });
+    const snapBottom = (): void => {
+      const targetHeight = Math.max(contentHeight.current, footerBottomRef.current);
+      if (targetHeight > 0 && viewportHeight.current > 0) {
+        listRef.current?.scrollToOffset({
+          offset: Math.max(0, targetHeight - viewportHeight.current),
+          animated: false,
+        });
+      } else {
+        listRef.current?.scrollToEnd({ animated: false });
+      }
+    };
+    snapBottom();
+    // 等 ListFooterComponent 真实布局完成（确保末条助手回复已完整测量进树）再稳定 80ms 揭开骨架
+    if (!footerLaidOutRef.current) return;
     if (positionSettleTimer.current) clearTimeout(positionSettleTimer.current);
-    // 等待短稳定窗口，让连续 batch 渲染导致的高度增长在骨架罩底下一次对齐，揭开后不二次跳动
     positionSettleTimer.current = setTimeout(() => {
       positionSettleTimer.current = null;
-      const finalOffset = Math.max(0, contentHeight.current - viewportHeight.current);
-      listRef.current?.scrollToOffset({ offset: finalOffset, animated: false });
+      snapBottom();
       setInitialPositioned(true);
-    }, 48);
+    }, 80);
   }, [initialPositioned, transitionReady, state.detailLoading, turns.length]);
 
   // 仅在 FlatList 已真实挂载且不再 detailLoading 后才启动兜底超时，彻底消除挂载瞬间抢跑闪烁
@@ -756,14 +806,17 @@ function ChatScreenInner({
         clearTimeout(positionSettleTimer.current);
         positionSettleTimer.current = null;
       }
-      if (contentHeight.current > 0 && viewportHeight.current > 0) {
-        const finalOffset = Math.max(0, contentHeight.current - viewportHeight.current);
-        listRef.current?.scrollToOffset({ offset: finalOffset, animated: false });
+      const targetHeight = Math.max(contentHeight.current, footerBottomRef.current);
+      if (targetHeight > 0 && viewportHeight.current > 0) {
+        listRef.current?.scrollToOffset({
+          offset: Math.max(0, targetHeight - viewportHeight.current),
+          animated: false,
+        });
       } else {
         listRef.current?.scrollToEnd({ animated: false });
       }
       setInitialPositioned(true);
-    }, 260);
+    }, 450);
     return () => {
       if (positionFallbackTimer.current) {
         clearTimeout(positionFallbackTimer.current);
@@ -1308,7 +1361,8 @@ function ChatScreenInner({
 
   const renderTurn = React.useCallback(
     ({ item, index }: { item: Turn; index: number }): React.ReactElement => {
-      const meta = timelineMeta.byIndex[index];
+      const realIndex = turnWindowStart + index;
+      const meta = timelineMeta.byIndex[realIndex];
       const planState = meta?.planState ?? null;
       const previousUserTurnId = meta?.previousUserTurnId;
       const previousUserText = meta?.previousUserText;
@@ -1339,7 +1393,7 @@ function ChatScreenInner({
           speechSupported={state.speechSupported}
           speakingTurnId={state.speakingTurnId}
           onToggleSpeak={handleToggleSpeak}
-          isPastTurn={index < turns.length - 1}
+          isPastTurn={realIndex < turns.length - 1}
           interactiveDisabled={readOnly}
           lastStreamActivityAt={item.status === 'streaming' ? state.lastStreamActivityAt : undefined}
           onRegenerate={
@@ -1348,7 +1402,7 @@ function ChatScreenInner({
               : undefined
           }
           fallbackDurationMs={
-            index === lastAssistantIndex && item.status !== 'streaming' && session.updatedAt > item.createdAt
+            realIndex === lastAssistantIndex && item.status !== 'streaming' && session.updatedAt > item.createdAt
               ? session.updatedAt - item.createdAt
               : undefined
           }
@@ -1374,6 +1428,7 @@ function ChatScreenInner({
       state.speechSupported,
       state.speakingTurnId,
       timelineMeta,
+      turnWindowStart,
       turns.length,
     ],
   );
@@ -1433,13 +1488,31 @@ function ChatScreenInner({
     [foreignEngine, resumeOnActiveSide, state.detailLoading, styles],
   );
 
+  const handleFooterLayout = React.useCallback(
+    (event: LayoutChangeEvent): void => {
+      if (turns.length === 0 || state.detailLoading) return;
+      footerBottomRef.current = event.nativeEvent.layout.y + event.nativeEvent.layout.height;
+      footerLaidOutRef.current = true;
+      if (!initialPositioned) {
+        schedulePositionCommit();
+      }
+    },
+    [initialPositioned, schedulePositionCommit, state.detailLoading, turns.length],
+  );
+
+  const handleLoadOlderTurns = React.useCallback((): void => {
+    following.current = false;
+    setVisibleTurnLimit((n) => n + LOAD_OLDER_TURNS_STEP);
+  }, []);
+
   const listExtraData = React.useMemo(
     () => ({
       approvals: state.approvals,
       planTurnIds,
       approvedPlanTurnIds,
+      turnWindowStart,
     }),
-    [approvedPlanTurnIds, planTurnIds, state.approvals],
+    [approvedPlanTurnIds, planTurnIds, state.approvals, turnWindowStart],
   );
 
   return (
@@ -1711,11 +1784,25 @@ function ChatScreenInner({
             <FlatList
               ref={listRef}
               style={[styles.list, turns.length > 0 && !initialPositioned && { opacity: 0 }]}
-              data={turns}
+              data={visibleTurns}
               renderItem={renderTurn}
-              keyExtractor={(turn, index) => `${turn.id ?? turn.runId ?? 'turn'}#${index}`}
+              keyExtractor={(turn, index) => `${turn.id ?? turn.runId ?? 'turn'}#${turnWindowStart + index}`}
               extraData={listExtraData}
               ItemSeparatorComponent={TurnSeparator}
+              ListHeaderComponent={
+                hiddenOlderTurns > 0 ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`查看更早的 ${hiddenOlderTurns} 条消息`}
+                    onPress={handleLoadOlderTurns}
+                    style={({ pressed }) => [styles.loadOlderBtn, pressed && { opacity: 0.7 }]}
+                  >
+                    <Text style={styles.loadOlderText}>
+                      查看更早的 {hiddenOlderTurns} 条消息
+                    </Text>
+                  </Pressable>
+                ) : null
+              }
               ListEmptyComponent={renderEmpty}
               contentContainerStyle={styles.listContent}
               onLayout={handleListLayout}
@@ -1730,12 +1817,14 @@ function ChatScreenInner({
               scrollEventThrottle={8}
               keyboardShouldPersistTaps="handled"
               keyboardDismissMode="on-drag"
-              initialNumToRender={Math.max(6, Math.min(turns.length, 10))}
-              maxToRenderPerBatch={4}
-              windowSize={5}
+              initialNumToRender={Math.max(1, visibleTurns.length)}
+              maxToRenderPerBatch={Math.max(6, visibleTurns.length)}
+              windowSize={7}
               updateCellsBatchingPeriod={16}
               removeClippedSubviews={false}
-              ListFooterComponent={<View style={styles.listFooter} />}
+              ListFooterComponent={
+                <View style={styles.listFooter} onLayout={handleFooterLayout} />
+              }
               maintainVisibleContentPosition={initialPositioned && showJump ? { minIndexForVisible: 0 } : undefined}
             />
           ) : null}
@@ -2117,6 +2206,17 @@ const createStyles = ({ palette: c, resolved }: Theme) =>
     paddingBottom: space.xxl + space.md,
   },
   listFooter: { height: 44 },
+  loadOlderBtn: {
+    alignSelf: 'center',
+    marginBottom: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+    borderRadius: radius.pill,
+    backgroundColor: c.glass,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: c.border,
+  },
+  loadOlderText: { color: c.textDim, fontSize: 12, fontWeight: '500' },
   turnSeparator: { height: 14 },
   jumpWrap: { position: 'absolute', right: space.lg, bottom: space.lg },
 
