@@ -22,7 +22,7 @@ import { MarkdownView } from '../MarkdownView';
 import { font, radius, useTheme, useThemedStyles, type Theme } from '../theme';
 import { BrandIcon, type BrandIconName } from '../components/BrandIcon';
 import { useStoreSelector } from '../useStore';
-import { ApprovalCard } from './ApprovalCard';
+import { ApprovalCardSlot } from './ApprovalCard';
 import { CapabilityCard } from './CapabilityCard';
 import { PlanCard } from './PlanCard';
 import { ReadonlyQaCard } from './ReadonlyQaCard';
@@ -420,6 +420,7 @@ function renderBlock(
   onApproveNativePlan?: (approval: Approval) => void,
   onToggleExpand?: () => void,
   turnId?: string,
+  onTextSettled?: () => void,
 ): React.ReactElement | null {
   switch (block.kind) {
     case 'thinking':
@@ -451,6 +452,7 @@ function renderBlock(
           streaming={live && !block.done}
           turnId={turnId}
           streamKey={block.id}
+          onSettled={onTextSettled}
           fontScale={fontScale}
           selectionResetKey={selectionResetKey}
         />
@@ -490,10 +492,12 @@ function renderBlock(
           />
         );
       }
-      return view.mode === 'interactive' ? (
-        <ApprovalCard key={block.id} approval={view.approval} disabled={interactiveDisabled} />
-      ) : (
-        <ReadonlyQaCard key={block.id} qa={view.qa} />
+      return (
+        <ApprovalCardSlot
+          key={block.id}
+          view={view}
+          disabled={interactiveDisabled}
+        />
       );
     }
     case 'capability':
@@ -778,6 +782,53 @@ const AssistantTurn = React.memo(function AssistantTurn({
   );
 
   const completed = turn.status !== 'streaming';
+  const wasStreamingRef = React.useRef(!completed);
+  if (!completed) wasStreamingRef.current = true;
+  // 历史回合直接展示操作栏；实时流式回合等末段正文淡入定格后再柔润展示「复制 / 重生成」按钮
+  const [actionsReady, setActionsReady] = React.useState(completed);
+  const actionsOpacity = React.useRef(new Animated.Value(completed ? 1 : 0)).current;
+
+  const handleLastTextSettled = React.useCallback((): void => {
+    setActionsReady(true);
+  }, []);
+
+  React.useEffect(() => {
+    if (!completed) {
+      setActionsReady(false);
+      actionsOpacity.setValue(0);
+      return;
+    }
+    if (!wasStreamingRef.current) {
+      setActionsReady(true);
+      actionsOpacity.setValue(1);
+      return;
+    }
+    if (actionsReady) return;
+    // 无正文或计划卡直接放行；有正文则等末段淡入结束，最长 460ms 兜底防卡死
+    const hasAnswerText = turn.blocks.some((b) => b.kind === 'text' && b.text.trim().length > 0);
+    if (!hasAnswerText || isPlanTurn) {
+      setActionsReady(true);
+      return;
+    }
+    const fallback = setTimeout(() => setActionsReady(true), 460);
+    return () => clearTimeout(fallback);
+  }, [actionsOpacity, actionsReady, completed, isPlanTurn, turn.blocks]);
+
+  React.useEffect(() => {
+    if (!completed || !actionsReady) return;
+    if (!wasStreamingRef.current) {
+      actionsOpacity.setValue(1);
+      return;
+    }
+    const anim = Animated.timing(actionsOpacity, {
+      toValue: 1,
+      duration: 220,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    });
+    anim.start();
+    return () => anim.stop();
+  }, [actionsOpacity, actionsReady, completed]);
   const visibleBlocks = React.useMemo(
     () => turn.blocks.filter((b) => !(b.kind === 'thinking' && !b.text.trim())),
     [turn.blocks],
@@ -964,7 +1015,7 @@ const AssistantTurn = React.memo(function AssistantTurn({
                     onApprove={handleApprovePlan}
                   />,
                 ]
-              : answerBlocks.map((b) => (
+              : answerBlocks.map((b, idx) => (
                   <React.Fragment key={b.id}>
                     {renderBlock(
                       b,
@@ -980,6 +1031,7 @@ const AssistantTurn = React.memo(function AssistantTurn({
                       undefined,
                       undefined,
                       turn.id,
+                      idx === answerBlocks.length - 1 ? handleLastTextSettled : undefined,
                     )}
                   </React.Fragment>
                 ))),
@@ -1026,8 +1078,8 @@ const AssistantTurn = React.memo(function AssistantTurn({
         <StreamingHeartbeat turn={turn} lastStreamActivityAt={lastStreamActivityAt} />
       ) : null}
 
-      {completed ? (
-        <>
+      {completed && actionsReady ? (
+        <Animated.View style={{ opacity: actionsOpacity }}>
           <AssistantActions
             text={answerText}
             userText={previousUserText}
@@ -1038,7 +1090,7 @@ const AssistantTurn = React.memo(function AssistantTurn({
             onToggleSpeak={handleToggleSpeak}
           />
           <TurnMetricsFooter turn={turn} fallbackDurationMs={fallbackDurationMs} />
-        </>
+        </Animated.View>
       ) : null}
     </View>
   );
@@ -1383,12 +1435,30 @@ function TurnViewImpl({
   );
 }
 
+function sameRelevantApprovals(
+  turn: Turn,
+  prevApprovals: Record<string, Approval>,
+  nextApprovals: Record<string, Approval>,
+): boolean {
+  if (prevApprovals === nextApprovals) return true;
+  for (const b of turn.blocks) {
+    if (b.kind === 'approval') {
+      if (prevApprovals[b.approvalId] !== nextApprovals[b.approvalId]) return false;
+      const callId = b.snapshot?.callId;
+      if (callId && prevApprovals[callId] !== nextApprovals[callId]) return false;
+    } else if (b.kind === 'tool' && b.name === 'ask_user_question') {
+      if (prevApprovals[b.id] !== nextApprovals[b.id]) return false;
+    }
+  }
+  return true;
+}
+
 function areTurnViewPropsEqual(prev: TurnViewProps, next: TurnViewProps): boolean {
   const prevSpeaking = prev.speakingTurnId === prev.turn.id;
   const nextSpeaking = next.speakingTurnId === next.turn.id;
   return (
     prev.turn === next.turn &&
-    prev.approvals === next.approvals &&
+    sameRelevantApprovals(prev.turn, prev.approvals, next.approvals) &&
     prev.fallbackDurationMs === next.fallbackDurationMs &&
     prev.expandProcess === next.expandProcess &&
     prev.fontScale === next.fontScale &&
