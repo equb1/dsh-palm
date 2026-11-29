@@ -1000,16 +1000,16 @@ export class Store {
       this.flushDeltas();
     };
     const elapsed = Date.now() - this.lastDeltaFlushAt;
-    // 首包即刻响应（<16ms TTFT）；持续流式期间按 ~24ms (~40fps) 平滑入队，
-    // 配合前端 60/120fps 墨水流动显影 Hook，消除大块突兀蹦字感。
-    if (elapsed >= 24) {
+    // 首包及安静期后首帧即刻响应（<16ms TTFT）；持续流式期间按 ~64ms (~15fps) 合并批次，
+    // 兼顾跟手度并减少 Markdown 重解析与列表布局抖动。
+    if (elapsed >= 64) {
       if (typeof requestAnimationFrame === 'function') {
         this.deltaFrame = requestAnimationFrame(run);
       } else {
         this.deltaTimer = setTimeout(run, 0);
       }
     } else {
-      this.deltaTimer = setTimeout(run, 24 - elapsed);
+      this.deltaTimer = setTimeout(run, 64 - elapsed);
     }
   }
 

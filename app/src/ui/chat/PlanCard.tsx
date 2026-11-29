@@ -1,10 +1,10 @@
 import React from 'react';
-import { Animated, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { type PlanTurnLifecycle } from '../../lib/planMode';
 import { BrandIcon } from '../components/BrandIcon';
 import { MarkdownView } from '../MarkdownView';
-import { motion, radius, space, useTheme, useThemedStyles, type Theme } from '../theme';
+import { radius, space, useTheme, useThemedStyles, type Theme } from '../theme';
 
 function extractPlanPreview(text: string): { text: string; totalLines: number; truncated: boolean } {
   const lines = text.split('\n');
@@ -46,20 +46,6 @@ export const PlanCard = React.memo(function PlanCard({
   const isStreaming = resolvedStatus === 'streaming';
   const isApproved = resolvedStatus === 'approved';
   const isSuperseded = resolvedStatus === 'superseded';
-  const badgeAnim = React.useRef(new Animated.Value(1)).current;
-  const prevStatusRef = React.useRef(resolvedStatus);
-  React.useEffect(() => {
-    if (prevStatusRef.current === resolvedStatus) return;
-    prevStatusRef.current = resolvedStatus;
-    badgeAnim.stopAnimation();
-    badgeAnim.setValue(0);
-    Animated.timing(badgeAnim, {
-      toValue: 1,
-      duration: 260,
-      easing: motion.easing.fluid,
-      useNativeDriver: true,
-    }).start();
-  }, [badgeAnim, resolvedStatus]);
   const preview = React.useMemo(() => {
     if (!isStreaming) return extractPlanPreview(text);
     const trimmed = text.trim();
@@ -109,7 +95,7 @@ export const PlanCard = React.memo(function PlanCard({
             </Text>
           </View>
         </View>
-        <Animated.View
+        <View
           style={[
             styles.badge,
             isApproved
@@ -117,12 +103,6 @@ export const PlanCard = React.memo(function PlanCard({
               : isSuperseded
                 ? styles.badgeSuperseded
                 : styles.badgePending,
-            {
-              opacity: badgeAnim.interpolate({ inputRange: [0, 1], outputRange: [0.45, 1] }),
-              transform: [
-                { scale: badgeAnim.interpolate({ inputRange: [0, 1], outputRange: [0.94, 1] }) },
-              ],
-            },
           ]}
         >
           <Text
@@ -137,7 +117,7 @@ export const PlanCard = React.memo(function PlanCard({
           >
             {isStreaming ? '生成中' : isApproved ? '已批准' : isSuperseded ? '已修改' : '待确认'}
           </Text>
-        </Animated.View>
+        </View>
       </View>
 
       <Pressable

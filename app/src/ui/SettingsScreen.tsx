@@ -856,9 +856,9 @@ export function SettingsScreen(): React.ReactElement {
             {batteryOk === true ? '已放行' : batteryOk === false ? '受限制（建议放行）' : '未知'}
           </Text>
           <Text style={styles.widgetGuideText}>
-            开启后，发出消息瞬间将启动前台保活通知与独立守护进程，防止切后台或锁屏后输出被系统切断。
+            开启后，发出消息瞬间将启动前台保活通知与原生后台网络流，防止切后台或锁屏后输出被系统冻结切断。
             {'\n'}
-            ColorOS / HyperOS / OriginOS 等国产系统可能会按 UID 整树冻结后台：建议同时在系统耗电管理设为「允许完全后台行为」，或在设置里开启「悬浮球 / 桌宠」保持后台活跃豁免。
+            国产系统可能仍会在息屏数分钟后强杀后台，建议在接下来的系统设置页中将 Crabstack 设为「不限制 / 允许后台运行」。
           </Text>
         </View>
 

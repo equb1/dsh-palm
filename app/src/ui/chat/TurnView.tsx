@@ -41,7 +41,6 @@ import {
 } from '../../lib/usageMetrics';
 
 import { shouldSyncLiveContent } from './collapsibleMotion';
-import { thinkingStableSnippet } from './sendMotion';
 import { CollapsibleReveal, useCollapsibleMotion } from './useCollapsibleMotion';
 
 function toolIconName(name: string): BrandIconName {
@@ -67,21 +66,21 @@ function ThinkingGlyph({ live }: { live: boolean }): React.ReactElement {
 
 function ThinkingDots(): React.ReactElement {
   const { palette } = useTheme();
-  const opacity = React.useRef(new Animated.Value(0.32)).current;
+  const opacity = React.useRef(new Animated.Value(0.35)).current;
 
   React.useEffect(() => {
     const animation = Animated.loop(
       Animated.sequence([
         Animated.timing(opacity, {
           toValue: 1,
-          duration: 1150,
-          easing: Easing.inOut(Easing.sin),
+          duration: 550,
+          easing: Easing.inOut(Easing.quad),
           useNativeDriver: true,
         }),
         Animated.timing(opacity, {
-          toValue: 0.32,
-          duration: 1150,
-          easing: Easing.inOut(Easing.sin),
+          toValue: 0.35,
+          duration: 550,
+          easing: Easing.inOut(Easing.quad),
           useNativeDriver: true,
         }),
       ]),
@@ -104,8 +103,17 @@ function ThinkingDots(): React.ReactElement {
   );
 }
 
-/** 折叠态思考单行摘要：按 ~950ms 冷静节拍采样 + 换句时柔润淡入上浮，彻底告别 40fps 狂跳 */
-const THINKING_PREVIEW_PACE_MS = 950;
+function thinkingPreviewLines(text: string, live?: boolean): string {
+  // O(1) 预览提取：避免流式时对 24k 字符全量 split('\n')
+  const slice = live ? text.slice(-240) : text.slice(0, 320);
+  const lines = slice
+    .trim()
+    .split('\n')
+    .map((l) => l.replace(/\*\*/g, '').trim())
+    .filter(Boolean);
+  if (live) return (lines[lines.length - 1] ?? '').slice(-120);
+  return (lines[0] ?? '').slice(0, 120);
+}
 
 const ThinkingRow = React.memo(function ThinkingRow({
   text,
@@ -159,55 +167,7 @@ const ThinkingRow = React.memo(function ThinkingRow({
     return () => clearTimeout(timer);
   }, [live, open, text]);
 
-  const rawSnippet = React.useMemo(
-    () => (open ? '' : thinkingStableSnippet(text, live)),
-    [open, text, live],
-  );
-  const [calmPreview, setCalmPreview] = React.useState(rawSnippet);
-  const lastPreviewAtRef = React.useRef<number>(rawSnippet ? Date.now() : 0);
-  const previewFade = React.useRef(new Animated.Value(1)).current;
-  const prevCalmRef = React.useRef(calmPreview);
-
-  React.useEffect(() => {
-    if (open) return;
-    if (!live || !calmPreview) {
-      lastPreviewAtRef.current = Date.now();
-      setCalmPreview(rawSnippet);
-      return;
-    }
-    if (rawSnippet === calmPreview) return;
-    const elapsed = Date.now() - lastPreviewAtRef.current;
-    if (elapsed >= THINKING_PREVIEW_PACE_MS) {
-      lastPreviewAtRef.current = Date.now();
-      setCalmPreview(rawSnippet);
-      return;
-    }
-    const timer = setTimeout(() => {
-      lastPreviewAtRef.current = Date.now();
-      setCalmPreview(rawSnippet);
-    }, THINKING_PREVIEW_PACE_MS - elapsed);
-    return () => clearTimeout(timer);
-  }, [calmPreview, live, open, rawSnippet]);
-
-  React.useEffect(() => {
-    const prev = prevCalmRef.current;
-    prevCalmRef.current = calmPreview;
-    if (!live || open || !calmPreview || !prev) return;
-    // 同一句话内的平滑延长不触发淡换；真正切换到下一条思考意群时才轻柔淡入上浮
-    if (calmPreview.startsWith(prev.slice(0, Math.min(8, prev.length)))) return;
-    previewFade.stopAnimation();
-    previewFade.setValue(0);
-    const anim = Animated.timing(previewFade, {
-      toValue: 1,
-      duration: 280,
-      easing: Easing.bezier(0.22, 1, 0.36, 1),
-      useNativeDriver: true,
-    });
-    anim.start();
-    return () => anim.stop();
-  }, [calmPreview, live, open, previewFade]);
-
-  const previewText = open ? '' : calmPreview;
+  const previewText = React.useMemo(() => (open ? '' : thinkingPreviewLines(text, live)), [open, text, live]);
   const motion = useCollapsibleMotion(open, 240);
   const canSyncLive = shouldSyncLiveContent(open, motion.phase);
   const displaySource = canSyncLive && live ? throttledLiveText : text;
@@ -239,27 +199,9 @@ const ThinkingRow = React.memo(function ThinkingRow({
           </Text>
           {live ? <ThinkingDots /> : null}
           {!open ? (
-            <Animated.Text
-              style={[
-                styles.rowText,
-                live && styles.rowTextLive,
-                {
-                  opacity: previewFade.interpolate({ inputRange: [0, 1], outputRange: [0.28, 1] }),
-                  transform: [
-                    {
-                      translateY: previewFade.interpolate({
-                        inputRange: [0, 1],
-                        outputRange: [3, 0],
-                      }),
-                    },
-                  ],
-                },
-              ]}
-              numberOfLines={1}
-              ellipsizeMode="tail"
-            >
+            <Text style={[styles.rowText, live && styles.rowTextLive]} numberOfLines={1}>
               {previewText}
-            </Animated.Text>
+            </Text>
           ) : (
             <View style={{ flex: 1 }} />
           )}
@@ -477,8 +419,6 @@ function renderBlock(
   onOpenNativePlanReview?: (approval: Approval) => void,
   onApproveNativePlan?: (approval: Approval) => void,
   onToggleExpand?: () => void,
-  allowInitialFlow = false,
-  turnKey?: string,
 ): React.ReactElement | null {
   switch (block.kind) {
     case 'thinking':
@@ -507,10 +447,7 @@ function renderBlock(
         <MarkdownView
           key={block.id}
           text={block.text}
-          streaming={live && !block.done}
-          allowInitialFlow={allowInitialFlow}
-          blockKey={turnKey ? `${turnKey}:${block.id}` : block.id}
-          turnKey={turnKey}
+          streaming={live}
           fontScale={fontScale}
           selectionResetKey={selectionResetKey}
         />
@@ -838,8 +775,6 @@ const AssistantTurn = React.memo(function AssistantTurn({
   );
 
   const completed = turn.status !== 'streaming';
-  const wasLiveTurnRef = React.useRef(!completed);
-  if (!completed) wasLiveTurnRef.current = true;
   const visibleBlocks = React.useMemo(
     () => turn.blocks.filter((b) => !(b.kind === 'thinking' && !b.text.trim())),
     [turn.blocks],
@@ -1011,7 +946,6 @@ const AssistantTurn = React.memo(function AssistantTurn({
                   onOpenNativePlanReview,
                   onApproveNativePlan,
                   onToggleThinking,
-                  wasLiveTurnRef.current,
                 )}
               </React.Fragment>
             )),
@@ -1037,13 +971,6 @@ const AssistantTurn = React.memo(function AssistantTurn({
                       undefined,
                       fontScale,
                       selectionResetKey,
-                      undefined,
-                      undefined,
-                      undefined,
-                      undefined,
-                      undefined,
-                      wasLiveTurnRef.current,
-                      turn.id,
                     )}
                   </React.Fragment>
                 ))),
@@ -1066,8 +993,6 @@ const AssistantTurn = React.memo(function AssistantTurn({
                   onOpenNativePlanReview,
                   onApproveNativePlan,
                   onToggleThinking,
-                  wasLiveTurnRef.current,
-                  turn.id,
                 )}
               </React.Fragment>
             )),
@@ -1230,7 +1155,7 @@ const TurnEntrance = React.memo(function TurnEntrance({
     if (!shouldPlay) return;
     const anim = Animated.timing(progress, {
       toValue: 1,
-      duration: 320,
+      duration: 220,
       easing: Easing.bezier(0.22, 1, 0.36, 1),
       useNativeDriver: true,
     });
@@ -1241,11 +1166,11 @@ const TurnEntrance = React.memo(function TurnEntrance({
   if (!shouldPlay) return children;
   const opacity = progress.interpolate({
     inputRange: [0, 1],
-    outputRange: [0.05, 1],
+    outputRange: [0.2, 1],
   });
   const translateY = progress.interpolate({
     inputRange: [0, 1],
-    outputRange: [8, 0],
+    outputRange: [12, 0],
   });
   return (
     <Animated.View style={{ opacity, transform: [{ translateY }] }}>

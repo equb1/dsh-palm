@@ -1,9 +1,7 @@
 import React from 'react';
 import {
   Alert,
-  Animated,
   Clipboard,
-  Easing,
   findNodeHandle,
   Image,
   Linking,
@@ -44,8 +42,7 @@ import {
   computeShareTableWeights,
   computeVisibleColumnRange,
 } from './markdown/tableLayout';
-import { sliceTextWithWaves, withColorAlpha, type TrailingWave } from './streaming/reveal';
-import { useFlowingText } from './streaming/useSmoothedText';
+import { useSmoothedText } from './streaming/useSmoothedText';
 
 type SyntaxStyles = Record<SyntaxKind, TextStyle>;
 
@@ -70,50 +67,13 @@ const MarkdownStylesContext = React.createContext<{
   styles: MarkdownStyles;
   syntax: SyntaxStyles;
   forShareCard: boolean;
-  textColor: string;
 } | null>(null);
 
-function useMarkdownStyles(): {
-  styles: MarkdownStyles;
-  syntax: SyntaxStyles;
-  forShareCard: boolean;
-  textColor: string;
-} {
+function useMarkdownStyles(): { styles: MarkdownStyles; syntax: SyntaxStyles; forShareCard: boolean } {
   const value = React.useContext(MarkdownStylesContext);
   if (!value) throw new Error('MarkdownView must be rendered inside its styles provider');
   return value;
 }
-
-/** 流式期间新浮现的独立块（标题/代码块/表格等）柔润淡入上浮，历史静态块零开销 */
-const FlowBlockEntrance = React.memo(function FlowBlockEntrance({
-  animate,
-  children,
-}: {
-  animate?: boolean;
-  children: React.ReactNode;
-}): React.ReactElement {
-  const progress = React.useRef(new Animated.Value(animate ? 0 : 1)).current;
-  const animatedRef = React.useRef(Boolean(animate));
-
-  React.useEffect(() => {
-    if (!animatedRef.current) return;
-    Animated.timing(progress, {
-      toValue: 1,
-      duration: 300,
-      easing: Easing.bezier(0.22, 1, 0.36, 1),
-      useNativeDriver: true,
-    }).start();
-  }, [progress]);
-
-  if (!animatedRef.current) return <>{children}</>;
-  const opacity = progress.interpolate({ inputRange: [0, 1], outputRange: [0.08, 1] });
-  const translateY = progress.interpolate({ inputRange: [0, 1], outputRange: [3, 0] });
-  return (
-    <Animated.View style={{ opacity, transform: [{ translateY }] }}>
-      {children}
-    </Animated.View>
-  );
-});
 
 /* ------------------------------------------------------------------ *
  * 剪贴板复制工具
@@ -277,103 +237,32 @@ function handleOpenUrl(url?: string): void {
     });
 }
 
-function renderFlowingContent(
-  content: string,
-  waves: readonly TrailingWave[],
-  color: string,
-): React.ReactNode {
-  if (waves.length === 0 || content.length === 0) {
-    return content;
-  }
-  const { solid, slices } = sliceTextWithWaves(content, waves);
-  if (slices.length === 0) return content;
-  return (
-    <>
-      {solid}
-      {slices.map((s, idx) => (
-        <Text key={idx} style={{ color: withColorAlpha(color, s.alpha) }}>
-          {s.text}
-        </Text>
-      ))}
-    </>
-  );
-}
-
-/** 将尾部渐显波段从右向左分配到末尾的若干行内 token（不破坏粗体/斜体等样式） */
-function distributeWavesToTokens(
-  tokens: readonly InlineToken[],
-  tailWaves: readonly TrailingWave[],
-): Map<number, TrailingWave[]> {
-  const result = new Map<number, TrailingWave[]>();
-  if (tailWaves.length === 0 || tokens.length === 0) return result;
-
-  // 展平需要从末尾消费的波段（按从后往前消费）
-  const remaining = tailWaves.map((w) => ({ len: Math.max(0, Math.floor(w.len)), alpha: w.alpha }));
-  let waveIdx = remaining.length - 1;
-
-  for (let ti = tokens.length - 1; ti >= 0 && waveIdx >= 0; ti -= 1) {
-    const tok = tokens[ti]!;
-    let tokRemain = tok.content.length;
-    if (tokRemain <= 0) continue;
-
-    const assigned: TrailingWave[] = [];
-    while (tokRemain > 0 && waveIdx >= 0) {
-      const w = remaining[waveIdx]!;
-      if (w.len <= 0) {
-        waveIdx -= 1;
-        continue;
-      }
-      const take = Math.min(tokRemain, w.len);
-      assigned.unshift({ len: take, alpha: w.alpha });
-      w.len -= take;
-      tokRemain -= take;
-      if (w.len <= 0) waveIdx -= 1;
-    }
-    if (assigned.length > 0) {
-      result.set(ti, assigned);
-    }
-  }
-  return result;
-}
-
 const InlineTokenSpans = React.memo(function InlineTokenSpans({
   text,
   baseStyle,
-  tailWaves,
+  trailingCursor,
 }: {
   text: string;
-  baseStyle?: StyleProp<TextStyle>;
-  tailWaves?: readonly TrailingWave[];
+  baseStyle?: object;
+  trailingCursor?: boolean;
 }): React.ReactElement {
-  const { styles, forShareCard, textColor } = useMarkdownStyles();
+  const { styles, forShareCard } = useMarkdownStyles();
   const tokens = parseInlineTokens(text);
-  const flatBase = StyleSheet.flatten(baseStyle);
-  const resolvedColor =
-    typeof flatBase?.color === 'string' && flatBase.color.length > 0
-      ? flatBase.color
-      : textColor;
-  const wavesByToken =
-    tailWaves && tailWaves.length > 0 ? distributeWavesToTokens(tokens, tailWaves) : null;
 
   return (
     <Text style={baseStyle}>
       {tokens.map((token, idx) => {
-        const tokWaves = wavesByToken?.get(idx);
         switch (token.type) {
           case 'bold':
             return (
               <Text key={idx} style={styles.bold}>
-                {tokWaves
-                  ? renderFlowingContent(token.content, tokWaves, resolvedColor)
-                  : token.content}
+                {token.content}
               </Text>
             );
           case 'italic':
             return (
               <Text key={idx} style={styles.italic}>
-                {tokWaves
-                  ? renderFlowingContent(token.content, tokWaves, resolvedColor)
-                  : token.content}
+                {token.content}
               </Text>
             );
           case 'strike':
@@ -422,15 +311,10 @@ const InlineTokenSpans = React.memo(function InlineTokenSpans({
               </Text>
             );
           default:
-            return (
-              <Text key={idx}>
-                {tokWaves
-                  ? renderFlowingContent(token.content, tokWaves, resolvedColor)
-                  : token.content}
-              </Text>
-            );
+            return <Text key={idx}>{token.content}</Text>;
         }
       })}
+      {trailingCursor ? <Text style={styles.cursorText}>{' ▍'}</Text> : null}
     </Text>
   );
 });
@@ -438,15 +322,15 @@ const InlineTokenSpans = React.memo(function InlineTokenSpans({
 const InlineText = React.memo(function InlineText({
   text,
   baseStyle,
-  tailWaves,
+  trailingCursor,
 }: {
   text: string;
-  baseStyle?: StyleProp<TextStyle>;
-  tailWaves?: readonly TrailingWave[];
+  baseStyle?: object;
+  trailingCursor?: boolean;
 }): React.ReactElement {
   return (
     <Text style={baseStyle}>
-      <InlineTokenSpans text={text} baseStyle={baseStyle} tailWaves={tailWaves} />
+      <InlineTokenSpans text={text} trailingCursor={trailingCursor} />
     </Text>
   );
 });
@@ -1301,16 +1185,10 @@ type TextStyleAlign = 'left' | 'center' | 'right' | 'justify' | 'auto';
 export interface MarkdownViewProps {
   text: string;
   style?: StyleProp<ViewStyle>;
-  /** 是否处于流式生成中 */
+  /** 是否处于流式生成中，为 true 时末尾显示脉冲光标 */
   streaming?: boolean;
   /** 兼容 isStreaming 属性 */
   isStreaming?: boolean;
-  /** 当前回合刚刚结束但块首次挂载时也允许柔润流入（历史回合为 false，零动画） */
-  allowInitialFlow?: boolean;
-  /** 块级稳定标识（用于单调高水位去重，防止思考/工具穿插后重播上文动画） */
-  blockKey?: string;
-  /** 回合稳定标识（用于前缀去重，避免服务端改 blockId 后重复播放动画） */
-  turnKey?: string;
   /** U7 对话字号倍率（1 = 标准） */
   fontScale?: number;
   /** 选中重置标识：改变时强制卸载原生选择器，快速取消选中 */
@@ -1324,75 +1202,15 @@ export interface MarkdownViewProps {
 type ProseBlockItem = Extract<BlockItem, { type: 'quote' | 'ul' | 'ol' | 'p' }>;
 
 type RenderSection =
-  | { kind: 'prose'; items: Array<{ block: ProseBlockItem; tailWaves?: readonly TrailingWave[] }> }
-  | { kind: 'block'; block: BlockItem; tailWaves?: readonly TrailingWave[] };
-
-function sameTailWaves(a?: readonly TrailingWave[], b?: readonly TrailingWave[]): boolean {
-  const al = a?.length ?? 0;
-  const bl = b?.length ?? 0;
-  if (al !== bl) return false;
-  for (let i = 0; i < al; i += 1) {
-    if (a![i]!.len !== b![i]!.len || Math.abs(a![i]!.alpha - b![i]!.alpha) > 0.005) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function blockVisibleTextLength(block: BlockItem): number {
-  switch (block.type) {
-    case 'p':
-    case 'quote':
-    case 'h1':
-    case 'h2':
-    case 'h3':
-      return block.text.length;
-    case 'ul':
-    case 'ol':
-      return block.items.reduce((sum, item) => sum + item.length + 1, 0);
-    case 'codeblock':
-      return block.code.length;
-    default:
-      return 0;
-  }
-}
+  | { kind: 'prose'; items: Array<{ block: ProseBlockItem; trailingCursor?: boolean }> }
+  | { kind: 'block'; block: BlockItem; trailingCursor?: boolean };
 
 function groupBlocksForContinuousSelection(
   blocks: BlockItem[],
-  tailWaves?: readonly TrailingWave[],
+  streaming: boolean,
 ): RenderSection[] {
-  // 把尾部渐显波段从最后一个块向左分配到跨段落块上，换行建新段落时上一段不会瞬间硬闪为 100% 实色
-  const wavesByBlock = new Map<number, TrailingWave[]>();
-  if (tailWaves && tailWaves.length > 0 && blocks.length > 0) {
-    const remaining = tailWaves.map((w) => ({ len: Math.max(0, Math.floor(w.len)), alpha: w.alpha }));
-    let waveIdx = remaining.length - 1;
-    for (let bi = blocks.length - 1; bi >= 0 && waveIdx >= 0; bi -= 1) {
-      let blockRemain = blockVisibleTextLength(blocks[bi]!);
-      if (blockRemain <= 0) continue;
-      const assigned: TrailingWave[] = [];
-      while (blockRemain > 0 && waveIdx >= 0) {
-        const w = remaining[waveIdx]!;
-        if (w.len <= 0) {
-          waveIdx -= 1;
-          continue;
-        }
-        const take = Math.min(blockRemain, w.len);
-        assigned.unshift({ len: take, alpha: w.alpha });
-        w.len -= take;
-        blockRemain -= take;
-        if (w.len <= 0) waveIdx -= 1;
-      }
-      if (assigned.length > 0) wavesByBlock.set(bi, assigned);
-      // 跨段落空行消耗 2 字符估算
-      if (waveIdx >= 0 && remaining[waveIdx]!.len > 0) {
-        remaining[waveIdx]!.len = Math.max(0, remaining[waveIdx]!.len - 2);
-        if (remaining[waveIdx]!.len <= 0) waveIdx -= 1;
-      }
-    }
-  }
-
   const sections: RenderSection[] = [];
-  let currentProse: Array<{ block: ProseBlockItem; tailWaves?: readonly TrailingWave[] }> = [];
+  let currentProse: Array<{ block: ProseBlockItem; trailingCursor?: boolean }> = [];
 
   const flushProse = (): void => {
     if (currentProse.length > 0) {
@@ -1403,7 +1221,8 @@ function groupBlocksForContinuousSelection(
 
   for (let i = 0; i < blocks.length; i++) {
     const block = blocks[i]!;
-    const itemWaves = wavesByBlock.get(i);
+    const isLast = i === blocks.length - 1;
+    const isTrailing = streaming && isLast;
 
     if (
       block.type === 'p' ||
@@ -1411,10 +1230,10 @@ function groupBlocksForContinuousSelection(
       block.type === 'ul' ||
       block.type === 'ol'
     ) {
-      currentProse.push({ block, tailWaves: itemWaves });
+      currentProse.push({ block, trailingCursor: isTrailing });
     } else {
       flushProse();
-      sections.push({ kind: 'block', block, tailWaves: itemWaves });
+      sections.push({ kind: 'block', block, trailingCursor: isTrailing });
     }
   }
   flushProse();
@@ -1467,12 +1286,12 @@ function sameBlockItem(a: BlockItem, b: BlockItem): boolean {
 
 function areContinuousProsePropsEqual(
   prev: {
-    items: Array<{ block: ProseBlockItem; tailWaves?: readonly TrailingWave[] }>;
+    items: Array<{ block: ProseBlockItem; trailingCursor?: boolean }>;
     selectionResetKey?: number;
     selectable?: boolean;
   },
   next: {
-    items: Array<{ block: ProseBlockItem; tailWaves?: readonly TrailingWave[] }>;
+    items: Array<{ block: ProseBlockItem; trailingCursor?: boolean }>;
     selectionResetKey?: number;
     selectable?: boolean;
   },
@@ -1487,7 +1306,7 @@ function areContinuousProsePropsEqual(
   for (let i = 0; i < prev.items.length; i += 1) {
     const a = prev.items[i]!;
     const b = next.items[i]!;
-    if (!sameTailWaves(a.tailWaves, b.tailWaves)) return false;
+    if (Boolean(a.trailingCursor) !== Boolean(b.trailingCursor)) return false;
     if (!sameBlockItem(a.block, b.block)) return false;
   }
   return true;
@@ -1497,7 +1316,7 @@ const ContinuousProseText = React.memo(function ContinuousProseText({
   items,
   selectable = false,
 }: {
-  items: Array<{ block: ProseBlockItem; tailWaves?: readonly TrailingWave[] }>;
+  items: Array<{ block: ProseBlockItem; trailingCursor?: boolean }>;
   selectionResetKey?: number;
   selectable?: boolean;
 }): React.ReactElement {
@@ -1507,7 +1326,7 @@ const ContinuousProseText = React.memo(function ContinuousProseText({
     <View style={styles.proseContainer}>
       <Text selectable={selectable} style={styles.proseRootText}>
         {items.map((item, idx) => {
-          const { block, tailWaves } = item;
+          const { block, trailingCursor } = item;
           const isNotFirst = idx > 0;
           const leadingNewlines = isNotFirst ? '\n\n' : '';
 
@@ -1520,7 +1339,7 @@ const ContinuousProseText = React.memo(function ContinuousProseText({
                   <InlineTokenSpans
                     text={block.text}
                     baseStyle={styles.quoteText}
-                    tailWaves={tailWaves}
+                    trailingCursor={trailingCursor}
                   />
                 </Text>
               );
@@ -1535,7 +1354,7 @@ const ContinuousProseText = React.memo(function ContinuousProseText({
                       <InlineTokenSpans
                         text={li}
                         baseStyle={styles.paragraph}
-                        tailWaves={lIdx === block.items.length - 1 ? tailWaves : undefined}
+                        trailingCursor={trailingCursor && lIdx === block.items.length - 1}
                       />
                     </Text>
                   ))}
@@ -1552,7 +1371,7 @@ const ContinuousProseText = React.memo(function ContinuousProseText({
                       <InlineTokenSpans
                         text={li}
                         baseStyle={styles.paragraph}
-                        tailWaves={lIdx === block.items.length - 1 ? tailWaves : undefined}
+                        trailingCursor={trailingCursor && lIdx === block.items.length - 1}
                       />
                     </Text>
                   ))}
@@ -1566,7 +1385,7 @@ const ContinuousProseText = React.memo(function ContinuousProseText({
                   <InlineTokenSpans
                     text={block.text}
                     baseStyle={styles.paragraph}
-                    tailWaves={tailWaves}
+                    trailingCursor={trailingCursor}
                   />
                 </Text>
               );
@@ -1578,131 +1397,116 @@ const ContinuousProseText = React.memo(function ContinuousProseText({
 }, areContinuousProsePropsEqual);
 
 function areMarkdownBlockPropsEqual(
-  prev: { block: BlockItem; tailWaves?: readonly TrailingWave[]; animateEntrance?: boolean; fontScale?: number },
-  next: { block: BlockItem; tailWaves?: readonly TrailingWave[]; animateEntrance?: boolean; fontScale?: number },
+  prev: { block: BlockItem; trailingCursor?: boolean; fontScale?: number },
+  next: { block: BlockItem; trailingCursor?: boolean; fontScale?: number },
 ): boolean {
   return (
     prev.fontScale === next.fontScale &&
-    sameTailWaves(prev.tailWaves, next.tailWaves) &&
+    Boolean(prev.trailingCursor) === Boolean(next.trailingCursor) &&
     sameBlockItem(prev.block, next.block)
   );
 }
 
 const MarkdownBlock = React.memo(function MarkdownBlock({
   block,
-  tailWaves,
-  animateEntrance = false,
+  trailingCursor,
   fontScale: _fontScale,
 }: {
   block: BlockItem;
-  tailWaves?: readonly TrailingWave[];
-  animateEntrance?: boolean;
+  trailingCursor?: boolean;
   fontScale?: number;
 }): React.ReactElement {
   const { styles } = useMarkdownStyles();
-  const content = (() => {
-    switch (block.type) {
-      case 'h1':
-        return (
-          <View style={styles.h1Wrap}>
-            <InlineText text={block.text} baseStyle={styles.h1Text} tailWaves={tailWaves} />
-          </View>
-        );
-      case 'h2':
-        return (
-          <View style={styles.h2Wrap}>
-            <InlineText text={block.text} baseStyle={styles.h2Text} tailWaves={tailWaves} />
-          </View>
-        );
-      case 'h3':
-        return (
-          <View style={styles.h3Wrap}>
-            <InlineText text={block.text} baseStyle={styles.h3Text} tailWaves={tailWaves} />
-          </View>
-        );
-      case 'codeblock':
-        return <CodeBlockView lang={block.lang} code={block.code} />;
-      case 'image':
-        return <ImageView alt={block.alt} url={block.url} />;
-      case 'table':
-        return <TableView header={block.header} align={block.align} rows={block.rows} />;
-      case 'quote':
-        return (
-          <View style={styles.quoteWrap}>
-            <InlineText text={block.text} baseStyle={styles.quoteText} tailWaves={tailWaves} />
-          </View>
-        );
-      case 'ul':
-        return (
-          <View style={styles.listWrap}>
-            {block.items.map((item, idx) => (
-              <View key={idx} style={styles.listItem}>
-                <Text style={styles.bullet}>•</Text>
-                <View style={styles.listContent}>
-                  <InlineText
-                    text={item}
-                    baseStyle={styles.paragraph}
-                    tailWaves={idx === block.items.length - 1 ? tailWaves : undefined}
-                  />
-                </View>
+  switch (block.type) {
+    case 'h1':
+      return (
+        <View style={styles.h1Wrap}>
+          <InlineText text={block.text} baseStyle={styles.h1Text} trailingCursor={trailingCursor} />
+        </View>
+      );
+    case 'h2':
+      return (
+        <View style={styles.h2Wrap}>
+          <InlineText text={block.text} baseStyle={styles.h2Text} trailingCursor={trailingCursor} />
+        </View>
+      );
+    case 'h3':
+      return (
+        <View style={styles.h3Wrap}>
+          <InlineText text={block.text} baseStyle={styles.h3Text} trailingCursor={trailingCursor} />
+        </View>
+      );
+    case 'codeblock':
+      return <CodeBlockView lang={block.lang} code={block.code} />;
+    case 'image':
+      return <ImageView alt={block.alt} url={block.url} />;
+    case 'table':
+      return <TableView header={block.header} align={block.align} rows={block.rows} />;
+    case 'quote':
+      return (
+        <View style={styles.quoteWrap}>
+          <InlineText text={block.text} baseStyle={styles.quoteText} />
+        </View>
+      );
+    case 'ul':
+      return (
+        <View style={styles.listWrap}>
+          {block.items.map((item, idx) => (
+            <View key={idx} style={styles.listItem}>
+              <Text style={styles.bullet}>•</Text>
+              <View style={styles.listContent}>
+                <InlineText text={item} baseStyle={styles.paragraph} />
               </View>
-            ))}
-          </View>
-        );
-      case 'ol':
-        return (
-          <View style={styles.listWrap}>
-            {block.items.map((item, idx) => (
-              <View key={idx} style={styles.listItem}>
-                <Text style={styles.orderNumber}>{idx + 1}.</Text>
-                <View style={styles.listContent}>
-                  <InlineText
-                    text={item}
-                    baseStyle={styles.paragraph}
-                    tailWaves={idx === block.items.length - 1 ? tailWaves : undefined}
-                  />
-                </View>
+            </View>
+          ))}
+        </View>
+      );
+    case 'ol':
+      return (
+        <View style={styles.listWrap}>
+          {block.items.map((item, idx) => (
+            <View key={idx} style={styles.listItem}>
+              <Text style={styles.orderNumber}>{idx + 1}.</Text>
+              <View style={styles.listContent}>
+                <InlineText text={item} baseStyle={styles.paragraph} />
               </View>
-            ))}
-          </View>
-        );
-      case 'hr':
-        return <View style={styles.hr} />;
-      case 'p':
-      default:
-        return (
-          <View style={styles.pWrap}>
-            <InlineText
-              text={block.text}
-              baseStyle={styles.paragraph}
-              tailWaves={tailWaves}
-            />
-          </View>
-        );
-    }
-  })();
-  return <FlowBlockEntrance animate={animateEntrance}>{content}</FlowBlockEntrance>;
+            </View>
+          ))}
+        </View>
+      );
+    case 'hr':
+      return <View style={styles.hr} />;
+    case 'p':
+    default:
+      return (
+        <View style={styles.pWrap}>
+          <InlineText
+            text={block.text}
+            baseStyle={styles.paragraph}
+            trailingCursor={trailingCursor}
+          />
+        </View>
+      );
+  }
 }, areMarkdownBlockPropsEqual);
 
 const MarkdownSectionList = React.memo(function MarkdownSectionList({
   text,
   selectable,
-  tailWaves,
-  animateBlocks = false,
+  trailingCursor,
   fontScale,
   selectionResetKey,
 }: {
   text: string;
   selectable: boolean;
-  tailWaves?: readonly TrailingWave[];
-  animateBlocks?: boolean;
+  trailingCursor?: boolean;
   fontScale: number;
   selectionResetKey?: number;
 }): React.ReactElement | null {
   const blocks = React.useMemo(() => parseMarkdownBlocks(text), [text]);
   const sections = React.useMemo(
-    () => groupBlocksForContinuousSelection(blocks, tailWaves),
-    [blocks, tailWaves],
+    () => groupBlocksForContinuousSelection(blocks, Boolean(trailingCursor)),
+    [blocks, trailingCursor],
   );
   if (sections.length === 0) return null;
   return (
@@ -1718,8 +1522,7 @@ const MarkdownSectionList = React.memo(function MarkdownSectionList({
           <MarkdownBlock
             key={`block-${idx}-${section.block.type}`}
             block={section.block}
-            tailWaves={section.tailWaves}
-            animateEntrance={animateBlocks && idx === sections.length - 1}
+            trailingCursor={section.trailingCursor}
             fontScale={fontScale}
           />
         ),
@@ -1733,9 +1536,6 @@ function MarkdownViewImpl({
   style,
   streaming,
   isStreaming,
-  allowInitialFlow = false,
-  blockKey,
-  turnKey,
   fontScale = 1,
   selectionResetKey,
   selectable,
@@ -1746,24 +1546,23 @@ function MarkdownViewImpl({
   const styles = React.useMemo(() => scaleStyles(baseStyles, fontScale), [baseStyles, fontScale]);
   const syntax = React.useMemo(() => syntaxStyles(theme.palette), [theme.palette]);
   const activeStreaming = Boolean(streaming || isStreaming);
-  const { text: visibleText, flowing, tailWaves } = useFlowingText(
-    text,
-    activeStreaming,
-    allowInitialFlow,
-    blockKey,
-    turnKey,
-  );
-  const allowSelection = selectable ?? !flowing;
+  const visibleText = useSmoothedText(text, activeStreaming);
+  const showCursor = activeStreaming || visibleText.length < text.length;
+  const allowSelection = selectable ?? !showCursor;
 
-  // 仅超长流式回复（>600 字）启用前后段拆分以控解析耗时；中等回复全程单棵树，零切树闪烁。
+  // 流式阶段利用 splitStableMarkdown 把已闭合前缀段冻结在独立的 React.memo 子树中，
+  // 仅重解析末尾正在生长的 tail；完成后切换为单棵完整树以保障跨段自由选区。
   const split = React.useMemo(
-    () => (flowing && visibleText.length > 600 ? splitStableMarkdown(visibleText) : null),
-    [flowing, visibleText],
+    () =>
+      activeStreaming && visibleText.length > 200
+        ? splitStableMarkdown(visibleText)
+        : null,
+    [activeStreaming, visibleText],
   );
   // 关键：Provider value 不能每帧新建，否则内部消费方全部重渲染。
   const markdownContext = React.useMemo(
-    () => ({ styles, syntax, forShareCard, textColor: theme.palette.text }),
-    [styles, syntax, forShareCard, theme.palette.text],
+    () => ({ styles, syntax, forShareCard }),
+    [styles, syntax, forShareCard],
   );
 
   return (
@@ -1780,18 +1579,20 @@ function MarkdownViewImpl({
               <MarkdownSectionList
                 text={split.tail}
                 selectable={false}
-                tailWaves={tailWaves}
-                animateBlocks={flowing && tailWaves.length > 0}
+                trailingCursor={showCursor}
                 fontScale={fontScale}
               />
+            ) : showCursor ? (
+              <View style={styles.trailingCursorWrap}>
+                <Text style={styles.cursorText}>▍</Text>
+              </View>
             ) : null}
           </>
         ) : (
           <MarkdownSectionList
             text={visibleText}
             selectable={allowSelection}
-            tailWaves={tailWaves}
-            animateBlocks={flowing && tailWaves.length > 0}
+            trailingCursor={showCursor}
             fontScale={fontScale}
             selectionResetKey={selectionResetKey}
           />

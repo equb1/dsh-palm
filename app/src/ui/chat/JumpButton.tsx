@@ -1,10 +1,10 @@
 import React from 'react';
-import { Animated, Easing, Pressable, StyleSheet } from 'react-native';
+import { Animated, Easing, Pressable, StyleSheet, View } from 'react-native';
 
 import { BrandIcon } from '../components/BrandIcon';
 import { motion, radius, useTheme, useThemedStyles, type Theme } from '../theme';
 
-/** 回到底部：从容柔和淡入淡出；生成中仅右上角蓝点做舒缓呼吸，不再焦躁上下晃动。 */
+/** 回到底部：出现/消失走弹簧；生成中箭头轻微上下浮动 + 蓝点提示。 */
 export function JumpButton({
   visible,
   running,
@@ -17,36 +17,42 @@ export function JumpButton({
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
   const progress = React.useRef(new Animated.Value(visible ? 1 : 0)).current;
-  const dotBreath = React.useRef(new Animated.Value(1)).current;
+  const bob = React.useRef(new Animated.Value(0)).current;
 
   React.useEffect(() => {
-    const animation = Animated.timing(progress, {
-      toValue: visible ? 1 : 0,
-      duration: visible ? 260 : 220,
-      easing: motion.easing.fluid,
-      useNativeDriver: true,
-    });
+    const animation = visible
+      ? Animated.spring(progress, {
+          toValue: 1,
+          ...motion.spring.snappy,
+          useNativeDriver: true,
+        })
+      : Animated.timing(progress, {
+          toValue: 0,
+          duration: 180,
+          easing: motion.easing.fluid,
+          useNativeDriver: true,
+        });
     animation.start();
     return () => animation.stop();
   }, [visible, progress]);
 
   React.useEffect(() => {
     if (!visible || !running) {
-      dotBreath.stopAnimation();
-      dotBreath.setValue(1);
+      bob.stopAnimation();
+      bob.setValue(0);
       return;
     }
     const animation = Animated.loop(
       Animated.sequence([
-        Animated.timing(dotBreath, {
-          toValue: 0.35,
-          duration: 1500,
+        Animated.timing(bob, {
+          toValue: 1,
+          duration: 850,
           easing: Easing.inOut(Easing.sin),
           useNativeDriver: true,
         }),
-        Animated.timing(dotBreath, {
-          toValue: 1,
-          duration: 1500,
+        Animated.timing(bob, {
+          toValue: 0,
+          duration: 850,
           easing: Easing.inOut(Easing.sin),
           useNativeDriver: true,
         }),
@@ -54,9 +60,12 @@ export function JumpButton({
     );
     animation.start();
     return () => animation.stop();
-  }, [visible, running, dotBreath]);
+  }, [visible, running, bob]);
 
-  const translateY = progress.interpolate({ inputRange: [0, 1], outputRange: [10, 0] });
+  const translateY = Animated.add(
+    progress.interpolate({ inputRange: [0, 1], outputRange: [14, 0] }),
+    bob.interpolate({ inputRange: [0, 1], outputRange: [-2, 2] }),
+  );
 
   return (
     <Animated.View
@@ -67,7 +76,7 @@ export function JumpButton({
           opacity: progress,
           transform: [
             { translateY },
-            { scale: progress.interpolate({ inputRange: [0, 1], outputRange: [0.88, 1] }) },
+            { scale: progress.interpolate({ inputRange: [0, 1], outputRange: [0.72, 1] }) },
           ],
         },
       ]}
@@ -79,7 +88,7 @@ export function JumpButton({
         style={({ pressed }) => [styles.button, pressed && styles.pressed]}
       >
         <BrandIcon name="arrowDown" size={18} color={palette.textDim} strokeWidth={2} />
-        {running ? <Animated.View style={[styles.liveDot, { opacity: dotBreath }]} /> : null}
+        {running ? <View style={styles.liveDot} /> : null}
       </Pressable>
     </Animated.View>
   );

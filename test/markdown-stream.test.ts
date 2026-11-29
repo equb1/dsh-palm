@@ -4,14 +4,9 @@ import { describe, it } from 'node:test';
 import { splitStableMarkdown } from '../app/src/ui/markdown/split';
 import { computeShareTableWeights } from '../app/src/ui/markdown/tableLayout';
 import {
-  easeOutCubic,
   nextRevealLength,
-  nextWaveBoundary,
   safeMarkdownRevealIndex,
   safeRevealIndex,
-  sliceTextWithWaves,
-  splitFlowingTail,
-  withColorAlpha,
 } from '../app/src/ui/streaming/reveal';
 
 describe('流式 Markdown · stable/tail', () => {
@@ -78,43 +73,6 @@ describe('流式 Markdown · reveal', () => {
     assert.equal(safeMarkdownRevealIndex(text, 5, 0), 3);
     // 若已推进到星号之后且无可回退空间，直接向前推进防止卡死
     assert.equal(safeMarkdownRevealIndex(text, 5, 4), 5);
-  });
-
-  it('splitFlowingTail 安全拆分流动前沿且不切裂代理对', () => {
-    const { body, mid, tip } = splitFlowingTail('你好世界这是一段正在流式输出的文字😀结尾', 10);
-    assert.equal(body + mid + tip, '你好世界这是一段正在流式输出的文字😀结尾');
-    assert.ok(body.length > 0 && mid.length > 0 && tip.length > 0);
-    // 零渐变时全归入 body
-    assert.deepEqual(splitFlowingTail('完整文本', 0), { body: '完整文本', mid: '', tip: '' });
-  });
-
-  it('withColorAlpha 支持 hex / rgb / rgba 透明度转换', () => {
-    assert.equal(withColorAlpha('#102030', 0.5), 'rgba(16, 32, 48, 0.50)');
-    assert.equal(withColorAlpha('#abc', 0.3), 'rgba(170, 187, 204, 0.30)');
-    assert.equal(withColorAlpha('rgb(10, 20, 30)', 0.68), 'rgba(10, 20, 30, 0.68)');
-  });
-
-  it('nextWaveBoundary 与 sliceTextWithWaves 按部就班小步释放并无损拆分渐显波段', () => {
-    const sample = 'Hello world streaming animation 测试自然断句，然后继续流畅输出！';
-    const b1 = nextWaveBoundary(sample, 0);
-    assert.ok(b1 >= 3 && b1 <= 12);
-    // 常规英文单词不会从中间硬切
-    const wordSample = 'streaming works smoothly';
-    const wb = nextWaveBoundary(wordSample, 0);
-    assert.ok(wb >= 'streaming'.length);
-
-    const { solid, slices } = sliceTextWithWaves('一二三四五六七八九十', [
-      { len: 3, alpha: 0.8 },
-      { len: 2, alpha: 0.3 },
-    ]);
-    assert.equal(solid, '一二三四五');
-    assert.deepEqual(slices, [
-      { text: '六七八', alpha: 0.8 },
-      { text: '九十', alpha: 0.3 },
-    ]);
-    assert.equal(easeOutCubic(0), 0);
-    assert.equal(easeOutCubic(1), 1);
-    assert.ok(easeOutCubic(0.5) > 0.8);
   });
 });
 

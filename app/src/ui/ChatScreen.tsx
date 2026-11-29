@@ -3,7 +3,6 @@ import {
   Alert,
   Animated,
   AppState,
-  Easing,
   FlatList,
   Keyboard,
   Pressable,
@@ -36,11 +35,9 @@ import {
   shouldSuppressAutoScroll,
 } from './chat/collapsibleMotion';
 import {
-  INITIAL_PIN_LOCK_MS,
   SMOOTH_SEND_SCROLL_LOCK_MS,
   shouldAnimateTurnEntrance,
   shouldDeferHardScroll,
-  shouldStayPinnedToBottom,
 } from './chat/sendMotion';
 import { CollapsibleReveal, useCollapsibleMotion } from './chat/useCollapsibleMotion';
 import {
@@ -315,12 +312,6 @@ function ChatScreenInner({
   const distanceFromAnswers = React.useRef(0);
   const touchActive = React.useRef(false);
   const userDragging = React.useRef(false);
-  const momentumActive = React.useRef(false);
-  const userInteractedRef = React.useRef(false);
-  const footerLaidOutRef = React.useRef(false);
-  const initialPinUntilRef = React.useRef(0);
-  const trailingScrollTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
-  const planApproveScrollTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const programmaticUntil = React.useRef(0);
   const preset = state.caps?.presets.find((p) => p.id === session.presetId);
   const running = session.status === 'running' || session.status === 'waiting_approval';
@@ -589,17 +580,9 @@ function ChatScreenInner({
 
   const scrollToLatest = React.useCallback((animated = false, force = false): void => {
     const nowCheck = Date.now();
-    const inInitialPin = shouldStayPinnedToBottom(
-      nowCheck,
-      initialPinUntilRef.current,
-      userInteractedRef.current,
-    );
-    if (!force && (touchActive.current || userDragging.current || momentumActive.current)) return;
     if (shouldSuppressAutoScroll(nowCheck, suppressAutoScrollUntilRef.current, force)) return;
-    if (!animated && !force && !inInitialPin && shouldDeferHardScroll(nowCheck, smoothScrollUntilRef.current)) {
-      return;
-    }
-    if (!force && !following.current && !inInitialPin) return;
+    if (!animated && !force && shouldDeferHardScroll(nowCheck, smoothScrollUntilRef.current)) return;
+    if (!force && !following.current) return;
     if (force) pendingScrollForce.current = true;
     if (animated) pendingScrollAnimated.current = true;
     if (scrollScheduled.current) return;
@@ -612,48 +595,15 @@ function ChatScreenInner({
       scrollScheduled.current = false;
       scrollFrame.current = null;
       const now = Date.now();
-      const pinNow = shouldStayPinnedToBottom(
-        now,
-        initialPinUntilRef.current,
-        userInteractedRef.current,
-      );
-      if (!nextForce && (touchActive.current || userDragging.current || momentumActive.current)) return;
       if (shouldSuppressAutoScroll(now, suppressAutoScrollUntilRef.current, nextForce)) return;
-      if (!nextAnimated && !nextForce && !pinNow && shouldDeferHardScroll(now, smoothScrollUntilRef.current)) {
-        return;
-      }
-      if (!nextForce && !following.current && !pinNow) return;
-      // 仅在流式无动画追底时节流，并保留尾随补帧，避免吞掉最后一次高度变化
-      const throttleMs = pinNow ? 0 : 100;
-      const sinceLast = now - lastAutoScrollAt.current;
-      if (!nextForce && !nextAnimated && throttleMs > 0 && sinceLast < throttleMs) {
-        if (!trailingScrollTimerRef.current) {
-          trailingScrollTimerRef.current = setTimeout(() => {
-            trailingScrollTimerRef.current = null;
-            scrollToLatest(false, false);
-          }, throttleMs - sinceLast);
-        }
-        return;
-      }
+      if (!nextAnimated && !nextForce && shouldDeferHardScroll(now, smoothScrollUntilRef.current)) return;
+      if (!nextForce && !following.current) return;
+      // 流式阶段节流贴底滚动，避免每次文本或展开状态微变都抢占 UI 线程帧
+      if (!nextForce && !nextAnimated && now - lastAutoScrollAt.current < 90) return;
       lastAutoScrollAt.current = now;
-      programmaticUntil.current = now + (nextAnimated ? 800 : 180);
-      if (nextAnimated) {
-        smoothScrollUntilRef.current = Math.max(smoothScrollUntilRef.current, now + 480);
-      }
+      programmaticUntil.current = now + (nextAnimated ? 700 : 150);
       listRef.current?.scrollToEnd({ animated: nextAnimated });
     });
-  }, []);
-
-  const jumpToBottom = React.useCallback((): void => {
-    following.current = true;
-    userDragging.current = false;
-    touchActive.current = false;
-    momentumActive.current = false;
-    setShowJump(false);
-    const now = Date.now();
-    programmaticUntil.current = now + 900;
-    smoothScrollUntilRef.current = now + 520;
-    listRef.current?.scrollToEnd({ animated: true });
   }, []);
 
   const scheduleSettleScroll = React.useCallback(
@@ -661,7 +611,7 @@ function ChatScreenInner({
       for (const timer of settleScrollTimers.current) clearTimeout(timer);
       settleScrollTimers.current = delays.map((ms) =>
         setTimeout(() => {
-          if (!following.current && !force) return;
+          if (!following.current) return;
           scrollToLatest(animated, force);
         }, ms),
       );
@@ -673,40 +623,15 @@ function ChatScreenInner({
     following.current = true;
     userDragging.current = false;
     touchActive.current = false;
-    momentumActive.current = false;
     setShowJump(false);
+    // 锁住无动画贴底，让平滑滑到底部的动画完整播放，不再一瞬间闪现到最后一行
     smoothScrollUntilRef.current = Date.now() + SMOOTH_SEND_SCROLL_LOCK_MS;
-    programmaticUntil.current = Date.now() + 800;
-    listRef.current?.scrollToEnd({ animated: true });
-    scheduleSettleScroll([220], true, true);
-  }, [scheduleSettleScroll]);
-
-  const scheduleSmoothScrollAfterPlanApprove = React.useCallback((): void => {
-    following.current = true;
-    userDragging.current = false;
-    touchActive.current = false;
-    momentumActive.current = false;
-    setShowJump(false);
-    // 先锁住硬跳，等 Plan 弹窗柔和滑落约 160ms 后再平滑滚底承接执行消息
-    smoothScrollUntilRef.current = Date.now() + 720;
-    if (planApproveScrollTimerRef.current) clearTimeout(planApproveScrollTimerRef.current);
-    planApproveScrollTimerRef.current = setTimeout(() => {
-      planApproveScrollTimerRef.current = null;
-      programmaticUntil.current = Date.now() + 850;
-      listRef.current?.scrollToEnd({ animated: true });
-    }, 160);
-  }, []);
+    scrollToLatest(true, true);
+    scheduleSettleScroll([160], true, true);
+  }, [scrollToLatest, scheduleSettleScroll]);
 
   React.useEffect(() => {
     return () => {
-      if (trailingScrollTimerRef.current) {
-        clearTimeout(trailingScrollTimerRef.current);
-        trailingScrollTimerRef.current = null;
-      }
-      if (planApproveScrollTimerRef.current) {
-        clearTimeout(planApproveScrollTimerRef.current);
-        planApproveScrollTimerRef.current = null;
-      }
       for (const timer of settleScrollTimers.current) clearTimeout(timer);
       settleScrollTimers.current = [];
     };
@@ -728,11 +653,6 @@ function ChatScreenInner({
     distanceFromAnswers.current = 0;
     contentHeight.current = 0;
     viewportHeight.current = 0;
-    footerLaidOutRef.current = false;
-    userInteractedRef.current = false;
-    userDragging.current = false;
-    momentumActive.current = false;
-    initialPinUntilRef.current = 0;
     setShowJump(false);
   }, [session.id]);
 
@@ -811,30 +731,20 @@ function ChatScreenInner({
     }
   }, [initialPositioned, state.detailLoading, turns]);
 
-  const commitInitialPosition = React.useCallback((): void => {
-    programmaticUntil.current = Date.now() + 260;
-    listRef.current?.scrollToEnd({ animated: false });
-    following.current = true;
-    setShowJump(false);
-    // 揭开骨架后继续开启 900ms 延迟追底保护，承接冷启动缓存快照升级为完整详情时的高度补涨
-    initialPinUntilRef.current = Date.now() + INITIAL_PIN_LOCK_MS;
-    setInitialPositioned(true);
-  }, []);
-
   const schedulePositionCommit = React.useCallback((): void => {
     if (initialPositioned || !transitionReady || state.detailLoading || turns.length === 0) return;
     if (contentHeight.current <= 0 || viewportHeight.current <= 0) return;
-    programmaticUntil.current = Date.now() + 200;
-    listRef.current?.scrollToEnd({ animated: false });
-    // 必须等到 ListFooterComponent 真实挂载完成（代表最后一条助手消息已进树），
-    // 再等 96ms 高度稳定窗后才揭开骨架，杜绝停在最后一条用户输入上
-    if (!footerLaidOutRef.current) return;
+    const offset = Math.max(0, contentHeight.current - viewportHeight.current);
+    listRef.current?.scrollToOffset({ offset, animated: false });
     if (positionSettleTimer.current) clearTimeout(positionSettleTimer.current);
+    // 等待短稳定窗口，让连续 batch 渲染导致的高度增长在骨架罩底下一次对齐，揭开后不二次跳动
     positionSettleTimer.current = setTimeout(() => {
       positionSettleTimer.current = null;
-      commitInitialPosition();
-    }, 96);
-  }, [commitInitialPosition, initialPositioned, transitionReady, state.detailLoading, turns.length]);
+      const finalOffset = Math.max(0, contentHeight.current - viewportHeight.current);
+      listRef.current?.scrollToOffset({ offset: finalOffset, animated: false });
+      setInitialPositioned(true);
+    }, 48);
+  }, [initialPositioned, transitionReady, state.detailLoading, turns.length]);
 
   // 仅在 FlatList 已真实挂载且不再 detailLoading 后才启动兜底超时，彻底消除挂载瞬间抢跑闪烁
   React.useEffect(() => {
@@ -846,8 +756,14 @@ function ChatScreenInner({
         clearTimeout(positionSettleTimer.current);
         positionSettleTimer.current = null;
       }
-      commitInitialPosition();
-    }, 520);
+      if (contentHeight.current > 0 && viewportHeight.current > 0) {
+        const finalOffset = Math.max(0, contentHeight.current - viewportHeight.current);
+        listRef.current?.scrollToOffset({ offset: finalOffset, animated: false });
+      } else {
+        listRef.current?.scrollToEnd({ animated: false });
+      }
+      setInitialPositioned(true);
+    }, 260);
     return () => {
       if (positionFallbackTimer.current) {
         clearTimeout(positionFallbackTimer.current);
@@ -858,15 +774,7 @@ function ChatScreenInner({
         positionSettleTimer.current = null;
       }
     };
-  }, [
-    commitInitialPosition,
-    initialPositioned,
-    transitionReady,
-    session.id,
-    state.detailLoading,
-    turns.length,
-    schedulePositionCommit,
-  ]);
+  }, [initialPositioned, transitionReady, session.id, state.detailLoading, turns.length, schedulePositionCommit]);
 
   const skeletonShouldCover =
     !transitionReady ||
@@ -883,8 +791,7 @@ function ChatScreenInner({
     if (!skeletonMounted) return;
     const anim = Animated.timing(skeletonOpacity, {
       toValue: 0,
-      duration: 220,
-      easing: Easing.bezier(0.22, 1, 0.36, 1),
+      duration: 130,
       useNativeDriver: true,
     });
     anim.start(({ finished }) => {
@@ -920,23 +827,14 @@ function ChatScreenInner({
   const handleScroll = React.useCallback(
     (event: NativeSyntheticEvent<NativeScrollEvent>): void => {
       const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
-      contentHeight.current = contentSize.height;
-      viewportHeight.current = layoutMeasurement.height;
       const distance = Math.max(
         0,
         contentSize.height - contentOffset.y - layoutMeasurement.height,
       );
       distanceFromAnswers.current = distance;
-      // 只有用户真实拖拽或惯性滚动时才解除追底，绝不和用户手指抢滚动
-      if ((userDragging.current || momentumActive.current) && distance > 32) {
-        following.current = false;
-      }
-      const inInitialPin = shouldStayPinnedToBottom(
-        Date.now(),
-        initialPinUntilRef.current,
-        userInteractedRef.current,
-      );
-      const nextJump = !inInitialPin && distance > 220;
+      // 只有列表真实收到触摸后才认拖拽，避免测量修正/程序滚动误冻结追底。
+      if (userDragging.current && distance > 24) following.current = false;
+      const nextJump = distance > 220;
       setShowJump((current) => (current === nextJump ? current : nextJump));
       const nextScrolled = contentOffset.y > 8;
       setScrolled((current) => (current === nextScrolled ? current : nextScrolled));
@@ -946,8 +844,6 @@ function ChatScreenInner({
 
   const handleTouchStart = React.useCallback((): void => {
     touchActive.current = true;
-    userInteractedRef.current = true;
-    initialPinUntilRef.current = 0;
     programmaticUntil.current = 0;
   }, []);
 
@@ -956,28 +852,17 @@ function ChatScreenInner({
   }, []);
 
   const handleScrollBeginDrag = React.useCallback((): void => {
+    if (!touchActive.current) return;
     userDragging.current = true;
-    momentumActive.current = false;
-    userInteractedRef.current = true;
-    initialPinUntilRef.current = 0;
-    following.current = false;
+    if (distanceFromAnswers.current > 24) following.current = false;
   }, []);
 
   const handleMomentumBegin = React.useCallback((): void => {
     if (Date.now() < programmaticUntil.current) return;
-    momentumActive.current = true;
+    userDragging.current = true;
   }, []);
 
-  const handleScrollEndDrag = React.useCallback((): void => {
-    userDragging.current = false;
-    if (!momentumActive.current && distanceFromAnswers.current <= 24) {
-      following.current = true;
-      setShowJump(false);
-    }
-  }, []);
-
-  const handleMomentumEnd = React.useCallback((): void => {
-    momentumActive.current = false;
+  const handleScrollSettled = React.useCallback((): void => {
     userDragging.current = false;
     if (distanceFromAnswers.current <= 24) {
       following.current = true;
@@ -1160,7 +1045,6 @@ function ChatScreenInner({
     markPlanTurnApprovedId(turnId);
     setApprovedPlanTurnIds((prev) => ({ ...prev, [turnId]: true }));
     setActivePlanTurnId(null);
-    scheduleSmoothScrollAfterPlanApprove();
 
     // 必须在 send 之前由 store.approveAndExecutePlan await setPermission，避免完整宿主权限竞态
     const saved = planRestore.current;
@@ -1189,7 +1073,7 @@ function ChatScreenInner({
       .finally(() => {
         approvingPlanRef.current = false;
       });
-  }, [scheduleSmoothScrollAfterPlanApprove]);
+  }, []);
 
   const revisePlanTurn = React.useCallback((): void => {
     if (!planMode) enterPlanMode();
@@ -1417,14 +1301,10 @@ function ChatScreenInner({
   const handleOpenNativePlanReview = React.useCallback((approval: Approval): void => {
     setActiveNativePlanApproval(approval);
   }, []);
-  const handleApproveNativePlan = React.useCallback(
-    (approval: Approval): void => {
-      setActiveNativePlanApproval(null);
-      scheduleSmoothScrollAfterPlanApprove();
-      void store.answerPlanReview(approval.id, 'approve');
-    },
-    [scheduleSmoothScrollAfterPlanApprove],
-  );
+  const handleApproveNativePlan = React.useCallback((approval: Approval): void => {
+    setActiveNativePlanApproval(null);
+    void store.answerPlanReview(approval.id, 'approve');
+  }, []);
 
   const renderTurn = React.useCallback(
     ({ item, index }: { item: Turn; index: number }): React.ReactElement => {
@@ -1562,27 +1442,6 @@ function ChatScreenInner({
     [approvedPlanTurnIds, planTurnIds, state.approvals],
   );
 
-  const engineSwitchMotion = useCollapsibleMotion(state.engine.mode === 'starting-proot', 52);
-  const readOnlyBannerMotion = useCollapsibleMotion(readOnly || Boolean(pendingReturn), 54);
-  const planBannerMotion = useCollapsibleMotion(effectivePlanMode, 52);
-  const engineSwitchProgressAnim = React.useRef(new Animated.Value(32)).current;
-  React.useEffect(() => {
-    if (state.engine.mode !== 'starting-proot') return;
-    const pct = Math.max(12, Math.min(98, state.engine.progress > 0 ? state.engine.progress : 32));
-    Animated.timing(engineSwitchProgressAnim, {
-      toValue: pct,
-      duration: 320,
-      easing: Easing.bezier(0.22, 1, 0.36, 1),
-      useNativeDriver: false,
-    }).start();
-  }, [engineSwitchProgressAnim, state.engine.mode, state.engine.progress]);
-
-  const handleFooterLayout = React.useCallback((): void => {
-    if (footerLaidOutRef.current) return;
-    footerLaidOutRef.current = true;
-    schedulePositionCommit();
-  }, [schedulePositionCommit]);
-
   return (
     <View style={styles.root}>
       <View
@@ -1706,7 +1565,7 @@ function ChatScreenInner({
       </View>
 
       <SmoothKeyboardAvoid style={[styles.bodyWrap, { marginTop: headerH }]}>
-        <CollapsibleReveal motion={engineSwitchMotion}>
+        {state.engine.mode === 'starting-proot' ? (
           <View style={styles.engineSwitchBanner}>
             <View style={styles.engineSwitchRow}>
               <Text style={styles.engineSwitchText}>
@@ -1719,75 +1578,74 @@ function ChatScreenInner({
               ) : null}
             </View>
             <View style={styles.engineSwitchTrack}>
-              <Animated.View
+              <View
                 style={[
                   styles.engineSwitchFill,
                   {
-                    width: engineSwitchProgressAnim.interpolate({
-                      inputRange: [0, 100],
-                      outputRange: ['0%', '100%'],
-                    }),
+                    width: `${Math.max(
+                      12,
+                      Math.min(98, state.engine.progress > 0 ? state.engine.progress : 32),
+                    )}%`,
                   },
                 ]}
               />
             </View>
           </View>
-        </CollapsibleReveal>
-        <CollapsibleReveal motion={readOnlyBannerMotion}>
-          {readOnly ? (
-            <View style={styles.readOnlyWrap}>
-              <Pressable onPress={resumeOnActiveSide}>
-                <Text style={styles.readOnly}>{readOnlyText}</Text>
-              </Pressable>
-              {!link && foreignEngine === 'light' ? (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="用完整模式继续这个会话"
-                  onPress={continueInFull}
-                  style={({ pressed }) => [styles.readOnlyAction, pressed && { opacity: 0.7 }]}
-                >
-                  <Text style={styles.readOnlyActionText}>用完整模式继续这个会话 ›</Text>
-                </Pressable>
-              ) : null}
-              {link?.activeSide === 'full' && state.engine.mode === 'light' ? (
-                link.pendingReturn ? (
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel="重试自动切回快速"
-                    onPress={() => void store.retryPendingReturn(link.id)}
-                    style={({ pressed }) => [styles.readOnlyAction, pressed && { opacity: 0.7 }]}
-                  >
-                    <Text style={styles.readOnlyActionText}>重试切回快速（不会重复追加）›</Text>
-                  </Pressable>
-                ) : (
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel="用快速模式继续这个会话"
-                    onPress={() => void store.continueFullInLightFromLight(link.fullSessionId ?? link.id)}
-                    style={({ pressed }) => [styles.readOnlyAction, pressed && { opacity: 0.7 }]}
-                  >
-                    <Text style={styles.readOnlyActionText}>用快速模式继续这个会话（复制上下文）›</Text>
-                  </Pressable>
-                )
-              ) : null}
-            </View>
-          ) : pendingReturn ? (
-            <View style={styles.readOnlyWrap}>
-              <Text style={styles.readOnly}>
-                自动切回快速未完成：{pendingReturn.error ?? '未知原因'}。这一轮正文仍在完整会话里，重试不会重复追加。
-              </Text>
+        ) : null}
+        {readOnly ? (
+          <View style={styles.readOnlyWrap}>
+            <Pressable onPress={resumeOnActiveSide}>
+              <Text style={styles.readOnly}>{readOnlyText}</Text>
+            </Pressable>
+            {!link && foreignEngine === 'light' ? (
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="重试自动切回快速"
-                onPress={() => void store.retryPendingReturn(link?.id)}
+                accessibilityLabel="用完整模式继续这个会话"
+                onPress={continueInFull}
                 style={({ pressed }) => [styles.readOnlyAction, pressed && { opacity: 0.7 }]}
               >
-                <Text style={styles.readOnlyActionText}>重试切回快速 ›</Text>
+                <Text style={styles.readOnlyActionText}>用完整模式继续这个会话 ›</Text>
               </Pressable>
-            </View>
-          ) : null}
-        </CollapsibleReveal>
-        <CollapsibleReveal motion={planBannerMotion}>
+            ) : null}
+            {link?.activeSide === 'full' && state.engine.mode === 'light' ? (
+              link.pendingReturn ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="重试自动切回快速"
+                  onPress={() => void store.retryPendingReturn(link.id)}
+                  style={({ pressed }) => [styles.readOnlyAction, pressed && { opacity: 0.7 }]}
+                >
+                  <Text style={styles.readOnlyActionText}>重试切回快速（不会重复追加）›</Text>
+                </Pressable>
+              ) : (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="用快速模式继续这个会话"
+                  onPress={() => void store.continueFullInLightFromLight(link.fullSessionId ?? link.id)}
+                  style={({ pressed }) => [styles.readOnlyAction, pressed && { opacity: 0.7 }]}
+                >
+                  <Text style={styles.readOnlyActionText}>用快速模式继续这个会话（复制上下文）›</Text>
+                </Pressable>
+              )
+            ) : null}
+          </View>
+        ) : null}
+        {!readOnly && pendingReturn ? (
+          <View style={styles.readOnlyWrap}>
+            <Text style={styles.readOnly}>
+              自动切回快速未完成：{pendingReturn.error ?? '未知原因'}。这一轮正文仍在完整会话里，重试不会重复追加。
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="重试自动切回快速"
+              onPress={() => void store.retryPendingReturn(link?.id)}
+              style={({ pressed }) => [styles.readOnlyAction, pressed && { opacity: 0.7 }]}
+            >
+              <Text style={styles.readOnlyActionText}>重试切回快速 ›</Text>
+            </Pressable>
+          </View>
+        ) : null}
+        {effectivePlanMode ? (
           <View style={styles.planBanner}>
             <Text style={styles.planBannerText}>
               {state.engineKind === 'light'
@@ -1815,7 +1673,6 @@ function ChatScreenInner({
                   clearSessionPlanPending(session.id);
                   setPlanMode(false);
                   setPlanEnforced(true);
-                  scheduleSmoothScrollAfterPlanApprove();
                   const fallbackRestore =
                     !saved?.permission && state.engineKind !== 'light' && session.permission === 'plan'
                       ? state.defaultPermission && state.defaultPermission !== 'plan'
@@ -1848,7 +1705,7 @@ function ChatScreenInner({
               </Pressable>
             </View>
           </View>
-        </CollapsibleReveal>
+        ) : null}
         <View style={styles.listWrap}>
           {transitionReady ? (
             <FlatList
@@ -1868,19 +1725,18 @@ function ChatScreenInner({
               onTouchEnd={handleTouchEnd}
               onScrollBeginDrag={handleScrollBeginDrag}
               onMomentumScrollBegin={handleMomentumBegin}
-              onScrollEndDrag={handleScrollEndDrag}
-              onMomentumScrollEnd={handleMomentumEnd}
-              scrollEventThrottle={16}
+              onScrollEndDrag={handleScrollSettled}
+              onMomentumScrollEnd={handleScrollSettled}
+              scrollEventThrottle={8}
               keyboardShouldPersistTaps="handled"
               keyboardDismissMode="on-drag"
-              initialNumToRender={Math.max(12, Math.min(turns.length, 20))}
-              maxToRenderPerBatch={initialPositioned ? 4 : 12}
-              windowSize={7}
+              initialNumToRender={Math.max(6, Math.min(turns.length, 10))}
+              maxToRenderPerBatch={4}
+              windowSize={5}
               updateCellsBatchingPeriod={16}
               removeClippedSubviews={false}
-              ListFooterComponent={
-                <View style={styles.listFooter} onLayout={handleFooterLayout} />
-              }
+              ListFooterComponent={<View style={styles.listFooter} />}
+              maintainVisibleContentPosition={initialPositioned && showJump ? { minIndexForVisible: 0 } : undefined}
             />
           ) : null}
 
@@ -1897,7 +1753,12 @@ function ChatScreenInner({
             <JumpButton
               visible={showJump}
               running={running}
-              onPress={jumpToBottom}
+              onPress={() => {
+                following.current = true;
+                userDragging.current = false;
+                setShowJump(false);
+                scrollToLatest(true, true);
+              }}
             />
           </View>
         </View>
@@ -2014,7 +1875,6 @@ function ChatScreenInner({
               ? () => {
                   const target = activeNativePlanApproval;
                   setActiveNativePlanApproval(null);
-                  scheduleSmoothScrollAfterPlanApprove();
                   void store.answerPlanReview(target.id, 'approve');
                 }
               : activePlanReview && activePlanReview.status === 'pending' && !running

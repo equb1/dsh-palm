@@ -93,11 +93,11 @@ export function BottomSheet({
     }
     if (!renderRef.current) return;
     animationRef.current?.stop();
-    // 使用柔和长尾减速退场曲线（无加速砸底感），让高面板从容滑回底边后再卸载 Modal
+    // 使用匀加速退场曲线 + 全屏完整滑出距离，确保 86% 高面板完全离开底边后才卸载 Modal
     animationRef.current = Animated.timing(progress, {
       toValue: 0,
-      duration: 340,
-      easing: Easing.bezier(0.22, 1, 0.36, 1),
+      duration: 240,
+      easing: Easing.bezier(0.32, 0, 0.2, 1),
       useNativeDriver: true,
     });
     animationRef.current.start(({ finished }) => {
@@ -155,10 +155,6 @@ export function BottomSheet({
             },
             sheetStyle,
             {
-              opacity: progress.interpolate({
-                inputRange: [0, 0.18, 1],
-                outputRange: [0.68, 1, 1],
-              }),
               transform: [
                 {
                   translateY: progress.interpolate({
