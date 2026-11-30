@@ -20,11 +20,14 @@ import { radius, space, THEME_LABELS, topInset, useTheme, useThemedStyles, type 
 import {
   getFloatingPetStatus,
   hostAvailable,
+  hostBackgroundHealth,
   hostBatteryWhitelisted,
   hostLogs,
   isOverlayPermissionGranted,
   openAppSettings,
   openHostBatterySettings,
+  openHostNotificationSettings,
+  openHostOemBackgroundSettings,
   openShortcutPermissionSettings,
   requestAddTile,
   requestOverlayPermission,
@@ -32,6 +35,10 @@ import {
   setFloatingPetEnabled,
   systemEntryStatus,
 } from '../lib/host';
+import {
+  buildBackgroundHealthSummary,
+  type BackgroundHealthSnapshot,
+} from '../lib/backgroundHealth';
 import { ensureNotificationPermission } from '../lib/notify';
 import { PLUGIN_COMPAT_SNAPSHOT } from '../lib/pluginCatalog';
 import { modelReadiness } from '../lib/readiness';
@@ -90,6 +97,7 @@ export function SettingsScreen(): React.ReactElement {
   const styles = useThemedStyles(createStyles);
   /** null = 问不到（非 Android / 老系统） */
   const [batteryOk, setBatteryOk] = React.useState<boolean | null>(null);
+  const [bgHealth, setBgHealth] = React.useState<BackgroundHealthSnapshot | null>(null);
   const [route, setRoute] = React.useState<SettingsRoute | null>(null);
   /** U4：设置首页搜索 */
   const [query, setQuery] = React.useState('');
@@ -101,12 +109,20 @@ export function SettingsScreen(): React.ReactElement {
   } | null>(null);
 
   const refreshSystemEntries = React.useCallback(async () => {
-    const [st, pet] = await Promise.all([
+    const [st, pet, health, whitelisted] = await Promise.all([
       systemEntryStatus().catch(() => null),
       getFloatingPetStatus().catch(() => null),
+      hostBackgroundHealth().catch(() => null),
+      hostBatteryWhitelisted().catch(() => null),
     ]);
     if (st) setEntryStatus(st);
     if (pet) setPetStatus(pet);
+    if (health) {
+      setBgHealth(health);
+      setBatteryOk(health.batteryWhitelisted);
+    } else if (whitelisted !== null) {
+      setBatteryOk(whitelisted);
+    }
   }, []);
 
   React.useEffect(() => {
@@ -350,16 +366,25 @@ export function SettingsScreen(): React.ReactElement {
           title: '后台持续运行（不中断）',
           value: !state.backgroundKeepalive
             ? '未开启'
-            : batteryOk === true
-              ? '已开启 · 已放行'
-              : batteryOk === false
-                ? '已开启 · 需放行白名单'
-                : '已开启',
+            : bgHealth
+              ? bgHealth.notificationsGranted && bgHealth.batteryWhitelisted
+                ? '已开启 · 已就绪'
+                : '已开启 · 待完成放行'
+              : batteryOk === true
+                ? '已开启 · 已放行'
+                : batteryOk === false
+                  ? '已开启 · 需放行白名单'
+                  : '已开启',
           icon: '电',
           tone: 'amber',
-          warn: state.backgroundKeepalive && batteryOk === false,
-          hint: '切后台或息屏时持续接收输出，点击配置保活与白名单',
-          onPress: () => setKeepaliveModalOpen(true),
+          warn:
+            state.backgroundKeepalive &&
+            (bgHealth ? !(bgHealth.notificationsGranted && bgHealth.batteryWhitelisted) : batteryOk === false),
+          hint: '纯本机合规前台服务 + 切网续写 + 分厂商防冻结 3 步体检',
+          onPress: () => {
+            void refreshSystemEntries();
+            setKeepaliveModalOpen(true);
+          },
         },
         {
           id: 'notify',
@@ -838,57 +863,102 @@ export function SettingsScreen(): React.ReactElement {
         onClose={() => setKeepaliveModalOpen(false)}
         sheetStyle={styles.widgetSheet}
       >
-        <View style={styles.widgetHead}>
-          <Text style={styles.widgetHeadTitle}>后台持续运行（不中断）</Text>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="关闭"
-            onPress={() => setKeepaliveModalOpen(false)}
-            style={styles.widgetClose}
-          >
-            <BrandIcon name="close" size={16} color={palette.textDim} />
-          </Pressable>
-        </View>
+        {(() => {
+          const healthSummary = buildBackgroundHealthSummary(state.backgroundKeepalive, bgHealth);
+          const handleChecklistPress = async (id: 'notifications' | 'battery' | 'oem'): Promise<void> => {
+            store.setBackgroundKeepalive(true);
+            if (id === 'notifications') {
+              const granted = await ensureNotificationPermission();
+              if (!granted) {
+                await openHostNotificationSettings();
+              }
+              void refreshSystemEntries();
+              return;
+            }
+            if (id === 'battery') {
+              await openHostBatterySettings();
+              return;
+            }
+            await openHostOemBackgroundSettings();
+          };
+          return (
+            <>
+              <View style={styles.widgetHead}>
+                <Text style={styles.widgetHeadTitle}>后台持续运行（不中断）</Text>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="关闭"
+                  onPress={() => setKeepaliveModalOpen(false)}
+                  style={styles.widgetClose}
+                >
+                  <BrandIcon name="close" size={16} color={palette.textDim} />
+                </Pressable>
+              </View>
 
-        <View style={styles.widgetPreviewCard}>
-          <Text style={styles.widgetMockTitle}>
-            应用开关：{state.backgroundKeepalive ? '已开启' : '未开启'} · 系统白名单：
-            {batteryOk === true ? '已放行' : batteryOk === false ? '受限制（建议放行）' : '未知'}
-          </Text>
-          <Text style={styles.widgetGuideText}>
-            开启后，发出消息瞬间将启动前台保活通知与原生后台网络流，防止切后台或锁屏后输出被系统冻结切断。
-            {'\n'}
-            国产系统可能仍会在息屏数分钟后强杀后台，建议在接下来的系统设置页中将 Crabstack 设为「不限制 / 允许后台运行」。
-          </Text>
-        </View>
+              <View style={styles.widgetPreviewCard}>
+                <Text style={styles.widgetMockTitle}>
+                  应用开关：{state.backgroundKeepalive ? '已开启' : '未开启'} · 体检状态：{healthSummary.badge}
+                </Text>
+                <Text style={styles.widgetGuideText}>
+                  零远端服务器、零静音/定位耗电：通过即时前台服务通知、WakeLock/Wi-Fi 锁与 OkHttp 心跳防断流。按下面 3 步完成系统放行后，切后台或锁屏也能稳稳跑完。
+                </Text>
+              </View>
 
-        <View style={styles.widgetActions}>
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => {
-              store.setBackgroundKeepalive(!state.backgroundKeepalive);
-              setKeepaliveModalOpen(false);
-            }}
-            style={styles.widgetSecondaryBtn}
-          >
-            <Text style={styles.widgetSecondaryText}>
-              {state.backgroundKeepalive ? '关闭后台持续运行' : '仅开启应用内保活'}
-            </Text>
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => {
-              store.setBackgroundKeepalive(true);
-              setKeepaliveModalOpen(false);
-              void openHostBatterySettings();
-            }}
-            style={styles.widgetPrimaryBtn}
-          >
-            <Text style={styles.widgetPrimaryText}>
-              {state.backgroundKeepalive ? '去系统设置放行' : '开启并前往系统设置'}
-            </Text>
-          </Pressable>
-        </View>
+              <View style={{ gap: 8 }}>
+                {healthSummary.items.map((item) => (
+                  <View key={item.id} style={styles.keepaliveRow}>
+                    <View style={{ flex: 1, gap: 2 }}>
+                      <Text style={styles.keepaliveRowTitle}>{item.title}</Text>
+                      <Text style={styles.keepaliveRowDetail}>{item.detail}</Text>
+                    </View>
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => void handleChecklistPress(item.id)}
+                      style={({ pressed }) => [
+                        styles.keepaliveActionBtn,
+                        item.status === 'ok' && styles.keepaliveActionBtnOk,
+                        pressed && { opacity: 0.72 },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.keepaliveActionText,
+                          item.status === 'ok' && styles.keepaliveActionTextOk,
+                        ]}
+                      >
+                        {item.actionLabel}
+                      </Text>
+                    </Pressable>
+                  </View>
+                ))}
+              </View>
+
+              <View style={styles.widgetActions}>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => {
+                    store.setBackgroundKeepalive(!state.backgroundKeepalive);
+                  }}
+                  style={styles.widgetSecondaryBtn}
+                >
+                  <Text style={styles.widgetSecondaryText}>
+                    {state.backgroundKeepalive ? '关闭应用内保活' : '开启应用内保活'}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => {
+                    store.setBackgroundKeepalive(true);
+                    void openHostOemBackgroundSettings();
+                  }}
+                  style={styles.widgetPrimaryBtn}
+                >
+                  <Text style={styles.widgetPrimaryText}>{healthSummary.guide.buttonLabel}</Text>
+                </Pressable>
+              </View>
+            </>
+          );
+        })()}
       </BottomSheet>
     </View>
   );
@@ -1038,4 +1108,28 @@ const createStyles = ({ palette: c, resolved }: Theme) =>
       alignItems: 'center',
     },
     widgetPrimaryText: { color: '#FFFFFF', fontSize: 13, fontWeight: '600' },
+    keepaliveRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
+      paddingHorizontal: 12,
+      paddingVertical: 10,
+      borderRadius: radius.md,
+      backgroundColor: c.glass,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: c.border,
+    },
+    keepaliveRowTitle: { color: c.text, fontSize: 13, fontWeight: '600' },
+    keepaliveRowDetail: { color: c.textDim, fontSize: 11.5, lineHeight: 16.5 },
+    keepaliveActionBtn: {
+      paddingHorizontal: 10,
+      paddingVertical: 6,
+      borderRadius: radius.pill,
+      backgroundColor: c.blueSoft,
+    },
+    keepaliveActionBtnOk: {
+      backgroundColor: c.glassStrong,
+    },
+    keepaliveActionText: { color: c.blue, fontSize: 11.5, fontWeight: '600' },
+    keepaliveActionTextOk: { color: c.ok },
   });

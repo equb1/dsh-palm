@@ -105,7 +105,12 @@ interface HostNativeModule {
   ): Promise<{ ok: boolean; version?: string; error?: string }>;
   rollbackDshRuntimeOverride?(): Promise<boolean>;
   readCachedPluginCatalog?(): Promise<string | null>;
+  getBackgroundHealth?(): Promise<BackgroundHealthSnapshot | null>;
+  openNotificationSettings?(): Promise<boolean>;
+  openOemBackgroundSettings?(): Promise<boolean>;
 }
+
+import type { BackgroundHealthSnapshot } from './backgroundHealth';
 
 export interface DshRuntimeInfo {
   bundledVersion: string;
@@ -479,6 +484,33 @@ export async function openHostBatterySettings(): Promise<boolean> {
     return await native.openBatterySettings();
   } catch {
     return false;
+  }
+}
+
+export async function hostBackgroundHealth(): Promise<BackgroundHealthSnapshot | null> {
+  if (!native?.getBackgroundHealth) return null;
+  try {
+    return await native.getBackgroundHealth();
+  } catch {
+    return null;
+  }
+}
+
+export async function openHostNotificationSettings(): Promise<boolean> {
+  if (!native?.openNotificationSettings) return openAppSettings();
+  try {
+    return await native.openNotificationSettings();
+  } catch {
+    return openAppSettings();
+  }
+}
+
+export async function openHostOemBackgroundSettings(): Promise<boolean> {
+  if (!native?.openOemBackgroundSettings) return openHostBatterySettings();
+  try {
+    return await native.openOemBackgroundSettings();
+  } catch {
+    return openHostBatterySettings();
   }
 }
 

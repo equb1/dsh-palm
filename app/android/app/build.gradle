@@ -210,6 +210,8 @@ dependencies {
     implementation fileTree(dir: "libs", include: ["*.jar", "*.aar"])
     // The version of react-native is set by the React Native Gradle Plugin
     implementation("com.facebook.react:react-android")
+    // 复用 RN 已内置的 OkHttp（零新增包体积），供 NativeSseClient 启用 HTTP/2 心跳与切网快速重连
+    implementation("com.squareup.okhttp3:okhttp:4.9.2")
 
     def isGifEnabled = (findProperty('expo.gif.enabled') ?: "") == "true";
     def isWebpEnabled = (findProperty('expo.webp.enabled') ?: "") == "true";
