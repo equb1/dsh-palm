@@ -1,5 +1,13 @@
 import React from 'react';
-import { Animated, Easing, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import {
+  Animated,
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+  type LayoutChangeEvent,
+} from 'react-native';
 
 import type { Approval } from '../../protocol';
 import type { QaView } from '../../protocol/qa';
@@ -7,6 +15,8 @@ import { store } from '../useStore';
 import { Btn } from '../parts';
 import { font, radius, riskTone, useTheme, useThemedStyles, type Theme } from '../theme';
 import { ChatCard, ChatCardCodeBox, type ChatCardTone } from './ChatCard';
+import { CardEntrance, CHAT_EASING } from './chatMotion';
+import { CHAT_MOTION_DURATION, computeMorphDurationMs } from './chatMotionLogic';
 
 /**
  * 提问卡片：官方卡片的样子——推荐选项竖排（带说明）、可以自己输入、也可以跳过。
@@ -145,42 +155,134 @@ export type ApprovalSlotView =
   | { mode: 'readonly'; qa: QaView };
 
 /**
- * 同壳原地审批/提问卡槽：
- * - 实时弹出的交互卡带轻柔 GPU 淡入上浮（220ms），历史只读卡零动画直接展示；
- * - 点击「批准 / 拒绝」立即锁定并反馈状态，决议完成后在同一张 `<ChatCard>` 外壳内原地转为只读态，
- *   不卸载重挂，彻底消除点击同意瞬间的闪屏与高度硬跳。
+ * 同壳原地审批/提问卡槽（对标 Codex / Antigravity 原地坍缩确认体验）：
+ * - 实时弹出的交互卡统一走 CardEntrance（220ms 轻柔上浮 + 微缩放 0.985 -> 1），历史只读卡零动画直出；
+ * - 点击「批准 / 拒绝 / 问答选项」转为只读态时：
+ *   1. 立刻锁定变形前高度并通知列表抑制硬跳；
+ *   2. 外框高度以 180–260ms fluid 曲线丝滑收拢至只读态高度（彻底消除 1 帧高度骤降闪屏）；
+ *   3. 只读结论摘要与状态角标以 180ms GPU 淡入并微缩定格（0.97 -> 1）。
  */
 export const ApprovalCardSlot = React.memo(function ApprovalCardSlot({
   view,
   disabled = false,
+  onMorphStart,
 }: {
   view: ApprovalSlotView;
   disabled?: boolean;
+  onMorphStart?: () => void;
 }): React.ReactElement {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
   const [submitting, setSubmitting] = React.useState<'approve' | 'reject' | null>(null);
+  const [morphing, setMorphing] = React.useState(false);
 
   const animateOnMount = React.useRef(view.mode === 'interactive').current;
-  const entrance = React.useRef(new Animated.Value(animateOnMount ? 0 : 1)).current;
+  const prevModeRef = React.useRef(view.mode);
+  const measuredHeightRef = React.useRef(0);
+  const currentHeightRef = React.useRef(0);
+  const waitingTargetMeasureRef = React.useRef(false);
+  const heightAnim = React.useRef(new Animated.Value(0)).current;
+  const settleAnim = React.useRef(new Animated.Value(1)).current;
+  const activeHeightAnimRef = React.useRef<Animated.CompositeAnimation | null>(null);
+  const activeSettleAnimRef = React.useRef<Animated.CompositeAnimation | null>(null);
+  const onMorphStartRef = React.useRef(onMorphStart);
+  onMorphStartRef.current = onMorphStart;
 
   React.useEffect(() => {
-    if (!animateOnMount) return;
-    const anim = Animated.timing(entrance, {
-      toValue: 1,
-      duration: 220,
-      easing: Easing.bezier(0.22, 1, 0.36, 1),
-      useNativeDriver: true,
+    const id = heightAnim.addListener(({ value }) => {
+      currentHeightRef.current = value;
     });
-    anim.start();
-    return () => anim.stop();
-  }, [animateOnMount, entrance]);
+    return () => {
+      heightAnim.removeListener(id);
+      activeHeightAnimRef.current?.stop();
+      activeSettleAnimRef.current?.stop();
+    };
+  }, [heightAnim]);
+
+  const startMorphTo = React.useCallback(
+    (targetHeight: number): void => {
+      activeHeightAnimRef.current?.stop();
+      activeSettleAnimRef.current?.stop();
+      const fromHeight = currentHeightRef.current || measuredHeightRef.current;
+      const toHeight = Math.max(1, targetHeight);
+      const duration = computeMorphDurationMs(fromHeight, toHeight);
+
+      const hAnim = Animated.timing(heightAnim, {
+        toValue: toHeight,
+        duration,
+        easing: CHAT_EASING.enter,
+        useNativeDriver: false,
+      });
+      const sAnim = Animated.timing(settleAnim, {
+        toValue: 1,
+        duration: CHAT_MOTION_DURATION.ticker,
+        easing: CHAT_EASING.enter,
+        useNativeDriver: true,
+      });
+      activeHeightAnimRef.current = hAnim;
+      activeSettleAnimRef.current = sAnim;
+
+      sAnim.start(({ finished }) => {
+        if (activeSettleAnimRef.current === sAnim) activeSettleAnimRef.current = null;
+        if (finished) settleAnim.setValue(1);
+      });
+      hAnim.start(({ finished }) => {
+        if (activeHeightAnimRef.current === hAnim) activeHeightAnimRef.current = null;
+        if (finished) {
+          currentHeightRef.current = toHeight;
+          measuredHeightRef.current = toHeight;
+          setMorphing(false);
+        }
+      });
+    },
+    [heightAnim, settleAnim],
+  );
+
+  // 同步检测 interactive -> readonly：在本次提交立即锁住旧高度，避免 1 帧硬塌陷
+  if (prevModeRef.current !== view.mode) {
+    const wasInteractive = prevModeRef.current === 'interactive';
+    prevModeRef.current = view.mode;
+    if (wasInteractive && view.mode === 'readonly' && measuredHeightRef.current > 0) {
+      heightAnim.setValue(measuredHeightRef.current);
+      currentHeightRef.current = measuredHeightRef.current;
+      settleAnim.setValue(0);
+      waitingTargetMeasureRef.current = true;
+    }
+  }
 
   React.useEffect(() => {
     if (view.mode === 'readonly') {
       setSubmitting(null);
+      if (waitingTargetMeasureRef.current) {
+        onMorphStartRef.current?.();
+        setMorphing(true);
+      }
     }
   }, [view.mode]);
+
+  const handleCardLayout = React.useCallback(
+    (e: LayoutChangeEvent): void => {
+      const h = e.nativeEvent.layout.height;
+      if (h <= 0) return;
+      if (waitingTargetMeasureRef.current && view.mode === 'readonly') {
+        waitingTargetMeasureRef.current = false;
+        if (Math.abs(h - currentHeightRef.current) <= 2) {
+          measuredHeightRef.current = h;
+          currentHeightRef.current = h;
+          settleAnim.setValue(1);
+          setMorphing(false);
+          return;
+        }
+        startMorphTo(h);
+        return;
+      }
+      if (!morphing) {
+        measuredHeightRef.current = h;
+        currentHeightRef.current = h;
+      }
+    },
+    [morphing, settleAnim, startMorphTo, view.mode],
+  );
 
   const handleDecision = React.useCallback(
     (approvalId: string, decision: 'approve' | 'reject'): void => {
@@ -315,14 +417,44 @@ export const ApprovalCardSlot = React.memo(function ApprovalCardSlot({
     );
   }
 
-  if (!animateOnMount) return cardElement;
-  const opacity = entrance.interpolate({ inputRange: [0, 1], outputRange: [0, 1] });
-  const translateY = entrance.interpolate({ inputRange: [0, 1], outputRange: [8, 0] });
-  return (
-    <Animated.View style={{ opacity, transform: [{ translateY }] }}>
-      {cardElement}
+  const settleOpacity = settleAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0.32, 1],
+  });
+  const settleY = settleAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [4, 0],
+  });
+  const settleScale = settleAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0.985, 1],
+  });
+
+  const isMorphClipped = morphing || waitingTargetMeasureRef.current;
+  const morphedCard = (
+    <Animated.View
+      style={
+        isMorphClipped
+          ? { height: heightAnim, overflow: 'hidden' }
+          : undefined
+      }
+    >
+      <Animated.View
+        onLayout={handleCardLayout}
+        style={[
+          isMorphClipped && styles.morphInner,
+          isMorphClipped && {
+            opacity: settleOpacity,
+            transform: [{ translateY: settleY }, { scale: settleScale }],
+          },
+        ]}
+      >
+        {cardElement}
+      </Animated.View>
     </Animated.View>
   );
+
+  return <CardEntrance animate={animateOnMount}>{morphedCard}</CardEntrance>;
 });
 
 const createStyles = ({ palette: c }: Theme) =>
@@ -400,4 +532,10 @@ const createStyles = ({ palette: c }: Theme) =>
     paddingVertical: 8,
   },
   roEmpty: { color: c.textFaint, fontSize: 12, lineHeight: 18 },
+  morphInner: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+  },
 });

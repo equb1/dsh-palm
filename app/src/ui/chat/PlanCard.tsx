@@ -5,6 +5,8 @@ import { type PlanTurnLifecycle } from '../../lib/planMode';
 import { BrandIcon } from '../components/BrandIcon';
 import { MarkdownView } from '../MarkdownView';
 import { radius, space, useTheme, useThemedStyles, type Theme } from '../theme';
+import { CardEntrance } from './chatMotion';
+import { CollapsibleReveal, useCollapsibleMotion } from './useCollapsibleMotion';
 
 function extractPlanPreview(text: string): { text: string; totalLines: number; truncated: boolean } {
   const lines = text.split('\n');
@@ -27,6 +29,8 @@ export const PlanCard = React.memo(function PlanCard({
   streaming = false,
   status,
   fontScale = 1,
+  animateEntrance = false,
+  onMorphStart,
   onOpenReview,
   onApprove,
 }: {
@@ -36,6 +40,8 @@ export const PlanCard = React.memo(function PlanCard({
   streaming?: boolean;
   status?: PlanTurnLifecycle;
   fontScale?: number;
+  animateEntrance?: boolean;
+  onMorphStart?: () => void;
   onOpenReview: () => void;
   onApprove?: () => void;
 }): React.ReactElement {
@@ -46,6 +52,15 @@ export const PlanCard = React.memo(function PlanCard({
   const isStreaming = resolvedStatus === 'streaming';
   const isApproved = resolvedStatus === 'approved';
   const isSuperseded = resolvedStatus === 'superseded';
+  const canApprove = resolvedStatus === 'pending' && Boolean(onApprove);
+  const approveMotion = useCollapsibleMotion(canApprove, 42);
+  const prevCanApproveRef = React.useRef(canApprove);
+  React.useEffect(() => {
+    if (prevCanApproveRef.current && !canApprove) {
+      onMorphStart?.();
+    }
+    prevCanApproveRef.current = canApprove;
+  }, [canApprove, onMorphStart]);
   const preview = React.useMemo(() => {
     if (!isStreaming) return extractPlanPreview(text);
     const trimmed = text.trim();
@@ -61,7 +76,8 @@ export const PlanCard = React.memo(function PlanCard({
   }, [isStreaming, text]);
 
   return (
-    <View style={[styles.card, (isApproved || isSuperseded) && styles.cardMuted]}>
+    <CardEntrance animate={animateEntrance}>
+      <View style={[styles.card, (isApproved || isSuperseded) && styles.cardMuted]}>
       <View style={styles.header}>
         <View style={styles.titleRow}>
           <View
@@ -142,7 +158,7 @@ export const PlanCard = React.memo(function PlanCard({
         ) : null}
       </Pressable>
 
-      <View style={styles.actions}>
+      <View style={styles.actionsWrap}>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={isStreaming ? '实时查看草稿' : '查看完整计划'}
@@ -160,19 +176,22 @@ export const PlanCard = React.memo(function PlanCard({
                   : '独立窗口查看'}
           </Text>
         </Pressable>
-        {resolvedStatus === 'pending' && onApprove ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="批准并开始执行"
-            onPress={onApprove}
-            style={({ pressed }) => [styles.primaryBtn, pressed && { opacity: 0.8 }]}
-          >
-            <BrandIcon name="check" size={14} color="#FFFFFF" strokeWidth={2.2} />
-            <Text style={styles.primaryText}>批准并执行</Text>
-          </Pressable>
-        ) : null}
+        <CollapsibleReveal motion={approveMotion} innerStyle={styles.approveSlotInner}>
+          {onApprove ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="批准并开始执行"
+              onPress={onApprove}
+              style={({ pressed }) => [styles.primaryBtn, pressed && { opacity: 0.8 }]}
+            >
+              <BrandIcon name="check" size={14} color="#FFFFFF" strokeWidth={2.2} />
+              <Text style={styles.primaryText}>批准并执行</Text>
+            </Pressable>
+          ) : null}
+        </CollapsibleReveal>
       </View>
-    </View>
+      </View>
+    </CardEntrance>
   );
 });
 
@@ -275,6 +294,12 @@ const createStyles = ({ palette: c }: Theme) =>
     actions: {
       flexDirection: 'row',
       gap: 8,
+    },
+    actionsWrap: {
+      gap: 8,
+    },
+    approveSlotInner: {
+      paddingTop: 0,
     },
     secondaryBtn: {
       flex: 1,

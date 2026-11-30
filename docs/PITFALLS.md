@@ -1133,4 +1133,14 @@
 - 处理：用 `javap` 核实 AAR 类签名，在 [OfflineAsrEngine.kt](../app/android/app/src/main/java/cool/cnb/dshpalm/host/OfflineAsrEngine.kt) 中将模型与 `tokens.txt` 存放在天然豁免系统备份的 `ctx.noBackupFilesDir/models/sensevoice-onnx`，配置 5 分钟闲置卸载与 `onTrimMemory` 释放；`sherpa-onnx-2.0.3.aar` 由 `scripts/fetch-sherpa-onnx.sh` 拉取并列入 `.gitignore`。
 - 验证：`test/offline-asr.test.ts` + Gradle Kotlin 离线编译通过。
 
+### I49. 同意审批后明显闪屏、正文流式结束切树闪烁与展开尾帧跳动（2026-11-30）
+
+- 现象：会话详情页点击审批卡「批准 / 拒绝」瞬间卡片与列表出现明显闪屏跳动；长回复流式结束瞬间代码块/表格会闪一下；思考或工具展开到达尾帧时偶现 1 帧闪烁。
+- 原因：
+  1. **审批闪屏三重叠加**：[TurnView.tsx](../app/src/ui/chat/TurnView.tsx) 在 `completed` 与 `streaming` 分支分别使用了 `` `notice-${b.id}` `` 和 `b.id` 作为 key 导致 React 强制卸载重挂；[ApprovalCard.tsx](../app/src/ui/chat/ApprovalCard.tsx) 从交互态切只读态时 160–300px 按钮/选项区在 1 帧内直接消失并触发列表硬跳；[store.ts](../app/src/state/store.ts) 的 `resolveApproval` 与随后到达的 `approval.resolved` 事件连续触发 2–4 次 `patch`。
+  2. **流式结束切树闪烁**：[MarkdownView.tsx](../app/src/ui/MarkdownView.tsx) 在 `flowing` 结束瞬间将两棵 `<MarkdownSectionList>`（`stable` + `tail`）卸载并重挂成一棵新的 `<MarkdownSectionList>`；且 [useSmoothedText.ts](../app/src/ui/streaming/useSmoothedText.ts) 在 render 期同步调 `setTailSpans` 触发每包双渲染。
+  3. **展开尾帧闪烁**：[useCollapsibleMotion.tsx](../app/src/ui/chat/useCollapsibleMotion.tsx) 完成帧同时切换 `renderToHardwareTextureAndroid` 与 `position`，引发 Android Fabric 硬件图层重光栅闪烁。
+- 处理：建立 [chatMotionLogic.ts](../app/src/ui/chat/chatMotionLogic.ts) + [chatMotion.tsx](../app/src/ui/chat/chatMotion.tsx) 统一动效基座；`store.ts` 合并单次原子 `patch` 并幂等去重；`TurnView` 统一 key 为 `b.id`；`ApprovalCardSlot` 实现锁高平滑原地坍缩变形并通知 `ChatScreen` 抑制硬跳；`MarkdownView` 改为单拓扑块列表合并增量解析；`useCollapsibleMotion` 拆离 GPU 透明度/位移层并移除硬件图层尾帧切换。
+- 验证：`test/chat-motion.test.ts`、`test/collapsible-and-table.test.ts`、`test/markdown-stream.test.ts` 及全量 `npm run verify` 全通过。
+
 

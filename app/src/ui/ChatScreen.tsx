@@ -44,6 +44,16 @@ import {
 } from './chat/sendMotion';
 import { CollapsibleReveal, useCollapsibleMotion } from './chat/useCollapsibleMotion';
 import {
+  AnimatedBannerSlot,
+  CHAT_EASING,
+  LivePulseDot,
+  ShimmerLabel,
+} from './chat/chatMotion';
+import {
+  CHAT_MOTION_DURATION,
+  normalizeEngineProgress,
+} from './chat/chatMotionLogic';
+import {
   computeSessionMetrics,
   formatCompactNumber,
   formatHitRate,
@@ -585,11 +595,14 @@ function ChatScreenInner({
   const initialTurnIdsRef = React.useRef<Set<string>>(new Set());
   const initialTurnsCapturedRef = React.useRef(false);
   const [errorExpanded, setErrorExpanded] = React.useState(false);
+  const lastErrorRef = React.useRef<string | null>(state.error);
+  if (state.error) lastErrorRef.current = state.error;
+  const displayError = state.error ?? lastErrorRef.current ?? '';
   React.useEffect(() => {
     setErrorExpanded(false);
   }, [state.error]);
   const canExpandError = Boolean(
-    state.error && (state.error.length > 52 || state.error.includes('\n')),
+    displayError && (displayError.length > 52 || displayError.includes('\n')),
   );
   const errorMotion = useCollapsibleMotion(errorExpanded && canExpandError, 110);
 
@@ -679,10 +692,21 @@ function ChatScreenInner({
     const wasRunning = prevRunning.current;
     prevRunning.current = running;
     if (wasRunning && !running && following.current) {
-      // 回合刚结束时汇总栏与按钮展开，补一次贴底避免最后一行只露半截
-      scheduleSettleScroll([60, 220], false);
+      // 回合刚结束时汇总栏与按钮展开，补一次平滑贴底避免最后一行只露半截
+      scheduleSettleScroll([80, 260], true);
     }
   }, [running, scheduleSettleScroll]);
+
+  // 新审批卡到达时若用户正在追底，使用柔和滚动把卡片平滑带入视口，取代生硬瞬跳
+  const approvalCount = Object.keys(state.approvals).length;
+  const prevApprovalCountRef = React.useRef(approvalCount);
+  React.useEffect(() => {
+    const prev = prevApprovalCountRef.current;
+    prevApprovalCountRef.current = approvalCount;
+    if (approvalCount > prev && following.current) {
+      scheduleSettleScroll([45], true);
+    }
+  }, [approvalCount, scheduleSettleScroll]);
 
   // 打开会话时先由骨架遮罩接管并在底层完成贴底定位，避免 160ms/420ms 在可见状态下二次抢跳
   React.useEffect(() => {
@@ -1562,6 +1586,7 @@ function ChatScreenInner({
           <EngineBadge
             kind={engineBadge.kind}
             label={linkTag?.temporary ? linkTag.label : engineBadge.label}
+            switching={state.engine.mode === 'starting-proot'}
             onPress={
               engineSwitch.ok
                 ? () => {
@@ -1638,34 +1663,12 @@ function ChatScreenInner({
       </View>
 
       <SmoothKeyboardAvoid style={[styles.bodyWrap, { marginTop: headerH }]}>
-        {state.engine.mode === 'starting-proot' ? (
-          <View style={styles.engineSwitchBanner}>
-            <View style={styles.engineSwitchRow}>
-              <Text style={styles.engineSwitchText}>
-                {state.engine.host?.phase && state.engine.host.phase.includes('解压')
-                  ? `${state.engine.host.phase}…`
-                  : '正在平滑切换至完整模式…'}
-              </Text>
-              {state.engine.progress > 0 && state.engine.progress < 100 ? (
-                <Text style={styles.engineSwitchPct}>{Math.round(state.engine.progress)}%</Text>
-              ) : null}
-            </View>
-            <View style={styles.engineSwitchTrack}>
-              <View
-                style={[
-                  styles.engineSwitchFill,
-                  {
-                    width: `${Math.max(
-                      12,
-                      Math.min(98, state.engine.progress > 0 ? state.engine.progress : 32),
-                    )}%`,
-                  },
-                ]}
-              />
-            </View>
-          </View>
-        ) : null}
-        {readOnly ? (
+        <EngineSwitchBanner
+          mode={state.engine.mode}
+          progress={state.engine.progress}
+          phaseText={state.engine.host?.phase}
+        />
+        <AnimatedBannerSlot visible={readOnly}>
           <View style={styles.readOnlyWrap}>
             <Pressable onPress={resumeOnActiveSide}>
               <Text style={styles.readOnly}>{readOnlyText}</Text>
@@ -1702,11 +1705,11 @@ function ChatScreenInner({
               )
             ) : null}
           </View>
-        ) : null}
-        {!readOnly && pendingReturn ? (
+        </AnimatedBannerSlot>
+        <AnimatedBannerSlot visible={!readOnly && Boolean(pendingReturn)}>
           <View style={styles.readOnlyWrap}>
             <Text style={styles.readOnly}>
-              自动切回快速未完成：{pendingReturn.error ?? '未知原因'}。这一轮正文仍在完整会话里，重试不会重复追加。
+              自动切回快速未完成：{pendingReturn?.error ?? '未知原因'}。这一轮正文仍在完整会话里，重试不会重复追加。
             </Text>
             <Pressable
               accessibilityRole="button"
@@ -1717,8 +1720,8 @@ function ChatScreenInner({
               <Text style={styles.readOnlyActionText}>重试切回快速 ›</Text>
             </Pressable>
           </View>
-        ) : null}
-        {effectivePlanMode ? (
+        </AnimatedBannerSlot>
+        <AnimatedBannerSlot visible={effectivePlanMode}>
           <View style={styles.planBanner}>
             <Text style={styles.planBannerText}>
               {state.engineKind === 'light'
@@ -1778,7 +1781,7 @@ function ChatScreenInner({
               </Pressable>
             </View>
           </View>
-        ) : null}
+        </AnimatedBannerSlot>
         <View style={styles.listWrap}>
           {transitionReady ? (
             <FlatList
@@ -1801,7 +1804,7 @@ function ChatScreenInner({
                       查看更早的 {hiddenOlderTurns} 条消息
                     </Text>
                   </Pressable>
-                ) : null
+                ) : undefined
               }
               ListEmptyComponent={renderEmpty}
               contentContainerStyle={styles.listContent}
@@ -1852,7 +1855,7 @@ function ChatScreenInner({
           </View>
         </View>
 
-        {Boolean(state.error) ? (
+        <AnimatedBannerSlot visible={Boolean(state.error)} direction="bottom">
           <View style={styles.errorCard}>
             <View style={styles.errorRow}>
               <View style={styles.errorGlyphWrap}>
@@ -1868,7 +1871,7 @@ function ChatScreenInner({
                 style={styles.errorHeaderPress}
               >
                 <Text style={styles.errorText} numberOfLines={errorExpanded ? undefined : 2}>
-                  {errorExpanded ? '错误详情（点击收起）' : state.error}
+                  {errorExpanded ? '错误详情（点击收起）' : displayError}
                 </Text>
                 {canExpandError ? (
                   <Animated.View style={{ transform: [{ rotate: errorMotion.chevronRotate }] }}>
@@ -1899,12 +1902,12 @@ function ChatScreenInner({
             {canExpandError ? (
               <CollapsibleReveal motion={errorMotion} innerStyle={styles.errorDetailWrap}>
                 <Text style={styles.errorDetailText} selectable>
-                  {state.error}
+                  {displayError}
                 </Text>
               </CollapsibleReveal>
             ) : null}
           </View>
-        ) : null}
+        </AnimatedBannerSlot>
 
         <ModelSheet />
         <SessionMetricsModal
@@ -2041,6 +2044,165 @@ function ChatScreenInner({
   );
 }
 
+/**
+ * 引擎切换平滑横幅（对标 Antigravity / Codex 模式切换反馈）：
+ * - 通过 AnimatedBannerSlot 滑展/收起，绝不硬推 FlatList；
+ * - 进度条使用纯 GPU translateX 丝滑推进，无明确百分比时叠加横向柔和流光；
+ * - 从 starting-proot 切换至 full 完成后，拉满 100% 并短暂停留 360ms 展示「已切换至完整模式 ✓」后优雅收起。
+ */
+const EngineSwitchBanner = React.memo(function EngineSwitchBanner({
+  mode,
+  progress,
+  phaseText,
+}: {
+  mode: StoreAppState['engine']['mode'];
+  progress: number;
+  phaseText?: string;
+}): React.ReactElement {
+  const { palette } = useTheme();
+  const styles = useThemedStyles(createStyles);
+  const [bannerState, setBannerState] = React.useState<'hidden' | 'starting' | 'done'>(
+    mode === 'starting-proot' ? 'starting' : 'hidden',
+  );
+  const [trackWidth, setTrackWidth] = React.useState(0);
+  const prevModeRef = React.useRef(mode);
+  const ratioAnim = React.useRef(new Animated.Value(0.18)).current;
+  const shimmerAnim = React.useRef(new Animated.Value(0)).current;
+
+  React.useEffect(() => {
+    const prev = prevModeRef.current;
+    prevModeRef.current = mode;
+
+    if (mode === 'starting-proot') {
+      setBannerState('starting');
+      return;
+    }
+    if (prev === 'starting-proot' && mode === 'full') {
+      setBannerState('done');
+      const timer = setTimeout(() => {
+        setBannerState('hidden');
+      }, CHAT_MOTION_DURATION.engineDoneHold);
+      return () => clearTimeout(timer);
+    }
+    setBannerState('hidden');
+    return undefined;
+  }, [mode]);
+
+  const normalized = normalizeEngineProgress(bannerState === 'done' ? 100 : progress);
+
+  React.useEffect(() => {
+    if (bannerState === 'hidden') return;
+    const anim = Animated.timing(ratioAnim, {
+      toValue: normalized.ratio,
+      duration: bannerState === 'done' ? 180 : 260,
+      easing: CHAT_EASING.enter,
+      useNativeDriver: true,
+    });
+    anim.start();
+    return () => anim.stop();
+  }, [bannerState, normalized.ratio, ratioAnim]);
+
+  React.useEffect(() => {
+    if (bannerState !== 'starting' || !normalized.indeterminate) {
+      shimmerAnim.stopAnimation();
+      shimmerAnim.setValue(0);
+      return;
+    }
+    const loop = Animated.loop(
+      Animated.timing(shimmerAnim, {
+        toValue: 1,
+        duration: 1350,
+        easing: CHAT_EASING.pulse,
+        useNativeDriver: true,
+      }),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [bannerState, normalized.indeterminate, shimmerAnim]);
+
+  const isDone = bannerState === 'done';
+  const fillTranslateX =
+    trackWidth > 0
+      ? ratioAnim.interpolate({
+          inputRange: [0, 1],
+          outputRange: [-trackWidth, 0],
+        })
+      : 0;
+  const shimmerTranslateX =
+    trackWidth > 0
+      ? shimmerAnim.interpolate({
+          inputRange: [0, 1],
+          outputRange: [-trackWidth * 0.45, trackWidth * 1.05],
+        })
+      : 0;
+
+  return (
+    <AnimatedBannerSlot visible={bannerState !== 'hidden'}>
+      <View
+        style={[
+          styles.engineSwitchBanner,
+          isDone && { backgroundColor: palette.okSoft },
+        ]}
+      >
+        <View style={styles.engineSwitchRow}>
+          <View style={styles.engineSwitchLeft}>
+            {isDone ? (
+              <BrandIcon name="check" size={13} color={palette.ok} strokeWidth={2.2} />
+            ) : (
+              <LivePulseDot size={5} color={palette.blue} />
+            )}
+            <ShimmerLabel
+              active={!isDone}
+              style={[styles.engineSwitchText, isDone && { color: palette.ok }]}
+            >
+              {isDone
+                ? '已切换至完整模式'
+                : phaseText && phaseText.includes('解压')
+                  ? `${phaseText}…`
+                  : '正在平滑切换至完整模式…'}
+            </ShimmerLabel>
+          </View>
+          {!isDone && progress > 0 && progress < 100 ? (
+            <Text style={styles.engineSwitchPct}>{Math.round(progress)}%</Text>
+          ) : null}
+        </View>
+        <View
+          style={styles.engineSwitchTrack}
+          onLayout={(e) => {
+            const w = e.nativeEvent.layout.width;
+            if (w > 0 && Math.abs(w - trackWidth) > 1) setTrackWidth(w);
+          }}
+        >
+          {trackWidth > 0 ? (
+            <Animated.View
+              style={[
+                styles.engineSwitchFill,
+                {
+                  width: trackWidth,
+                  backgroundColor: isDone ? palette.ok : palette.blue,
+                  transform: [{ translateX: fillTranslateX }],
+                },
+              ]}
+            />
+          ) : null}
+          {trackWidth > 0 && !isDone && normalized.indeterminate ? (
+            <Animated.View
+              pointerEvents="none"
+              style={[
+                styles.engineSwitchShimmer,
+                {
+                  width: Math.max(48, Math.round(trackWidth * 0.34)),
+                  transform: [{ translateX: shimmerTranslateX }],
+                },
+              ]}
+            />
+          ) : null}
+        </View>
+      </View>
+    </AnimatedBannerSlot>
+  );
+});
+
 const createStyles = ({ palette: c, resolved }: Theme) =>
   StyleSheet.create({
   root: { flex: 1, backgroundColor: resolved === 'seaside' ? 'transparent' : c.bg, paddingTop: topInset },
@@ -2059,6 +2221,13 @@ const createStyles = ({ palette: c, resolved }: Theme) =>
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 8,
+  },
+  engineSwitchLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flex: 1,
   },
   engineSwitchText: { color: c.blue, fontSize: 12, fontWeight: '600' },
   engineSwitchPct: { color: c.blue, fontSize: 11.5, fontWeight: '600' },
@@ -2067,11 +2236,19 @@ const createStyles = ({ palette: c, resolved }: Theme) =>
     borderRadius: 2,
     backgroundColor: c.glassStrong,
     overflow: 'hidden',
+    position: 'relative',
   },
   engineSwitchFill: {
     height: '100%',
     borderRadius: 2,
     backgroundColor: c.blue,
+  },
+  engineSwitchShimmer: {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    borderRadius: 2,
+    backgroundColor: 'rgba(255,255,255,0.45)',
   },
 
   header: {

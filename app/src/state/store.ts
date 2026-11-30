@@ -6776,8 +6776,16 @@ export class Store {
     return undefined;
   }
 
-  /** 把处理结果写进时间线快照与持久化缓存；后续即使重启重载，也只画只读卡 */
-  private markApprovalResolved(approvalId: string, resolution: ApprovalResolution): void {
+  /**
+   * 把处理结果写进时间线快照与持久化缓存；后续即使重启重载，也只画只读卡。
+   * 传 `commit: false` 时只返回更新后的 `SessionDetail` 供调用方与 approvals/status 合并单次原子 patch，
+   * 避免点击「批准」瞬间连续触发两次全量重渲染。
+   */
+  private markApprovalResolved(
+    approvalId: string,
+    resolution: ApprovalResolution,
+    options?: { commit?: boolean },
+  ): SessionDetail | null {
     const base = this.state.approvals[approvalId] ?? this.approvalSnapshot(approvalId);
     this.resolvedApprovalCache[approvalId] = resolution;
     if (base) {
@@ -6790,7 +6798,7 @@ export class Store {
     }
     this.schedulePersistUiCache(60);
     const detail = this.state.detail;
-    if (!detail) return;
+    if (!detail) return null;
     let turns = detail.turns;
     let changed = false;
     for (let turnIndex = 0; turnIndex < turns.length; turnIndex += 1) {
@@ -6806,10 +6814,21 @@ export class Store {
         if (!matches) continue;
         const snapshot = base ?? block.snapshot;
         if (!snapshot) continue;
+        const merged = withApprovalResolution(snapshot, resolution);
+        // 幂等校验：若快照上已写入相同决议，避免重复生成新引用引起无谓重渲染
+        const prevRes = block.snapshot?.resolution;
+        if (
+          prevRes &&
+          prevRes.decision === merged.resolution?.decision &&
+          prevRes.custom === merged.resolution?.custom &&
+          JSON.stringify(prevRes.selected ?? []) === JSON.stringify(merged.resolution?.selected ?? [])
+        ) {
+          continue;
+        }
         if (blocks === turn.blocks) blocks = turn.blocks.slice();
         blocks[blockIndex] = {
           ...block,
-          snapshot: withApprovalResolution(snapshot, resolution),
+          snapshot: merged,
         };
         changed = true;
       }
@@ -6818,7 +6837,12 @@ export class Store {
         turns[turnIndex] = { ...turn, blocks };
       }
     }
-    if (changed) this.patch({ detail: { ...detail, turns } });
+    if (!changed) return null;
+    const nextDetail = { ...detail, turns };
+    if (options?.commit !== false) {
+      this.patch({ detail: nextDetail });
+    }
+    return nextDetail;
   }
 
   async resolveApproval(approvalId: string, decision: ApprovalDecision): Promise<void> {
@@ -6839,22 +6863,30 @@ export class Store {
     }
     try {
       await this.client.request('approvals.resolve', { approvalId, decision });
-      this.markApprovalResolved(approvalId, {
-        decision,
-        by: 'user',
-        at: Date.now(),
-      });
+      const resolvedDetail = this.markApprovalResolved(
+        approvalId,
+        {
+          decision,
+          by: 'user',
+          at: Date.now(),
+        },
+        { commit: false },
+      );
       const next = { ...this.state.approvals };
       delete next[approvalId];
+      if (approvalSnap?.callId) delete next[approvalSnap.callId];
       const now = this.now();
       this.lastStreamActivityAt = now;
-      const curDetail = this.state.detail;
+      const baseDetail = resolvedDetail ?? this.state.detail;
+      const nextDetail =
+        baseDetail && baseDetail.status === 'waiting_approval'
+          ? { ...baseDetail, status: 'running' as const }
+          : resolvedDetail;
       this.patch({
         approvals: next,
         lastStreamActivityAt: now,
-        ...(curDetail && curDetail.status === 'waiting_approval'
-          ? { detail: { ...curDetail, status: 'running' }, busy: true }
-          : {}),
+        ...(nextDetail ? { detail: nextDetail } : {}),
+        ...(baseDetail && baseDetail.status === 'waiting_approval' ? { busy: true } : {}),
       });
       // 若长等待期间上游 $events 已静默断流导致「正在准备下一步」不推进，复用回前台僵尸流探测自动自愈
       if (this.state.engineKind !== 'light') {
@@ -6960,8 +6992,11 @@ export class Store {
           busy: false,
         });
       }
-      this.markApprovalResolved(callId, resolvedPayload);
-      this.patch({ approvals: removeApprovals(this.state.approvals) });
+      const resolvedDetail = this.markApprovalResolved(callId, resolvedPayload, { commit: false });
+      this.patch({
+        approvals: removeApprovals(this.state.approvals),
+        ...(resolvedDetail ? { detail: resolvedDetail } : {}),
+      });
       const ok = await this.send(text, { skipRoute: true });
       if (!ok) return;
     };
@@ -6981,17 +7016,24 @@ export class Store {
         callId,
         answers: [{ id: questionId, selected, ...(custom ? { custom } : {}) }],
       });
-      this.markApprovalResolved(callId, { ...resolvedPayload, at: Date.now() });
+      const resolvedDetail = this.markApprovalResolved(
+        callId,
+        { ...resolvedPayload, at: Date.now() },
+        { commit: false },
+      );
       const next = removeApprovals(this.state.approvals);
       const now = this.now();
       this.lastStreamActivityAt = now;
-      const curDetail = this.state.detail;
+      const baseDetail = resolvedDetail ?? this.state.detail;
+      const nextDetail =
+        baseDetail && baseDetail.status === 'waiting_approval'
+          ? { ...baseDetail, status: 'running' as const }
+          : resolvedDetail;
       this.patch({
         approvals: next,
         lastStreamActivityAt: now,
-        ...(curDetail && curDetail.status === 'waiting_approval'
-          ? { detail: { ...curDetail, status: 'running' }, busy: true }
-          : {}),
+        ...(nextDetail ? { detail: nextDetail } : {}),
+        ...(baseDetail && baseDetail.status === 'waiting_approval' ? { busy: true } : {}),
       });
       // 若回答后等待流/事件未推进，启动僵尸流对账巡检自动对齐或自愈
       if (this.state.engineKind !== 'light') {
@@ -8480,20 +8522,40 @@ export class Store {
           data.decision === 'approve' || data.decision === 'reject'
             ? data.decision
             : current?.resolution?.decision ?? 'reject';
-        this.markApprovalResolved(approvalId, {
-          decision,
-          ...(Array.isArray(data.selected) ? { selected: data.selected as string[] } : {}),
-          ...(typeof data.custom === 'string' ? { custom: data.custom } : {}),
-          by: typeof data.by === 'string' ? data.by : 'user',
-          at: typeof data.at === 'number' ? data.at : Date.now(),
-        });
-        const next = { ...this.state.approvals };
-        delete next[approvalId];
-        if (current?.callId) delete next[current.callId];
-        const d = this.state.detail;
+        const hadLive =
+          approvalId in this.state.approvals ||
+          Boolean(current?.callId && current.callId in this.state.approvals);
+        const resolvedDetail = this.markApprovalResolved(
+          approvalId,
+          {
+            decision,
+            ...(Array.isArray(data.selected) ? { selected: data.selected as string[] } : {}),
+            ...(typeof data.custom === 'string' ? { custom: data.custom } : {}),
+            by: typeof data.by === 'string' ? data.by : 'user',
+            at: typeof data.at === 'number' ? data.at : Date.now(),
+          },
+          { commit: false },
+        );
+        const next = hadLive ? { ...this.state.approvals } : this.state.approvals;
+        if (hadLive) {
+          delete next[approvalId];
+          if (current?.callId) delete next[current.callId];
+        }
+        const baseDetail = resolvedDetail ?? this.state.detail;
+        const shouldFlipRunning = Boolean(
+          baseDetail && Object.keys(next).length === 0 && baseDetail.status === 'waiting_approval',
+        );
+        // 幂等去重：本地 resolveApproval/answerQuestion 已经完成单次原子更新时，服务端回执直接跳过避免二次重渲染
+        if (!hadLive && !resolvedDetail && !shouldFlipRunning) {
+          return;
+        }
+        const nextDetail =
+          shouldFlipRunning && baseDetail
+            ? { ...baseDetail, status: 'running' as const }
+            : resolvedDetail;
         this.patch({
-          approvals: next,
-          ...(d && Object.keys(next).length === 0 ? { detail: { ...d, status: 'running' as const } } : {}),
+          ...(hadLive ? { approvals: next } : {}),
+          ...(nextDetail ? { detail: nextDetail } : {}),
         });
         return;
       }
