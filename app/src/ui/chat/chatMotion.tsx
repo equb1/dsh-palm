@@ -168,6 +168,96 @@ export const ShimmerLabel = React.memo(function ShimmerLabel({
   );
 });
 
+let activeCadenceOwner = 0;
+let cadenceSeq = 0;
+
+/**
+ * Codex / dsh-Go 节拍思考标签（600ms 首扫 → 1000ms 柔和明暗波 → 每 4000ms 一次）：
+ * 其余 3 秒安静驻留不重绘；同屏仅最新活跃的思考行执行扫光，克制不抢正文注意力。
+ */
+export const ThinkingCadenceLabel = React.memo(function ThinkingCadenceLabel({
+  children,
+  active,
+  style,
+  numberOfLines,
+}: {
+  children: React.ReactNode;
+  active: boolean;
+  style?: StyleProp<TextStyle>;
+  numberOfLines?: number;
+}): React.ReactElement {
+  const ownerIdRef = React.useRef<number>(0);
+  if (ownerIdRef.current === 0) {
+    cadenceSeq += 1;
+    ownerIdRef.current = cadenceSeq;
+  }
+  const opacity = React.useRef(new Animated.Value(1)).current;
+
+  React.useEffect(() => {
+    const id = ownerIdRef.current;
+    if (!active) {
+      if (activeCadenceOwner === id) activeCadenceOwner = 0;
+      opacity.stopAnimation();
+      Animated.timing(opacity, {
+        toValue: 1,
+        duration: CHAT_MOTION_DURATION.micro,
+        easing: CHAT_EASING.enter,
+        useNativeDriver: true,
+      }).start();
+      return;
+    }
+
+    let cancelled = false;
+    let intervalTimer: ReturnType<typeof setInterval> | null = null;
+    let sweepAnim: Animated.CompositeAnimation | null = null;
+
+    const playSweep = (): void => {
+      if (cancelled) return;
+      if (activeCadenceOwner === 0) activeCadenceOwner = id;
+      if (activeCadenceOwner !== id) return;
+      sweepAnim?.stop();
+      opacity.setValue(1);
+      sweepAnim = Animated.sequence([
+        Animated.timing(opacity, {
+          toValue: 0.48,
+          duration: 500,
+          easing: CHAT_EASING.pulse,
+          useNativeDriver: true,
+        }),
+        Animated.timing(opacity, {
+          toValue: 1,
+          duration: 500,
+          easing: CHAT_EASING.pulse,
+          useNativeDriver: true,
+        }),
+      ]);
+      sweepAnim.start();
+    };
+
+    const leadTimer = setTimeout(() => {
+      if (cancelled) return;
+      activeCadenceOwner = id;
+      playSweep();
+      intervalTimer = setInterval(playSweep, 4000);
+    }, 600);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(leadTimer);
+      if (intervalTimer) clearInterval(intervalTimer);
+      sweepAnim?.stop();
+      opacity.setValue(1);
+      if (activeCadenceOwner === id) activeCadenceOwner = 0;
+    };
+  }, [active, opacity]);
+
+  return (
+    <Animated.Text numberOfLines={numberOfLines} style={[style, { opacity }]}>
+      {children}
+    </Animated.Text>
+  );
+});
+
 /**
  * 动作卡统一静谧入场（ApprovalCardSlot / PlanCard / CapabilityCard 共用）：
  * 仅对实时新出现的卡片播放 220ms 轻柔上浮 + 微缩放（0.985 -> 1），历史记录零动画直出。

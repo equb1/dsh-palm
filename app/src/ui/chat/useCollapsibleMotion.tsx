@@ -97,9 +97,12 @@ export function useCollapsibleMotion(
         easing: CHAT_EASING.enter,
         useNativeDriver: false,
       });
+      // 对标 dsh-Go ExpandReveal：展开时前 20% 先让出空间，后 80% 柔润淡入
+      const fadeDelay = Math.round(duration * 0.2);
       const rJob = Animated.timing(revealAnim, {
         toValue: 1,
-        duration: Math.max(CHAT_MOTION_DURATION.micro, Math.round(duration * 0.88)),
+        delay: fadeDelay,
+        duration: Math.max(120, duration - fadeDelay),
         easing: CHAT_EASING.enter,
         useNativeDriver: true,
       });
@@ -138,9 +141,10 @@ export function useCollapsibleMotion(
         easing: CHAT_EASING.exit,
         useNativeDriver: false,
       });
+      // 对标 dsh-Go ExpandReveal：收起时前 65% 先把内容淡藏，再平稳收拢高度
       const rJob = Animated.timing(revealAnim, {
         toValue: 0,
-        duration: Math.max(130, Math.round(duration * 0.82)),
+        duration: Math.max(110, Math.round(duration * 0.65)),
         easing: CHAT_EASING.exit,
         useNativeDriver: true,
       });
