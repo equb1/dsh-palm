@@ -7,6 +7,7 @@ import { store, useStore } from '../useStore';
 import { Btn } from '../parts';
 import { font, radius, useThemedStyles, type Theme } from '../theme';
 import { ChatCard, ChatCardCodeBox } from './ChatCard';
+import { CardEntrance } from './chatMotion';
 
 type CapabilityBlock = Extract<Block, { kind: 'capability' }>;
 
@@ -17,7 +18,13 @@ type CapabilityBlock = Extract<Block, { kind: 'capability' }>;
  * 交给完整引擎，只继续未执行的那一步。命令类能力（bash）按 F8 还要
  * 明确提醒：完整引擎跑 bash 需要 danger-full-access，确认后由 store 设置。
  */
-export function CapabilityCard({ block }: { block: CapabilityBlock }): React.ReactElement {
+export function CapabilityCard({
+  block,
+  animateEntrance = false,
+}: {
+  block: CapabilityBlock;
+  animateEntrance?: boolean;
+}): React.ReactElement {
   const state = useStore();
   const styles = useThemedStyles(createStyles);
   const [confirmed, setConfirmed] = React.useState(false);
@@ -70,7 +77,8 @@ export function CapabilityCard({ block }: { block: CapabilityBlock }): React.Rea
   })();
 
   return (
-    <ChatCard
+    <CardEntrance animate={animateEntrance}>
+      <ChatCard
       title="这个操作需要完整模式"
       tone="warn"
       badge={{ label: '缺能力', tone: 'warn' }}
@@ -133,7 +141,8 @@ export function CapabilityCard({ block }: { block: CapabilityBlock }): React.Rea
           ) : null}
         </View>
       ) : null}
-    </ChatCard>
+      </ChatCard>
+    </CardEntrance>
   );
 }
 

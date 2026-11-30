@@ -2,7 +2,6 @@ import React from 'react';
 import {
   Animated,
   Clipboard,
-  Easing,
   Pressable,
   ScrollView,
   Share,
@@ -40,8 +39,14 @@ import {
   turnTokensPerSec,
 } from '../../lib/usageMetrics';
 
-import { shouldSyncLiveContent } from './collapsibleMotion';
+import {
+  computeRevealDurationMs,
+  shouldSyncLiveContent,
+} from './collapsibleMotion';
 import { CollapsibleReveal, useCollapsibleMotion } from './useCollapsibleMotion';
+import { CHAT_EASING, LivePulseDot, ShimmerLabel } from './chatMotion';
+import { CHAT_MOTION_DURATION, shouldTransitionTickerLine } from './chatMotionLogic';
+import { withColorAlpha } from '../streaming/reveal';
 
 function toolIconName(name: string): BrandIconName {
   const key = name.toLowerCase();
@@ -54,54 +59,149 @@ function toolIconName(name: string): BrandIconName {
 
 function ThinkingGlyph({ live }: { live: boolean }): React.ReactElement {
   const { palette } = useTheme();
-  return (
-    <BrandIcon
-      name="sparkles"
-      size={13}
-      color={live ? palette.blue : palette.textFaint}
-      strokeWidth={1.6}
-    />
-  );
-}
-
-function ThinkingDots(): React.ReactElement {
-  const { palette } = useTheme();
-  const opacity = React.useRef(new Animated.Value(0.35)).current;
+  const pulse = React.useRef(new Animated.Value(1)).current;
 
   React.useEffect(() => {
-    const animation = Animated.loop(
+    if (!live) {
+      pulse.stopAnimation();
+      pulse.setValue(1);
+      return;
+    }
+    const loop = Animated.loop(
       Animated.sequence([
-        Animated.timing(opacity, {
-          toValue: 1,
-          duration: 550,
-          easing: Easing.inOut(Easing.quad),
+        Animated.timing(pulse, {
+          toValue: 0.58,
+          duration: CHAT_MOTION_DURATION.pulseHalf,
+          easing: CHAT_EASING.pulse,
           useNativeDriver: true,
         }),
-        Animated.timing(opacity, {
-          toValue: 0.35,
-          duration: 550,
-          easing: Easing.inOut(Easing.quad),
+        Animated.timing(pulse, {
+          toValue: 1,
+          duration: CHAT_MOTION_DURATION.pulseHalf,
+          easing: CHAT_EASING.pulse,
           useNativeDriver: true,
         }),
       ]),
     );
-    animation.start();
-    return () => animation.stop();
-  }, [opacity]);
+    loop.start();
+    return () => loop.stop();
+  }, [live, pulse]);
+
+  return (
+    <Animated.View style={{ opacity: pulse }}>
+      <BrandIcon
+        name="sparkles"
+        size={13}
+        color={live ? palette.blue : palette.textFaint}
+        strokeWidth={1.6}
+      />
+    </Animated.View>
+  );
+}
+
+/**
+ * 思考收起态单行动画（对标 Codex / Antigravity）：
+ * - 实时流式下 240ms 节流，同行增量追加原地平滑延伸不抖动；
+ * - 切换到新思路行时在 20px 裁剪窗内做 180ms GPU 垂直交错滑移淡入；
+ * - 展开思考时平滑淡隐，避免单行预览突兀消失。
+ */
+const ThinkingLiveTicker = React.memo(function ThinkingLiveTicker({
+  text,
+  live,
+  visible,
+}: {
+  text: string;
+  live: boolean;
+  visible: boolean;
+}): React.ReactElement {
+  const styles = useThemedStyles(createStyles);
+  const [currentLine, setCurrentLine] = React.useState(text);
+  const [leavingLine, setLeavingLine] = React.useState<string | null>(null);
+  const currentLineRef = React.useRef(text);
+  const slideAnim = React.useRef(new Animated.Value(1)).current;
+  const visibleAnim = React.useRef(new Animated.Value(visible ? 1 : 0)).current;
+
+  React.useEffect(() => {
+    Animated.timing(visibleAnim, {
+      toValue: visible ? 1 : 0,
+      duration: CHAT_MOTION_DURATION.micro,
+      easing: CHAT_EASING.enter,
+      useNativeDriver: true,
+    }).start();
+  }, [visible, visibleAnim]);
+
+  React.useEffect(() => {
+    const prev = currentLineRef.current;
+    if (text === prev) return;
+    currentLineRef.current = text;
+    if (!live || !visible || !shouldTransitionTickerLine(prev, text)) {
+      setLeavingLine(null);
+      setCurrentLine(text);
+      slideAnim.setValue(1);
+      return;
+    }
+    setLeavingLine(prev);
+    setCurrentLine(text);
+    slideAnim.setValue(0);
+    const anim = Animated.timing(slideAnim, {
+      toValue: 1,
+      duration: CHAT_MOTION_DURATION.ticker,
+      easing: CHAT_EASING.enter,
+      useNativeDriver: true,
+    });
+    anim.start(({ finished }) => {
+      if (finished) setLeavingLine(null);
+    });
+    return () => anim.stop();
+  }, [live, slideAnim, text, visible]);
+
+  const incomingY = slideAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [8, 0],
+  });
+  const leavingY = slideAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0, -8],
+  });
+  const leavingOpacity = slideAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [1, 0],
+  });
 
   return (
     <Animated.View
-      style={{
-        width: 5,
-        height: 5,
-        borderRadius: 2.5,
-        marginLeft: 2,
-        backgroundColor: palette.blue,
-        opacity,
-      }}
-    />
+      pointerEvents="none"
+      style={[styles.tickerSlot, { opacity: visibleAnim }]}
+    >
+      {leavingLine !== null ? (
+        <Animated.Text
+          style={[
+            styles.rowText,
+            live && styles.rowTextLive,
+            styles.tickerAbsoluteLine,
+            { opacity: leavingOpacity, transform: [{ translateY: leavingY }] },
+          ]}
+          numberOfLines={1}
+        >
+          {leavingLine}
+        </Animated.Text>
+      ) : null}
+      <Animated.Text
+        style={[
+          styles.rowText,
+          live && styles.rowTextLive,
+          leavingLine !== null && {
+            opacity: slideAnim,
+            transform: [{ translateY: incomingY }],
+          },
+        ]}
+        numberOfLines={1}
+      >
+        {currentLine}
+      </Animated.Text>
+    </Animated.View>
   );
-}
+});
 
 function thinkingPreviewLines(text: string, live?: boolean): string {
   // O(1) 预览提取：避免流式时对 24k 字符全量 split('\n')
@@ -167,12 +267,54 @@ const ThinkingRow = React.memo(function ThinkingRow({
     return () => clearTimeout(timer);
   }, [live, open, text]);
 
-  const previewText = React.useMemo(() => (open ? '' : thinkingPreviewLines(text, live)), [open, text, live]);
+  // 收起态单行预览 240ms 节流（避免每 50ms delta 抖动）
+  const rawPreview = React.useMemo(() => thinkingPreviewLines(text, live), [text, live]);
+  const [throttledPreview, setThrottledPreview] = React.useState(rawPreview);
+  const lastPreviewSyncRef = React.useRef(0);
+  React.useEffect(() => {
+    if (!live || open) {
+      setThrottledPreview(rawPreview);
+      lastPreviewSyncRef.current = Date.now();
+      return;
+    }
+    const elapsed = Date.now() - lastPreviewSyncRef.current;
+    if (elapsed >= 240) {
+      lastPreviewSyncRef.current = Date.now();
+      setThrottledPreview(rawPreview);
+      return;
+    }
+    const timer = setTimeout(() => {
+      lastPreviewSyncRef.current = Date.now();
+      setThrottledPreview(rawPreview);
+    }, 240 - elapsed);
+    return () => clearTimeout(timer);
+  }, [live, open, rawPreview]);
+
   const motion = useCollapsibleMotion(open, 240);
   const canSyncLive = shouldSyncLiveContent(open, motion.phase);
   const displaySource = canSyncLive && live ? throttledLiveText : text;
   const liveTruncated = live && displaySource.length > 2400;
   const visibleThinking = liveTruncated ? `……\n${displaySource.slice(-2400)}` : displaySource;
+
+  // 思考流式展开态 180ms 节流平滑跟滚，避免生硬瞬跳
+  const lastAutoScrollRef = React.useRef(0);
+  const handleThinkingContentSizeChange = React.useCallback((): void => {
+    if (!live) return;
+    const now = Date.now();
+    if (now - lastAutoScrollRef.current < 180) return;
+    lastAutoScrollRef.current = now;
+    scrollRef.current?.scrollToEnd({ animated: true });
+  }, [live]);
+
+  const copyOpacity = React.useRef(new Animated.Value(open ? 1 : 0)).current;
+  React.useEffect(() => {
+    Animated.timing(copyOpacity, {
+      toValue: open ? 1 : 0,
+      duration: CHAT_MOTION_DURATION.micro,
+      easing: CHAT_EASING.enter,
+      useNativeDriver: true,
+    }).start();
+  }, [copyOpacity, open]);
 
   const handleTogglePress = React.useCallback((): void => {
     onToggle();
@@ -194,17 +336,18 @@ const ThinkingRow = React.memo(function ThinkingRow({
           style={styles.thinkingHeaderPress}
         >
           <ThinkingGlyph live={live === true} />
-          <Text style={[styles.thinkingLabel, live && styles.thinkingActive]}>
+          <ShimmerLabel
+            active={live === true}
+            style={[styles.thinkingLabel, live && styles.thinkingActive]}
+          >
             {live ? '思考中' : '思考'}
-          </Text>
-          {live ? <ThinkingDots /> : null}
-          {!open ? (
-            <Text style={[styles.rowText, live && styles.rowTextLive]} numberOfLines={1}>
-              {previewText}
-            </Text>
-          ) : (
-            <View style={{ flex: 1 }} />
-          )}
+          </ShimmerLabel>
+          {live ? <LivePulseDot size={5} style={{ marginLeft: -2 }} /> : null}
+          <ThinkingLiveTicker
+            text={throttledPreview}
+            live={live === true}
+            visible={!open}
+          />
           {metricBadge ? <Text style={styles.stepMetricText}>{metricBadge}</Text> : null}
           <Animated.View
             style={{
@@ -216,43 +359,50 @@ const ThinkingRow = React.memo(function ThinkingRow({
           </Animated.View>
         </Pressable>
         {open ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="复制思考内容"
-            onPress={copyThinking}
-            hitSlop={6}
-            style={({ pressed }) => [styles.thinkingCopyBtn, pressed && { opacity: 0.65 }]}
-          >
-            <BrandIcon
-              name={copied ? 'check' : 'copy'}
-              size={12}
-              color={copied ? palette.ok : palette.textFaint}
-            />
-          </Pressable>
+          <Animated.View style={{ opacity: copyOpacity }}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="复制思考内容"
+              onPress={copyThinking}
+              hitSlop={6}
+              style={({ pressed }) => [styles.thinkingCopyBtn, pressed && { opacity: 0.65 }]}
+            >
+              <BrandIcon
+                name={copied ? 'check' : 'copy'}
+                size={12}
+                color={copied ? palette.ok : palette.textFaint}
+              />
+            </Pressable>
+          </Animated.View>
         ) : null}
       </View>
 
       <CollapsibleReveal motion={motion} innerStyle={styles.thinkingBodyInner}>
-        <ScrollView
-          ref={scrollRef}
-          style={live ? styles.thinkingScrollLive : styles.thinkingScroll}
-          nestedScrollEnabled
-          showsVerticalScrollIndicator
-          onContentSizeChange={
-            live ? () => scrollRef.current?.scrollToEnd({ animated: false }) : undefined
-          }
-        >
-          <Text selectable={!live && motion.phase === 'open'} style={styles.thinkingBody}>
-            {visibleThinking}
-          </Text>
-          {live ? (
-            <Text style={styles.thinkingMore}>
-              {liveTruncated
-                ? '思考实时预览最近片段，完成后可展开全文 / 复制'
-                : '思考仍在输出…'}
+        <View style={styles.thinkingScrollShell}>
+          <ScrollView
+            ref={scrollRef}
+            style={styles.thinkingScroll}
+            nestedScrollEnabled
+            showsVerticalScrollIndicator
+            onContentSizeChange={live ? handleThinkingContentSizeChange : undefined}
+          >
+            <Text selectable={!live && motion.phase === 'open'} style={styles.thinkingBody}>
+              {visibleThinking}
             </Text>
-          ) : null}
-        </ScrollView>
+            {live ? (
+              <ShimmerLabel active style={styles.thinkingMore}>
+                {liveTruncated
+                  ? '思考实时预览最近片段，完成后可展开全文 / 复制'
+                  : '思考仍在输出…'}
+              </ShimmerLabel>
+            ) : null}
+          </ScrollView>
+          <View pointerEvents="none" style={styles.thinkingFadeEdge}>
+            <View style={[styles.thinkingFadeBand, { backgroundColor: withColorAlpha(palette.bg, 0.25) }]} />
+            <View style={[styles.thinkingFadeBand, { backgroundColor: withColorAlpha(palette.bg, 0.58) }]} />
+            <View style={[styles.thinkingFadeBand, { backgroundColor: withColorAlpha(palette.bg, 0.9) }]} />
+          </View>
+        </View>
       </CollapsibleReveal>
     </View>
   );
@@ -307,9 +457,13 @@ const ToolRow = React.memo(function ToolRow({
             <BrandIcon name="back" size={14} color={palette.textFaint} />
           </Animated.View>
         ) : null}
-        <Text style={[styles.rowState, { color }]}>
-          {block.state === 'running' ? '·' : block.state === 'error' ? '×' : '✓'}
-        </Text>
+        {block.state === 'running' ? (
+          <LivePulseDot size={5} color={color} ripple={false} />
+        ) : (
+          <Text style={[styles.rowState, { color }]}>
+            {block.state === 'error' ? '×' : '✓'}
+          </Text>
+        )}
       </Pressable>
       {detail ? (
         <CollapsibleReveal motion={motion} innerStyle={styles.toolDetailSlot}>
@@ -467,6 +621,8 @@ function renderBlock(
             text={view.approval.detail ?? view.approval.summary}
             status="pending"
             fontScale={fontScale}
+            animateEntrance={live === true}
+            onMorphStart={onToggleExpand}
             onOpenReview={() => onOpenNativePlanReview?.(view.approval)}
             onApprove={!interactiveDisabled && onApproveNativePlan ? () => onApproveNativePlan(view.approval) : undefined}
           />
@@ -488,6 +644,7 @@ function renderBlock(
             superseded={!isApproved}
             status={isApproved ? 'approved' : 'superseded'}
             fontScale={fontScale}
+            onMorphStart={onToggleExpand}
             onOpenReview={() => onOpenNativePlanReview?.(snap)}
           />
         );
@@ -497,11 +654,12 @@ function renderBlock(
           key={block.id}
           view={view}
           disabled={interactiveDisabled}
+          onMorphStart={onToggleExpand}
         />
       );
     }
     case 'capability':
-      return <CapabilityCard key={block.id} block={block} />;
+      return <CapabilityCard key={block.id} block={block} animateEntrance={live === true} />;
     default:
       return null;
   }
@@ -707,10 +865,10 @@ const StreamingHeartbeat = React.memo(function StreamingHeartbeat({
   const seconds = Math.max(1, Math.round(quietMs / 1000));
   return (
     <View style={styles.heartbeat}>
-      <View style={styles.heartbeatDot} />
-      <Text style={styles.heartbeatText}>
+      <LivePulseDot size={5} />
+      <ShimmerLabel active style={styles.heartbeatText}>
         {quietMs < 1500 ? `${label}…` : `${label}… 已等待 ${seconds} 秒`}
-      </Text>
+      </ShimmerLabel>
     </View>
   );
 });
@@ -784,9 +942,9 @@ const AssistantTurn = React.memo(function AssistantTurn({
   const completed = turn.status !== 'streaming';
   const wasStreamingRef = React.useRef(!completed);
   if (!completed) wasStreamingRef.current = true;
-  // 历史回合直接展示操作栏；实时流式回合等末段正文淡入定格后再柔润展示「复制 / 重生成」按钮
+  // 历史回合直接展示操作栏；实时流式回合等末段正文淡入定格后再顺滑滑展「复制 / 重生成」与指标栏
   const [actionsReady, setActionsReady] = React.useState(completed);
-  const actionsOpacity = React.useRef(new Animated.Value(completed ? 1 : 0)).current;
+  const actionsMotion = useCollapsibleMotion(completed && actionsReady, 72);
 
   const handleLastTextSettled = React.useCallback((): void => {
     setActionsReady(true);
@@ -795,40 +953,22 @@ const AssistantTurn = React.memo(function AssistantTurn({
   React.useEffect(() => {
     if (!completed) {
       setActionsReady(false);
-      actionsOpacity.setValue(0);
       return;
     }
     if (!wasStreamingRef.current) {
       setActionsReady(true);
-      actionsOpacity.setValue(1);
       return;
     }
     if (actionsReady) return;
-    // 无正文或计划卡直接放行；有正文则等末段淡入结束，最长 460ms 兜底防卡死
+    // 无正文或计划卡直接放行；有正文则等末段淡入结束，最长 380ms 兜底防卡死
     const hasAnswerText = turn.blocks.some((b) => b.kind === 'text' && b.text.trim().length > 0);
     if (!hasAnswerText || isPlanTurn) {
       setActionsReady(true);
       return;
     }
-    const fallback = setTimeout(() => setActionsReady(true), 460);
+    const fallback = setTimeout(() => setActionsReady(true), 380);
     return () => clearTimeout(fallback);
-  }, [actionsOpacity, actionsReady, completed, isPlanTurn, turn.blocks]);
-
-  React.useEffect(() => {
-    if (!completed || !actionsReady) return;
-    if (!wasStreamingRef.current) {
-      actionsOpacity.setValue(1);
-      return;
-    }
-    const anim = Animated.timing(actionsOpacity, {
-      toValue: 1,
-      duration: 220,
-      easing: Easing.out(Easing.cubic),
-      useNativeDriver: true,
-    });
-    anim.start();
-    return () => anim.stop();
-  }, [actionsOpacity, actionsReady, completed]);
+  }, [actionsReady, completed, isPlanTurn, turn.blocks]);
   const visibleBlocks = React.useMemo(
     () => turn.blocks.filter((b) => !(b.kind === 'thinking' && !b.text.trim())),
     [turn.blocks],
@@ -986,7 +1126,7 @@ const AssistantTurn = React.memo(function AssistantTurn({
       {completed
         ? [
             ...noticeBlocks.map((b) => (
-              <React.Fragment key={`notice-${b.id}`}>
+              <React.Fragment key={b.id}>
                 {renderBlock(
                   b,
                   approvals,
@@ -1078,8 +1218,8 @@ const AssistantTurn = React.memo(function AssistantTurn({
         <StreamingHeartbeat turn={turn} lastStreamActivityAt={lastStreamActivityAt} />
       ) : null}
 
-      {completed && actionsReady ? (
-        <Animated.View style={{ opacity: actionsOpacity }}>
+      {completed && !wasStreamingRef.current ? (
+        <View>
           <AssistantActions
             text={answerText}
             userText={previousUserText}
@@ -1089,9 +1229,30 @@ const AssistantTurn = React.memo(function AssistantTurn({
             speaking={speakingTurnId === turn.id}
             onToggleSpeak={handleToggleSpeak}
           />
-          <TurnMetricsFooter turn={turn} fallbackDurationMs={fallbackDurationMs} />
-        </Animated.View>
-      ) : null}
+          <TurnMetricsFooter
+            turn={turn}
+            fallbackDurationMs={fallbackDurationMs}
+            onToggleExpand={onToggleThinking}
+          />
+        </View>
+      ) : (
+        <CollapsibleReveal motion={actionsMotion}>
+          <AssistantActions
+            text={answerText}
+            userText={previousUserText}
+            sessionTitle={sessionTitle}
+            onRegenerate={handleRegenerate}
+            speechSupported={speechSupported}
+            speaking={speakingTurnId === turn.id}
+            onToggleSpeak={handleToggleSpeak}
+          />
+          <TurnMetricsFooter
+            turn={turn}
+            fallbackDurationMs={fallbackDurationMs}
+            onToggleExpand={onToggleThinking}
+          />
+        </CollapsibleReveal>
+      )}
     </View>
   );
 });
@@ -1099,12 +1260,15 @@ const AssistantTurn = React.memo(function AssistantTurn({
 const TurnMetricsFooter = React.memo(function TurnMetricsFooter({
   turn,
   fallbackDurationMs,
+  onToggleExpand,
 }: {
   turn: Turn;
   fallbackDurationMs?: number;
+  onToggleExpand?: () => void;
 }): React.ReactElement | null {
   const styles = useThemedStyles(createStyles);
   const [expanded, setExpanded] = React.useState(false);
+  const detailMotion = useCollapsibleMotion(expanded, 96);
 
   const u = turn.usage;
   const meta = turn.meta;
@@ -1141,14 +1305,17 @@ const TurnMetricsFooter = React.memo(function TurnMetricsFooter({
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={expanded ? '收起本轮消耗明细' : '展开本轮消耗明细'}
-        onPress={() => setExpanded((v) => !v)}
+        onPress={() => {
+          onToggleExpand?.();
+          setExpanded((v) => !v);
+        }}
         style={({ pressed }) => [styles.turnMetricsRow, pressed && { opacity: 0.7 }]}
       >
         <Text style={styles.turnMetricsText} numberOfLines={2}>
           {summaryParts.join(' · ')}
         </Text>
       </Pressable>
-      {expanded ? (
+      <CollapsibleReveal motion={detailMotion}>
         <View style={styles.turnMetricsCard}>
           {totalTime ? <Text style={styles.turnMetricsDetail}>总耗时 {totalTime}</Text> : null}
           {llmTime ? <Text style={styles.turnMetricsDetail}>LLM {llmTime}</Text> : null}
@@ -1169,7 +1336,7 @@ const TurnMetricsFooter = React.memo(function TurnMetricsFooter({
             <Text style={styles.turnMetricsDetail}>输出 {formatCompactNumber(u.outputTokens)}</Text>
           ) : null}
         </View>
-      ) : null}
+      </CollapsibleReveal>
     </View>
   );
 });
@@ -1218,8 +1385,8 @@ const TurnEntrance = React.memo(function TurnEntrance({
     if (!shouldPlay) return;
     const anim = Animated.timing(progress, {
       toValue: 1,
-      duration: 220,
-      easing: Easing.bezier(0.22, 1, 0.36, 1),
+      duration: CHAT_MOTION_DURATION.card,
+      easing: CHAT_EASING.enter,
       useNativeDriver: true,
     });
     anim.start();
@@ -1260,14 +1427,31 @@ const UserBubble = React.memo(function UserBubble({
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
   const [expanded, setExpanded] = React.useState(false);
+  const [animating, setAnimating] = React.useState(false);
   const [layoutOverflow, setLayoutOverflow] = React.useState(false);
   const chevronAnim = React.useRef(new Animated.Value(0)).current;
+  const heightAnim = React.useRef(new Animated.Value(0)).current;
+  const currentHeightRef = React.useRef(0);
+  const collapsedHeightRef = React.useRef(0);
+  const fullHeightRef = React.useRef(0);
+  const waitingFullMeasureRef = React.useRef(false);
+  const activeHeightAnimRef = React.useRef<Animated.CompositeAnimation | null>(null);
+
+  React.useEffect(() => {
+    const id = heightAnim.addListener(({ value }) => {
+      currentHeightRef.current = value;
+    });
+    return () => {
+      heightAnim.removeListener(id);
+      activeHeightAnimRef.current?.stop();
+    };
+  }, [heightAnim]);
 
   React.useEffect(() => {
     Animated.timing(chevronAnim, {
       toValue: expanded ? 1 : 0,
-      duration: 200,
-      easing: Easing.bezier(0.22, 1, 0.36, 1),
+      duration: CHAT_MOTION_DURATION.ticker,
+      easing: CHAT_EASING.enter,
       useNativeDriver: true,
     }).start();
   }, [chevronAnim, expanded]);
@@ -1283,6 +1467,95 @@ const UserBubble = React.memo(function UserBubble({
 
   const heuristicLong = React.useMemo(() => shouldCollapseUserText(text), [text]);
   const collapsible = heuristicLong || layoutOverflow;
+
+  const animateHeightTo = React.useCallback(
+    (target: number, direction: 'expand' | 'collapse', nextExpanded: boolean): void => {
+      activeHeightAnimRef.current?.stop();
+      const delta = Math.abs(target - currentHeightRef.current);
+      const duration = computeRevealDurationMs(delta, direction);
+      const anim = Animated.timing(heightAnim, {
+        toValue: Math.max(1, target),
+        duration,
+        easing: direction === 'expand' ? CHAT_EASING.enter : CHAT_EASING.exit,
+        useNativeDriver: false,
+      });
+      activeHeightAnimRef.current = anim;
+      anim.start(({ finished }) => {
+        if (activeHeightAnimRef.current === anim) activeHeightAnimRef.current = null;
+        if (finished) {
+          currentHeightRef.current = target;
+          if (!nextExpanded) {
+            collapsedHeightRef.current = target;
+          } else {
+            fullHeightRef.current = target;
+          }
+          setAnimating(false);
+        }
+      });
+    },
+    [heightAnim],
+  );
+
+  const toggleExpand = React.useCallback((): void => {
+    onToggleExpand?.();
+    const next = !expanded;
+    if (next) {
+      const startH = currentHeightRef.current || collapsedHeightRef.current;
+      if (startH > 0) {
+        heightAnim.setValue(startH);
+        currentHeightRef.current = startH;
+        setAnimating(true);
+        if (fullHeightRef.current > startH) {
+          waitingFullMeasureRef.current = false;
+          setExpanded(true);
+          animateHeightTo(fullHeightRef.current, 'expand', true);
+          return;
+        }
+        waitingFullMeasureRef.current = true;
+        setExpanded(true);
+        return;
+      }
+      setExpanded(true);
+      return;
+    }
+    const fromH = currentHeightRef.current || fullHeightRef.current;
+    const toH = collapsedHeightRef.current;
+    if (fromH > 0 && toH > 0 && fromH > toH) {
+      waitingFullMeasureRef.current = false;
+      heightAnim.setValue(fromH);
+      currentHeightRef.current = fromH;
+      setAnimating(true);
+      setExpanded(false);
+      animateHeightTo(toH, 'collapse', false);
+      return;
+    }
+    setAnimating(false);
+    setExpanded(false);
+  }, [animateHeightTo, expanded, heightAnim, onToggleExpand]);
+
+  const handleTextBoxLayout = React.useCallback(
+    (height: number): void => {
+      if (height <= 0) return;
+      if (!animating) {
+        currentHeightRef.current = height;
+        if (expanded) fullHeightRef.current = height;
+        else collapsedHeightRef.current = height;
+        return;
+      }
+      if (waitingFullMeasureRef.current && expanded) {
+        waitingFullMeasureRef.current = false;
+        fullHeightRef.current = height;
+        if (height > currentHeightRef.current) {
+          animateHeightTo(height, 'expand', true);
+        } else {
+          setAnimating(false);
+        }
+      }
+    },
+    [animateHeightTo, animating, expanded],
+  );
+
+  const clampLines = collapsible && !expanded && !animating ? USER_BUBBLE_COLLAPSE_LINES : undefined;
 
   return (
     <View style={styles.userRow}>
@@ -1310,21 +1583,34 @@ const UserBubble = React.memo(function UserBubble({
               </Text>
             </View>
           ) : null}
-          <Text
-            numberOfLines={collapsible && !expanded ? USER_BUBBLE_COLLAPSE_LINES : undefined}
-            ellipsizeMode="tail"
-            onTextLayout={(e) => {
-              if (!layoutOverflow && e.nativeEvent.lines.length > USER_BUBBLE_COLLAPSE_LINES) {
-                setLayoutOverflow(true);
-              }
-            }}
-            style={[
-              styles.userText,
-              fontScale !== 1 && { fontSize: 14 * fontScale, lineHeight: 22 * fontScale },
-            ]}
+          <Animated.View
+            style={
+              animating
+                ? { height: heightAnim, overflow: 'hidden' }
+                : undefined
+            }
           >
-            {text}
-          </Text>
+            <View
+              style={animating ? styles.userTextMeasureInner : undefined}
+              onLayout={(e) => handleTextBoxLayout(e.nativeEvent.layout.height)}
+            >
+              <Text
+                numberOfLines={clampLines}
+                ellipsizeMode="tail"
+                onTextLayout={(e) => {
+                  if (!layoutOverflow && e.nativeEvent.lines.length > USER_BUBBLE_COLLAPSE_LINES) {
+                    setLayoutOverflow(true);
+                  }
+                }}
+                style={[
+                  styles.userText,
+                  fontScale !== 1 && { fontSize: 14 * fontScale, lineHeight: 22 * fontScale },
+                ]}
+              >
+                {text}
+              </Text>
+            </View>
+          </Animated.View>
         </Pressable>
 
         {collapsible ? (
@@ -1332,10 +1618,7 @@ const UserBubble = React.memo(function UserBubble({
             accessibilityRole="button"
             accessibilityLabel={expanded ? '收起用户消息' : '查看完整用户消息'}
             hitSlop={6}
-            onPress={() => {
-              onToggleExpand?.();
-              setExpanded((v) => !v);
-            }}
+            onPress={toggleExpand}
             style={({ pressed }) => [styles.userExpandBtn, pressed && { opacity: 0.68 }]}
           >
             <Text style={styles.userExpandText}>{expanded ? '收起' : '查看完整内容'}</Text>
@@ -1509,6 +1792,12 @@ const createStyles = ({ palette: c }: Theme) =>
   userTagTextSteer: { color: c.blue },
   userTagTextQueued: { color: c.warn },
   userText: { color: c.text, fontSize: 14, lineHeight: 22 },
+  userTextMeasureInner: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+  },
   userExpandBtn: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1606,6 +1895,17 @@ const createStyles = ({ palette: c }: Theme) =>
   thinkingBox: {
     paddingVertical: 2,
   },
+  tickerSlot: {
+    flex: 1,
+    height: 20,
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  tickerAbsoluteLine: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+  },
   thinkingBodyInner: {
     paddingTop: 6,
   },
@@ -1641,21 +1941,26 @@ const createStyles = ({ palette: c }: Theme) =>
     borderLeftWidth: 2,
     borderLeftColor: c.border,
   },
+  thinkingScrollShell: {
+    position: 'relative',
+  },
   thinkingScroll: {
-    maxHeight: 320,
+    maxHeight: 240,
     marginLeft: 18,
     paddingLeft: 12,
-    paddingBottom: 6,
+    paddingBottom: 14,
     borderLeftWidth: 2,
     borderLeftColor: c.border,
   },
-  thinkingScrollLive: {
-    height: 204,
-    marginLeft: 18,
-    paddingLeft: 12,
-    paddingBottom: 6,
-    borderLeftWidth: 2,
-    borderLeftColor: c.border,
+  thinkingFadeEdge: {
+    position: 'absolute',
+    left: 20,
+    right: 0,
+    bottom: 0,
+    height: 15,
+  },
+  thinkingFadeBand: {
+    flex: 1,
   },
   thinkingBody: { color: c.textDim, fontSize: 12.5, lineHeight: 19 },
   thinkingMore: { color: c.textFaint, fontSize: 11, lineHeight: 16, paddingTop: 6 },
