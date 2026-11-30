@@ -14,7 +14,9 @@ import android.net.Network
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import cool.cnb.dshpalm.system.DshWidgetProvider
 
@@ -42,6 +44,9 @@ class HostService : Service() {
         const val EXTRA_RUN_ACTIVE = "active"
         const val EXTRA_RUN_TEXT = "runText"
         const val EXTRA_RUN_PROGRESS = "runProgress"
+
+        /** 默认网络发生切换（Wi-Fi ↔ 5G）时回调，供 NativeSseClient 秒级中断僵尸连接 */
+        @Volatile var onNetworkChanged: (() -> Unit)? = null
 
         fun startIntent(context: Context, engineCmd: String?, bridgeCmd: String?, port: Int): Intent =
             Intent(context, HostService::class.java).apply {
@@ -91,8 +96,38 @@ class HostService : Service() {
     private var wifiLock: WifiManager.WifiLock? = null
     /** 后台活跃生成期间持有部分唤醒锁，防止 ColorOS/Android 冻结 JS 线程与 proot 进程 */
     private var wakeLock: PowerManager.WakeLock? = null
-    /** 网络切换（Wi-Fi ↔ 5G）时同步更新 rootfs /etc/resolv.conf */
+    /** 网络切换（Wi-Fi ↔ 5G）时同步更新 rootfs /etc/resolv.conf 并通知原生 SSE 通道 */
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile private var lastNetworkHandle: Long = -1L
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var runStartedAt = 0L
+    private val keepaliveTicker = object : Runnable {
+        override fun run() {
+            if (!runKeepalive || !foregroundStarted) return
+            acquireWakeLock()
+            HostRuntime.renewRunWakeLock()
+            val elapsedSec = ((System.currentTimeMillis() - runStartedAt) / 1000L).coerceAtLeast(1L)
+            val suffix = if (elapsedSec >= 60L) {
+                "${elapsedSec / 60L}分${elapsedSec % 60L}秒"
+            } else {
+                "${elapsedSec}秒"
+            }
+            val display = if (runText.isNotBlank()) "$runText · 已运行 $suffix" else "正在后台继续生成… · 已运行 $suffix"
+            updateNotification(display, runProgress, true)
+            mainHandler.postDelayed(this, 5_000L)
+        }
+    }
+
+    private fun startKeepaliveTicker() {
+        mainHandler.removeCallbacks(keepaliveTicker)
+        if (runStartedAt <= 0L) runStartedAt = System.currentTimeMillis()
+        mainHandler.postDelayed(keepaliveTicker, 5_000L)
+    }
+
+    private fun stopKeepaliveTicker() {
+        mainHandler.removeCallbacks(keepaliveTicker)
+        runStartedAt = 0L
+    }
 
     /** 进度/状态变化就更新常驻通知：锁屏上也能看到"解压 42%"这种话 */
     private val statusListener: (HostRuntime.Status) -> Unit = { s ->
@@ -117,6 +152,7 @@ class HostService : Service() {
     }
 
     override fun onDestroy() {
+        stopKeepaliveTicker()
         unregisterDnsWatcher()
         releaseWakeLock()
         releaseWifiLock()
@@ -135,6 +171,16 @@ class HostService : Service() {
             val cb = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
                     if (hostStarted) RuntimeInstaller.ensureDns(applicationContext)
+                    val handle = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        network.networkHandle
+                    } else {
+                        network.hashCode().toLong()
+                    }
+                    val prev = lastNetworkHandle
+                    lastNetworkHandle = handle
+                    if (prev != -1L && prev != handle) {
+                        runCatching { onNetworkChanged?.invoke() }
+                    }
                 }
 
                 override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
@@ -257,6 +303,7 @@ class HostService : Service() {
             }
         }
         runKeepalive = false
+        stopKeepaliveTicker()
         releaseWakeLock()
         releaseWifiLock()
         foregroundStarted = false
@@ -269,6 +316,7 @@ class HostService : Service() {
         if (intent?.action == ACTION_STOP) {
             hostStarted = false
             runKeepalive = false
+            stopKeepaliveTicker()
             foregroundStarted = false
             HostRuntime.stop()
             releaseWakeLock()
@@ -281,6 +329,7 @@ class HostService : Service() {
 
         if (intent?.action == ACTION_STOP_RUN) {
             runKeepalive = false
+            stopKeepaliveTicker()
             runText = "正在后台继续生成…"
             runProgress = -1
             releaseWakeLock()
@@ -302,6 +351,7 @@ class HostService : Service() {
             if (!nextText.isNullOrEmpty()) runText = nextText
             runProgress = intent.getIntExtra(EXTRA_RUN_PROGRESS, -1)
             acquireWakeLock()
+            HostRuntime.renewRunWakeLock()
             if (foregroundStarted) {
                 updateNotification(runText, runProgress, true)
             }
@@ -312,6 +362,7 @@ class HostService : Service() {
             val active = intent.getBooleanExtra(EXTRA_RUN_ACTIVE, false)
             runKeepalive = active
             if (active) {
+                if (runStartedAt <= 0L) runStartedAt = System.currentTimeMillis()
                 runText = "正在后台继续生成…"
                 runProgress = -1
                 if (!foregroundStarted) {
@@ -321,7 +372,9 @@ class HostService : Service() {
                 }
                 acquireWakeLock()
                 acquireWifiLock()
+                startKeepaliveTicker()
             } else {
+                stopKeepaliveTicker()
                 runText = "正在后台继续生成…"
                 runProgress = -1
                 releaseWakeLock()
@@ -551,7 +604,13 @@ class HostService : Service() {
             .setContentText(text)
             .setSmallIcon(android.R.drawable.stat_sys_download_done)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setCategory(Notification.CATEGORY_PROGRESS)
             .setContentIntent(pending)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            // Android 12+ 立即显示前台服务通知，消除默认 10 秒延迟窗口导致切后台被降权冻结
+            builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+        }
         if (progress == -1) {
             builder.setProgress(0, 0, true)
         } else if (progress in 0..100) {

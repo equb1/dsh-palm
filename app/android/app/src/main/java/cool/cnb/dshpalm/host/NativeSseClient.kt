@@ -2,24 +2,32 @@ package cool.cnb.dshpalm.host
 
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.WritableMap
+import okhttp3.Call
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.io.BufferedReader
+import java.io.IOException
 import java.io.InputStreamReader
-import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
-import java.net.URL
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * 原生后台 SSE 通道（HttpURLConnection + 后台线程池）。
+ * 原生后台 SSE 通道（OkHttp + HTTP/2 20s 心跳 + 切网瞬时感知）。
  *
  * 脱离 Activity 生命周期与 RN XMLHttpRequest / JS 定时器节流：
- * 切后台或锁屏期间，只要持有 HostService 前台通知与 WakeLock，socket 读阻塞仍在
- * 原生线程持续推进分片，并通过 idleTimeoutMs 控制真实空闲超时。
+ * - 复用 RN 内置 OkHttp，每 20 秒发 HTTP/2 PING 防止运营商 NAT 或锁屏休眠掐断空闲长连接；
+ * - 切后台或锁屏期间，只要持有 HostService 前台通知与 WakeLock，socket 读阻塞仍在原生线程持续推进；
+ * - 监听 Wi-Fi ↔ 5G 切网回调，主动中断静默半开的僵尸流并上报 offline，让上层秒级触发后台断点续写，
+ *   不再干等 60~180 秒 readTimeout。
  */
 class NativeSseClient(
     private val emit: (WritableMap) -> Unit,
@@ -27,8 +35,18 @@ class NativeSseClient(
 ) {
     private data class ActiveRequest(
         val aborted: AtomicBoolean = AtomicBoolean(false),
-        @Volatile var conn: HttpURLConnection? = null,
+        val networkReset: AtomicBoolean = AtomicBoolean(false),
+        @Volatile var call: Call? = null,
+        val lastReadAt: AtomicLong = AtomicLong(System.currentTimeMillis()),
     )
+
+    private val baseClient: OkHttpClient = OkHttpClient.Builder()
+        .pingInterval(20, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .build()
 
     private val executor = Executors.newCachedThreadPool { r ->
         Thread(r, "dsh-palm-sse").apply { isDaemon = true }
@@ -46,28 +64,22 @@ class NativeSseClient(
         val state = ActiveRequest()
         requests.put(id, state)?.let { prev ->
             prev.aborted.set(true)
-            runCatching { prev.conn?.disconnect() }
+            runCatching { prev.call?.cancel() }
         }
         val safeIdle = idleTimeoutMs.coerceIn(5_000, 600_000)
 
         executor.execute {
-            var conn: HttpURLConnection? = null
             try {
                 if (state.aborted.get()) {
                     emitEnd(id, 0, "aborted", null)
                     return@execute
                 }
-                val url = URL(urlString)
-                conn = (url.openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    doInput = true
-                    doOutput = true
-                    useCaches = false
-                    connectTimeout = safeIdle.coerceAtMost(20_000)
-                    readTimeout = safeIdle
-                    setRequestProperty("Accept", "text/event-stream")
-                }
-                state.conn = conn
+
+                var contentType = "application/json; charset=utf-8"
+                val reqBuilder = Request.Builder()
+                    .url(urlString)
+                    .header("Accept", "text/event-stream")
+                    .header("Cache-Control", "no-cache")
 
                 runCatching {
                     val parsed = JSONObject(headersJson)
@@ -75,57 +87,75 @@ class NativeSseClient(
                     while (keys.hasNext()) {
                         val k = keys.next()
                         val v = parsed.optString(k, "")
-                        if (k.isNotEmpty()) conn.setRequestProperty(k, v)
+                        if (k.isNotEmpty()) {
+                            if (k.equals("content-type", ignoreCase = true) && v.isNotBlank()) {
+                                contentType = v
+                            } else {
+                                reqBuilder.header(k, v)
+                            }
+                        }
                     }
                 }
 
-                val payloadBytes = body.toByteArray(StandardCharsets.UTF_8)
-                conn.setFixedLengthStreamingMode(payloadBytes.size)
-                conn.outputStream.use { out ->
-                    out.write(payloadBytes)
-                    out.flush()
-                }
+                val requestBody = body.toRequestBody(contentType.toMediaType())
+                val request = reqBuilder.post(requestBody).build()
 
-                val status = conn.responseCode
-                val statusText = conn.responseMessage ?: ""
+                val callClient = baseClient.newBuilder()
+                    .connectTimeout(safeIdle.coerceAtMost(20_000).toLong(), TimeUnit.MILLISECONDS)
+                    .readTimeout(safeIdle.toLong(), TimeUnit.MILLISECONDS)
+                    .build()
+
+                val call = callClient.newCall(request)
+                state.call = call
                 if (state.aborted.get()) {
+                    call.cancel()
                     emitEnd(id, 0, "aborted", null)
                     return@execute
                 }
 
-                if (status in 200..299) {
-                    val stream = conn.inputStream
-                    BufferedReader(InputStreamReader(stream, StandardCharsets.UTF_8)).use { reader ->
-                        val chunkBuilder = StringBuilder(512)
-                        while (!state.aborted.get()) {
-                            val line = reader.readLine() ?: break
-                            chunkBuilder.append(line).append('\n')
-                            // 空行标志着 SSE 事件边界或缓冲区积累足够时立即吐出，兼顾首字低延迟与跨线程频率
-                            if (line.isEmpty() || chunkBuilder.length >= 256) {
+                call.execute().use { response ->
+                    val status = response.code
+                    val statusText = response.message
+                    if (state.aborted.get()) {
+                        emitEnd(id, 0, "aborted", null)
+                        return@execute
+                    }
+
+                    val respBody = response.body
+                    if (status in 200..299 && respBody != null) {
+                        state.lastReadAt.set(System.currentTimeMillis())
+                        BufferedReader(
+                            InputStreamReader(respBody.byteStream(), StandardCharsets.UTF_8),
+                        ).use { reader ->
+                            val chunkBuilder = StringBuilder(512)
+                            while (!state.aborted.get()) {
+                                val line = reader.readLine() ?: break
+                                state.lastReadAt.set(System.currentTimeMillis())
+                                chunkBuilder.append(line).append('\n')
+                                // 空行标志着 SSE 事件边界或缓冲区积累足够时立即吐出，兼顾首字低延迟与跨线程频率
+                                if (line.isEmpty() || chunkBuilder.length >= 256) {
+                                    emitData(id, chunkBuilder.toString())
+                                    chunkBuilder.setLength(0)
+                                    notifyActivity()
+                                }
+                            }
+                            if (!state.aborted.get() && chunkBuilder.isNotEmpty()) {
                                 emitData(id, chunkBuilder.toString())
-                                chunkBuilder.setLength(0)
                                 notifyActivity()
                             }
                         }
-                        if (!state.aborted.get() && chunkBuilder.isNotEmpty()) {
-                            emitData(id, chunkBuilder.toString())
-                            notifyActivity()
+                        if (state.aborted.get()) {
+                            emitEnd(id, 0, "aborted", null)
+                        } else {
+                            emitEnd(id, status, statusText, null)
                         }
-                    }
-                    if (state.aborted.get()) {
-                        emitEnd(id, 0, "aborted", null)
                     } else {
-                        emitEnd(id, status, statusText, null)
-                    }
-                } else {
-                    val errStream = conn.errorStream ?: conn.inputStream
-                    val errorText = runCatching {
-                        errStream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() } ?: ""
-                    }.getOrDefault("")
-                    if (state.aborted.get()) {
-                        emitEnd(id, 0, "aborted", null)
-                    } else {
-                        emitEnd(id, status, statusText, errorText)
+                        val errorText = runCatching { respBody?.string() ?: "" }.getOrDefault("")
+                        if (state.aborted.get()) {
+                            emitEnd(id, 0, "aborted", null)
+                        } else {
+                            emitEnd(id, status, statusText, errorText)
+                        }
                     }
                 }
             } catch (_: SocketTimeoutException) {
@@ -133,6 +163,14 @@ class NativeSseClient(
                     emitEnd(id, 0, "aborted", null)
                 } else {
                     emitError(id, "timeout", "模型响应超时（${safeIdle / 1000} 秒未收到分片）")
+                }
+            } catch (t: IOException) {
+                if (state.aborted.get()) {
+                    emitEnd(id, 0, "aborted", null)
+                } else if (state.networkReset.get()) {
+                    emitError(id, "offline", "网络已切换，正在自动重连")
+                } else {
+                    emitError(id, "offline", t.message ?: t.javaClass.simpleName)
                 }
             } catch (t: Throwable) {
                 if (state.aborted.get()) {
@@ -142,7 +180,21 @@ class NativeSseClient(
                 }
             } finally {
                 requests.remove(id, state)
-                runCatching { conn?.disconnect() }
+            }
+        }
+    }
+
+    /**
+     * 当系统底层默认网络发生切换（如 Wi-Fi ↔ 5G）时调用：
+     * 对静默超过 2.5 秒的在途 SSE 主动断开旧网卡上的僵尸句柄，促使上层立即在新网卡上续写。
+     */
+    fun onNetworkChanged() {
+        val now = System.currentTimeMillis()
+        for ((_, state) in requests) {
+            if (state.aborted.get()) continue
+            if (now - state.lastReadAt.get() >= 2_500L) {
+                state.networkReset.set(true)
+                runCatching { state.call?.cancel() }
             }
         }
     }
@@ -151,13 +203,14 @@ class NativeSseClient(
         val state = requests.remove(id) ?: return
         state.aborted.set(true)
         executor.execute {
-            runCatching { state.conn?.disconnect() }
+            runCatching { state.call?.cancel() }
         }
     }
 
     fun shutdown() {
         val keys = requests.keys.toList()
         for (k in keys) abort(k)
+        runCatching { baseClient.connectionPool.evictAll() }
     }
 
     private fun notifyActivity() {

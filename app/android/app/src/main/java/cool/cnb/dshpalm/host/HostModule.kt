@@ -100,6 +100,8 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
 
     init {
         activeInstance = java.lang.ref.WeakReference(this)
+        HostRuntime.bindContext(ctx)
+        HostService.onNetworkChanged = { nativeSse.onNetworkChanged() }
         val filter = IntentFilter(HostService.BROADCAST_STOP_RUN)
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -204,6 +206,7 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
     @ReactMethod
     fun setRunActive(active: Boolean, promise: Promise) {
         try {
+            HostRuntime.bindContext(ctx)
             HostRuntime.setActiveRun(active)
             if (active) {
                 runCatching {
@@ -586,6 +589,7 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
     }
 
     override fun invalidate() {
+        HostService.onNetworkChanged = null
         nativeSse.shutdown()
         offlineAsr.shutdown()
         hostAudio.release()
@@ -1233,6 +1237,36 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
                 ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 ctx.startActivity(fallback)
             }
+            promise.resolve(false)
+        }
+    }
+
+    /** 后台保活健康体检：通知权限、电池优化白名单、品牌机型与是否命中厂商后台放行页 */
+    @ReactMethod
+    fun getBackgroundHealth(promise: Promise) {
+        try {
+            promise.resolve(OemKeepaliveHelper.getBackgroundHealth(ctx))
+        } catch (t: Throwable) {
+            promise.resolve(null)
+        }
+    }
+
+    /** 打开本应用的系统通知设置页（解决拒绝过通知权限导致前台保活通知不可见被 ROM 降权） */
+    @ReactMethod
+    fun openNotificationSettings(promise: Promise) {
+        try {
+            promise.resolve(OemKeepaliveHelper.openNotificationSettings(ctx))
+        } catch (_: Throwable) {
+            promise.resolve(false)
+        }
+    }
+
+    /** 直达本机厂商（OPPO/一加/小米/vivo/华为/荣耀/三星）后台防冻结/自启动设置页 */
+    @ReactMethod
+    fun openOemBackgroundSettings(promise: Promise) {
+        try {
+            promise.resolve(OemKeepaliveHelper.openOemBackgroundSettings(ctx))
+        } catch (_: Throwable) {
             promise.resolve(false)
         }
     }

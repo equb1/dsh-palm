@@ -127,12 +127,23 @@ object HostRuntime {
     @Synchronized
     fun status(): Status = Status(engine, bridge, port, lastError, since, phase, progress, pairCode)
 
+    /** 在 Application 启动时绑定全局 Context，确保纯快速模式也能可靠获取唤醒锁 */
+    fun bindContext(context: Context) {
+        appContext = context.applicationContext
+    }
+
     /** JS 通知：当前有/没有活跃回合；onTrimMemory 在 moderate 档据此决定停不停 proot */
     fun setActiveRun(active: Boolean) {
         if (activeRun == active) return
         activeRun = active
         log("[host] activeRun=$active")
         if (active) acquireRunWakeLock() else releaseRunWakeLock()
+    }
+
+    /** 后台流式持续推进期间续期唤醒锁 */
+    fun renewRunWakeLock() {
+        if (!activeRun) return
+        acquireRunWakeLock()
     }
 
     private fun acquireRunWakeLock() {

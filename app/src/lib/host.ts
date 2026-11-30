@@ -246,6 +246,23 @@ export async function openHostBatterySettings(): Promise<boolean> {
   return false;
 }
 
+import type { BackgroundHealthSnapshot } from './backgroundHealth';
+
+/** 后台保活健康体检快照（非 Android 原生环境返回 null） */
+export async function hostBackgroundHealth(): Promise<BackgroundHealthSnapshot | null> {
+  return null;
+}
+
+/** 打开系统通知设置页 */
+export async function openHostNotificationSettings(): Promise<boolean> {
+  return false;
+}
+
+/** 直达本机厂商（ColorOS/HyperOS/OriginOS/HarmonyOS/MagicOS/OneUI）后台防冻结设置页 */
+export async function openHostOemBackgroundSettings(): Promise<boolean> {
+  return false;
+}
+
 /** 标记"下次启动用安全模式"（重置 profiles） */
 export async function setHostSafeModeNext(_enabled: boolean): Promise<boolean> {
   return false;
