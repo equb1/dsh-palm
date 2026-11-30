@@ -46,7 +46,6 @@ import {
 import { CollapsibleReveal, useCollapsibleMotion } from './useCollapsibleMotion';
 import { CHAT_EASING, LivePulseDot, ShimmerLabel } from './chatMotion';
 import { CHAT_MOTION_DURATION, shouldTransitionTickerLine } from './chatMotionLogic';
-import { withColorAlpha } from '../streaming/reveal';
 
 function toolIconName(name: string): BrandIconName {
   const key = name.toLowerCase();
@@ -378,31 +377,24 @@ const ThinkingRow = React.memo(function ThinkingRow({
       </View>
 
       <CollapsibleReveal motion={motion} innerStyle={styles.thinkingBodyInner}>
-        <View style={styles.thinkingScrollShell}>
-          <ScrollView
-            ref={scrollRef}
-            style={styles.thinkingScroll}
-            nestedScrollEnabled
-            showsVerticalScrollIndicator
-            onContentSizeChange={live ? handleThinkingContentSizeChange : undefined}
-          >
-            <Text selectable={!live && motion.phase === 'open'} style={styles.thinkingBody}>
-              {visibleThinking}
-            </Text>
-            {live ? (
-              <ShimmerLabel active style={styles.thinkingMore}>
-                {liveTruncated
-                  ? '思考实时预览最近片段，完成后可展开全文 / 复制'
-                  : '思考仍在输出…'}
-              </ShimmerLabel>
-            ) : null}
-          </ScrollView>
-          <View pointerEvents="none" style={styles.thinkingFadeEdge}>
-            <View style={[styles.thinkingFadeBand, { backgroundColor: withColorAlpha(palette.bg, 0.25) }]} />
-            <View style={[styles.thinkingFadeBand, { backgroundColor: withColorAlpha(palette.bg, 0.58) }]} />
-            <View style={[styles.thinkingFadeBand, { backgroundColor: withColorAlpha(palette.bg, 0.9) }]} />
-          </View>
-        </View>
+        <ScrollView
+          ref={scrollRef}
+          style={styles.thinkingScroll}
+          nestedScrollEnabled
+          showsVerticalScrollIndicator
+          onContentSizeChange={live ? handleThinkingContentSizeChange : undefined}
+        >
+          <Text selectable={!live && motion.phase === 'open'} style={styles.thinkingBody}>
+            {visibleThinking}
+          </Text>
+          {live ? (
+            <ShimmerLabel active style={styles.thinkingMore}>
+              {liveTruncated
+                ? '思考实时预览最近片段，完成后可展开全文 / 复制'
+                : '思考仍在输出…'}
+            </ShimmerLabel>
+          ) : null}
+        </ScrollView>
       </CollapsibleReveal>
     </View>
   );
@@ -1941,26 +1933,13 @@ const createStyles = ({ palette: c }: Theme) =>
     borderLeftWidth: 2,
     borderLeftColor: c.border,
   },
-  thinkingScrollShell: {
-    position: 'relative',
-  },
   thinkingScroll: {
     maxHeight: 240,
     marginLeft: 18,
     paddingLeft: 12,
-    paddingBottom: 14,
+    paddingBottom: 6,
     borderLeftWidth: 2,
     borderLeftColor: c.border,
-  },
-  thinkingFadeEdge: {
-    position: 'absolute',
-    left: 20,
-    right: 0,
-    bottom: 0,
-    height: 15,
-  },
-  thinkingFadeBand: {
-    flex: 1,
   },
   thinkingBody: { color: c.textDim, fontSize: 12.5, lineHeight: 19 },
   thinkingMore: { color: c.textFaint, fontSize: 11, lineHeight: 16, paddingTop: 6 },
