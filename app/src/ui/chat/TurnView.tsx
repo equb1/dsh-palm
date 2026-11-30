@@ -44,8 +44,21 @@ import {
   shouldSyncLiveContent,
 } from './collapsibleMotion';
 import { CollapsibleReveal, useCollapsibleMotion } from './useCollapsibleMotion';
-import { CHAT_EASING, LivePulseDot, ShimmerLabel } from './chatMotion';
-import { CHAT_MOTION_DURATION, shouldTransitionTickerLine } from './chatMotionLogic';
+import {
+  CHAT_EASING,
+  LivePulseDot,
+  ShimmerLabel,
+  ThinkingCadenceLabel,
+} from './chatMotion';
+import { CHAT_MOTION_DURATION } from './chatMotionLogic';
+import {
+  computeBehindDecay,
+  extractThinkingFirstLine,
+  fluidTickerText,
+  StreamPacer,
+  THINKING_TICKER_ROWS,
+  updateAdaptiveSettle,
+} from './thinkingTickerLogic';
 
 function toolIconName(name: string): BrandIconName {
   const key = name.toLowerCase();
@@ -98,121 +111,172 @@ function ThinkingGlyph({ live }: { live: boolean }): React.ReactElement {
   );
 }
 
+const THINKING_LINE_HEIGHT = 19;
+const THINKING_FLUID_HEIGHT = THINKING_TICKER_ROWS * THINKING_LINE_HEIGHT;
+const THINKING_PUBLISH_INTERVAL_MS = 33;
+
 /**
- * 思考收起态单行动画（对标 Codex / Antigravity）：
- * - 实时流式下 240ms 节流，同行增量追加原地平滑延伸不抖动；
- * - 切换到新思路行时在 20px 裁剪窗内做 180ms GPU 垂直交错滑移淡入；
- * - 展开思考时平滑淡隐，避免单行预览突兀消失。
+ * 借鉴 dsh-Go `_FluidTicker` 的 3 行恒高连续滚动思考窗：
+ * - 固定 3 行视口高度（57px），流式思考期间列表总高恒定不抖动；
+ * - 内置 `StreamPacer` 把分块 SSE 文本平滑化为匀速字符流，~30fps 更新文本；
+ * - 内层 `bottom: 0` + `minHeight: 57` 锚定：1-3 行自顶自然生长，第 4 行起由 GPU
+ *   `translateY` 按自适应指数时间常数（0.09s~0.45s）60fps 顺滑上推；
+ * - 不叠加实色背景渐变遮罩，兼容透明玻璃与 AGSL 动态壁纸（如碧海晴空）。
  */
-const ThinkingLiveTicker = React.memo(function ThinkingLiveTicker({
+const ThinkingFluidWindow = React.memo(function ThinkingFluidWindow({
   text,
-  live,
-  visible,
+  onPress,
 }: {
   text: string;
-  live: boolean;
-  visible: boolean;
+  onPress: () => void;
 }): React.ReactElement {
   const styles = useThemedStyles(createStyles);
-  const [currentLine, setCurrentLine] = React.useState(text);
-  const [leavingLine, setLeavingLine] = React.useState<string | null>(null);
-  const currentLineRef = React.useRef(text);
-  const slideAnim = React.useRef(new Animated.Value(1)).current;
-  const visibleAnim = React.useRef(new Animated.Value(visible ? 1 : 0)).current;
+  const pacerRef = React.useRef<StreamPacer | null>(null);
+  if (!pacerRef.current) {
+    pacerRef.current = new StreamPacer(text.length);
+  }
+  const targetTextRef = React.useRef(text);
+  const [shownText, setShownText] = React.useState(() => fluidTickerText(text));
+  const lastPublishedShownRef = React.useRef(text.length);
+  const lastPublishMsRef = React.useRef(0);
 
-  React.useEffect(() => {
-    Animated.timing(visibleAnim, {
-      toValue: visible ? 1 : 0,
-      duration: CHAT_MOTION_DURATION.micro,
-      easing: CHAT_EASING.enter,
-      useNativeDriver: true,
-    }).start();
-  }, [visible, visibleAnim]);
+  const prevHeightRef = React.useRef(0);
+  const behindRef = React.useRef(0);
+  const settleRef = React.useRef(0.22);
+  const lastLineMsRef = React.useRef(0);
+  const translateYAnim = React.useRef(new Animated.Value(0)).current;
 
-  React.useEffect(() => {
-    const prev = currentLineRef.current;
-    if (text === prev) return;
-    currentLineRef.current = text;
-    if (!live || !visible || !shouldTransitionTickerLine(prev, text)) {
-      setLeavingLine(null);
-      setCurrentLine(text);
-      slideAnim.setValue(1);
+  const rafIdRef = React.useRef<number | null>(null);
+  const lastFrameMsRef = React.useRef(0);
+  const tickRef = React.useRef<(now: number) => void>(() => {});
+
+  const startLoop = React.useCallback((): void => {
+    if (rafIdRef.current !== null) return;
+    lastFrameMsRef.current = 0;
+    rafIdRef.current = requestAnimationFrame((now) => tickRef.current(now));
+  }, []);
+
+  tickRef.current = (now: number): void => {
+    const pacer = pacerRef.current!;
+    const target = targetTextRef.current;
+    const dtSec =
+      lastFrameMsRef.current > 0
+        ? Math.min(0.1, Math.max(0.001, (now - lastFrameMsRef.current) / 1000))
+        : 1 / 60;
+    lastFrameMsRef.current = now;
+
+    pacer.advance(dtSec, target.length);
+
+    if (behindRef.current > 0) {
+      behindRef.current = computeBehindDecay(behindRef.current, dtSec, settleRef.current);
+      translateYAnim.setValue(behindRef.current);
+    }
+
+    const shown = pacer.shown;
+    const caughtUp = pacer.caughtUp(target.length);
+    if (
+      shown !== lastPublishedShownRef.current &&
+      (caughtUp || now - lastPublishMsRef.current >= THINKING_PUBLISH_INTERVAL_MS)
+    ) {
+      lastPublishedShownRef.current = shown;
+      lastPublishMsRef.current = now;
+      setShownText(fluidTickerText(target.slice(0, shown)));
+    }
+
+    if (caughtUp && behindRef.current === 0) {
+      rafIdRef.current = null;
+      lastFrameMsRef.current = 0;
       return;
     }
-    setLeavingLine(prev);
-    setCurrentLine(text);
-    slideAnim.setValue(0);
-    const anim = Animated.timing(slideAnim, {
-      toValue: 1,
-      duration: CHAT_MOTION_DURATION.ticker,
-      easing: CHAT_EASING.enter,
-      useNativeDriver: true,
-    });
-    anim.start(({ finished }) => {
-      if (finished) setLeavingLine(null);
-    });
-    return () => anim.stop();
-  }, [live, slideAnim, text, visible]);
 
-  const incomingY = slideAnim.interpolate({
-    inputRange: [0, 1],
-    outputRange: [8, 0],
-  });
-  const leavingY = slideAnim.interpolate({
-    inputRange: [0, 1],
-    outputRange: [0, -8],
-  });
-  const leavingOpacity = slideAnim.interpolate({
-    inputRange: [0, 1],
-    outputRange: [1, 0],
-  });
+    rafIdRef.current = requestAnimationFrame((nextNow) => tickRef.current(nextNow));
+  };
+
+  React.useEffect(() => {
+    const pacer = pacerRef.current!;
+    targetTextRef.current = text;
+    if (text.length < pacer.shown) {
+      pacer.reset(text.length);
+      prevHeightRef.current = 0;
+      behindRef.current = 0;
+      translateYAnim.setValue(0);
+      lastPublishedShownRef.current = text.length;
+      setShownText(fluidTickerText(text));
+      return;
+    }
+    if (!pacer.caughtUp(text.length) || behindRef.current > 0) {
+      startLoop();
+    }
+  }, [startLoop, text, translateYAnim]);
+
+  React.useEffect(() => {
+    return () => {
+      if (rafIdRef.current !== null) {
+        cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleContentLayout = React.useCallback(
+    (e: { nativeEvent: { layout: { height: number } } }): void => {
+      const height = e.nativeEvent.layout.height;
+      if (height <= 0) return;
+
+      // 首次布局（如从展开态收起回 3 行窗，或进入已在思考中的会话）直接静默定位
+      if (prevHeightRef.current === 0) {
+        prevHeightRef.current = height;
+        return;
+      }
+
+      if (height <= THINKING_FLUID_HEIGHT + 1) {
+        prevHeightRef.current = height;
+        if (behindRef.current !== 0) {
+          behindRef.current = 0;
+          translateYAnim.setValue(0);
+        }
+        return;
+      }
+
+      const past = Math.max(prevHeightRef.current, THINKING_FLUID_HEIGHT);
+      if (height > past + 0.5) {
+        const added = height - past;
+        const now = Date.now();
+        if (lastLineMsRef.current > 0) {
+          const sinceSec = (now - lastLineMsRef.current) / 1000;
+          settleRef.current = updateAdaptiveSettle(settleRef.current, sinceSec);
+        }
+        lastLineMsRef.current = now;
+        behindRef.current = Math.min(behindRef.current + added, THINKING_FLUID_HEIGHT);
+        translateYAnim.setValue(behindRef.current);
+        startLoop();
+      }
+      prevHeightRef.current = height;
+    },
+    [startLoop, translateYAnim],
+  );
 
   return (
-    <Animated.View
-      pointerEvents="none"
-      style={[styles.tickerSlot, { opacity: visibleAnim }]}
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel="展开完整思考内容"
+      style={({ pressed }) => [styles.thinkingFluidThread, pressed && { opacity: 0.78 }]}
     >
-      {leavingLine !== null ? (
-        <Animated.Text
+      <View style={styles.thinkingFluidViewport}>
+        <Animated.View
+          onLayout={handleContentLayout}
           style={[
-            styles.rowText,
-            live && styles.rowTextLive,
-            styles.tickerAbsoluteLine,
-            { opacity: leavingOpacity, transform: [{ translateY: leavingY }] },
+            styles.thinkingFluidInner,
+            { transform: [{ translateY: translateYAnim }] },
           ]}
-          numberOfLines={1}
         >
-          {leavingLine}
-        </Animated.Text>
-      ) : null}
-      <Animated.Text
-        style={[
-          styles.rowText,
-          live && styles.rowTextLive,
-          leavingLine !== null && {
-            opacity: slideAnim,
-            transform: [{ translateY: incomingY }],
-          },
-        ]}
-        numberOfLines={1}
-      >
-        {currentLine}
-      </Animated.Text>
-    </Animated.View>
+          <Text style={styles.thinkingBody}>{shownText}</Text>
+        </Animated.View>
+      </View>
+    </Pressable>
   );
 });
-
-function thinkingPreviewLines(text: string, live?: boolean): string {
-  // O(1) 预览提取：避免流式时对 24k 字符全量 split('\n')
-  const slice = live ? text.slice(-240) : text.slice(0, 320);
-  const lines = slice
-    .trim()
-    .split('\n')
-    .map((l) => l.replace(/\*\*/g, '').trim())
-    .filter(Boolean);
-  if (live) return (lines[lines.length - 1] ?? '').slice(-120);
-  return (lines[0] ?? '').slice(0, 120);
-}
 
 const ThinkingRow = React.memo(function ThinkingRow({
   text,
@@ -235,20 +299,38 @@ const ThinkingRow = React.memo(function ThinkingRow({
   const styles = useThemedStyles(createStyles);
   const [copied, setCopied] = React.useState(false);
   const scrollRef = React.useRef<React.ElementRef<typeof ScrollView>>(null);
+  const isLive = live === true;
+
   const metricBadge = React.useMemo(() => {
-    if (live) return '';
+    if (isLive) return '';
     const dur = formatDurationCompact(durationMs);
     const resolvedTokens = tokens && tokens > 0 ? tokens : text.trim() ? estimateTokens(text) : 0;
     const isEst = tokens && tokens > 0 ? estimatedTokens !== false : true;
     const tokStr = formatCompactTokens(resolvedTokens, isEst);
     return [dur, tokStr].filter(Boolean).join(' · ');
-  }, [durationMs, estimatedTokens, live, text, tokens]);
+  }, [durationMs, estimatedTokens, isLive, text, tokens]);
+
+  // 思考完成且收起时展示首行静谧摘要（实时思考中由下方 3 行流体窗承接，不重复显示）
+  const showCompletedPreview = !isLive && !open;
+  const completedPreview = React.useMemo(
+    () => (showCompletedPreview ? extractThinkingFirstLine(text) : ''),
+    [showCompletedPreview, text],
+  );
+  const previewOpacity = React.useRef(new Animated.Value(showCompletedPreview ? 1 : 0)).current;
+  React.useEffect(() => {
+    Animated.timing(previewOpacity, {
+      toValue: showCompletedPreview ? 1 : 0,
+      duration: CHAT_MOTION_DURATION.micro,
+      easing: CHAT_EASING.enter,
+      useNativeDriver: true,
+    }).start();
+  }, [previewOpacity, showCompletedPreview]);
 
   // 流式展开态下对超长思考文本做 140ms 节流，避免每 50ms 重排整段文字导致掉帧与闪烁
   const [throttledLiveText, setThrottledLiveText] = React.useState(text);
   const lastLiveSyncRef = React.useRef(0);
   React.useEffect(() => {
-    if (!open || !live) {
+    if (!open || !isLive) {
       setThrottledLiveText(text);
       lastLiveSyncRef.current = Date.now();
       return;
@@ -264,46 +346,24 @@ const ThinkingRow = React.memo(function ThinkingRow({
       setThrottledLiveText(text);
     }, 140 - elapsed);
     return () => clearTimeout(timer);
-  }, [live, open, text]);
+  }, [isLive, open, text]);
 
-  // 收起态单行预览 240ms 节流（避免每 50ms delta 抖动）
-  const rawPreview = React.useMemo(() => thinkingPreviewLines(text, live), [text, live]);
-  const [throttledPreview, setThrottledPreview] = React.useState(rawPreview);
-  const lastPreviewSyncRef = React.useRef(0);
-  React.useEffect(() => {
-    if (!live || open) {
-      setThrottledPreview(rawPreview);
-      lastPreviewSyncRef.current = Date.now();
-      return;
-    }
-    const elapsed = Date.now() - lastPreviewSyncRef.current;
-    if (elapsed >= 240) {
-      lastPreviewSyncRef.current = Date.now();
-      setThrottledPreview(rawPreview);
-      return;
-    }
-    const timer = setTimeout(() => {
-      lastPreviewSyncRef.current = Date.now();
-      setThrottledPreview(rawPreview);
-    }, 240 - elapsed);
-    return () => clearTimeout(timer);
-  }, [live, open, rawPreview]);
-
-  const motion = useCollapsibleMotion(open, 240);
-  const canSyncLive = shouldSyncLiveContent(open, motion.phase);
-  const displaySource = canSyncLive && live ? throttledLiveText : text;
-  const liveTruncated = live && displaySource.length > 2400;
+  const tickerMotion = useCollapsibleMotion(isLive && !open, THINKING_FLUID_HEIGHT + 8);
+  const fullMotion = useCollapsibleMotion(open, 240);
+  const canSyncLive = shouldSyncLiveContent(open, fullMotion.phase);
+  const displaySource = canSyncLive && isLive ? throttledLiveText : text;
+  const liveTruncated = isLive && displaySource.length > 2400;
   const visibleThinking = liveTruncated ? `……\n${displaySource.slice(-2400)}` : displaySource;
 
   // 思考流式展开态 180ms 节流平滑跟滚，避免生硬瞬跳
   const lastAutoScrollRef = React.useRef(0);
   const handleThinkingContentSizeChange = React.useCallback((): void => {
-    if (!live) return;
+    if (!isLive) return;
     const now = Date.now();
     if (now - lastAutoScrollRef.current < 180) return;
     lastAutoScrollRef.current = now;
     scrollRef.current?.scrollToEnd({ animated: true });
-  }, [live]);
+  }, [isLive]);
 
   const copyOpacity = React.useRef(new Animated.Value(open ? 1 : 0)).current;
   React.useEffect(() => {
@@ -334,23 +394,28 @@ const ThinkingRow = React.memo(function ThinkingRow({
           accessibilityLabel={open ? '收起思考' : '展开思考'}
           style={styles.thinkingHeaderPress}
         >
-          <ThinkingGlyph live={live === true} />
-          <ShimmerLabel
-            active={live === true}
-            style={[styles.thinkingLabel, live && styles.thinkingActive]}
+          <ThinkingGlyph live={isLive} />
+          <ThinkingCadenceLabel
+            active={isLive}
+            style={[styles.thinkingLabel, isLive && styles.thinkingActive]}
           >
-            {live ? '思考中' : '思考'}
-          </ShimmerLabel>
-          {live ? <LivePulseDot size={5} style={{ marginLeft: -2 }} /> : null}
-          <ThinkingLiveTicker
-            text={throttledPreview}
-            live={live === true}
-            visible={!open}
-          />
+            {isLive ? '思考中' : '思考'}
+          </ThinkingCadenceLabel>
+          {isLive ? <LivePulseDot size={5} style={{ marginLeft: -2 }} /> : null}
+          <Animated.View
+            pointerEvents="none"
+            style={[styles.thinkingSummarySlot, { opacity: previewOpacity }]}
+          >
+            {completedPreview ? (
+              <Text style={styles.rowText} numberOfLines={1}>
+                {completedPreview}
+              </Text>
+            ) : null}
+          </Animated.View>
           {metricBadge ? <Text style={styles.stepMetricText}>{metricBadge}</Text> : null}
           <Animated.View
             style={{
-              transform: [{ rotate: motion.chevronRotate }],
+              transform: [{ rotate: fullMotion.chevronRotate }],
               marginLeft: 2,
             }}
           >
@@ -376,18 +441,22 @@ const ThinkingRow = React.memo(function ThinkingRow({
         ) : null}
       </View>
 
-      <CollapsibleReveal motion={motion} innerStyle={styles.thinkingBodyInner}>
+      <CollapsibleReveal motion={tickerMotion} innerStyle={styles.thinkingBodyInner}>
+        <ThinkingFluidWindow text={text} onPress={handleTogglePress} />
+      </CollapsibleReveal>
+
+      <CollapsibleReveal motion={fullMotion} innerStyle={styles.thinkingBodyInner}>
         <ScrollView
           ref={scrollRef}
           style={styles.thinkingScroll}
           nestedScrollEnabled
           showsVerticalScrollIndicator
-          onContentSizeChange={live ? handleThinkingContentSizeChange : undefined}
+          onContentSizeChange={isLive ? handleThinkingContentSizeChange : undefined}
         >
-          <Text selectable={!live && motion.phase === 'open'} style={styles.thinkingBody}>
+          <Text selectable={!isLive && fullMotion.phase === 'open'} style={styles.thinkingBody}>
             {visibleThinking}
           </Text>
-          {live ? (
+          {isLive ? (
             <ShimmerLabel active style={styles.thinkingMore}>
               {liveTruncated
                 ? '思考实时预览最近片段，完成后可展开全文 / 复制'
@@ -1887,16 +1956,28 @@ const createStyles = ({ palette: c }: Theme) =>
   thinkingBox: {
     paddingVertical: 2,
   },
-  tickerSlot: {
+  thinkingSummarySlot: {
     flex: 1,
-    height: 20,
     justifyContent: 'center',
     overflow: 'hidden',
   },
-  tickerAbsoluteLine: {
+  thinkingFluidThread: {
+    marginLeft: 18,
+    paddingLeft: 12,
+    paddingVertical: 2,
+    borderLeftWidth: 2,
+    borderLeftColor: c.border,
+  },
+  thinkingFluidViewport: {
+    height: THINKING_FLUID_HEIGHT,
+    overflow: 'hidden',
+  },
+  thinkingFluidInner: {
     position: 'absolute',
     left: 0,
     right: 0,
+    bottom: 0,
+    minHeight: THINKING_FLUID_HEIGHT,
   },
   thinkingBodyInner: {
     paddingTop: 6,

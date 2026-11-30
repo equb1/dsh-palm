@@ -1,0 +1,129 @@
+/**
+ * 借鉴 dsh-Go (`stream_pacer.dart` & `thinking_pill.dart`) 的流式思考节拍与粘性窗口纯逻辑。
+ * 零 react-native 依赖，供 ThinkingFluidWindow 与 Node 单元测试共用。
+ */
+
+/** 实时窗口行数（3 行恒高，流式期间列表高度不跳动） */
+export const THINKING_TICKER_ROWS = 3;
+
+/** 尾部最多参与排版的字符数 */
+export const THINKING_TICKER_MAX_CHARS = 2000;
+
+/** 超过上限后的粘性截断步长：每累计 600 字并在换行处对齐截断，避免长思考每字重折行 */
+export const THINKING_FLUID_CUT_STEP = 600;
+
+const BLANK_LINE_RUN = /\n[ \t]*(\n[ \t]*)+/g;
+
+/**
+ * 流式字符节拍器（移植自 dsh-Go `StreamPacer`）：
+ * 把分块突发的 SSE 文本平滑化为连续匀速字符流，跟随真实到达速率，
+ * 并在积压偏大时自动提速将视觉滞后控制在 `maxLag` 以内。
+ */
+export class StreamPacer {
+  /** 允许落后真实到达文本的最大视觉滞后（秒） */
+  static readonly MAX_LAG = 0.35;
+  /** 有待显示文本时的最低推进速率（字符/秒），防止慢模型末尾拖沓 */
+  static readonly MIN_RATE = 24.0;
+  /** 到达速率估算的指数平滑时间常数（秒） */
+  private static readonly RATE_SECONDS = 0.8;
+
+  private _shown: number;
+  private _rate: number = StreamPacer.MIN_RATE * 2;
+  private _arrived: number;
+  private _sinceArrival = 0;
+
+  constructor(initialShown = 0) {
+    const safe = Math.max(0, initialShown);
+    this._shown = safe;
+    this._arrived = safe;
+  }
+
+  /** 当前应展示的字符数 */
+  get shown(): number {
+    return Math.floor(this._shown);
+  }
+
+  /** 是否已追平目标文本长度 */
+  caughtUp(target: number): boolean {
+    return this._shown >= target;
+  }
+
+  /** 文本被替换而非追加时重置游标 */
+  reset(shown: number): void {
+    const safe = Math.max(0, shown);
+    this._shown = safe;
+    this._arrived = safe;
+    this._sinceArrival = 0;
+  }
+
+  /** 按帧推进 `seconds` 秒 */
+  advance(seconds: number, target: number): void {
+    if (seconds <= 0) return;
+    this._sinceArrival += seconds;
+
+    if (target > this._arrived) {
+      const observed = (target - this._arrived) / Math.max(0.001, this._sinceArrival);
+      const blend = 1 - Math.exp(-this._sinceArrival / StreamPacer.RATE_SECONDS);
+      this._rate += (observed - this._rate) * blend;
+      this._arrived = target;
+      this._sinceArrival = 0;
+    } else if (target < this._arrived) {
+      this._arrived = target;
+    }
+
+    const backlog = target - this._shown;
+    if (backlog <= 0) {
+      this._shown = Math.min(this._shown, target);
+      return;
+    }
+    const speed = Math.max(Math.max(this._rate, StreamPacer.MIN_RATE), backlog / StreamPacer.MAX_LAG);
+    this._shown = Math.min(this._shown + speed * seconds, target);
+  }
+}
+
+/**
+ * 粘性尾部窗口文本（移植自 dsh-Go `fluidTickerText`）：
+ * 超过 2000 字时以 600 字为步长并在附近换行处截断，使末尾三行折行保持稳定不反复重排。
+ */
+export function fluidTickerText(text: string): string {
+  let tail = text.trimEnd();
+  if (tail.length > THINKING_TICKER_MAX_CHARS) {
+    let cut =
+      (Math.floor((tail.length - THINKING_TICKER_MAX_CHARS) / THINKING_FLUID_CUT_STEP) + 1) *
+      THINKING_FLUID_CUT_STEP;
+    cut = Math.min(cut, tail.length);
+    const breakAt = tail.indexOf('\n', cut);
+    if (breakAt >= 0 && breakAt - cut < THINKING_FLUID_CUT_STEP) {
+      cut = breakAt + 1;
+    }
+    tail = tail.slice(cut);
+  }
+  return tail.replace(/\*\*/g, '').replace(BLANK_LINE_RUN, '\n').trimStart();
+}
+
+/** 收起态单行摘要：取全文第一条非空行并去掉 `**`（对齐官方 Web 与 dsh-Go） */
+export function extractThinkingFirstLine(text: string, maxChars = 120): string {
+  const slice = text.slice(0, 360).trimStart();
+  const lines = slice.split('\n');
+  for (const raw of lines) {
+    const cleaned = raw.replace(/\*\*/g, '').trim();
+    if (cleaned) return cleaned.slice(0, maxChars);
+  }
+  return '';
+}
+
+const MIN_SETTLE_SEC = 0.09;
+const MAX_SETTLE_SEC = 0.45;
+
+/** 根据最近两次新增行的时间间隔，自适应调整垂直上推的指数衰减时间常数 */
+export function updateAdaptiveSettle(currentSettleSec: number, sinceLineSec: number): number {
+  const raw = 0.5 * currentSettleSec + 0.5 * sinceLineSec * 0.5;
+  return Math.max(MIN_SETTLE_SEC, Math.min(MAX_SETTLE_SEC, raw));
+}
+
+/** 计算当前帧剩余待上推偏移（纯 GPU translateY 指数平滑衰减） */
+export function computeBehindDecay(behindPx: number, dtSec: number, settleSec: number): number {
+  if (behindPx <= 0.25) return 0;
+  const next = behindPx * Math.exp(-Math.max(0, dtSec) / Math.max(MIN_SETTLE_SEC, settleSec));
+  return next > 0.25 ? next : 0;
+}
