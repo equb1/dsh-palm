@@ -759,9 +759,8 @@ function ChatScreenInner({
     const wasRunning = prevRunning.current;
     prevRunning.current = running;
     if (wasRunning && !running && following.current) {
-      // 回合刚结束时汇总栏与操作栏仍在展开中，等待展开完成后仅做一次静默贴底校验，
-      // 避免 80ms/260ms 多次带动画抢滚与 onContentSizeChange 冲突导致正文末尾抽搐。
-      scheduleSettleScroll([380], false);
+      // 回合刚结束时 TurnFooterMorph 在 ~240ms 内接棒滑展完毕，随后仅做一次静默贴底校验
+      scheduleSettleScroll([280], false);
     }
   }, [running, scheduleSettleScroll]);
 

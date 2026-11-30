@@ -1019,34 +1019,6 @@ const AssistantTurn = React.memo(function AssistantTurn({
   const completed = turn.status !== 'streaming';
   const wasStreamingRef = React.useRef(!completed);
   if (!completed) wasStreamingRef.current = true;
-  // 历史回合直接展示操作栏；实时流式回合等末段正文淡入定格后再顺滑滑展「复制 / 重生成」与指标栏
-  const [actionsReady, setActionsReady] = React.useState(completed);
-  const heartbeatMotion = useCollapsibleMotion(!completed, 28);
-  const actionsMotion = useCollapsibleMotion(completed && actionsReady, 72);
-
-  const handleLastTextSettled = React.useCallback((): void => {
-    setActionsReady(true);
-  }, []);
-
-  React.useEffect(() => {
-    if (!completed) {
-      setActionsReady(false);
-      return;
-    }
-    if (!wasStreamingRef.current) {
-      setActionsReady(true);
-      return;
-    }
-    if (actionsReady) return;
-    // 无正文或计划卡直接放行；有正文则等末段淡入结束，最长 380ms 兜底防卡死
-    const hasAnswerText = turn.blocks.some((b) => b.kind === 'text' && b.text.trim().length > 0);
-    if (!hasAnswerText || isPlanTurn) {
-      setActionsReady(true);
-      return;
-    }
-    const fallback = setTimeout(() => setActionsReady(true), 380);
-    return () => clearTimeout(fallback);
-  }, [actionsReady, completed, isPlanTurn, turn.blocks]);
   const visibleBlocks = React.useMemo(
     () => turn.blocks.filter((b) => !(b.kind === 'thinking' && !b.text.trim())),
     [turn.blocks],
@@ -1242,7 +1214,7 @@ const AssistantTurn = React.memo(function AssistantTurn({
                     onApprove={handleApprovePlan}
                   />,
                 ]
-              : answerBlocks.map((b, idx) => (
+              : answerBlocks.map((b) => (
                   <React.Fragment key={b.id}>
                     {renderBlock(
                       b,
@@ -1258,7 +1230,6 @@ const AssistantTurn = React.memo(function AssistantTurn({
                       undefined,
                       undefined,
                       turn.id,
-                      idx === answerBlocks.length - 1 ? handleLastTextSettled : undefined,
                     )}
                   </React.Fragment>
                 ))),
@@ -1301,16 +1272,17 @@ const AssistantTurn = React.memo(function AssistantTurn({
               : []),
           ]}
 
-      <CollapsibleReveal motion={heartbeatMotion}>
-        <StreamingHeartbeat
-          turn={turn}
-          lastStreamActivityAt={lastStreamActivityAt}
-          allowSettling
-        />
-      </CollapsibleReveal>
-
-      {completed && !wasStreamingRef.current ? (
-        <View>
+      <TurnFooterMorph
+        completed={completed}
+        wasStreaming={wasStreamingRef.current}
+        heartbeat={
+          <StreamingHeartbeat
+            turn={turn}
+            lastStreamActivityAt={lastStreamActivityAt}
+            allowSettling
+          />
+        }
+        actions={
           <AssistantActions
             text={answerText}
             userText={previousUserText}
@@ -1320,31 +1292,255 @@ const AssistantTurn = React.memo(function AssistantTurn({
             speaking={speakingTurnId === turn.id}
             onToggleSpeak={handleToggleSpeak}
           />
+        }
+        metrics={
           <TurnMetricsFooter
             turn={turn}
             fallbackDurationMs={fallbackDurationMs}
             onToggleExpand={onToggleThinking}
           />
-        </View>
-      ) : (
-        <CollapsibleReveal motion={actionsMotion}>
-          <AssistantActions
-            text={answerText}
-            userText={previousUserText}
-            sessionTitle={sessionTitle}
-            onRegenerate={handleRegenerate}
-            speechSupported={speechSupported}
-            speaking={speakingTurnId === turn.id}
-            onToggleSpeak={handleToggleSpeak}
-          />
-          <TurnMetricsFooter
-            turn={turn}
-            fallbackDurationMs={fallbackDurationMs}
-            onToggleExpand={onToggleThinking}
-          />
-        </CollapsibleReveal>
-      )}
+        }
+      />
     </View>
+  );
+});
+
+/**
+ * 回合收口底栏无缝接棒（同槽高度过渡 + 两拍 GPU 错峰上浮）：
+ * - 历史回合零动画直出；
+ * - 流式回合结束瞬间：心跳条原地轻柔向上溶散（130ms），槽位高度从心跳条高度直接滑向底栏终高
+ *   （绝不先塌回 0px，也无 380ms 空窗停顿）；
+ * - 操作栏（复制/重生成/朗读/分享）于 45ms 轻柔上浮淡入，下方指标/轨迹栏隔 60ms 错峰跟进，
+ *   结束态保持同一节点树，绝不卸载重置内部状态。
+ */
+const TurnFooterMorph = React.memo(function TurnFooterMorph({
+  completed,
+  wasStreaming,
+  heartbeat,
+  actions,
+  metrics,
+}: {
+  completed: boolean;
+  wasStreaming: boolean;
+  heartbeat: React.ReactNode;
+  actions: React.ReactNode;
+  metrics: React.ReactNode;
+}): React.ReactElement | null {
+  const initialPhase = completed ? 'done' : 'streaming';
+  const [phase, setPhase] = React.useState<'streaming' | 'morphing' | 'done'>(initialPhase);
+  const phaseRef = React.useRef<'streaming' | 'morphing' | 'done'>(initialPhase);
+  const setPhaseSync = React.useCallback((next: 'streaming' | 'morphing' | 'done'): void => {
+    phaseRef.current = next;
+    setPhase(next);
+  }, []);
+  const heartbeatHeightRef = React.useRef(24);
+  const footerMeasuredRef = React.useRef(false);
+  const heightAnim = React.useRef(new Animated.Value(24)).current;
+  const hbAnim = React.useRef(new Animated.Value(completed ? 0 : 1)).current;
+  const actionsAnim = React.useRef(new Animated.Value(completed ? 1 : 0)).current;
+  const metricsAnim = React.useRef(new Animated.Value(completed ? 1 : 0)).current;
+  const activeJobRef = React.useRef<Animated.CompositeAnimation | null>(null);
+  const hbFadeRef = React.useRef<Animated.CompositeAnimation | null>(null);
+  const emptyFallbackRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const stopActive = React.useCallback((): void => {
+    activeJobRef.current?.stop();
+    activeJobRef.current = null;
+    hbFadeRef.current?.stop();
+    hbFadeRef.current = null;
+    if (emptyFallbackRef.current) {
+      clearTimeout(emptyFallbackRef.current);
+      emptyFallbackRef.current = null;
+    }
+  }, []);
+
+  const runHeightAndCascade = React.useCallback(
+    (targetH: number): void => {
+      if (emptyFallbackRef.current) {
+        clearTimeout(emptyFallbackRef.current);
+        emptyFallbackRef.current = null;
+      }
+      const heightJob = Animated.timing(heightAnim, {
+        toValue: Math.max(0, targetH),
+        duration: targetH > 0 ? 220 : 170,
+        easing: targetH > 0 ? CHAT_EASING.enter : CHAT_EASING.exit,
+        useNativeDriver: false,
+      });
+      const actionsJob = Animated.timing(actionsAnim, {
+        toValue: 1,
+        delay: 45,
+        duration: 190,
+        easing: CHAT_EASING.enter,
+        useNativeDriver: true,
+      });
+      const metricsJob = Animated.timing(metricsAnim, {
+        toValue: 1,
+        delay: 105,
+        duration: 200,
+        easing: CHAT_EASING.enter,
+        useNativeDriver: true,
+      });
+      const job = Animated.parallel(
+        targetH > 0 ? [heightJob, actionsJob, metricsJob] : [heightJob],
+      );
+      activeJobRef.current = job;
+      job.start(({ finished }) => {
+        if (activeJobRef.current === job) activeJobRef.current = null;
+        if (finished && phaseRef.current === 'morphing') setPhaseSync('done');
+      });
+    },
+    [actionsAnim, heightAnim, metricsAnim, setPhaseSync],
+  );
+
+  React.useEffect(() => {
+    if (!completed) {
+      stopActive();
+      footerMeasuredRef.current = false;
+      hbAnim.setValue(1);
+      actionsAnim.setValue(0);
+      metricsAnim.setValue(0);
+      setPhaseSync('streaming');
+      return;
+    }
+    if (!wasStreaming) {
+      stopActive();
+      hbAnim.setValue(0);
+      actionsAnim.setValue(1);
+      metricsAnim.setValue(1);
+      setPhaseSync('done');
+      return;
+    }
+    if (phaseRef.current !== 'streaming') return;
+
+    // 立即原地溶散心跳条，同时锁定起始高度等待 1 帧内测量出底栏真实终高
+    footerMeasuredRef.current = false;
+    heightAnim.setValue(Math.max(20, heartbeatHeightRef.current));
+    actionsAnim.setValue(0);
+    metricsAnim.setValue(0);
+    setPhaseSync('morphing');
+
+    const hbFade = Animated.timing(hbAnim, {
+      toValue: 0,
+      duration: 130,
+      easing: CHAT_EASING.exit,
+      useNativeDriver: true,
+    });
+    hbFadeRef.current = hbFade;
+    hbFade.start(({ finished }) => {
+      if (hbFadeRef.current === hbFade && finished) hbFadeRef.current = null;
+    });
+
+    // 若本轮既无正文也无指标（高度为 0），在 32ms 后平滑收拢心跳条留白
+    emptyFallbackRef.current = setTimeout(() => {
+      emptyFallbackRef.current = null;
+      if (!footerMeasuredRef.current && phaseRef.current === 'morphing') {
+        footerMeasuredRef.current = true;
+        runHeightAndCascade(0);
+      }
+    }, 32);
+  }, [
+    actionsAnim,
+    completed,
+    hbAnim,
+    heightAnim,
+    metricsAnim,
+    runHeightAndCascade,
+    setPhaseSync,
+    stopActive,
+    wasStreaming,
+  ]);
+
+  React.useEffect(() => stopActive, [stopActive]);
+
+  const handleFooterLayout = React.useCallback(
+    (e: { nativeEvent: { layout: { height: number } } }): void => {
+      if (phaseRef.current !== 'morphing' || footerMeasuredRef.current) return;
+      const h = e.nativeEvent.layout.height;
+      if (h <= 0) return;
+      footerMeasuredRef.current = true;
+      runHeightAndCascade(h);
+    },
+    [runHeightAndCascade],
+  );
+
+  if (completed && !wasStreaming) {
+    return (
+      <View>
+        {actions}
+        {metrics}
+      </View>
+    );
+  }
+
+  if (phase === 'streaming') {
+    return (
+      <View
+        onLayout={(e) => {
+          const h = e.nativeEvent.layout.height;
+          if (h > 0) heartbeatHeightRef.current = h;
+        }}
+      >
+        {heartbeat}
+      </View>
+    );
+  }
+
+  const hbTranslateY = hbAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [-4, 0],
+  });
+  const actionsTranslateY = actionsAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [6, 0],
+  });
+  const metricsTranslateY = metricsAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [5, 0],
+  });
+
+  const morphing = phase === 'morphing';
+
+  return (
+    <Animated.View style={morphing ? { height: heightAnim, overflow: 'hidden' } : undefined}>
+      {morphing ? (
+        <Animated.View
+          pointerEvents="none"
+          style={{
+            position: 'absolute',
+            top: 0,
+            left: 0,
+            right: 0,
+            opacity: hbAnim,
+            transform: [{ translateY: hbTranslateY }],
+          }}
+        >
+          {heartbeat}
+        </Animated.View>
+      ) : null}
+      <View
+        onLayout={morphing ? handleFooterLayout : undefined}
+        style={morphing ? { position: 'absolute', top: 0, left: 0, right: 0 } : undefined}
+      >
+        <Animated.View
+          style={
+            morphing
+              ? { opacity: actionsAnim, transform: [{ translateY: actionsTranslateY }] }
+              : undefined
+          }
+        >
+          {actions}
+        </Animated.View>
+        <Animated.View
+          style={
+            morphing
+              ? { opacity: metricsAnim, transform: [{ translateY: metricsTranslateY }] }
+              : undefined
+          }
+        >
+          {metrics}
+        </Animated.View>
+      </View>
+    </Animated.View>
   );
 });
 
