@@ -9,6 +9,10 @@ import {
   normalizeEngineProgress,
   shouldTransitionTickerLine,
 } from '../app/src/ui/chat/chatMotionLogic';
+import {
+  computeSendScrollPlan,
+  shouldUpdateJumpIndicator,
+} from '../app/src/ui/chat/sendMotion';
 import { CHUNK_FADE_DURATION_MS } from '../app/src/ui/streaming/reveal';
 
 describe('会话详情页统一交互动效（Antigravity / Codex 对齐）', () => {
@@ -40,6 +44,31 @@ describe('会话详情页统一交互动效（Antigravity / Codex 对齐）', ()
     assert.deepEqual(normalizeEngineProgress(-5), { ratio: 0.24, indeterminate: true });
     assert.deepEqual(normalizeEngineProgress(50), { ratio: 0.5, indeterminate: false });
     assert.deepEqual(normalizeEngineProgress(100), { ratio: 1, indeterminate: false });
+  });
+
+  it('computeSendScrollPlan 与 shouldUpdateJumpIndicator：远距先无感跃迁再单次滑落，程序滚底期不闪回回底按钮', () => {
+    const near = computeSendScrollPlan({
+      distance: 420,
+      viewportHeight: 700,
+      contentHeight: 2400,
+    });
+    assert.equal(near.shouldPreJump, false);
+    assert.equal(near.preJumpOffset, null);
+    assert.equal(near.finalOffset, 1700);
+
+    const far = computeSendScrollPlan({
+      distance: 3200,
+      viewportHeight: 700,
+      contentHeight: 6000,
+    });
+    assert.equal(far.shouldPreJump, true);
+    assert.equal(far.finalOffset, 5300);
+    assert.ok(far.preJumpOffset !== null && far.preJumpOffset > 4500 && far.preJumpOffset < 5300);
+
+    // 程序滚底期内抑制 showJump 闪回 true，防止触发整页重渲染
+    assert.equal(shouldUpdateJumpIndicator(true, 1000, 1500), false);
+    assert.equal(shouldUpdateJumpIndicator(false, 1000, 1500), true);
+    assert.equal(shouldUpdateJumpIndicator(true, 1600, 1500), true);
   });
 
   it('同意审批合并为单次原子 patch，且服务端 approval.resolved 回执幂等跳过零额外重渲染', async () => {

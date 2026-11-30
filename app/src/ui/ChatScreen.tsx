@@ -38,8 +38,10 @@ import {
   INITIAL_VISIBLE_TURNS,
   LOAD_OLDER_TURNS_STEP,
   SMOOTH_SEND_SCROLL_LOCK_MS,
+  computeSendScrollPlan,
   shouldAnimateTurnEntrance,
   shouldDeferHardScroll,
+  shouldUpdateJumpIndicator,
   sliceRecentTurnsWindow,
 } from './chat/sendMotion';
 import { CollapsibleReveal, useCollapsibleMotion } from './chat/useCollapsibleMotion';
@@ -323,6 +325,11 @@ function ChatScreenInner({
   const scrollScheduled = React.useRef(false);
   const scrollFrame = React.useRef<number | null>(null);
   const keyboardScrollTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const keyboardVisibleRef = React.useRef(false);
+  const sendScrollTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sendScrollRafRef = React.useRef<number | null>(null);
+  const [pinVisibleOnPrepend, setPinVisibleOnPrepend] = React.useState(false);
+  const pinPrependTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const settleScrollTimers = React.useRef<ReturnType<typeof setTimeout>[]>([]);
   const viewportHeight = React.useRef(0);
   const contentHeight = React.useRef(0);
@@ -665,22 +672,82 @@ function ChatScreenInner({
     [scrollToLatest],
   );
 
-  const snapToBottomAfterSend = React.useCallback((): void => {
+  const runSmoothGlideToBottom = React.useCallback((): void => {
+    const now = Date.now();
+    programmaticUntil.current = now + 750;
+    lastAutoScrollAt.current = now;
+    const targetHeight = Math.max(contentHeight.current, footerBottomRef.current);
+    const viewport = viewportHeight.current;
+    if (targetHeight <= 0 || viewport <= 0) {
+      listRef.current?.scrollToEnd({ animated: true });
+      return;
+    }
+    const plan = computeSendScrollPlan({
+      distance: distanceFromAnswers.current,
+      viewportHeight: viewport,
+      contentHeight: targetHeight,
+    });
+    if (plan.shouldPreJump && plan.preJumpOffset !== null) {
+      listRef.current?.scrollToOffset({
+        offset: plan.preJumpOffset,
+        animated: false,
+      });
+      if (sendScrollRafRef.current !== null) cancelAnimationFrame(sendScrollRafRef.current);
+      sendScrollRafRef.current = requestAnimationFrame(() => {
+        sendScrollRafRef.current = null;
+        const latestH = Math.max(contentHeight.current, footerBottomRef.current);
+        const finalY = Math.max(0, latestH - viewportHeight.current);
+        listRef.current?.scrollToOffset({ offset: finalY, animated: true });
+      });
+      return;
+    }
+    listRef.current?.scrollToOffset({ offset: plan.finalOffset, animated: true });
+  }, []);
+
+  const snapToBottomAfterSend = React.useCallback((keyboardWasOpen = false): void => {
     following.current = true;
     userDragging.current = false;
     touchActive.current = false;
     setShowJump(false);
-    // 锁住无动画贴底，让平滑滑到底部的动画完整播放，不再一瞬间闪现到最后一行
-    smoothScrollUntilRef.current = Date.now() + SMOOTH_SEND_SCROLL_LOCK_MS;
-    scrollToLatest(true, true);
-    scheduleSettleScroll([160], true, true);
-  }, [scrollToLatest, scheduleSettleScroll]);
+    const now = Date.now();
+    // 锁住程序滚底窗口，避免收键盘与新回合落盘期间触发无动画硬跳或 mid-scroll 重渲染
+    programmaticUntil.current = now + 850;
+    smoothScrollUntilRef.current = now + SMOOTH_SEND_SCROLL_LOCK_MS;
+    for (const timer of settleScrollTimers.current) clearTimeout(timer);
+    settleScrollTimers.current = [];
+    if (sendScrollTimerRef.current) {
+      clearTimeout(sendScrollTimerRef.current);
+      sendScrollTimerRef.current = null;
+    }
+    if (sendScrollRafRef.current !== null) {
+      cancelAnimationFrame(sendScrollRafRef.current);
+      sendScrollRafRef.current = null;
+    }
+    // 合并等待一次：让 Keyboard.dismiss() 窗口回弹 + 新用户气泡挂载完成，再发起唯一一次丝滑滚底
+    const coalesceMs = keyboardWasOpen || keyboardVisibleRef.current ? 115 : 32;
+    sendScrollTimerRef.current = setTimeout(() => {
+      sendScrollTimerRef.current = null;
+      runSmoothGlideToBottom();
+    }, coalesceMs);
+  }, [runSmoothGlideToBottom]);
 
   React.useEffect(() => {
     return () => {
       if (trailingScrollTimerRef.current) {
         clearTimeout(trailingScrollTimerRef.current);
         trailingScrollTimerRef.current = null;
+      }
+      if (sendScrollTimerRef.current) {
+        clearTimeout(sendScrollTimerRef.current);
+        sendScrollTimerRef.current = null;
+      }
+      if (sendScrollRafRef.current !== null) {
+        cancelAnimationFrame(sendScrollRafRef.current);
+        sendScrollRafRef.current = null;
+      }
+      if (pinPrependTimerRef.current) {
+        clearTimeout(pinPrependTimerRef.current);
+        pinPrependTimerRef.current = null;
       }
       for (const timer of settleScrollTimers.current) clearTimeout(timer);
       settleScrollTimers.current = [];
@@ -731,6 +798,7 @@ function ChatScreenInner({
 
   React.useEffect(() => {
     const onShow = (): void => {
+      keyboardVisibleRef.current = true;
       // 键盘弹出时若处于底部追底状态，用平滑滚动跟进而不是硬跳
       if (keyboardScrollTimer.current) clearTimeout(keyboardScrollTimer.current);
       keyboardScrollTimer.current = setTimeout(() => {
@@ -738,9 +806,14 @@ function ChatScreenInner({
         if (following.current) scrollToLatest(true);
       }, 60);
     };
+    const onHide = (): void => {
+      keyboardVisibleRef.current = false;
+    };
     const didShowSub = Keyboard.addListener('keyboardDidShow', onShow);
+    const didHideSub = Keyboard.addListener('keyboardDidHide', onHide);
     return () => {
       didShowSub.remove();
+      didHideSub.remove();
       if (keyboardScrollTimer.current) {
         clearTimeout(keyboardScrollTimer.current);
         keyboardScrollTimer.current = null;
@@ -912,7 +985,9 @@ function ChatScreenInner({
       // 只有列表真实收到触摸后才认拖拽，避免测量修正/程序滚动误冻结追底。
       if (userDragging.current && distance > 24) following.current = false;
       const nextJump = distance > 220;
-      setShowJump((current) => (current === nextJump ? current : nextJump));
+      if (shouldUpdateJumpIndicator(nextJump, Date.now(), programmaticUntil.current)) {
+        setShowJump((current) => (current === nextJump ? current : nextJump));
+      }
       const nextScrolled = contentOffset.y > 8;
       setScrolled((current) => (current === nextScrolled ? current : nextScrolled));
     },
@@ -1301,9 +1376,10 @@ function ChatScreenInner({
         store.setError('这个会话属于另一个引擎；点横幅切换后继续。');
         return;
       }
+      const wasKeyboardOpen = keyboardVisibleRef.current;
       composerRef.current?.setDraft('');
-      snapToBottomAfterSend();
       Keyboard.dismiss();
+      snapToBottomAfterSend(wasKeyboardOpen);
       if (readOnly) {
         // 轻引擎会话在完整引擎里只读：直接交接过去再发，不让用户卡在提示上
         if (!link && foreignEngine === 'light') {
@@ -1526,7 +1602,13 @@ function ChatScreenInner({
 
   const handleLoadOlderTurns = React.useCallback((): void => {
     following.current = false;
+    setPinVisibleOnPrepend(true);
     setVisibleTurnLimit((n) => n + LOAD_OLDER_TURNS_STEP);
+    if (pinPrependTimerRef.current) clearTimeout(pinPrependTimerRef.current);
+    pinPrependTimerRef.current = setTimeout(() => {
+      pinPrependTimerRef.current = null;
+      setPinVisibleOnPrepend(false);
+    }, 450);
   }, []);
 
   const listExtraData = React.useMemo(
@@ -1828,7 +1910,9 @@ function ChatScreenInner({
               ListFooterComponent={
                 <View style={styles.listFooter} onLayout={handleFooterLayout} />
               }
-              maintainVisibleContentPosition={initialPositioned && showJump ? { minIndexForVisible: 0 } : undefined}
+              maintainVisibleContentPosition={
+                initialPositioned && pinVisibleOnPrepend ? { minIndexForVisible: 0 } : undefined
+              }
             />
           ) : null}
 
@@ -1848,8 +1932,10 @@ function ChatScreenInner({
               onPress={() => {
                 following.current = true;
                 userDragging.current = false;
+                touchActive.current = false;
                 setShowJump(false);
-                scrollToLatest(true, true);
+                smoothScrollUntilRef.current = Date.now() + SMOOTH_SEND_SCROLL_LOCK_MS;
+                runSmoothGlideToBottom();
               }}
             />
           </View>
