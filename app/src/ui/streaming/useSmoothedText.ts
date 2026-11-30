@@ -14,8 +14,8 @@ import {
 
 /** 首次挂载且处于活跃流式时，在此长度内的首包做柔光淡入；超长说明是切回进行中的长会话，直接实色展示 */
 const FRESH_BLOOM_LIMIT = 240;
-/** 约 30fps（30ms/帧）刷新透明度：360ms 内约 12 级细腻淡入，视觉丝滑且相比 60fps 减半桥接开销 */
-const FADE_TICK_INTERVAL_MS = 30;
+/** 16ms（60fps）细腻刷新透明度：320ms 内约 20 级丝滑渐显，在 120Hz 屏上无步进顿挫 */
+const FADE_TICK_INTERVAL_MS = 16;
 const EMPTY_SPANS: TailFadeSpan[] = [];
 
 export interface FlowingStreamMeta {
@@ -103,7 +103,7 @@ export function useFlowingText(
   const solidEndRef = React.useRef(initState.current.solidEnd);
   const trackedEndRef = React.useRef(initState.current.trackedEnd);
   const chunksRef = React.useRef<ChunkFadeEntry[]>(initState.current.chunks);
-  const [tailSpans, setTailSpans] = React.useState<TailFadeSpan[]>(initState.current.tailSpans);
+  const [, setFadeTick] = React.useState(0);
   const tailSpansRef = React.useRef<TailFadeSpan[]>(initState.current.tailSpans);
 
   const targetRef = React.useRef(target);
@@ -126,19 +126,16 @@ export function useFlowingText(
   const commitTailSpans = React.useCallback((next: TailFadeSpan[]): void => {
     if (sameTailFadeSpans(tailSpansRef.current, next)) return;
     tailSpansRef.current = next;
-    setTailSpans(next);
+    setFadeTick((n) => (n + 1) & 0x3fffffff);
   }, []);
 
-  // 同步检测 target 长度变化：在 render 阶段把新到达的 delta 入队为柔和淡入 chunk
+  // 同步检测 target 长度变化：只更新 ref 当帧直接消费，杜绝在 render 期同步调 setState 引起双次渲染
   if (target.length < trackedEndRef.current) {
     // 文本被替换/缩短：立刻对齐为实色
     solidEndRef.current = target.length;
     trackedEndRef.current = target.length;
     chunksRef.current = [];
-    if (tailSpansRef.current.length > 0) {
-      tailSpansRef.current = EMPTY_SPANS;
-      setTailSpans(EMPTY_SPANS);
-    }
+    tailSpansRef.current = EMPTY_SPANS;
   } else if (target.length > trackedEndRef.current) {
     if (hasStreamedRef.current && !isAppBackgrounded()) {
       const now = Date.now();
@@ -156,16 +153,12 @@ export function useFlowingText(
       settledNotifiedRef.current = false;
       if (!sameTailFadeSpans(tailSpansRef.current, computed.tailSpans)) {
         tailSpansRef.current = computed.tailSpans;
-        setTailSpans(computed.tailSpans);
       }
     } else {
       solidEndRef.current = target.length;
       trackedEndRef.current = target.length;
       chunksRef.current = [];
-      if (tailSpansRef.current.length > 0) {
-        tailSpansRef.current = EMPTY_SPANS;
-        setTailSpans(EMPTY_SPANS);
-      }
+      tailSpansRef.current = EMPTY_SPANS;
     }
   }
 
@@ -272,8 +265,9 @@ export function useFlowingText(
   if (!hasStreamedRef.current) {
     return { text: target, flowing: false, tailSpans: EMPTY_SPANS };
   }
-  const flowing = active || tailSpans.length > 0;
-  return { text: target, flowing, tailSpans: flowing ? tailSpans : EMPTY_SPANS };
+  const currentSpans = tailSpansRef.current;
+  const flowing = active || currentSpans.length > 0;
+  return { text: target, flowing, tailSpans: flowing ? currentSpans : EMPTY_SPANS };
 }
 
 /** 兼容旧调用方：直接返回可见文本 */

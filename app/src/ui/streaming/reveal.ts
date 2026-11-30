@@ -326,7 +326,7 @@ export function clearRevealedLedgerForTest(): void {
  * - 偶发大块网络突发自动拆成柔和微错峰（<=180ms）光波扫过，不整段硬闪。
  * ------------------------------------------------------------------ */
 
-export const CHUNK_FADE_DURATION_MS = 360;
+export const CHUNK_FADE_DURATION_MS = 320;
 const BURST_SLICE_CHARS = 12;
 const BURST_STAGGER_STEP_MS = 36;
 const BURST_MAX_STAGGER_MS = 180;

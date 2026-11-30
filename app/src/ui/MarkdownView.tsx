@@ -1643,21 +1643,21 @@ const MarkdownBlock = React.memo(function MarkdownBlock({
 }, areMarkdownBlockPropsEqual);
 
 const EMPTY_TAIL_SPANS: TailFadeSpan[] = [];
+const EMPTY_BLOCKS: BlockItem[] = [];
 
 const MarkdownSectionList = React.memo(function MarkdownSectionList({
-  text,
+  blocks,
   selectable,
   tailSpans = EMPTY_TAIL_SPANS,
   fontScale,
   selectionResetKey,
 }: {
-  text: string;
+  blocks: BlockItem[];
   selectable: boolean;
   tailSpans?: TailFadeSpan[];
   fontScale: number;
   selectionResetKey?: number;
 }): React.ReactElement | null {
-  const blocks = React.useMemo(() => parseMarkdownBlocks(text), [text]);
   const sections = React.useMemo(
     () => groupBlocksForContinuousSelection(blocks, tailSpans),
     [blocks, tailSpans],
@@ -1714,7 +1714,8 @@ function MarkdownViewImpl({
   );
   const allowSelection = selectable ?? !flowing;
 
-  // 流式及平滑收尾期间保持 splitStableMarkdown 结构稳定，全部实色定格后再切回单棵完整树支持自由选区。
+  // 单拓扑增量解析：流式期间用 splitStableMarkdown 复用前段已稳定块，
+  // 结束后仍在同一棵 MarkdownSectionList 中原地解锁 selectable，彻底消除代码块/表格切树闪烁。
   const split = React.useMemo(
     () =>
       flowing && visibleText.length > 200
@@ -1722,6 +1723,21 @@ function MarkdownViewImpl({
         : null,
     [flowing, visibleText],
   );
+  const stableText = split ? split.stable : '';
+  const tailText = split ? split.tail : visibleText;
+  const stableBlocks = React.useMemo(
+    () => (stableText ? parseMarkdownBlocks(stableText) : EMPTY_BLOCKS),
+    [stableText],
+  );
+  const tailBlocks = React.useMemo(
+    () => (tailText ? parseMarkdownBlocks(tailText) : EMPTY_BLOCKS),
+    [tailText],
+  );
+  const blocks = React.useMemo(() => {
+    if (stableBlocks.length === 0) return tailBlocks;
+    if (tailBlocks.length === 0) return stableBlocks;
+    return [...stableBlocks, ...tailBlocks];
+  }, [stableBlocks, tailBlocks]);
   // 关键：Provider value 不能每帧新建，否则内部消费方全部重渲染。
   const markdownContext = React.useMemo(
     () => ({ styles, syntax, forShareCard, textColor: theme.palette.text }),
@@ -1731,31 +1747,13 @@ function MarkdownViewImpl({
   return (
     <MarkdownStylesContext.Provider value={markdownContext}>
       <View style={[styles.root, style]}>
-        {split && split.stable.length > 0 ? (
-          <>
-            <MarkdownSectionList
-              text={split.stable}
-              selectable={false}
-              fontScale={fontScale}
-            />
-            {split.tail.length > 0 ? (
-              <MarkdownSectionList
-                text={split.tail}
-                selectable={false}
-                tailSpans={tailSpans}
-                fontScale={fontScale}
-              />
-            ) : null}
-          </>
-        ) : (
-          <MarkdownSectionList
-            text={visibleText}
-            selectable={allowSelection}
-            tailSpans={tailSpans}
-            fontScale={fontScale}
-            selectionResetKey={selectionResetKey}
-          />
-        )}
+        <MarkdownSectionList
+          blocks={blocks}
+          selectable={allowSelection}
+          tailSpans={tailSpans}
+          fontScale={fontScale}
+          selectionResetKey={selectionResetKey}
+        />
       </View>
     </MarkdownStylesContext.Provider>
   );
