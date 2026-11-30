@@ -52,10 +52,11 @@ import {
 } from './chatMotion';
 import { CHAT_MOTION_DURATION } from './chatMotionLogic';
 import {
-  computeBehindDecay,
   extractThinkingFirstLine,
   fluidTickerText,
+  stepMonotonicScrollY,
   StreamPacer,
+  THINKING_LIVE_SOFT_MAX_CHARS,
   THINKING_TICKER_ROWS,
   updateAdaptiveSettle,
 } from './thinkingTickerLogic';
@@ -116,11 +117,13 @@ const THINKING_FLUID_HEIGHT = THINKING_TICKER_ROWS * THINKING_LINE_HEIGHT;
 const THINKING_PUBLISH_INTERVAL_MS = 33;
 
 /**
- * 借鉴 dsh-Go `_FluidTicker` 的 3 行恒高连续滚动思考窗：
+ * 借鉴 dsh-Go `_FluidTicker` 的 3 行恒高连续滚动思考窗（RN 异步 onLayout 无抽搐版）：
  * - 固定 3 行视口高度（57px），流式思考期间列表总高恒定不抖动；
  * - 内置 `StreamPacer` 把分块 SSE 文本平滑化为匀速字符流，~30fps 更新文本；
- * - 内层 `bottom: 0` + `minHeight: 57` 锚定：1-3 行自顶自然生长，第 4 行起由 GPU
- *   `translateY` 按自适应指数时间常数（0.09s~0.45s）60fps 顺滑上推；
+ * - 内层 `top: 0` 锚定 + 严格单调递减负 `translateY`：
+ *   新折行时先静默落在 57px 视口底部裁切外，当前屏幕文字 0 像素抖动；`onLayout` 到达后
+ *   按自适应指数时间常数（0.09s~0.45s）60fps 单向上推，物理杜绝 `bottom: 0` 导致的
+ *   「先瞬跳再拽回」抽搐；
  * - 不叠加实色背景渐变遮罩，兼容透明玻璃与 AGSL 动态壁纸（如碧海晴空）。
  */
 const ThinkingFluidWindow = React.memo(function ThinkingFluidWindow({
@@ -136,12 +139,15 @@ const ThinkingFluidWindow = React.memo(function ThinkingFluidWindow({
     pacerRef.current = new StreamPacer(text.length);
   }
   const targetTextRef = React.useRef(text);
-  const [shownText, setShownText] = React.useState(() => fluidTickerText(text));
+  const [shownText, setShownText] = React.useState(() =>
+    fluidTickerText(text, THINKING_LIVE_SOFT_MAX_CHARS),
+  );
   const lastPublishedShownRef = React.useRef(text.length);
   const lastPublishMsRef = React.useRef(0);
 
-  const prevHeightRef = React.useRef(0);
-  const behindRef = React.useRef(0);
+  const initializedRef = React.useRef(false);
+  const currentYRef = React.useRef(0);
+  const targetYRef = React.useRef(0);
   const settleRef = React.useRef(0.22);
   const lastLineMsRef = React.useRef(0);
   const translateYAnim = React.useRef(new Animated.Value(0)).current;
@@ -167,9 +173,15 @@ const ThinkingFluidWindow = React.memo(function ThinkingFluidWindow({
 
     pacer.advance(dtSec, target.length);
 
-    if (behindRef.current > 0) {
-      behindRef.current = computeBehindDecay(behindRef.current, dtSec, settleRef.current);
-      translateYAnim.setValue(behindRef.current);
+    if (currentYRef.current > targetYRef.current) {
+      currentYRef.current = stepMonotonicScrollY(
+        currentYRef.current,
+        targetYRef.current,
+        dtSec,
+        settleRef.current,
+        THINKING_FLUID_HEIGHT,
+      );
+      translateYAnim.setValue(currentYRef.current);
     }
 
     const shown = pacer.shown;
@@ -180,10 +192,10 @@ const ThinkingFluidWindow = React.memo(function ThinkingFluidWindow({
     ) {
       lastPublishedShownRef.current = shown;
       lastPublishMsRef.current = now;
-      setShownText(fluidTickerText(target.slice(0, shown)));
+      setShownText(fluidTickerText(target.slice(0, shown), THINKING_LIVE_SOFT_MAX_CHARS));
     }
 
-    if (caughtUp && behindRef.current === 0) {
+    if (caughtUp && currentYRef.current <= targetYRef.current) {
       rafIdRef.current = null;
       lastFrameMsRef.current = 0;
       return;
@@ -197,14 +209,15 @@ const ThinkingFluidWindow = React.memo(function ThinkingFluidWindow({
     targetTextRef.current = text;
     if (text.length < pacer.shown) {
       pacer.reset(text.length);
-      prevHeightRef.current = 0;
-      behindRef.current = 0;
+      initializedRef.current = false;
+      currentYRef.current = 0;
+      targetYRef.current = 0;
       translateYAnim.setValue(0);
       lastPublishedShownRef.current = text.length;
-      setShownText(fluidTickerText(text));
+      setShownText(fluidTickerText(text, THINKING_LIVE_SOFT_MAX_CHARS));
       return;
     }
-    if (!pacer.caughtUp(text.length) || behindRef.current > 0) {
+    if (!pacer.caughtUp(text.length) || currentYRef.current > targetYRef.current) {
       startLoop();
     }
   }, [startLoop, text, translateYAnim]);
@@ -223,35 +236,36 @@ const ThinkingFluidWindow = React.memo(function ThinkingFluidWindow({
       const height = e.nativeEvent.layout.height;
       if (height <= 0) return;
 
-      // 首次布局（如从展开态收起回 3 行窗，或进入已在思考中的会话）直接静默定位
-      if (prevHeightRef.current === 0) {
-        prevHeightRef.current = height;
+      const nextTargetY = -Math.max(0, height - THINKING_FLUID_HEIGHT);
+
+      // 首次布局（如从展开态收起回 3 行窗，或进入已在思考中的会话）直接静默定位到末 3 行
+      if (!initializedRef.current) {
+        initializedRef.current = true;
+        targetYRef.current = nextTargetY;
+        currentYRef.current = nextTargetY;
+        translateYAnim.setValue(nextTargetY);
         return;
       }
 
-      if (height <= THINKING_FLUID_HEIGHT + 1) {
-        prevHeightRef.current = height;
-        if (behindRef.current !== 0) {
-          behindRef.current = 0;
-          translateYAnim.setValue(0);
-        }
-        return;
-      }
-
-      const past = Math.max(prevHeightRef.current, THINKING_FLUID_HEIGHT);
-      if (height > past + 0.5) {
-        const added = height - past;
+      if (nextTargetY < targetYRef.current - 0.5) {
         const now = Date.now();
         if (lastLineMsRef.current > 0) {
           const sinceSec = (now - lastLineMsRef.current) / 1000;
           settleRef.current = updateAdaptiveSettle(settleRef.current, sinceSec);
         }
         lastLineMsRef.current = now;
-        behindRef.current = Math.min(behindRef.current + added, THINKING_FLUID_HEIGHT);
-        translateYAnim.setValue(behindRef.current);
+        targetYRef.current = nextTargetY;
+        // 突发大块一次折出多行时，仅单向快进到距目标最多 3 行处再顺滑收尾，绝不反向回拽
+        if (currentYRef.current - nextTargetY > THINKING_FLUID_HEIGHT) {
+          currentYRef.current = nextTargetY + THINKING_FLUID_HEIGHT;
+          translateYAnim.setValue(currentYRef.current);
+        }
         startLoop();
+      } else if (nextTargetY > targetYRef.current + 0.5) {
+        targetYRef.current = nextTargetY;
+        currentYRef.current = nextTargetY;
+        translateYAnim.setValue(nextTargetY);
       }
-      prevHeightRef.current = height;
     },
     [startLoop, translateYAnim],
   );
@@ -870,9 +884,11 @@ function processSummary(blocks: Block[]): string {
 const StreamingHeartbeat = React.memo(function StreamingHeartbeat({
   turn,
   lastStreamActivityAt,
+  allowSettling = false,
 }: {
   turn: Turn;
   lastStreamActivityAt?: number;
+  allowSettling?: boolean;
 }): React.ReactElement | null {
   const styles = useThemedStyles(createStyles);
   const [now, setNow] = React.useState(() => Date.now());
@@ -907,7 +923,7 @@ const StreamingHeartbeat = React.memo(function StreamingHeartbeat({
     return () => clearInterval(timer);
   }, [turn.status]);
 
-  if (turn.status !== 'streaming') return null;
+  if (turn.status !== 'streaming' && !allowSettling) return null;
   const anchor = Math.max(
     localChangeRef.current,
     lastStreamActivityAt && lastStreamActivityAt > 0 ? lastStreamActivityAt : 0,
@@ -1005,6 +1021,7 @@ const AssistantTurn = React.memo(function AssistantTurn({
   if (!completed) wasStreamingRef.current = true;
   // 历史回合直接展示操作栏；实时流式回合等末段正文淡入定格后再顺滑滑展「复制 / 重生成」与指标栏
   const [actionsReady, setActionsReady] = React.useState(completed);
+  const heartbeatMotion = useCollapsibleMotion(!completed, 28);
   const actionsMotion = useCollapsibleMotion(completed && actionsReady, 72);
 
   const handleLastTextSettled = React.useCallback((): void => {
@@ -1120,37 +1137,46 @@ const AssistantTurn = React.memo(function AssistantTurn({
     [answerText, onToggleSpeak, turn.id],
   );
   const processMotion = useCollapsibleMotion(completed && open && processEntries.length > 0, 320);
+  // 实时直出回复（无思考/工具过程块）完成时，顶部「已完成」摘要栏平滑展开而非单帧硬挤正文
+  const animateSummaryReveal = wasStreamingRef.current && processEntries.length === 0;
+  const summaryMotion = useCollapsibleMotion(completed, 36);
+
+  const summaryHeaderNode = (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={open ? '收起过程' : '展开过程'}
+      onPress={() => {
+        onToggleThinking?.();
+        setOpen((v) => !v);
+      }}
+      style={styles.summary}
+    >
+      <View style={styles.summaryHead}>
+        <BrandIcon
+          name={turn.status === 'error' ? 'close' : 'check'}
+          size={14}
+          color={turn.status === 'error' ? palette.danger : palette.ok}
+          strokeWidth={2}
+        />
+        <Text style={styles.summaryTitle}>
+          {turn.status === 'stopped' ? '已停止' : turn.status === 'error' ? '出错' : '已完成'}
+        </Text>
+        {duration ? <Text style={styles.summaryDuration}>，用时 {duration}</Text> : null}
+        <View style={{ flex: 1 }} />
+        <Animated.View style={{ transform: [{ rotate: processMotion.chevronRotate }] }}>
+          <BrandIcon name="back" size={14} color={palette.textFaint} />
+        </Animated.View>
+      </View>
+      {summary ? <Text style={styles.summarySub}>{summary}</Text> : null}
+    </Pressable>
+  );
 
   return (
     <View style={styles.assistant}>
-      {completed ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={open ? '收起过程' : '展开过程'}
-          onPress={() => {
-            onToggleThinking?.();
-            setOpen((v) => !v);
-          }}
-          style={styles.summary}
-        >
-          <View style={styles.summaryHead}>
-            <BrandIcon
-              name={turn.status === 'error' ? 'close' : 'check'}
-              size={14}
-              color={turn.status === 'error' ? palette.danger : palette.ok}
-              strokeWidth={2}
-            />
-            <Text style={styles.summaryTitle}>
-              {turn.status === 'stopped' ? '已停止' : turn.status === 'error' ? '出错' : '已完成'}
-            </Text>
-            {duration ? <Text style={styles.summaryDuration}>，用时 {duration}</Text> : null}
-            <View style={{ flex: 1 }} />
-            <Animated.View style={{ transform: [{ rotate: processMotion.chevronRotate }] }}>
-              <BrandIcon name="back" size={14} color={palette.textFaint} />
-            </Animated.View>
-          </View>
-          {summary ? <Text style={styles.summarySub}>{summary}</Text> : null}
-        </Pressable>
+      {animateSummaryReveal ? (
+        <CollapsibleReveal motion={summaryMotion}>{summaryHeaderNode}</CollapsibleReveal>
+      ) : completed ? (
+        summaryHeaderNode
       ) : null}
 
       {completed ? (
@@ -1275,9 +1301,13 @@ const AssistantTurn = React.memo(function AssistantTurn({
               : []),
           ]}
 
-      {!completed ? (
-        <StreamingHeartbeat turn={turn} lastStreamActivityAt={lastStreamActivityAt} />
-      ) : null}
+      <CollapsibleReveal motion={heartbeatMotion}>
+        <StreamingHeartbeat
+          turn={turn}
+          lastStreamActivityAt={lastStreamActivityAt}
+          allowSettling
+        />
+      </CollapsibleReveal>
 
       {completed && !wasStreamingRef.current ? (
         <View>
@@ -1974,10 +2004,9 @@ const createStyles = ({ palette: c }: Theme) =>
   },
   thinkingFluidInner: {
     position: 'absolute',
+    top: 0,
     left: 0,
     right: 0,
-    bottom: 0,
-    minHeight: THINKING_FLUID_HEIGHT,
   },
   thinkingBodyInner: {
     paddingTop: 6,

@@ -5,6 +5,7 @@ import {
   computeBehindDecay,
   extractThinkingFirstLine,
   fluidTickerText,
+  stepMonotonicScrollY,
   StreamPacer,
   THINKING_FLUID_CUT_STEP,
   THINKING_TICKER_MAX_CHARS,
@@ -49,10 +50,10 @@ describe('dsh-Go 风格 3 行连续滚动思考窗纯逻辑（thinkingTickerLogi
     assert.equal(pacer.caughtUp(3), true);
   });
 
-  it('fluidTickerText：清洗加粗与连续空行，超 2000 字按 600 字步长换行对齐粘性截断', () => {
+  it('fluidTickerText：清洗加粗、末尾孤立星号与连续空行，超限按 600 字步长换行对齐粘性截断', () => {
     assert.equal(THINKING_TICKER_ROWS, 3);
-    const cleaned = fluidTickerText('  **步骤一**\n\n\n  检查配置  \n\n步骤二  ');
-    assert.equal(cleaned, '步骤一\n检查配置  \n步骤二');
+    const cleaned = fluidTickerText('  **步骤一**\n\n\n  检查配置  \n\n步骤二 *');
+    assert.equal(cleaned, '步骤一\n检查配置  \n步骤二 ');
 
     // 构造超过 2000 字符的多行长思考，验证相邻追加字数落入同一 600 字步长时截断起点完全稳定
     const line = '分析当前会话详情页滚动与思考渲染链路。\n';
@@ -95,5 +96,20 @@ describe('dsh-Go 风格 3 行连续滚动思考窗纯逻辑（thinkingTickerLogi
     assert.ok(behind < prev && behind > 0);
     assert.equal(computeBehindDecay(0.24, 0.016, 0.22), 0);
     assert.equal(computeBehindDecay(19, 3.0, 0.22), 0);
+  });
+
+  it('stepMonotonicScrollY：top-anchored 滚动位移严格单调递减（只向上滑、绝不回拽抽搐）', () => {
+    let y = 0;
+    // 连续新增多行：targetY 从 -19 逐步推进到 -38、-57
+    const targets = [-19, -19, -19, -38, -38, -57, -57, -57, -57, -57];
+    for (const target of targets) {
+      const next = stepMonotonicScrollY(y, target, 1 / 60, 0.22, 57);
+      assert.ok(next <= y, `位移只能单调向上（<= ${y}），不能回拽到 ${next}`);
+      assert.ok(next >= target, `位移不能越过目标 ${target}，实际 ${next}`);
+      y = next;
+    }
+    // 大块突发一次落后 200px：先钳制滞后在 57px 内再单向滑向目标
+    const burst = stepMonotonicScrollY(-57, -260, 1 / 60, 0.22, 57);
+    assert.ok(burst < -57 && burst >= -260 && -burst >= 260 - 57);
   });
 });

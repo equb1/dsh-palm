@@ -1707,21 +1707,20 @@ function MarkdownViewImpl({
     () => (turnId || streamKey || onSettled ? { turnId, streamKey, onSettled } : undefined),
     [onSettled, streamKey, turnId],
   );
-  const { text: visibleText, flowing, tailSpans } = useFlowingText(
+  const { text: visibleText, tailSpans } = useFlowingText(
     text,
     activeStreaming,
     streamMeta,
   );
-  const allowSelection = selectable ?? !flowing;
+  // 始终保持 selectable 一致（对齐 CodeBlockView），避免流式收口瞬间切换
+  // selectable: false -> true 触发 Android ReactTextView 原生重排抽搐。
+  const allowSelection = selectable ?? true;
 
-  // 单拓扑增量解析：流式期间用 splitStableMarkdown 复用前段已稳定块，
-  // 结束后仍在同一棵 MarkdownSectionList 中原地解锁 selectable，彻底消除代码块/表格切树闪烁。
+  // 单拓扑恒定切分：流式与终态始终沿同一条 splitStableMarkdown 切分规则，
+  // 避免流式结束瞬间撤掉 split 引起全文重解析与块引用失效抖动。
   const split = React.useMemo(
-    () =>
-      flowing && visibleText.length > 200
-        ? splitStableMarkdown(visibleText)
-        : null,
-    [flowing, visibleText],
+    () => (visibleText.length > 200 ? splitStableMarkdown(visibleText) : null),
+    [visibleText],
   );
   const stableText = split ? split.stable : '';
   const tailText = split ? split.tail : visibleText;

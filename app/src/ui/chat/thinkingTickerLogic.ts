@@ -6,8 +6,11 @@
 /** 实时窗口行数（3 行恒高，流式期间列表高度不跳动） */
 export const THINKING_TICKER_ROWS = 3;
 
-/** 尾部最多参与排版的字符数 */
+/** 尾部最多参与排版的字符数（默认截断阈值） */
 export const THINKING_TICKER_MAX_CHARS = 2000;
+
+/** 实时 top-anchored 窗口的宽松软上限：绝大多数思考回合全程不触发头部裁切，避免 top 锚点位移 */
+export const THINKING_LIVE_SOFT_MAX_CHARS = 12000;
 
 /** 超过上限后的粘性截断步长：每累计 600 字并在换行处对齐截断，避免长思考每字重折行 */
 export const THINKING_FLUID_CUT_STEP = 600;
@@ -83,13 +86,14 @@ export class StreamPacer {
 
 /**
  * 粘性尾部窗口文本（移植自 dsh-Go `fluidTickerText`）：
- * 超过 2000 字时以 600 字为步长并在附近换行处截断，使末尾三行折行保持稳定不反复重排。
+ * 超过上限时以 600 字为步长并在附近换行处截断，使末尾三行折行保持稳定不反复重排；
+ * 同时剥离末尾孤立 `*`，避免 `**` 逐字到达时在行尾出现 1 帧折行/退行抖动。
  */
-export function fluidTickerText(text: string): string {
+export function fluidTickerText(text: string, maxChars = THINKING_TICKER_MAX_CHARS): string {
   let tail = text.trimEnd();
-  if (tail.length > THINKING_TICKER_MAX_CHARS) {
+  if (tail.length > maxChars) {
     let cut =
-      (Math.floor((tail.length - THINKING_TICKER_MAX_CHARS) / THINKING_FLUID_CUT_STEP) + 1) *
+      (Math.floor((tail.length - maxChars) / THINKING_FLUID_CUT_STEP) + 1) *
       THINKING_FLUID_CUT_STEP;
     cut = Math.min(cut, tail.length);
     const breakAt = tail.indexOf('\n', cut);
@@ -98,7 +102,11 @@ export function fluidTickerText(text: string): string {
     }
     tail = tail.slice(cut);
   }
-  return tail.replace(/\*\*/g, '').replace(BLANK_LINE_RUN, '\n').trimStart();
+  return tail
+    .replace(/\*\*/g, '')
+    .replace(/\*$/, '')
+    .replace(BLANK_LINE_RUN, '\n')
+    .trimStart();
 }
 
 /** 收起态单行摘要：取全文第一条非空行并去掉 `**`（对齐官方 Web 与 dsh-Go） */
@@ -126,4 +134,23 @@ export function computeBehindDecay(behindPx: number, dtSec: number, settleSec: n
   if (behindPx <= 0.25) return 0;
   const next = behindPx * Math.exp(-Math.max(0, dtSec) / Math.max(MIN_SETTLE_SEC, settleSec));
   return next > 0.25 ? next : 0;
+}
+
+/**
+ * top-anchored 严格单调向上滚动步进（消除 RN 异步 onLayout 下 bottom:0 造成的「先跳再拽回」抽搐）：
+ * - `targetY <= 0` 为目标负位移（`-Math.max(0, contentHeight - viewportHeight)`）；
+ * - `currentY` 仅向 `targetY` 单向平滑逼近（`currentY >= targetY` 时绝不回退），
+ *   突发多行时最多把滞后钳制在 `maxLagPx` 内后继续单向上滑。
+ */
+export function stepMonotonicScrollY(
+  currentY: number,
+  targetY: number,
+  dtSec: number,
+  settleSec: number,
+  maxLagPx: number,
+): number {
+  if (currentY <= targetY) return targetY;
+  const clampedLag = Math.min(currentY - targetY, Math.max(1, maxLagPx));
+  const nextLag = computeBehindDecay(clampedLag, dtSec, settleSec);
+  return targetY + nextLag;
 }

@@ -759,8 +759,9 @@ function ChatScreenInner({
     const wasRunning = prevRunning.current;
     prevRunning.current = running;
     if (wasRunning && !running && following.current) {
-      // 回合刚结束时汇总栏与按钮展开，补一次平滑贴底避免最后一行只露半截
-      scheduleSettleScroll([80, 260], true);
+      // 回合刚结束时汇总栏与操作栏仍在展开中，等待展开完成后仅做一次静默贴底校验，
+      // 避免 80ms/260ms 多次带动画抢滚与 onContentSizeChange 冲突导致正文末尾抽搐。
+      scheduleSettleScroll([380], false);
     }
   }, [running, scheduleSettleScroll]);
 
@@ -964,7 +965,12 @@ function ChatScreenInner({
 
   const handleContentSizeChange = React.useCallback(
     (_width: number, height: number): void => {
+      const prev = contentHeight.current;
       contentHeight.current = height;
+      // 内容收缩（例如回合完成过程块收起）时同步收紧 footerBottomRef，防止残留旧高度导致过滚回弹
+      if (height < prev && footerBottomRef.current > height) {
+        footerBottomRef.current = height;
+      }
       if (!initialPositioned) {
         schedulePositionCommit();
       } else {
