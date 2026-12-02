@@ -199,6 +199,8 @@ export type Block =
       summary: string;
       state: ToolState;
       detail?: string;
+      /** 精简后的工具调用参数（如完整 bash 命令、文件路径、diff old/new），可选，兼容旧会话 */
+      input?: Record<string, unknown>;
       durationMs?: number;
       tokens?: number;
       estimatedTokens?: boolean;

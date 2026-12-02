@@ -1303,6 +1303,8 @@ export interface MarkdownViewProps {
   selectable?: boolean;
   /** 分享长图卡片模式：隐藏交互工具栏并禁用横向滚动条，确保表格/代码块全宽折行 */
   forShareCard?: boolean;
+  /** 排版层级：default 用于主回复正文；secondary 用于思考过程与工具展开框（小一档、次级灰、克制标题） */
+  variant?: 'default' | 'secondary';
 }
 
 type ProseBlockItem = Extract<BlockItem, { type: 'quote' | 'ul' | 'ol' | 'p' }>;
@@ -1697,10 +1699,18 @@ function MarkdownViewImpl({
   selectionResetKey,
   selectable,
   forShareCard = false,
+  variant = 'default',
 }: MarkdownViewProps): React.ReactElement {
   const theme = useTheme();
   const baseStyles = useThemedStyles(createStyles);
-  const styles = React.useMemo(() => scaleStyles(baseStyles, fontScale), [baseStyles, fontScale]);
+  const variantStyles = React.useMemo(
+    () => applyVariantStyles(baseStyles, variant, theme.palette),
+    [baseStyles, variant, theme.palette],
+  );
+  const styles = React.useMemo(
+    () => scaleStyles(variantStyles, fontScale),
+    [variantStyles, fontScale],
+  );
   const syntax = React.useMemo(() => syntaxStyles(theme.palette), [theme.palette]);
   const activeStreaming = Boolean(streaming || isStreaming);
   const streamMeta = React.useMemo(
@@ -1737,10 +1747,11 @@ function MarkdownViewImpl({
     if (tailBlocks.length === 0) return stableBlocks;
     return [...stableBlocks, ...tailBlocks];
   }, [stableBlocks, tailBlocks]);
+  const textColor = variant === 'secondary' ? theme.palette.textDim : theme.palette.text;
   // 关键：Provider value 不能每帧新建，否则内部消费方全部重渲染。
   const markdownContext = React.useMemo(
-    () => ({ styles, syntax, forShareCard, textColor: theme.palette.text }),
-    [styles, syntax, forShareCard, theme.palette.text],
+    () => ({ styles, syntax, forShareCard, textColor }),
+    [styles, syntax, forShareCard, textColor],
   );
 
   return (
@@ -2199,6 +2210,63 @@ const createStyles = ({ palette: c, semantic: s }: Theme) =>
   tableHeaderText: { color: c.text, fontSize: 12, fontWeight: '500', lineHeight: 18 },
   tableCellText: { color: c.textDim, fontSize: 12, lineHeight: 18 },
 });
+
+/**
+ * 次级排版变体（参考 dsh-Go MarkdownBody secondary 模式）：
+ * 用于思考过程展开框与工具详情里的 Markdown 文档，字号小一档、文字降为次级灰、
+ * 标题克制且段落更紧凑，完整保留加粗/列表/行内代码/代码块/表格能力而不抢正文视觉重心。
+ */
+function applyVariantStyles(
+  base: MarkdownStyles,
+  variant: 'default' | 'secondary',
+  c: Palette,
+): MarkdownStyles {
+  if (variant !== 'secondary') return base;
+  return {
+    ...base,
+    root: { gap: 4, paddingBottom: 2 },
+    proseContainer: { marginVertical: 0, paddingTop: 1, paddingBottom: 4 },
+    proseRootText: { color: c.textDim },
+    bold: { fontWeight: '700', color: c.textDim },
+    italic: { fontStyle: 'italic', color: c.textDim },
+    inlineCode: {
+      ...(StyleSheet.flatten(base.inlineCode) as TextStyle),
+      fontSize: 11.5,
+      color: c.textDim,
+    },
+    h1Wrap: { marginTop: 4, marginBottom: 1 },
+    h1Text: { fontSize: 15, lineHeight: 21, fontWeight: '600', color: c.textDim },
+    h2Wrap: { marginTop: 3, marginBottom: 1 },
+    h2Text: { fontSize: 14, lineHeight: 20, fontWeight: '600', color: c.textDim },
+    h3Wrap: { marginTop: 2, marginBottom: 1 },
+    h3Text: { fontSize: 13, lineHeight: 19, fontWeight: '600', color: c.textDim },
+    pWrap: { marginVertical: 0, paddingBottom: 2 },
+    paragraph: { fontSize: 12.5, lineHeight: 19, color: c.textDim },
+    quoteWrap: {
+      ...(StyleSheet.flatten(base.quoteWrap) as ViewStyle),
+      paddingHorizontal: 10,
+      paddingVertical: 4,
+      marginVertical: 2,
+    },
+    quoteText: { fontSize: 12, lineHeight: 18, color: c.textFaint, fontStyle: 'italic' },
+    listWrap: { marginVertical: 1, gap: 2 },
+    bullet: { color: c.textFaint, fontSize: 13, lineHeight: 19 },
+    orderNumber: { color: c.textFaint, fontSize: 11.5, lineHeight: 19, minWidth: 16 },
+    hr: {
+      ...(StyleSheet.flatten(base.hr) as ViewStyle),
+      marginVertical: 4,
+    },
+    codeBlockWrap: {
+      ...(StyleSheet.flatten(base.codeBlockWrap) as ViewStyle),
+      marginVertical: 2,
+    },
+    codeBlockHeader: {
+      ...(StyleSheet.flatten(base.codeBlockHeader) as ViewStyle),
+      paddingHorizontal: 10,
+      paddingVertical: 4,
+    },
+  } as unknown as MarkdownStyles;
+}
 
 /**
  * U7 字号档：按当前主题重建一次基础样式，再按倍率复制 fontSize/lineHeight。

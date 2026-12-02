@@ -77,12 +77,18 @@ function preferLongerText(
 
 export function mergeBlock(oldBlock: Block, nextBlock: Block): Block {
   if (oldBlock.kind === 'tool' && nextBlock.kind === 'tool') {
-    // 同一 callId 的快照块和实时块：优先 done、非空 summary/detail
+    // 同一 callId 的快照块和实时块：优先 done、非空 summary/detail/input，并互补缺失字段
     const score = (b: Extract<Block, { kind: 'tool' }>): number =>
       (b.state === 'done' ? 4 : b.state === 'error' ? 3 : 0) +
       (b.summary.trim() ? 2 : 0) +
-      (b.detail ? 1 : 0);
-    return score(nextBlock) > score(oldBlock) ? nextBlock : oldBlock;
+      (b.detail ? 1 : 0) +
+      (b.input ? 0.5 : 0);
+    const primary = score(nextBlock) > score(oldBlock) ? nextBlock : oldBlock;
+    const secondary = primary === nextBlock ? oldBlock : nextBlock;
+    if (!primary.input && secondary.input) {
+      return { ...primary, input: secondary.input };
+    }
+    return primary;
   }
   if (oldBlock.id === nextBlock.id) {
     const oldText = textPair(oldBlock, nextBlock);

@@ -764,14 +764,15 @@ function ChatScreenInner({
     }
   }, [running, scheduleSettleScroll]);
 
-  // 新审批卡到达时若用户正在追底，使用柔和滚动把卡片平滑带入视口，取代生硬瞬跳
+  // 新审批卡到达时 CardEntrance 会在 ~230-300ms 内平滑长高，由 handleContentSizeChange
+  // 顺着高度增长自然贴底；展开收尾后再做一次静默贴底校验，避免 45ms 时抢滚动二次抖动。
   const approvalCount = Object.keys(state.approvals).length;
   const prevApprovalCountRef = React.useRef(approvalCount);
   React.useEffect(() => {
     const prev = prevApprovalCountRef.current;
     prevApprovalCountRef.current = approvalCount;
     if (approvalCount > prev && following.current) {
-      scheduleSettleScroll([45], true);
+      scheduleSettleScroll([320], false);
     }
   }, [approvalCount, scheduleSettleScroll]);
 
