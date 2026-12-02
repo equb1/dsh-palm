@@ -6,6 +6,7 @@
  */
 import type { Approval, Block, TokenUsage, Turn } from '../protocol';
 import { parseQuestionAnswer, withApprovalResolution } from '../protocol/qa';
+import { clipToolDetail, compactToolInput } from '../protocol/toolDetail';
 import { canonicalRunId, canonicalTurnId } from '../protocol/turns';
 import {
   estimateTokens,
@@ -59,6 +60,7 @@ export interface ContentEntry {
   name?: string;
   callId?: string;
   summary?: string;
+  input?: Record<string, unknown>;
 }
 
 type TextLikeBlock = Extract<Block, { kind: 'text' | 'thinking' }>;
@@ -162,12 +164,14 @@ export function readContent(content: unknown): ContentEntry[] {
     }
     const tool = toolCallOfBlock(block);
     if (tool) {
+      const input = compactToolInput(tool.name, tool.args);
       out.push({
         index,
         kind: 'tool',
         name: tool.name,
         callId: tool.callId,
         summary: summarizeArgs(tool.args),
+        ...(input ? { input } : {}),
       });
     }
   });
@@ -301,6 +305,10 @@ export function mergeAssistantContent(
           existing.summary = entry.summary;
           changed = true;
         }
+        if (!existing.input && entry.input) {
+          existing.input = entry.input;
+          changed = true;
+        }
         if (changed) updated.push(existing);
         continue;
       }
@@ -313,6 +321,7 @@ export function mergeAssistantContent(
         name: entry.name ?? 'tool',
         summary: entry.summary ?? '',
         state: 'running',
+        ...(entry.input ? { input: entry.input } : {}),
       };
       turn.blocks.push(block);
       appended.push(block);
@@ -373,6 +382,7 @@ function blockFromEntry(entry: ContentEntry, id: string): Block {
       name: entry.name ?? 'tool',
       summary: entry.summary ?? '',
       state: 'running',
+      ...(entry.input ? { input: entry.input } : {}),
     };
   }
   return { kind: entry.kind, id, text: entry.text ?? '' } as Block;
@@ -668,6 +678,7 @@ export function projectRecords(records: RealRecord[], options: ProjectOptions = 
           break;
         }
 
+        const toolInput = compactToolInput(callName, d.arguments);
         const block: Extract<Block, { kind: 'tool' }> = {
           kind: 'tool',
           id: `${current.runId ?? current.id}:tool-${callId || blockSeq}`,
@@ -675,6 +686,7 @@ export function projectRecords(records: RealRecord[], options: ProjectOptions = 
           name: callName,
           summary: summarizeArgs(d.arguments),
           state: 'running',
+          ...(toolInput ? { input: toolInput } : {}),
         };
         current.blocks.push(block);
         if (callId) toolIndex.set(callId, block);
@@ -700,7 +712,7 @@ export function projectRecords(records: RealRecord[], options: ProjectOptions = 
         stepStartTime = time;
         if (block) {
           block.state = msg.isError === true ? 'error' : 'done';
-          if (text) block.detail = clip(text, 200);
+          if (text) block.detail = clipToolDetail(text);
           if (toolDurationMs && !block.durationMs) block.durationMs = toolDurationMs;
           const tok = estimateToolBlockTokens(block);
           if (tok > 0) {

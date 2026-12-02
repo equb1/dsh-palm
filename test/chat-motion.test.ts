@@ -5,6 +5,7 @@ import type { Approval, SessionDetail } from '../app/src/protocol';
 import { Store } from '../app/src/state/store';
 import {
   CHAT_MOTION_DURATION,
+  computeCardEntranceDurationMs,
   computeMorphDurationMs,
   normalizeEngineProgress,
   shouldTransitionTickerLine,
@@ -39,6 +40,11 @@ describe('会话详情页统一交互动效（Antigravity / Codex 对齐）', ()
     const large = computeMorphDurationMs(420, 110);
     assert.ok(small >= 180 && large <= 260);
     assert.ok(large > small);
+
+    const smallCard = computeCardEntranceDurationMs(90);
+    const tallCard = computeCardEntranceDurationMs(420);
+    assert.ok(smallCard >= 220 && tallCard <= 300);
+    assert.ok(tallCard > smallCard);
 
     assert.deepEqual(normalizeEngineProgress(0), { ratio: 0.24, indeterminate: true });
     assert.deepEqual(normalizeEngineProgress(-5), { ratio: 0.24, indeterminate: true });

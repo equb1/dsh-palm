@@ -32,7 +32,8 @@ export function sameBlockContent(a: Block, b: Block): boolean {
         a.name === other.name &&
         a.summary === other.summary &&
         a.state === other.state &&
-        a.detail === other.detail
+        a.detail === other.detail &&
+        (a.input === other.input || JSON.stringify(a.input) === JSON.stringify(other.input))
       );
     }
     case 'approval': {

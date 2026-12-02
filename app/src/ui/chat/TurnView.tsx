@@ -24,6 +24,8 @@ import { useStoreSelector } from '../useStore';
 import { ApprovalCardSlot } from './ApprovalCard';
 import { CapabilityCard } from './CapabilityCard';
 import { PlanCard } from './PlanCard';
+import { ToolDetailView } from './ToolDetailView';
+import { buildToolDetailModel } from './toolDetailFormat';
 import { ReadonlyQaCard } from './ReadonlyQaCard';
 import { ShareTurnSheet } from './ShareTurnSheet';
 import { shouldCollapseUserText, USER_BUBBLE_COLLAPSE_LINES } from './userBubbleCollapse';
@@ -300,6 +302,7 @@ const ThinkingRow = React.memo(function ThinkingRow({
   durationMs,
   tokens,
   estimatedTokens,
+  fontScale = 1,
 }: {
   text: string;
   open: boolean;
@@ -308,6 +311,7 @@ const ThinkingRow = React.memo(function ThinkingRow({
   durationMs?: number;
   tokens?: number;
   estimatedTokens?: boolean;
+  fontScale?: number;
 }): React.ReactElement {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
@@ -467,9 +471,13 @@ const ThinkingRow = React.memo(function ThinkingRow({
           showsVerticalScrollIndicator
           onContentSizeChange={isLive ? handleThinkingContentSizeChange : undefined}
         >
-          <Text selectable={!isLive && fullMotion.phase === 'open'} style={styles.thinkingBody}>
-            {visibleThinking}
-          </Text>
+          <MarkdownView
+            text={visibleThinking}
+            variant="secondary"
+            fontScale={fontScale}
+            streaming={false}
+            selectable={!isLive && fullMotion.phase === 'open'}
+          />
           {isLive ? (
             <ShimmerLabel active style={styles.thinkingMore}>
               {liveTruncated
@@ -485,16 +493,19 @@ const ThinkingRow = React.memo(function ThinkingRow({
 
 const ToolRow = React.memo(function ToolRow({
   block,
+  fontScale = 1,
   onToggleExpand,
 }: {
   block: Extract<Block, { kind: 'tool' }>;
+  fontScale?: number;
   onToggleExpand?: () => void;
 }): React.ReactElement {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
   const [open, setOpen] = React.useState(false);
-  const detail = block.detail?.slice(0, 4000);
-  const motion = useCollapsibleMotion(open && Boolean(detail), 220);
+  const detailModel = React.useMemo(() => buildToolDetailModel(block), [block]);
+  const canExpand = detailModel.hasExpandableContent;
+  const motion = useCollapsibleMotion(open && canExpand, 260);
   const color =
     block.state === 'running' ? palette.blue : block.state === 'error' ? palette.danger : palette.textFaint;
   const metricBadge = React.useMemo(() => {
@@ -510,15 +521,15 @@ const ToolRow = React.memo(function ToolRow({
     <View>
       <Pressable
         onPress={
-          detail
+          canExpand
             ? () => {
                 onToggleExpand?.();
                 setOpen((v) => !v);
               }
             : undefined
         }
-        accessibilityRole={detail ? 'button' : undefined}
-        accessibilityLabel={detail ? `${block.name} 详情` : undefined}
+        accessibilityRole={canExpand ? 'button' : undefined}
+        accessibilityLabel={canExpand ? `${block.name} 详情` : undefined}
         style={styles.row}
       >
         <BrandIcon name={toolIconName(block.name)} size={15} color={color} strokeWidth={1.7} />
@@ -527,7 +538,7 @@ const ToolRow = React.memo(function ToolRow({
           {block.summary}
         </Text>
         {metricBadge ? <Text style={styles.stepMetricText}>{metricBadge}</Text> : null}
-        {detail ? (
+        {canExpand ? (
           <Animated.View style={{ transform: [{ rotate: motion.chevronRotate }] }}>
             <BrandIcon name="back" size={14} color={palette.textFaint} />
           </Animated.View>
@@ -540,21 +551,13 @@ const ToolRow = React.memo(function ToolRow({
           </Text>
         )}
       </Pressable>
-      {detail ? (
+      {canExpand ? (
         <CollapsibleReveal motion={motion} innerStyle={styles.toolDetailSlot}>
-          <View style={styles.toolDetail}>
-            {detail.length > 420 || detail.includes('\n') ? (
-              <ScrollView nestedScrollEnabled style={styles.toolDetailScroll} showsVerticalScrollIndicator>
-                <Text style={styles.toolDetailText} selectable={motion.phase === 'open'}>
-                  {detail}
-                </Text>
-              </ScrollView>
-            ) : (
-              <Text style={styles.toolDetailText} selectable={motion.phase === 'open'}>
-                {detail}
-              </Text>
-            )}
-          </View>
+          <ToolDetailView
+            model={detailModel}
+            fontScale={fontScale}
+            selectable={motion.phase === 'open'}
+          />
         </CollapsibleReveal>
       ) : null}
     </View>
@@ -569,9 +572,11 @@ type ToolBlock = Extract<Block, { kind: 'tool' }>;
  */
 const ToolGroupRow = React.memo(function ToolGroupRow({
   tools,
+  fontScale = 1,
   onToggleExpand,
 }: {
   tools: ToolBlock[];
+  fontScale?: number;
   onToggleExpand?: () => void;
 }): React.ReactElement {
   const { palette } = useTheme();
@@ -603,7 +608,12 @@ const ToolGroupRow = React.memo(function ToolGroupRow({
       </Pressable>
       <CollapsibleReveal motion={motion}>
         {tools.map((tool) => (
-          <ToolRow key={tool.id} block={tool} onToggleExpand={onToggleExpand} />
+          <ToolRow
+            key={tool.id}
+            block={tool}
+            fontScale={fontScale}
+            onToggleExpand={onToggleExpand}
+          />
         ))}
       </CollapsibleReveal>
     </View>
@@ -663,6 +673,7 @@ function renderBlock(
           durationMs={block.durationMs}
           tokens={block.tokens}
           estimatedTokens={block.estimatedTokens}
+          fontScale={fontScale}
         />
       );
     case 'tool': {
@@ -670,7 +681,12 @@ function renderBlock(
       return qa ? (
         <ReadonlyQaCard key={block.id} qa={qa} />
       ) : (
-        <ToolRow key={block.id} block={block} onToggleExpand={onToggleExpand} />
+        <ToolRow
+          key={block.id}
+          block={block}
+          fontScale={fontScale}
+          onToggleExpand={onToggleExpand}
+        />
       );
     }
     case 'text':
@@ -1158,6 +1174,7 @@ const AssistantTurn = React.memo(function AssistantTurn({
               <ToolGroupRow
                 key={entry.key}
                 tools={entry.tools}
+                fontScale={fontScale}
                 onToggleExpand={onToggleThinking}
               />
             ) : (

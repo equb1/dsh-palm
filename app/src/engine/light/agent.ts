@@ -21,6 +21,7 @@ import type {
   TurnMeta,
   TurnStatus,
 } from '../../protocol';
+import { clipToolDetail, compactToolInput } from '../../protocol/toolDetail';
 import {
   estimateTokens,
   estimateToolBlockTokens,
@@ -864,6 +865,7 @@ export class Agent {
             return this.finish(run, { reason: 'capability_missing', ...(usage ? { usage } : {}) });
           }
 
+          const toolInput = compactToolInput(call.function.name, args);
           const block = {
             kind: 'tool' as const,
             id: newBlockId('tool'),
@@ -871,6 +873,7 @@ export class Agent {
             name: call.function.name,
             summary: toolSummary(call.function.name, args),
             state: 'running' as const,
+            ...(toolInput ? { input: toolInput } : {}),
           };
           turn.blocks.push(block);
           sink.emit('block.appended', { sessionId: session.id, runId: run.runId, turn: cloneTurn(turn) });
@@ -884,7 +887,7 @@ export class Agent {
             const trimmedDetail = detail
               ? call.function.name === 'ask_user_question'
                 ? detail.slice(0, 4000)
-                : clip(detail, 200)
+                : clipToolDetail(detail)
               : undefined;
             const candidateForTokens = {
               name: block.name,
@@ -1082,14 +1085,18 @@ function summarizeServerToolCall(call: DeepSeekServerToolCall): string {
 function formatServerToolDetail(call: DeepSeekServerToolCall): string | undefined {
   const lines: string[] = [];
   if (call.page?.url) {
-    lines.push(`${call.page.title || call.page.url} (${call.page.url})`);
+    const label = (call.page.title || call.page.url).replace(/[\[\]]/g, '').trim();
+    lines.push(`[${label}](${call.page.url})`);
   }
   if (call.sources && call.sources.length > 0) {
-    for (const s of call.sources.slice(0, 5)) {
-      if (s.url) lines.push(`- ${s.title || s.site_name || s.url}: ${s.url}`);
+    for (const s of call.sources.slice(0, 8)) {
+      if (s.url) {
+        const label = (s.title || s.site_name || s.url).replace(/[\[\]]/g, '').trim();
+        lines.push(`- [${label}](${s.url})`);
+      }
     }
   }
-  return lines.length > 0 ? lines.join('\n').slice(0, 500) : undefined;
+  return lines.length > 0 ? lines.join('\n').slice(0, 2000) : undefined;
 }
 
 function formatCitationSuffix(citations: DeepSeekUrlCitation[], body: string): string {

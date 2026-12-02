@@ -57,6 +57,15 @@ export function computeMorphDurationMs(fromHeight: number, toHeight: number): nu
   return Math.min(260, Math.max(180, Math.round(175 + delta * 0.22)));
 }
 
+/**
+ * 动作卡首次出现高度展开时长：按卡片测量高度平滑映射到 [220ms, 300ms]，
+ * 小卡片利落浮出、大审批/计划卡从容推开列表，避免第 0 帧硬撑顿跳。
+ */
+export function computeCardEntranceDurationMs(height: number): number {
+  const safe = Number.isFinite(height) ? Math.max(0, height) : 0;
+  return Math.min(300, Math.max(220, Math.round(205 + safe * 0.24)));
+}
+
 /** 规范化引擎启动进度比例到 [0.06, 1]（0 表示尚未上报明确百分比，进入微光流扫态） */
 export function normalizeEngineProgress(progress: number): {
   ratio: number;

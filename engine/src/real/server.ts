@@ -30,6 +30,7 @@ import type {
   Workspace,
 } from '../../../app/src/protocol';
 import { PROTOCOL_VERSION, eventSessionId } from '../../../app/src/protocol';
+import { clipToolDetail, compactToolInput } from '../../../app/src/protocol/toolDetail';
 import { DshRealClient, type RealSessionListItem } from './dshClient';
 import {
   addUsage,
@@ -1566,6 +1567,7 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
         liveRunId = turn.runId ?? liveRunId;
         const name = String(d.name ?? 'tool');
         const args = summarizeToolArgs(d.arguments);
+        const toolInput = compactToolInput(name, d.arguments);
         const callId = typeof d.callId === 'string' ? d.callId : '';
         if (callId && !toolStartAtByCallId.has(callId)) toolStartAtByCallId.set(callId, Date.now());
         const existing = callId
@@ -1577,6 +1579,7 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
         if (existing) {
           if ((!existing.name || existing.name === 'tool') && name) existing.name = name;
           if (!existing.summary) existing.summary = args;
+          if (!existing.input && toolInput) existing.input = toolInput;
           broadcast('block.updated', {
             sessionId,
             runId: liveRunId,
@@ -1592,6 +1595,7 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
           name,
           summary: args,
           state: 'running',
+          ...(toolInput ? { input: toolInput } : {}),
         });
         broadcast('block.appended', { sessionId, runId: liveRunId, turn });
         return;
@@ -1620,7 +1624,7 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
           turn.blocks.push(block);
         }
         block.state = msg.isError === true ? 'error' : 'done';
-        if (text) block.detail = text.slice(0, 200);
+        if (text) block.detail = clipToolDetail(text);
         const toolStartedAt = toolStartAtByCallId.get(callId);
         if (toolStartedAt !== undefined) {
           toolStartAtByCallId.delete(callId);
