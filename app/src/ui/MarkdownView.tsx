@@ -135,9 +135,9 @@ function parseInlineTokens(text: string): InlineToken[] {
     }
   }
   const tokens: InlineToken[] = [];
-  // 匹配：图片、链接、加粗、删除线、行内代码、斜体
+  // 匹配：图片、Markdown 链接、加粗、删除线、行内代码、斜体、裸 http(s) 链接
   const regex =
-    /(!\[([^\]]*)\]\(([^)]+)\)|\[([^\]]+)\]\(([^)]+)\)|\*\*([^*]+)\*\*|~~([^~]+)~~|`([^`]+)`|\*([^*]+)\*)/g;
+    /(!\[([^\]]*)\]\(([^)]+)\)|\[([^\]]+)\]\(([^)]+)\)|\*\*([^*]+)\*\*|~~([^~]+)~~|`([^`]+)`|\*([^*]+)\*|(https?:\/\/[^\s<>"'`\u3000]+))/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
 
@@ -150,6 +150,7 @@ function parseInlineTokens(text: string): InlineToken[] {
     }
 
     const fullMatch = match[0];
+    let advanceTo = regex.lastIndex;
     if (fullMatch.startsWith('![') && match[3]) {
       tokens.push({
         type: 'image',
@@ -183,9 +184,40 @@ function parseInlineTokens(text: string): InlineToken[] {
         type: 'italic',
         content: match[9],
       });
+    } else if (match[10]) {
+      let url = match[10];
+      let trailing = '';
+      // 去掉句尾常见标点与不成对右括号，避免把中文括号/句号吃进链接
+      while (url.length > 8) {
+        const lastCh = url[url.length - 1]!;
+        if (/[.,;:!?。，；：！？）】》〉」』]/.test(lastCh)) {
+          trailing = lastCh + trailing;
+          url = url.slice(0, -1);
+          continue;
+        }
+        if (lastCh === ')') {
+          const opens = (url.match(/\(/g) ?? []).length;
+          const closes = (url.match(/\)/g) ?? []).length;
+          if (closes > opens) {
+            trailing = lastCh + trailing;
+            url = url.slice(0, -1);
+            continue;
+          }
+        }
+        break;
+      }
+      tokens.push({
+        type: 'link',
+        content: url,
+        url,
+      });
+      if (trailing) {
+        advanceTo = regex.lastIndex - trailing.length;
+        regex.lastIndex = advanceTo;
+      }
     }
 
-    lastIndex = regex.lastIndex;
+    lastIndex = advanceTo;
   }
 
   if (lastIndex < text.length) {

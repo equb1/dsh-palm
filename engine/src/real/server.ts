@@ -30,7 +30,7 @@ import type {
   Workspace,
 } from '../../../app/src/protocol';
 import { PROTOCOL_VERSION, eventSessionId } from '../../../app/src/protocol';
-import { clipToolDetail, compactToolInput } from '../../../app/src/protocol/toolDetail';
+import { clipToolDetail, compactToolInput, toolDetailLimitFor } from '../../../app/src/protocol/toolDetail';
 import { DshRealClient, type RealSessionListItem } from './dshClient';
 import {
   addUsage,
@@ -1624,7 +1624,7 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
           turn.blocks.push(block);
         }
         block.state = msg.isError === true ? 'error' : 'done';
-        if (text) block.detail = clipToolDetail(text);
+        if (text) block.detail = clipToolDetail(text, toolDetailLimitFor(block.name));
         const toolStartedAt = toolStartAtByCallId.get(callId);
         if (toolStartedAt !== undefined) {
           toolStartAtByCallId.delete(callId);

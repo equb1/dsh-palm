@@ -354,6 +354,20 @@ export interface ParsedShellDetail {
 }
 
 const SHELL_META_LINE_RE = /^\[([^\]]*exit code:\s*(-?\d+)[^\]]*)\]$/i;
+const SHELL_META_TRAILING_RE = /\s+\[([^\]]*exit code:\s*(-?\d+)[^\]]*)\]$/i;
+
+/**
+ * 兼容旧版 200 字符压平存储的 `ls -l` 类输出：
+ * 仅在整段没有任何换行且明确包含 Unix 权限列（如 `-rw-r--r-- 1` / `drwxr-xr-x 2`）时，
+ * 在每条目录项前还原换行，避免旧记录挤成一团难以阅读；新引擎已保留原始换行，直接跳过。
+ */
+function restoreLegacyFlattenedShellLines(text: string): string {
+  if (!text || text.includes('\n')) return text;
+  if (!/(?:^|\s)[d\-lcbps][rwxstST\-]{9}\s+\d+\s+/.test(text)) return text;
+  return text
+    .replace(/\s+([d\-lcbps][rwxstST\-]{9}\s+\d+\s+)/g, '\n$1')
+    .replace(/^total\s+\S+\s+(?=[d\-lcbps][rwxstST\-]{9})/, (m) => `${m.trimEnd()}\n`);
+}
 
 export function parseShellDetail(detail: string): ParsedShellDetail {
   const normalized = detail.replace(/\r\n?/g, '\n').trimEnd();
@@ -373,20 +387,31 @@ export function parseShellDetail(detail: string): ParsedShellDetail {
   let timedOut = false;
   let truncated = false;
 
-  const lastLine = stripAnsi(lines[lines.length - 1] ?? '').trim();
-  const metaMatch = SHELL_META_LINE_RE.exec(lastLine);
-  if (metaMatch) {
-    lines.pop();
-    const metaBody = metaMatch[1] ?? '';
-    const parsedCode = Number.parseInt(metaMatch[2] ?? '', 10);
+  const parseMeta = (metaBody: string, rawCode: string): void => {
+    const parsedCode = Number.parseInt(rawCode, 10);
     if (Number.isFinite(parsedCode)) exitCode = parsedCode;
     const msMatch = /\b(\d+(?:\.\d+)?(?:ms|s))\b/i.exec(metaBody);
     if (msMatch) durationText = msMatch[1];
     if (/timed?\s*out/i.test(metaBody)) timedOut = true;
     if (/truncated/i.test(metaBody)) truncated = true;
+  };
+
+  const lastLineRaw = lines[lines.length - 1] ?? '';
+  const lastLinePlain = stripAnsi(lastLineRaw).trim();
+  const metaMatch = SHELL_META_LINE_RE.exec(lastLinePlain);
+  if (metaMatch) {
+    lines.pop();
+    parseMeta(metaMatch[1] ?? '', metaMatch[2] ?? '');
+  } else {
+    // 兼容旧版被压成单行的输出：`... [exit code: 0, 31ms]`
+    const inlineMatch = SHELL_META_TRAILING_RE.exec(lastLineRaw);
+    if (inlineMatch) {
+      lines[lines.length - 1] = lastLineRaw.slice(0, inlineMatch.index).trimEnd();
+      parseMeta(inlineMatch[1] ?? '', inlineMatch[2] ?? '');
+    }
   }
 
-  const body = lines.join('\n').trimEnd();
+  const body = restoreLegacyFlattenedShellLines(lines.join('\n').trimEnd());
   if (!body || stripAnsi(body).trim() === '(no output)') {
     return {
       stdout: '',
@@ -609,7 +634,9 @@ const FILE_WRITE_TOOLS = new Set(['write', 'write_file', 'create_file']);
 
 const MARKDOWN_FIRST_TOOLS = new Set([
   'web_search',
+  'web-search',
   'web_fetch',
+  'web-fetch',
   'deepseek_search',
   'deepseek_read_url',
   'read_docx',
