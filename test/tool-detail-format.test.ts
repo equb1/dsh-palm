@@ -106,7 +106,7 @@ describe('工具调用保真裁剪与结构化代码井解析（toolDetail / too
     }
   });
 
-  it('Bash 工具兼容旧会话（无 input 时从 summary 推断命令）且支持 git diff 识别', () => {
+  it('Bash 工具兼容旧会话（无 input 时从 summary 推断命令）且支持 git diff 识别与压平 ls -l 换行恢复', () => {
     const legacy = makeTool({
       name: 'bash',
       summary: '$ git diff app.ts',
@@ -121,6 +121,16 @@ describe('工具调用保真裁剪与结构化代码井解析（toolDetail / too
     if (model.sections[1]?.kind === 'diff') {
       assert.deepEqual(model.sections[1].stats, { added: 1, removed: 1 });
     }
+
+    // 兼容旧版 200 字符压平存储的 ls -l 与同行末尾 [exit code: 0, 31ms]
+    const flattenedLs =
+      'total 2 -rw-r--r-- 1 user user 16K Dec 2 06:12 悲惨世界_资料整理.docx -rw-r--r-- 1 user user 10K Dec 2 06:12 悲惨世界_资料整理.md [exit code: 0, 31ms]';
+    const parsedLs = parseShellDetail(flattenedLs);
+    assert.equal(parsedLs.exitCode, 0);
+    assert.equal(parsedLs.durationText, '31ms');
+    assert.equal(parsedLs.stdout.includes('[exit code:'), false);
+    assert.equal(parsedLs.stdout.split('\n').length, 3);
+    assert.ok(parsedLs.stdout.startsWith('total 2\n-rw-r--r--'));
   });
 
   it('Edit / Diff 工具支持 unified diff 与 old_string/new_string 行级 LCS diff', () => {

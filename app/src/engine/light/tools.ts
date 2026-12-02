@@ -743,7 +743,7 @@ export function parseSoSearchHtml(html: string, limit: number): WebSearchItem[] 
             .replace(/<h3[\s\S]*?<\/h3>/i, ' ')
             .replace(/<script[\s\S]*?<\/script>/gi, ' ')
             .replace(/<style[\s\S]*?<\/style>/gi, ' ');
-      const snippet = stripInlineTags(snippetSource).slice(0, 240);
+      const snippet = stripInlineTags(snippetSource).slice(0, 600);
       results.push({ title, url: candidateUrl, snippet });
     }
   };
@@ -799,7 +799,7 @@ export function parseBaiduMobileSearchHtml(html: string, limit: number): WebSear
           .replace(/<h3[\s\S]*?<\/h3>/i, ' ')
           .replace(/<script[\s\S]*?<\/script>/gi, ' ')
           .replace(/<style[\s\S]*?<\/style>/gi, ' ');
-    const snippet = stripInlineTags(snippetSource).slice(0, 240);
+    const snippet = stripInlineTags(snippetSource).slice(0, 600);
     results.push({ title, url, snippet });
   }
   return results;
@@ -828,7 +828,7 @@ export function parseQuarkSearchHtml(html: string, limit: number): WebSearchItem
     if (!title) continue;
     seenUrls.add(url);
     const snippetMatch = block.match(/<p[^>]*>([\s\S]*?)<\/p>/i);
-    const snippet = snippetMatch ? stripInlineTags(snippetMatch[1] ?? '').slice(0, 240) : '';
+    const snippet = snippetMatch ? stripInlineTags(snippetMatch[1] ?? '').slice(0, 600) : '';
     results.push({ title, url, snippet });
   }
   return results;
@@ -984,7 +984,7 @@ async function runDeepSeekSearchTier0(
       const snippet =
         (typeof row.summary === 'string' && row.summary.trim()) ||
         (typeof row.snippet === 'string' && row.snippet.trim()) ||
-        (typeof row.content === 'string' && row.content.trim().slice(0, 240)) ||
+        (typeof row.content === 'string' && row.content.trim().slice(0, 600)) ||
         '';
       items.push({ title, url, snippet });
       if (items.length >= limit) break;
@@ -1143,11 +1143,13 @@ const webSearchTool: Tool = {
 function formatSearchResults(query: string, source: string, items: WebSearchItem[]): string {
   const lines = [`搜索词：${query}（来源：${source}，共 ${items.length} 条）`, ''];
   items.forEach((item, index) => {
-    lines.push(`${index + 1}. **${item.title}**`);
-    lines.push(`   URL: ${item.url}`);
-    if (item.snippet) lines.push(`   摘要: ${item.snippet}`);
+    const safeTitle = item.title.replace(/[\[\]]/g, '').trim() || item.url;
+    lines.push(`${index + 1}. [${safeTitle}](${item.url})`);
+    lines.push(`   ${item.url}`);
+    if (item.snippet) lines.push(`   摘要：${item.snippet}`);
+    lines.push('');
   });
-  return lines.join('\n');
+  return lines.join('\n').trimEnd();
 }
 
 const webFetchTool: Tool = {

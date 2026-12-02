@@ -21,7 +21,7 @@ import type {
   TurnMeta,
   TurnStatus,
 } from '../../protocol';
-import { clipToolDetail, compactToolInput } from '../../protocol/toolDetail';
+import { clipToolDetail, compactToolInput, toolDetailLimitFor } from '../../protocol/toolDetail';
 import {
   estimateTokens,
   estimateToolBlockTokens,
@@ -887,7 +887,7 @@ export class Agent {
             const trimmedDetail = detail
               ? call.function.name === 'ask_user_question'
                 ? detail.slice(0, 4000)
-                : clipToolDetail(detail)
+                : clipToolDetail(detail, toolDetailLimitFor(call.function.name))
               : undefined;
             const candidateForTokens = {
               name: block.name,
@@ -1084,19 +1084,26 @@ function summarizeServerToolCall(call: DeepSeekServerToolCall): string {
 
 function formatServerToolDetail(call: DeepSeekServerToolCall): string | undefined {
   const lines: string[] = [];
+  if (call.action?.queries && call.action.queries.length > 0) {
+    lines.push(`搜索词：${call.action.queries.join(' · ')}`);
+    lines.push('');
+  }
   if (call.page?.url) {
     const label = (call.page.title || call.page.url).replace(/[\[\]]/g, '').trim();
     lines.push(`[${label}](${call.page.url})`);
+    lines.push(call.page.url);
   }
   if (call.sources && call.sources.length > 0) {
-    for (const s of call.sources.slice(0, 8)) {
-      if (s.url) {
-        const label = (s.title || s.site_name || s.url).replace(/[\[\]]/g, '').trim();
-        lines.push(`- [${label}](${s.url})`);
+    call.sources.forEach((s, idx) => {
+      if (!s.url) return;
+      const label = (s.title || s.site_name || s.url).replace(/[\[\]]/g, '').trim();
+      lines.push(`${idx + 1}. [${label}](${s.url})`);
+      if (s.snippet?.trim()) {
+        lines.push(`   ${s.snippet.trim()}`);
       }
-    }
+    });
   }
-  return lines.length > 0 ? lines.join('\n').slice(0, 2000) : undefined;
+  return lines.length > 0 ? lines.join('\n').trimEnd() : undefined;
 }
 
 function formatCitationSuffix(citations: DeepSeekUrlCitation[], body: string): string {

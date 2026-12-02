@@ -175,8 +175,13 @@ object HostRuntime {
         backgroundKeepaliveEnabled = enabled
     }
 
+    /**
+     * 仅在真正有活跃生成回合时才由 MainActivity.onPause() 触发「正在后台继续生成」保活；
+     * 完整引擎空闲驻留（engine == "ready"）时 HostService 本身已显示「引擎运行中」，
+     * 不能把空闲退后台误改成「正在后台继续生成…」。
+     */
     fun shouldKeepAliveInBackground(): Boolean =
-        backgroundKeepaliveEnabled && (activeRun || engine == "starting" || engine == "ready")
+        backgroundKeepaliveEnabled && activeRun
 
     fun isLightDaemonRunning(): Boolean =
         lightProcess?.isAlive == true || hasMarkedProcess(LIGHT_DAEMON_MARKER)

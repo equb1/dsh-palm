@@ -7953,6 +7953,30 @@ export class Store {
     // 进后台先释放其他会话的详情缓存并立刻落盘待保存的 UI 快照；当前会话保留
     this.trimCaches();
     this.flushPersistUiCache();
+    // 对话已结束（无任何进行中回合）时退后台主动收敛 runKeepalive，
+    // 防止通知栏残留或被旧版 APK onPause() 误改写为「正在后台继续生成…」
+    const detailNow = this.state.detail;
+    const anySessionActive = this.state.sessions.some(
+      (s) => s.status === 'running' || s.status === 'waiting_approval',
+    );
+    const hasActiveWork =
+      Boolean(this.activeRun) ||
+      anySessionActive ||
+      detailNow?.status === 'running' ||
+      detailNow?.status === 'waiting_approval';
+    if (!hasActiveWork) {
+      this.reportRunActive(false);
+      setTimeout(() => {
+        const stillIdle =
+          !this.activeRun &&
+          this.state.detail?.status !== 'running' &&
+          this.state.detail?.status !== 'waiting_approval' &&
+          !this.state.sessions.some(
+            (s) => s.status === 'running' || s.status === 'waiting_approval',
+          );
+        if (stillIdle) this.reportRunActive(false);
+      }, 180);
+    }
     // 默认不做任何权限提升：后台审批保持 pending，回来再点。
     // 只有用户显式打开「自动批准命令」时才放行。
     if (!this.state.autoApproveCommands) return;

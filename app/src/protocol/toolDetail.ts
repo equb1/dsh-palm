@@ -6,10 +6,30 @@
  * 同时提取展示所需的精简工具入参（如完整 bash 命令、路径、diff old/new），防止大文件撑爆会话落盘。
  */
 
-export const TOOL_DETAIL_MAX_CHARS = 6000;
+export const TOOL_DETAIL_MAX_CHARS = 24_000;
+const WIDE_DETAIL_MAX_CHARS = 32_000;
 const MULTILINE_ARG_MAX_CHARS = 4000;
 const SHORT_ARG_MAX_CHARS = 800;
 const FALLBACK_ARG_MAX_KEYS = 8;
+
+const WIDE_DETAIL_TOOLS = new Set([
+  'web_search',
+  'web_fetch',
+  'deepseek_search',
+  'deepseek_read_url',
+  'read_file',
+  'read',
+  'read_docx',
+  'docs.read',
+]);
+
+/** 按工具类型返回详情保留上限：搜索与文档阅读给足 32k 避免提前截断 */
+export function toolDetailLimitFor(name?: string): number {
+  if (!name) return TOOL_DETAIL_MAX_CHARS;
+  return WIDE_DETAIL_TOOLS.has(name.trim().toLowerCase())
+    ? WIDE_DETAIL_MAX_CHARS
+    : TOOL_DETAIL_MAX_CHARS;
+}
 
 const MULTILINE_ARG_KEYS = new Set([
   'command',

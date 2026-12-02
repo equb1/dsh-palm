@@ -323,6 +323,26 @@ function MarkdownToolSection({
 }): React.ReactElement {
   const styles = useThemedStyles(createStyles);
   const [rawMode, setRawMode] = React.useState(false);
+  const [expandedAll, setExpandedAll] = React.useState(false);
+  const isLong = section.markdown.length > 360 || section.markdown.split('\n').length > 9;
+
+  const content = (
+    <View style={styles.markdownBodyPad}>
+      {rawMode ? (
+        <Text selectable={selectable} style={styles.monoText}>
+          {section.markdown}
+        </Text>
+      ) : (
+        <MarkdownView
+          text={section.markdown}
+          variant="secondary"
+          fontScale={fontScale}
+          streaming={false}
+          selectable={selectable}
+        />
+      )}
+    </View>
+  );
 
   return (
     <View>
@@ -331,42 +351,49 @@ function MarkdownToolSection({
         badges={section.badges}
         copyText={section.markdown}
         extraActions={
-          <Pressable
-            onPress={() => setRawMode((v) => !v)}
-            hitSlop={6}
-            accessibilityRole="button"
-            accessibilityLabel={rawMode ? '切换为 Markdown 渲染' : '切换为原文'}
-            style={({ pressed }) => [
-              styles.modeToggleBtn,
-              rawMode && styles.modeToggleBtnActive,
-              pressed && { opacity: 0.7 },
-            ]}
-          >
-            <Text style={styles.modeToggleText}>{rawMode ? '渲染' : '原文'}</Text>
-          </Pressable>
+          <>
+            {isLong ? (
+              <Pressable
+                onPress={() => setExpandedAll((v) => !v)}
+                hitSlop={6}
+                accessibilityRole="button"
+                accessibilityLabel={expandedAll ? '收起全部高度' : '展开全部内容'}
+                style={({ pressed }) => [
+                  styles.modeToggleBtn,
+                  expandedAll && styles.modeToggleBtnActive,
+                  pressed && { opacity: 0.7 },
+                ]}
+              >
+                <Text style={styles.modeToggleText}>{expandedAll ? '收起' : '全部'}</Text>
+              </Pressable>
+            ) : null}
+            <Pressable
+              onPress={() => setRawMode((v) => !v)}
+              hitSlop={6}
+              accessibilityRole="button"
+              accessibilityLabel={rawMode ? '切换为 Markdown 渲染' : '切换为原文'}
+              style={({ pressed }) => [
+                styles.modeToggleBtn,
+                rawMode && styles.modeToggleBtnActive,
+                pressed && { opacity: 0.7 },
+              ]}
+            >
+              <Text style={styles.modeToggleText}>{rawMode ? '渲染' : '原文'}</Text>
+            </Pressable>
+          </>
         }
       />
-      <ScrollView
-        nestedScrollEnabled
-        style={styles.markdownScroll}
-        showsVerticalScrollIndicator
-      >
-        <View style={styles.markdownBodyPad}>
-          {rawMode ? (
-            <Text selectable={selectable} style={styles.monoText}>
-              {section.markdown}
-            </Text>
-          ) : (
-            <MarkdownView
-              text={section.markdown}
-              variant="secondary"
-              fontScale={fontScale}
-              streaming={false}
-              selectable={selectable}
-            />
-          )}
-        </View>
-      </ScrollView>
+      {expandedAll ? (
+        content
+      ) : (
+        <ScrollView
+          nestedScrollEnabled
+          style={styles.markdownScroll}
+          showsVerticalScrollIndicator
+        >
+          {content}
+        </ScrollView>
+      )}
     </View>
   );
 }
@@ -647,7 +674,7 @@ const createStyles = ({ palette: c, semantic: s }: Theme) =>
       maxHeight: 260,
     },
     markdownScroll: {
-      maxHeight: 280,
+      maxHeight: 340,
     },
     markdownBodyPad: {
       paddingHorizontal: 10,

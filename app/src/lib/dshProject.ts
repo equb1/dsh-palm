@@ -6,7 +6,7 @@
  */
 import type { Approval, Block, TokenUsage, Turn } from '../protocol';
 import { parseQuestionAnswer, withApprovalResolution } from '../protocol/qa';
-import { clipToolDetail, compactToolInput } from '../protocol/toolDetail';
+import { clipToolDetail, compactToolInput, toolDetailLimitFor } from '../protocol/toolDetail';
 import { canonicalRunId, canonicalTurnId } from '../protocol/turns';
 import {
   estimateTokens,
@@ -712,7 +712,7 @@ export function projectRecords(records: RealRecord[], options: ProjectOptions = 
         stepStartTime = time;
         if (block) {
           block.state = msg.isError === true ? 'error' : 'done';
-          if (text) block.detail = clipToolDetail(text);
+          if (text) block.detail = clipToolDetail(text, toolDetailLimitFor(block.name));
           if (toolDurationMs && !block.durationMs) block.durationMs = toolDurationMs;
           const tok = estimateToolBlockTokens(block);
           if (tok > 0) {
