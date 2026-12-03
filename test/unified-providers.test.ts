@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, it } from 'node:test';
 
 import {
@@ -173,5 +175,14 @@ describe('快速模式与完整模式 · 模型提供商统一计数与双向同
     assert.equal(store.getSnapshot().providers.length, 1);
     assert.equal(store.getSnapshot().providers[0]?.id, 'my-relay');
     assert.equal(store.getSnapshot().providers[0]?.displayName, '自建中转');
+  });
+
+  it('防白屏守卫：unifiedProviders.native.ts 不得自引用 ./unifiedProviders（防 Metro 循环依赖白屏）', () => {
+    const file = path.resolve(process.cwd(), 'app/src/lib/unifiedProviders.native.ts');
+    const src = fs.readFileSync(file, 'utf8');
+    const selfImportRe =
+      /(?:^|\n)\s*(?:import|export)\s+(?!type\b)[^;]*?from\s+['"]\.\/unifiedProviders['"]/g;
+    assert.equal(src.match(selfImportRe), null);
+    assert.ok(src.includes("from './unifiedProvidersCore'"));
   });
 });

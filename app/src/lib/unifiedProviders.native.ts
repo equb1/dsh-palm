@@ -10,7 +10,7 @@ import {
   upsertUnifiedProvider,
   type UnifiedProviderEntry,
   type UnifiedProviderRegistry,
-} from './unifiedProviders';
+} from './unifiedProvidersCore';
 
 export {
   deriveLightProviderRows,
