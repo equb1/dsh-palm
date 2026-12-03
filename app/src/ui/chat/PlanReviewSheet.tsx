@@ -29,6 +29,7 @@ let cachedBottomInset: number | null = null;
 export function PlanReviewSheet({
   visible,
   text,
+  variant = 'plan',
   approved = false,
   superseded = false,
   streaming = false,
@@ -38,9 +39,12 @@ export function PlanReviewSheet({
   onApprove,
   onRevise,
   onReviseWithText,
+  onKeepOnly,
+  onExecuteKept,
 }: {
   visible: boolean;
   text: string;
+  variant?: 'plan' | 'walkthrough';
   approved?: boolean;
   superseded?: boolean;
   streaming?: boolean;
@@ -50,6 +54,8 @@ export function PlanReviewSheet({
   onApprove?: () => void;
   onRevise?: () => void;
   onReviseWithText?: (feedback: string) => void;
+  onKeepOnly?: () => void;
+  onExecuteKept?: () => void;
 }): React.ReactElement {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
@@ -57,18 +63,26 @@ export function PlanReviewSheet({
     status ?? (streaming ? 'streaming' : approved ? 'approved' : superseded ? 'superseded' : 'pending');
   // 退场动画期间（visible=false）父级往往已清空 activePlanTurnId，导致 text/status 瞬间归零闪白；
   // 冻结退场前最后一帧快照直到下一次打开，保证下滑退场全程内容完整连贯。
-  const frozenRef = React.useRef<{ text: string; status: PlanTurnLifecycle }>({
+  const frozenRef = React.useRef<{
+    text: string;
+    status: PlanTurnLifecycle;
+    variant: 'plan' | 'walkthrough';
+  }>({
     text,
     status: rawStatus,
+    variant,
   });
   if (visible) {
-    frozenRef.current = { text, status: rawStatus };
+    frozenRef.current = { text, status: rawStatus, variant };
   }
   const activeText = visible ? text : frozenRef.current.text;
   const resolvedStatus = visible ? rawStatus : frozenRef.current.status;
-  const isStreaming = resolvedStatus === 'streaming';
-  const isApproved = resolvedStatus === 'approved';
-  const isSuperseded = resolvedStatus === 'superseded';
+  const activeVariant = visible ? variant : frozenRef.current.variant;
+  const isWalkthrough = activeVariant === 'walkthrough';
+  const isStreaming = !isWalkthrough && resolvedStatus === 'streaming';
+  const isApproved = !isWalkthrough && resolvedStatus === 'approved';
+  const isKept = !isWalkthrough && resolvedStatus === 'kept';
+  const isSuperseded = !isWalkthrough && resolvedStatus === 'superseded';
   const [copied, setCopied] = React.useState(false);
   const [reviseInputOpen, setReviseInputOpen] = React.useState(false);
   const [reviseDraft, setReviseDraft] = React.useState('');
@@ -211,35 +225,51 @@ export function PlanReviewSheet({
           <View
             style={[
               styles.iconBox,
-              isApproved && styles.iconBoxOk,
-              isSuperseded && { backgroundColor: palette.glassStrong },
+              (isWalkthrough || isApproved) && styles.iconBoxOk,
+              (isSuperseded || isKept) && { backgroundColor: palette.glassStrong },
             ]}
           >
             <BrandIcon
-              name={isApproved ? 'check' : 'layers'}
+              name={isWalkthrough || isApproved ? 'check' : isKept ? 'fileText' : 'layers'}
               size={16}
-              color={isApproved ? palette.ok : isSuperseded ? palette.textDim : palette.blue}
+              color={
+                isWalkthrough || isApproved
+                  ? palette.ok
+                  : isKept
+                    ? palette.text
+                    : isSuperseded
+                      ? palette.textDim
+                      : palette.blue
+              }
               strokeWidth={2}
             />
           </View>
           <View style={{ flex: 1 }}>
             <Text style={styles.title}>
-              {isStreaming
-                ? '正在起草执行计划…'
-                : isApproved
-                  ? '执行计划（已批准）'
-                  : isSuperseded
-                    ? '执行计划（旧版 · 已修改）'
-                    : '确认执行计划'}
+              {isWalkthrough
+                ? '执行完成报告'
+                : isStreaming
+                  ? '正在起草方案…'
+                  : isApproved
+                    ? '计划方案（已批准）'
+                    : isKept
+                      ? '计划方案（已保留）'
+                      : isSuperseded
+                        ? '计划方案（旧版 · 已更新）'
+                        : '审阅计划方案'}
             </Text>
             <Text style={styles.sub}>
-              {isStreaming
-                ? '方案生成中，完成后即可批准执行或提修改意见'
-                : isApproved
-                  ? '本计划已通过确认并开始执行'
-                  : isSuperseded
-                    ? '此计划已有更新版本，仅保留回看，不可重复执行'
-                    : '审阅无误后点击下方「批准并开始执行」（正文支持长按自由选词）'}
+              {isWalkthrough
+                ? '本次计划执行已完成 · 正文支持长按选词与一键复制'
+                : isStreaming
+                  ? '方案生成中，完成后可批准执行、仅保留方案或直接对话修订'
+                  : isApproved
+                    ? '本方案已通过确认并进入执行'
+                    : isKept
+                      ? '已仅保留方案供参考，会话未阻塞；如需落实可随时执行'
+                      : isSuperseded
+                        ? '此方案已有更新版本，仅保留回看，不可重复执行'
+                        : '可批准执行、仅保留方案，或关闭窗口直接在聊天框发消息修订'}
             </Text>
           </View>
         </View>
@@ -303,7 +333,7 @@ export function PlanReviewSheet({
         ) : null}
       </View>
 
-      {resolvedStatus === 'pending' && reviseInputOpen && onReviseWithText ? (
+      {!isWalkthrough && resolvedStatus === 'pending' && reviseInputOpen && onReviseWithText ? (
         <View style={styles.reviseBox}>
           <TextInput
             style={styles.reviseInput}
@@ -336,45 +366,58 @@ export function PlanReviewSheet({
             </Pressable>
           </View>
         </View>
-      ) : resolvedStatus === 'pending' ? (
-        <View style={styles.footer}>
-          {onReviseWithText || onRevise ? (
+      ) : !isWalkthrough && resolvedStatus === 'pending' ? (
+        <View style={styles.footerStack}>
+          <View style={styles.footerRow}>
+            {onReviseWithText || onRevise ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="补充修改意见"
+                onPress={() => {
+                  if (onReviseWithText) {
+                    setReviseInputOpen(true);
+                  } else {
+                    onRevise?.();
+                  }
+                }}
+                style={({ pressed }) => [styles.secondaryBtn, styles.flexBtn, pressed && { opacity: 0.72 }]}
+              >
+                <BrandIcon name="pen" size={14} color={palette.text} />
+                <Text style={styles.secondaryText}>提修改意见</Text>
+              </Pressable>
+            ) : null}
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="补充修改意见"
-              onPress={() => {
-                if (onReviseWithText) {
-                  setReviseInputOpen(true);
-                } else {
-                  onRevise?.();
-                }
-              }}
-              style={({ pressed }) => [styles.secondaryBtn, pressed && { opacity: 0.72 }]}
+              accessibilityLabel={onKeepOnly ? '仅保留方案，暂不执行' : '暂不执行'}
+              onPress={onKeepOnly ?? onClose}
+              style={({ pressed }) => [styles.secondaryBtn, styles.flexBtn, pressed && { opacity: 0.72 }]}
             >
-              <BrandIcon name="pen" size={14} color={palette.text} />
-              <Text style={styles.secondaryText}>提修改意见</Text>
+              <Text style={styles.secondaryText}>{onKeepOnly ? '仅保留方案' : '暂不执行'}</Text>
             </Pressable>
-          ) : (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="暂不执行"
-              onPress={onClose}
-              style={({ pressed }) => [styles.secondaryBtn, pressed && { opacity: 0.72 }]}
-            >
-              <Text style={styles.secondaryText}>暂不执行</Text>
-            </Pressable>
-          )}
+          </View>
           {onApprove ? (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="批准并开始执行"
               onPress={onApprove}
-              style={({ pressed }) => [styles.primaryBtn, pressed && { opacity: 0.82 }]}
+              style={({ pressed }) => [styles.primaryBtnFull, pressed && { opacity: 0.82 }]}
             >
               <BrandIcon name="check" size={15} color="#FFFFFF" strokeWidth={2.2} />
               <Text style={styles.primaryText}>批准并开始执行</Text>
             </Pressable>
           ) : null}
+        </View>
+      ) : !isWalkthrough && isKept && onExecuteKept ? (
+        <View style={styles.footer}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="按此方案执行"
+            onPress={onExecuteKept}
+            style={({ pressed }) => [styles.primaryBtn, pressed && { opacity: 0.82 }]}
+          >
+            <BrandIcon name="check" size={15} color="#FFFFFF" strokeWidth={2.2} />
+            <Text style={styles.primaryText}>按此方案执行</Text>
+          </Pressable>
         </View>
       ) : null}
     </BottomSheet>
@@ -484,6 +527,19 @@ const createStyles = ({ palette: c }: Theme) =>
       borderTopWidth: StyleSheet.hairlineWidth,
       borderTopColor: c.border,
     },
+    footerStack: {
+      gap: 8,
+      paddingTop: space.sm,
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: c.border,
+    },
+    footerRow: {
+      flexDirection: 'row',
+      gap: 10,
+    },
+    flexBtn: {
+      flex: 1,
+    },
     secondaryBtn: {
       flexDirection: 'row',
       alignItems: 'center',
@@ -501,6 +557,15 @@ const createStyles = ({ palette: c }: Theme) =>
     },
     primaryBtn: {
       flex: 1,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 6,
+      paddingVertical: 12,
+      borderRadius: radius.md,
+      backgroundColor: c.blue,
+    },
+    primaryBtnFull: {
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'center',

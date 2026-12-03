@@ -2377,21 +2377,38 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
     // 中断当前回合：session/cancel
     'sessions.stop': async ({ sessionId }) => {
       await client.rpc('session/cancel', { request: { sessionId } });
+      const now = Date.now();
+      const resolvedIds = new Set<string>();
+      const emitCancelled = (approvalId: string): void => {
+        if (!approvalId || resolvedIds.has(approvalId)) return;
+        resolvedIds.add(approvalId);
+        broadcast('approval.resolved', {
+          sessionId,
+          approvalId,
+          decision: 'reject',
+          by: 'user',
+          custom: 'cancelled',
+          at: now,
+        });
+      };
       for (const [id, event] of pendingEvents) {
         if (event.sessionId !== sessionId) continue;
         pendingEvents.delete(id);
+        emitCancelled(id);
         const linkedCallId = eventIdToCallId.get(id) ?? questionWaitCallIds.get(id);
         eventIdToCallId.delete(id);
         questionWaitCallIds.delete(id);
         if (linkedCallId) {
           callIdToEventId.delete(linkedCallId);
           releaseQuestionWait(linkedCallId);
+          emitCancelled(linkedCallId);
         }
       }
       for (const [id, question] of pendingQuestions) {
         if (question.sessionId !== sessionId) continue;
         pendingQuestions.delete(id);
         releaseQuestionWait(id);
+        emitCancelled(id);
       }
       return { accepted: true as const };
     },

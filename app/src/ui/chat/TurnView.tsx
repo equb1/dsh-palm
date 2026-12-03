@@ -11,7 +11,12 @@ import {
 } from 'react-native';
 
 import type { Approval, Block, Turn } from '../../protocol';
-import { type PlanTurnLifecycle } from '../../lib/planMode';
+import {
+  isPlanReviewApprovalApproved,
+  isPlanReviewApprovalKept,
+  summarizeExecutionWalkthrough,
+  type PlanTurnLifecycle,
+} from '../../lib/planMode';
 import {
   approvalBlockView,
   qaViewFromToolBlock,
@@ -23,7 +28,7 @@ import { BrandIcon, type BrandIconName } from '../components/BrandIcon';
 import { useStoreSelector } from '../useStore';
 import { ApprovalCardSlot } from './ApprovalCard';
 import { CapabilityCard } from './CapabilityCard';
-import { PlanCard } from './PlanCard';
+import { PlanCard, WalkthroughCard } from './PlanCard';
 import { ToolDetailView } from './ToolDetailView';
 import { buildToolDetailModel } from './toolDetailFormat';
 import { ReadonlyQaCard } from './ReadonlyQaCard';
@@ -667,6 +672,8 @@ function renderBlock(
   onToggleExpand?: () => void,
   turnId?: string,
   onTextSettled?: () => void,
+  onKeepNativePlan?: (approval: Approval) => void,
+  onExecuteKeptNativePlan?: (approval: Approval) => void,
 ): React.ReactElement | null {
   switch (block.kind) {
     case 'thinking':
@@ -730,27 +737,40 @@ function renderBlock(
             onMorphStart={onToggleExpand}
             onOpenReview={() => onOpenNativePlanReview?.(view.approval)}
             onApprove={!interactiveDisabled && onApproveNativePlan ? () => onApproveNativePlan(view.approval) : undefined}
+            onKeepOnly={!interactiveDisabled && onKeepNativePlan ? () => onKeepNativePlan(view.approval) : undefined}
           />
         );
       }
       if (view.mode === 'readonly' && block.snapshot?.intent?.kind === 'plan-review') {
         const snap = block.snapshot;
+        const isKept = isPlanReviewApprovalKept(snap);
         const approveLabel = snap.intent?.approve || 'Approve';
         const isApproved =
+          isPlanReviewApprovalApproved(snap) ||
           view.qa.status === 'approved' ||
           (view.qa.status === 'answered' &&
             !view.qa.selected.includes('Keep planning') &&
             (view.qa.selected.includes(approveLabel) || snap.resolution?.decision === 'approve'));
+        const readonlyStatus: PlanTurnLifecycle = isApproved
+          ? 'approved'
+          : isKept
+            ? 'kept'
+            : 'superseded';
         return (
           <PlanCard
             key={block.id}
             text={snap.detail ?? snap.summary}
             approved={isApproved}
-            superseded={!isApproved}
-            status={isApproved ? 'approved' : 'superseded'}
+            superseded={readonlyStatus === 'superseded'}
+            status={readonlyStatus}
             fontScale={fontScale}
             onMorphStart={onToggleExpand}
             onOpenReview={() => onOpenNativePlanReview?.(snap)}
+            onExecuteKept={
+              isKept && !interactiveDisabled && onExecuteKeptNativePlan
+                ? () => onExecuteKeptNativePlan(snap)
+                : undefined
+            }
           />
         );
       }
@@ -1021,7 +1041,11 @@ const AssistantTurn = React.memo(function AssistantTurn({
   planApproved = false,
   planStatus,
   onApprovePlan,
+  onKeepPlan,
+  onExecuteKeptPlan,
   onOpenPlanReview,
+  isPlanExecutionTurn = false,
+  onOpenWalkthrough,
   speechSupported,
   speakingTurnId,
   speakingPhase,
@@ -1031,6 +1055,8 @@ const AssistantTurn = React.memo(function AssistantTurn({
   lastStreamActivityAt,
   onOpenNativePlanReview,
   onApproveNativePlan,
+  onKeepNativePlan,
+  onExecuteKeptNativePlan,
 }: {
   turn: Turn;
   approvals: Record<string, Approval>;
@@ -1049,7 +1075,11 @@ const AssistantTurn = React.memo(function AssistantTurn({
   planApproved?: boolean;
   planStatus?: PlanTurnLifecycle;
   onApprovePlan?: (turnId: string) => void;
+  onKeepPlan?: (turnId: string) => void;
+  onExecuteKeptPlan?: (turnId: string) => void;
   onOpenPlanReview?: (turnId: string, auto?: boolean) => void;
+  isPlanExecutionTurn?: boolean;
+  onOpenWalkthrough?: (turnId: string) => void;
   speechSupported?: boolean;
   speakingTurnId?: string | null;
   speakingPhase?: 'idle' | 'loading' | 'playing';
@@ -1059,6 +1089,8 @@ const AssistantTurn = React.memo(function AssistantTurn({
   lastStreamActivityAt?: number;
   onOpenNativePlanReview?: (approval: Approval) => void;
   onApproveNativePlan?: (approval: Approval) => void;
+  onKeepNativePlan?: (approval: Approval) => void;
+  onExecuteKeptNativePlan?: (approval: Approval) => void;
 }): React.ReactElement {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
@@ -1133,28 +1165,22 @@ const AssistantTurn = React.memo(function AssistantTurn({
   );
 
   const prevCompletedRef = React.useRef(completed);
-  const autoOpenedPlanRef = React.useRef(false);
   React.useEffect(() => {
     const wasCompleted = prevCompletedRef.current;
     prevCompletedRef.current = completed;
     if (!wasCompleted && completed && !expandProcess) {
       setOpen(false);
     }
-    if (!isPlanTurn || planApproved || !onOpenPlanReview) return;
-    // 计划回合开始生成时立即弹出独立窗口实时生成；若用户尚未见过且刚完成，也弹出一次。
-    // 已完成的历史计划回看（挂载时就是 completed）不自动弹窗，点卡片即可查看。
-    if (!completed && !autoOpenedPlanRef.current) {
-      autoOpenedPlanRef.current = true;
-      onOpenPlanReview(turn.id, true);
-      return;
-    }
-    if (!wasCompleted && completed && !autoOpenedPlanRef.current && answerText.trim().length > 0) {
-      autoOpenedPlanRef.current = true;
-      onOpenPlanReview(turn.id, true);
-    }
-  }, [answerText, completed, expandProcess, isPlanTurn, onOpenPlanReview, planApproved, turn.id]);
+  }, [completed, expandProcess]);
 
   const showPlanCard = isPlanTurn && (!completed || answerText.trim().length > 0);
+  const walkthroughSummary = React.useMemo(
+    () =>
+      completed && isPlanExecutionTurn && !showPlanCard
+        ? summarizeExecutionWalkthrough(turn)
+        : null,
+    [completed, isPlanExecutionTurn, showPlanCard, turn],
+  );
   const handleOpenPlanReview = React.useCallback(
     () => onOpenPlanReview?.(turn.id, false),
     [onOpenPlanReview, turn.id],
@@ -1162,6 +1188,18 @@ const AssistantTurn = React.memo(function AssistantTurn({
   const handleApprovePlan = React.useMemo(
     () => (onApprovePlan && planStatus === 'pending' ? () => onApprovePlan(turn.id) : undefined),
     [onApprovePlan, planStatus, turn.id],
+  );
+  const handleKeepPlan = React.useMemo(
+    () => (onKeepPlan && planStatus === 'pending' ? () => onKeepPlan(turn.id) : undefined),
+    [onKeepPlan, planStatus, turn.id],
+  );
+  const handleExecuteKeptPlan = React.useMemo(
+    () => (onExecuteKeptPlan && planStatus === 'kept' ? () => onExecuteKeptPlan(turn.id) : undefined),
+    [onExecuteKeptPlan, planStatus, turn.id],
+  );
+  const handleOpenWalkthrough = React.useCallback(
+    () => onOpenWalkthrough?.(turn.id),
+    [onOpenWalkthrough, turn.id],
   );
   const handleRegenerate = React.useMemo(
     () =>
@@ -1266,6 +1304,10 @@ const AssistantTurn = React.memo(function AssistantTurn({
                   onOpenNativePlanReview,
                   onApproveNativePlan,
                   onToggleThinking,
+                  turn.id,
+                  undefined,
+                  onKeepNativePlan,
+                  onExecuteKeptNativePlan,
                 )}
               </React.Fragment>
             )),
@@ -1279,6 +1321,8 @@ const AssistantTurn = React.memo(function AssistantTurn({
                     fontScale={fontScale}
                     onOpenReview={handleOpenPlanReview}
                     onApprove={handleApprovePlan}
+                    onKeepOnly={handleKeepPlan}
+                    onExecuteKept={handleExecuteKeptPlan}
                   />,
                 ]
               : answerBlocks.length > 1
@@ -1312,6 +1356,15 @@ const AssistantTurn = React.memo(function AssistantTurn({
                       )}
                     </React.Fragment>
                   ))),
+            ...(walkthroughSummary && onOpenWalkthrough
+              ? [
+                  <WalkthroughCard
+                    key={`walkthrough-${turn.id}`}
+                    summary={walkthroughSummary}
+                    onOpenReport={handleOpenWalkthrough}
+                  />,
+                ]
+              : []),
           ]
         : [
             ...streamingBlocks.map((b, i) => (
@@ -1333,6 +1386,9 @@ const AssistantTurn = React.memo(function AssistantTurn({
                   onApproveNativePlan,
                   onToggleThinking,
                   turn.id,
+                  undefined,
+                  onKeepNativePlan,
+                  onExecuteKeptNativePlan,
                 )}
               </React.Fragment>
             )),
@@ -1726,7 +1782,11 @@ interface TurnViewProps {
   planApproved?: boolean;
   planStatus?: PlanTurnLifecycle;
   onApprovePlan?: (turnId: string) => void;
+  onKeepPlan?: (turnId: string) => void;
+  onExecuteKeptPlan?: (turnId: string) => void;
   onOpenPlanReview?: (turnId: string, auto?: boolean) => void;
+  isPlanExecutionTurn?: boolean;
+  onOpenWalkthrough?: (turnId: string) => void;
   speechSupported?: boolean;
   speakingTurnId?: string | null;
   speakingPhase?: 'idle' | 'loading' | 'playing';
@@ -1736,6 +1796,8 @@ interface TurnViewProps {
   lastStreamActivityAt?: number;
   onOpenNativePlanReview?: (approval: Approval) => void;
   onApproveNativePlan?: (approval: Approval) => void;
+  onKeepNativePlan?: (approval: Approval) => void;
+  onExecuteKeptNativePlan?: (approval: Approval) => void;
   /** 仅对会话打开后新追加的回合播轻柔 GPU 入场动画，历史消息绝不重播 */
   animateEntrance?: boolean;
 }
@@ -2018,7 +2080,11 @@ function TurnViewImpl({
   planApproved,
   planStatus,
   onApprovePlan,
+  onKeepPlan,
+  onExecuteKeptPlan,
   onOpenPlanReview,
+  isPlanExecutionTurn,
+  onOpenWalkthrough,
   speechSupported,
   speakingTurnId,
   speakingPhase,
@@ -2028,6 +2094,8 @@ function TurnViewImpl({
   lastStreamActivityAt,
   onOpenNativePlanReview,
   onApproveNativePlan,
+  onKeepNativePlan,
+  onExecuteKeptNativePlan,
   animateEntrance = false,
 }: TurnViewProps): React.ReactElement {
   if (turn.role === 'user') {
@@ -2074,7 +2142,11 @@ function TurnViewImpl({
         planApproved={planApproved}
         planStatus={planStatus}
         onApprovePlan={onApprovePlan}
+        onKeepPlan={onKeepPlan}
+        onExecuteKeptPlan={onExecuteKeptPlan}
         onOpenPlanReview={onOpenPlanReview}
+        isPlanExecutionTurn={isPlanExecutionTurn}
+        onOpenWalkthrough={onOpenWalkthrough}
         isPastTurn={isPastTurn}
         interactiveDisabled={interactiveDisabled}
         lastStreamActivityAt={lastStreamActivityAt}
@@ -2084,6 +2156,8 @@ function TurnViewImpl({
         onToggleSpeak={onToggleSpeak}
         onOpenNativePlanReview={onOpenNativePlanReview}
         onApproveNativePlan={onApproveNativePlan}
+        onKeepNativePlan={onKeepNativePlan}
+        onExecuteKeptNativePlan={onExecuteKeptNativePlan}
       />
     </TurnEntrance>
   );
@@ -2125,6 +2199,7 @@ function areTurnViewPropsEqual(prev: TurnViewProps, next: TurnViewProps): boolea
     prev.isPlanTurn === next.isPlanTurn &&
     prev.planApproved === next.planApproved &&
     prev.planStatus === next.planStatus &&
+    prev.isPlanExecutionTurn === next.isPlanExecutionTurn &&
     prev.speechSupported === next.speechSupported &&
     prevSpeakingPhase === nextSpeakingPhase &&
     (prev.turn.status !== 'streaming' || prev.lastStreamActivityAt === next.lastStreamActivityAt) &&
@@ -2132,8 +2207,15 @@ function areTurnViewPropsEqual(prev: TurnViewProps, next: TurnViewProps): boolea
     prev.onPressUserTurn === next.onPressUserTurn &&
     prev.onRegenerate === next.onRegenerate &&
     prev.onApprovePlan === next.onApprovePlan &&
+    prev.onKeepPlan === next.onKeepPlan &&
+    prev.onExecuteKeptPlan === next.onExecuteKeptPlan &&
     prev.onOpenPlanReview === next.onOpenPlanReview &&
-    prev.onToggleSpeak === next.onToggleSpeak
+    prev.onOpenWalkthrough === next.onOpenWalkthrough &&
+    prev.onToggleSpeak === next.onToggleSpeak &&
+    prev.onOpenNativePlanReview === next.onOpenNativePlanReview &&
+    prev.onApproveNativePlan === next.onApproveNativePlan &&
+    prev.onKeepNativePlan === next.onKeepNativePlan &&
+    prev.onExecuteKeptNativePlan === next.onExecuteKeptNativePlan
   );
 }
 

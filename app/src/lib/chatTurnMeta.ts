@@ -1,5 +1,8 @@
 import {
+  isPlanExecutionPromptText,
+  isPlanReviewApprovalApproved,
   isPlanTurnApprovedMetaOrText,
+  isPlanTurnKeptMeta,
   isPlanTurnMetaOrText,
   type PlanTurnLifecycle,
   type PlanTurnLike,
@@ -11,6 +14,8 @@ export interface ChatTurnMeta {
   previousUserText?: string;
   planState: PlanTurnLifecycle | null;
   hasApprovalOrTool: boolean;
+  /** 该回合是否属于「已批准计划之后的执行回合」（用于零额外轮次呈现执行完成报告） */
+  isPlanExecutionTurn?: boolean;
 }
 
 export interface ChatTimelineMeta {
@@ -63,20 +68,28 @@ export function buildChatTimelineMeta(
       lastAssistantIndex = i;
     }
     let hasApprovalOrTool = false;
+    let hasApprovedNativePlanReview = false;
     if (Array.isArray(turn.blocks)) {
       for (let bIdx = 0; bIdx < turn.blocks.length; bIdx += 1) {
-        const kind = turn.blocks[bIdx]?.kind;
+        const blk = turn.blocks[bIdx];
+        const kind = blk?.kind;
         if (kind === 'approval' || kind === 'tool') {
           hasApprovalOrTool = true;
-          break;
+        }
+        if (kind === 'approval' && isPlanReviewApprovalApproved(blk?.snapshot)) {
+          hasApprovedNativePlanReview = true;
         }
       }
     }
+    const isPlanExecutionTurn =
+      turn.role === 'assistant' &&
+      (hasApprovedNativePlanReview || isPlanExecutionPromptText(lastUserText));
     byIndex[i] = {
       ...(lastUserId ? { previousUserTurnId: lastUserId } : {}),
       ...(lastUserText !== undefined ? { previousUserText: lastUserText } : {}),
       planState: null,
       hasApprovalOrTool,
+      ...(isPlanExecutionTurn ? { isPlanExecutionTurn: true } : {}),
     };
   }
 
@@ -110,6 +123,8 @@ export function buildChatTimelineMeta(
       planState = 'approved';
     } else if (turn.meta?.planSuperseded === true || hasLaterPlan) {
       planState = 'superseded';
+    } else if (Boolean(options?.keptPlanTurnIds?.[turn.id]) || isPlanTurnKeptMeta(turn)) {
+      planState = 'kept';
     } else {
       planState = 'pending';
       if (latestPendingPlanTurnId === null) {
@@ -118,6 +133,7 @@ export function buildChatTimelineMeta(
     }
 
     entry.planState = planState;
+    entry.isPlanExecutionTurn = undefined;
     hasLaterPlan = true;
   }
 
