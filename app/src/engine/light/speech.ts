@@ -26,10 +26,10 @@ export interface DeepSeekVoiceOption {
   tagline: string;
 }
 
-/** DeepSeek 官方 /v1/tools/tts 内置音色（对齐 dsh-Go） */
+/** DeepSeek 官方 /v1/tools/tts 内置音色（stella = 女声，tide = 男声） */
 export const DEEPSEEK_TTS_VOICES: readonly DeepSeekVoiceOption[] = [
-  { id: 'stella', label: '海星', gender: '女声', tagline: '清澈自然 · 默认音色' },
-  { id: 'tide', label: '暗潮', gender: '男声', tagline: '沉稳清晰 · 播报质感' },
+  { id: 'stella', label: '女声', gender: '女声', tagline: '清澈自然 · 默认音色' },
+  { id: 'tide', label: '男声', gender: '男声', tagline: '沉稳清晰 · 播报质感' },
 ] as const;
 
 export function isDeepSeekVoiceId(value: unknown): value is DeepSeekVoiceId {
@@ -38,7 +38,7 @@ export function isDeepSeekVoiceId(value: unknown): value is DeepSeekVoiceId {
 
 export function deepSeekVoiceLabel(voiceId: DeepSeekVoiceId): string {
   const found = DEEPSEEK_TTS_VOICES.find((v) => v.id === voiceId);
-  return found ? `${found.label}（${found.gender}）` : '海星（女声）';
+  return found ? found.label : '女声';
 }
 
 /** 生成稳定的 TTS 本地音频缓存键（同一段回复+同一音色再次点击 0ms 秒播） */

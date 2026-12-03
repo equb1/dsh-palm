@@ -11,9 +11,9 @@ import { BrandIcon } from './BrandIcon';
 
 /**
  * DeepSeek 官方朗读音色二级选项（配置好 DeepSeek API Key 后自动浮现）：
- *  - 海星（stella · 女声 · 清澈自然）
- *  - 暗潮（tide · 男声 · 沉稳清晰）
- * 风格参考 dsh-Go 语音配置页，点击即时保存并在所有会话生效。
+ *  - 女声（stella · 清澈自然）
+ *  - 男声（tide · 沉稳清晰）
+ * 点击即时保存并在所有会话生效。
  */
 export function DeepSeekVoicePicker({
   value,
@@ -35,7 +35,7 @@ export function DeepSeekVoicePicker({
       <View style={styles.head}>
         <View style={styles.headLeft}>
           <BrandIcon name="volume" size={14} color={c.blue} />
-          <Text style={styles.title}>朗读音色（DeepSeek 官方）</Text>
+          <Text style={styles.title}>朗读音色</Text>
         </View>
         <Text style={styles.subBadge}>即时生效</Text>
       </View>
@@ -50,7 +50,7 @@ export function DeepSeekVoicePicker({
               key={voice.id}
               accessibilityRole="radio"
               accessibilityState={{ selected: active }}
-              accessibilityLabel={`${voice.label} ${voice.gender}`}
+              accessibilityLabel={voice.label}
               onPress={() => onSelect(voice.id)}
               style={({ pressed }) => [
                 styles.option,
@@ -62,11 +62,6 @@ export function DeepSeekVoicePicker({
                 <Text style={[styles.optionLabel, active && styles.optionLabelActive]}>
                   {voice.label}
                 </Text>
-                <View style={[styles.genderPill, active && styles.genderPillActive]}>
-                  <Text style={[styles.genderText, active && styles.genderTextActive]}>
-                    {voice.gender}
-                  </Text>
-                </View>
                 <View style={{ flex: 1 }} />
                 {active ? (
                   <View style={styles.checkCircle}>

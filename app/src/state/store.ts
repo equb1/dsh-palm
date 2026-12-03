@@ -480,8 +480,8 @@ export interface AppState {
   prewarmTier: PrewarmTier;
   /** 轻引擎配置页是否打开（HomeScreen 的「配置轻引擎」入口） */
   lightSetupOpen: boolean;
-  /** 设置页直接落到的二级页（账号 / API Key / 模型提供商 / 轻引擎 / 保管库）；null = 设置首页 */
-  settingsRoute: 'account' | 'credentials' | 'providers' | 'light' | 'vault' | null;
+  /** 设置页直接落到的二级页（账号 / 模型与 API Key / 语音与朗读 / 轻引擎 / 保管库）；null = 设置首页 */
+  settingsRoute: 'account' | 'credentials' | 'providers' | 'voice' | 'light' | 'vault' | null;
   /** 是否从首页/抽屉直达二级设置页；为 true 时返回直接退回首页而非设置主页 */
   settingsDirectEntry: boolean;
   /** 当前详情是另一个引擎的只读副本；null = 可发送 */
@@ -531,7 +531,7 @@ export interface AppState {
   speakingTurnId: string | null;
   /** 朗读三态：idle 未朗读 / loading 正在合成缓冲 / playing 正在出声播放 */
   speakingPhase: 'idle' | 'loading' | 'playing';
-  /** DeepSeek 官方 TTS 音色（海星 stella / 暗潮 tide） */
+  /** DeepSeek 官方 TTS 音色（女声 stella / 男声 tide） */
   ttsVoice: DeepSeekVoiceId;
   /** 本机是否已持有可用于全模式对话及 TTS 朗读的 DeepSeek sk-... 密钥 */
   hasDeepSeekKey: boolean;
@@ -6394,12 +6394,12 @@ export class Store {
     if (this.state.ttsSetupModalOpen) this.patch({ ttsSetupModalOpen: false });
   }
 
-  /** 从朗读引导弹窗或语音反馈卡片一键跳转 DeepSeek API Key 配置页 */
+  /** 从朗读引导弹窗或语音反馈卡片一键跳转「模型与 API Key」配置页 */
   openTtsKeySettings(): void {
     this.patch({
       view: 'settings',
       viewReturn: null,
-      settingsRoute: 'credentials',
+      settingsRoute: 'providers',
       settingsDirectEntry: true,
       ttsSetupModalOpen: false,
       voiceFeedback: null,
@@ -6423,7 +6423,7 @@ export class Store {
     this.patch({
       view: 'settings',
       viewReturn: null,
-      settingsRoute: 'providers',
+      settingsRoute: 'voice',
       settingsDirectEntry: true,
       ttsSetupModalOpen: false,
       voiceFeedback: null,

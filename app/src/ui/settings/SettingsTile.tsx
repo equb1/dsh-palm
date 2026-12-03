@@ -14,6 +14,7 @@ const SETTING_ICONS: Record<string, BrandIconName> = {
   account: 'user',
   key: 'key',
   providers: 'layers',
+  voice: 'volume',
   vault: 'box',
   'light-engine': 'zap',
   'full-engine': 'box',
