@@ -24,6 +24,7 @@ import {
   ScreenshotPromptBanner,
   TypewriterText,
 } from './components';
+import { VoiceFeedbackCard } from './components/VoiceFeedbackCard';
 import { SessionDrawer } from './SessionDrawer';
 import { ModelSheet } from './ModelSheet';
 import { Composer } from './Composer';
@@ -511,6 +512,15 @@ export function HomeScreen(): React.ReactElement {
                   </View>
                 </View>
               )}
+
+              {state.voiceFeedback ? (
+                <View style={{ marginTop: space.md }}>
+                  <VoiceFeedbackCard
+                    feedback={state.voiceFeedback}
+                    onDismiss={() => store.dismissVoiceFeedback()}
+                  />
+                </View>
+              ) : null}
 
               {Boolean(state.error) ? (
                 <Pressable onPress={() => store.clearError()}>

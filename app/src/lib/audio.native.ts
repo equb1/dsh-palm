@@ -7,7 +7,9 @@ import {
   repairWavHeaderBytes,
 } from '../engine/light/speech';
 import type {
+  AudioPlaybackStateEvent,
   NativeAsrUploadParams,
+  NativeStreamTtsParams,
   NativeTtsParams,
   RecordedAudio,
   SpeechDialogResult,
@@ -15,7 +17,9 @@ import type {
 } from './audio';
 
 export type {
+  AudioPlaybackStateEvent,
   NativeAsrUploadParams,
+  NativeStreamTtsParams,
   NativeTtsParams,
   RecordedAudio,
   SpeechDialogResult,
@@ -53,6 +57,15 @@ interface HostAudioNativeModule {
     turnId: string,
     timeoutMs: number,
   ): Promise<string>;
+  streamTtsAndPlay?(
+    endpoint: string,
+    authHeader: string | null,
+    text: string,
+    voiceId: string,
+    turnId: string,
+    cacheKey: string,
+    timeoutMs: number,
+  ): Promise<boolean>;
   getOfflineAsrStatus?(): Promise<OfflineAsrStatus | null>;
   downloadOfflineAsrModel?(): Promise<boolean>;
   cancelOfflineAsrDownload?(): Promise<boolean>;
@@ -71,6 +84,8 @@ export interface OfflineAsrStatus {
   totalBytes: number;
   loaded: boolean;
   error: string | null;
+  stage?: 'idle' | 'downloading_tokens' | 'downloading_model' | 'verifying';
+  mirrorLabel?: string | null;
 }
 
 const offlineAsrHost: HostAudioNativeModule | null =
@@ -257,6 +272,20 @@ export function onAudioPlaybackEnded(listener: () => void): () => void {
   return () => sub.remove();
 }
 
+export function onAudioPlaybackState(listener: (event: AudioPlaybackStateEvent) => void): () => void {
+  if (Platform.OS !== 'android') return () => undefined;
+  const sub = DeviceEventEmitter.addListener('dshPalmAudioPlaybackState', (raw: unknown) => {
+    const map = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+    const state = map.state === 'playing' || map.state === 'ended' ? map.state : null;
+    if (!state) return;
+    listener({
+      state,
+      ...(typeof map.turnId === 'string' && map.turnId ? { turnId: map.turnId } : {}),
+    });
+  });
+  return () => sub.remove();
+}
+
 export async function isNativeSpeechAvailable(): Promise<boolean> {
   if (!native?.isNativeSpeechAvailable) return false;
   try {
@@ -341,6 +370,8 @@ export const nativeSpeechHttpAvailable = Boolean(
   native?.uploadAudioMultipart && native?.synthesizeTtsToFile,
 );
 
+export const nativeStreamingTtsAvailable = Boolean(native?.streamTtsAndPlay);
+
 export async function uploadAudioMultipartNative(params: NativeAsrUploadParams): Promise<string> {
   if (!native?.uploadAudioMultipart) {
     throw new Error('原生音频上传通道不可用');
@@ -371,4 +402,19 @@ export async function synthesizeTtsToFileNative(params: NativeTtsParams): Promis
   );
   await repairLocalWavFileIfNeeded(uri);
   return uri;
+}
+
+export async function streamTtsAndPlayNative(params: NativeStreamTtsParams): Promise<boolean> {
+  if (!native?.streamTtsAndPlay) {
+    throw new Error('原生流式语音朗读通道不可用');
+  }
+  return await native.streamTtsAndPlay(
+    params.endpoint,
+    params.authHeader ?? null,
+    params.text,
+    params.voiceId ?? 'stella',
+    params.turnId,
+    params.cacheKey,
+    params.timeoutMs ?? 45_000,
+  );
 }

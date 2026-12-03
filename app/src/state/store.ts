@@ -103,21 +103,29 @@ import {
 } from '../engine/light/deepseekCaps';
 import { supportsVisionModel } from '../engine/light/vision';
 import {
+  buildTtsCacheKey,
+  computeVoiceReadiness,
+  isDeepSeekVoiceId,
   normalizeTextForTts,
   resolveCloudAsrTarget,
   resolveDeepSeekTtsTarget,
   synthesizeSpeechWithDeepSeek,
   transcribeAudioWithCloudAsr,
   type CloudAsrConfigInput,
+  type DeepSeekVoiceId,
+  type VoiceReadinessSummary,
 } from '../engine/light/speech';
 import {
   clearSpeechConfig as eraseSpeechConfig,
   loadDeepSeekSpeechKey,
   loadSpeechConfig,
+  loadTtsVoice,
   saveDeepSeekSpeechKey,
   saveSpeechConfig as persistSpeechConfig,
+  saveTtsVoice,
   type StoredSpeechConfig,
 } from '../lib/speechConfig';
+import { classifyVoiceError, type VoiceFeedback } from '../lib/voiceErrors';
 import {
   audioNativeAvailable,
   cancelAudioRecord,
@@ -130,7 +138,9 @@ import {
   isSpeechDialogAvailable,
   launchSpeechDialog,
   nativeSpeechHttpAvailable,
+  nativeStreamingTtsAvailable,
   onAudioPlaybackEnded,
+  onAudioPlaybackState,
   onOfflineAsrProgress,
   onSpeechRecognitionEvent,
   playAudioFile,
@@ -141,10 +151,13 @@ import {
   stopAudioPlayback,
   stopAudioRecord,
   stopSpeechRecognition,
+  streamTtsAndPlayNative,
   synthesizeTtsToFileNative,
   transcribeOfflineAudio,
   uploadAudioMultipartNative,
   writeTempTtsWav,
+  type NativeStreamTtsParams,
+  type NativeTtsParams,
   type OfflineAsrStatus,
 } from '../lib/audio';
 import {
@@ -457,8 +470,8 @@ export interface AppState {
   prewarmTier: PrewarmTier;
   /** 轻引擎配置页是否打开（HomeScreen 的「配置轻引擎」入口） */
   lightSetupOpen: boolean;
-  /** 设置页直接落到的二级页（账号 / 模型提供商 / 轻引擎 / 保管库）；null = 设置首页 */
-  settingsRoute: 'account' | 'providers' | 'light' | 'vault' | null;
+  /** 设置页直接落到的二级页（账号 / API Key / 模型提供商 / 轻引擎 / 保管库）；null = 设置首页 */
+  settingsRoute: 'account' | 'credentials' | 'providers' | 'light' | 'vault' | null;
   /** 是否从首页/抽屉直达二级设置页；为 true 时返回直接退回首页而非设置主页 */
   settingsDirectEntry: boolean;
   /** 当前详情是另一个引擎的只读副本；null = 可发送 */
@@ -506,6 +519,18 @@ export interface AppState {
   speechConfig: { baseURL: string; model: string; hasApiKey: boolean } | null;
   offlineAsrStatus: OfflineAsrStatus | null;
   speakingTurnId: string | null;
+  /** 朗读三态：idle 未朗读 / loading 正在合成缓冲 / playing 正在出声播放 */
+  speakingPhase: 'idle' | 'loading' | 'playing';
+  /** DeepSeek 官方 TTS 音色（海星 stella / 暗潮 tide） */
+  ttsVoice: DeepSeekVoiceId;
+  /** 本机是否已持有可用于全模式对话及 TTS 朗读的 DeepSeek sk-... 密钥 */
+  hasDeepSeekKey: boolean;
+  /** 未配置 DeepSeek Key 时点击朗读弹出的温和引导弹窗 */
+  ttsSetupModalOpen: boolean;
+  /** 结构化语音反馈（替代生硬红条与英文网络报错） */
+  voiceFeedback: VoiceFeedback | null;
+  /** 当前生效的语音输入与朗读链路总览 */
+  voiceReadiness: VoiceReadinessSummary;
 }
 
 export interface InAppNotice {
@@ -613,6 +638,14 @@ export interface VoiceDeps {
   stopSpeechRecognition: () => Promise<{ text: string } | null>;
   cancelSpeechRecognition: () => Promise<boolean>;
   transcribeCloudAsr: (input: CloudAsrConfigInput, fileUri: string) => Promise<string>;
+  nativeStreamingTtsAvailable: boolean;
+  nativeSpeechHttpAvailable: boolean;
+  streamTtsAndPlay: (params: NativeStreamTtsParams) => Promise<boolean>;
+  synthesizeTtsToFile: (params: NativeTtsParams) => Promise<string>;
+  synthesizeSpeech: (input: CloudAsrConfigInput, text: string, voiceId: DeepSeekVoiceId) => Promise<Uint8Array>;
+  writeTempTtsWav: (bytes: Uint8Array, turnId: string) => Promise<string>;
+  playAudioFile: (uri: string) => Promise<boolean>;
+  stopAudioPlayback: () => Promise<boolean>;
 }
 
 /** 交接结果：只有 before-seed 的失败可以安全降级回轻引擎重发 */
@@ -769,6 +802,12 @@ export class Store {
     speechConfig: null,
     offlineAsrStatus: null,
     speakingTurnId: null,
+    speakingPhase: 'idle',
+    ttsVoice: 'stella',
+    hasDeepSeekKey: false,
+    ttsSetupModalOpen: false,
+    voiceFeedback: null,
+    voiceReadiness: computeVoiceReadiness(null, null, 'stella'),
   };
 
   private readonly engineDeps: EngineDeps;
@@ -790,7 +829,9 @@ export class Store {
   private runReconcileTimer: ReturnType<typeof setInterval> | null = null;
   private stopRunUnsubscribe: (() => void) | null = null;
   private audioEndUnsubscribe: (() => void) | null = null;
+  private audioStateUnsubscribe: (() => void) | null = null;
   private offlineAsrUnsubscribe: (() => void) | null = null;
+  private ttsEpoch = 0;
   private readonly voiceDeps: VoiceDeps;
 
   constructor(
@@ -832,18 +873,41 @@ export class Store {
         transcribeAudioWithCloudAsr(input, uri, {
           ...(nativeSpeechHttpAvailable ? { nativeUpload: uploadAudioMultipartNative } : {}),
         }),
+      nativeStreamingTtsAvailable,
+      nativeSpeechHttpAvailable,
+      streamTtsAndPlay: streamTtsAndPlayNative,
+      synthesizeTtsToFile: synthesizeTtsToFileNative,
+      synthesizeSpeech: (input, text, voiceId) =>
+        synthesizeSpeechWithDeepSeek(input, text, { voiceId }),
+      writeTempTtsWav,
+      playAudioFile,
+      stopAudioPlayback,
       ...voiceDeps,
     };
     this.stopRunUnsubscribe = onHostStopRunRequest(() => {
       void this.stop();
     });
     this.audioEndUnsubscribe = onAudioPlaybackEnded(() => {
-      if (this.state.speakingTurnId) {
-        this.patch({ speakingTurnId: null });
+      if (this.state.speakingTurnId || this.state.speakingPhase !== 'idle') {
+        this.patch({ speakingTurnId: null, speakingPhase: 'idle' });
+      }
+    });
+    this.audioStateUnsubscribe = onAudioPlaybackState((evt) => {
+      if (evt.state === 'playing') {
+        if (this.state.speakingTurnId && (!evt.turnId || evt.turnId === this.state.speakingTurnId)) {
+          if (this.state.speakingPhase !== 'playing') {
+            this.patch({ speakingPhase: 'playing' });
+          }
+        }
+      } else if (evt.state === 'ended') {
+        if (this.state.speakingTurnId && (!evt.turnId || evt.turnId === this.state.speakingTurnId)) {
+          this.patch({ speakingTurnId: null, speakingPhase: 'idle' });
+        }
       }
     });
     this.offlineAsrUnsubscribe = onOfflineAsrProgress((status) => {
       this.patch({ offlineAsrStatus: status });
+      this.refreshVoiceState();
     });
   }
 
@@ -1509,17 +1573,30 @@ export class Store {
   /** 启动时瞬间恢复本地缓存的会话列表与设备密钥，保证首屏 0 秒直达 */
   async hydrateLocalCache(): Promise<void> {
     try {
-      const [key, rawCache, savedSpeech, savedDsSpeechKey, offlineAsr] = await Promise.all([
-        loadDeviceKey(),
-        readHostUiCache(),
-        loadSpeechConfig(),
-        loadDeepSeekSpeechKey(),
-        this.voiceDeps.getOfflineAsrStatus().catch(() => null),
-      ]);
+      const [key, rawCache, savedSpeech, savedDsSpeechKey, savedTtsVoice, savedLight, offlineAsr] =
+        await Promise.all([
+          loadDeviceKey(),
+          readHostUiCache(),
+          loadSpeechConfig(),
+          loadDeepSeekSpeechKey(),
+          loadTtsVoice(),
+          this.engineDeps.loadLightConfig().catch(() => null),
+          this.voiceDeps.getOfflineAsrStatus().catch(() => null),
+        ]);
       const nextPatch: Partial<AppState> = {};
       if (key) nextPatch.deviceKey = key;
       if (offlineAsr) nextPatch.offlineAsrStatus = offlineAsr;
-      if (savedDsSpeechKey) this.deepSeekSpeechKey = savedDsSpeechKey;
+      if (savedLight && !this.lightSetup) this.lightSetup = savedLight;
+      if (savedDsSpeechKey) {
+        this.deepSeekSpeechKey = savedDsSpeechKey;
+      } else if (savedLight && isDeepSeekEndpoint(savedLight.baseURL) && savedLight.apiKey?.trim()) {
+        // 老版本只在 lightSetup 里保存过 DeepSeek Key：顺手提升为全模式统一密钥
+        this.deepSeekSpeechKey = savedLight.apiKey.trim();
+        void saveDeepSeekSpeechKey(this.deepSeekSpeechKey);
+      }
+      if (isDeepSeekVoiceId(savedTtsVoice)) {
+        nextPatch.ttsVoice = savedTtsVoice;
+      }
       if (savedSpeech) {
         this.speechSetup = savedSpeech;
         nextPatch.speechConfig = {
@@ -1528,6 +1605,14 @@ export class Store {
           hasApiKey: Boolean(savedSpeech.apiKey),
         };
       }
+      const asrInput = this.mergedAsrInput();
+      const effectiveVoice = nextPatch.ttsVoice ?? this.state.ttsVoice;
+      nextPatch.hasDeepSeekKey = Boolean(resolveDeepSeekTtsTarget(asrInput));
+      nextPatch.voiceReadiness = computeVoiceReadiness(
+        asrInput,
+        offlineAsr ?? this.state.offlineAsrStatus,
+        effectiveVoice,
+      );
       if (rawCache) {
         const parsed = JSON.parse(rawCache) as {
           sessions?: SessionSummary[];
@@ -2001,6 +2086,9 @@ export class Store {
   async connectLight(setup: LightEngineSetup): Promise<void> {
     const keepModalOpen = this.state.connectModalOpen;
     const previousKind = this.state.engineKind;
+    if (isDeepSeekEndpoint(setup.baseURL) && !setup.apiKey?.trim() && this.deepSeekSpeechKey) {
+      setup = { ...setup, apiKey: this.deepSeekSpeechKey };
+    }
     setup = this.lightSetupWithFullEffort(setup);
     this.patch({ conn: 'connecting', ...(keepModalOpen ? {} : { error: null }) });
     this.lightSetup = setup;
@@ -2033,6 +2121,14 @@ export class Store {
             await this.restoreSessionAfterLightConnect(previousKind);
             await saveLightConfig(setup);
             await saveLightSetupSkipped(false);
+            if (isDeepSeekEndpoint(setup.baseURL) && setup.apiKey?.trim()) {
+              await this.syncUnifiedDeepSeekApiKey(setup.apiKey, {
+                pushToHost: false,
+                syncLight: false,
+              });
+            } else {
+              this.refreshVoiceState();
+            }
           }
           return;
         } catch (daemonErr) {
@@ -2062,6 +2158,14 @@ export class Store {
         await this.restoreSessionAfterLightConnect(previousKind);
         await saveLightConfig(setup);
         await saveLightSetupSkipped(false);
+        if (isDeepSeekEndpoint(setup.baseURL) && setup.apiKey?.trim()) {
+          await this.syncUnifiedDeepSeekApiKey(setup.apiKey, {
+            pushToHost: false,
+            syncLight: false,
+          });
+        } else {
+          this.refreshVoiceState();
+        }
       }
     } catch (err) {
       this.suppressAutoOpen = false;
@@ -2226,6 +2330,7 @@ export class Store {
       void this.refreshWorkspaces();
       void this.refreshAccount();
       void this.refreshProviders();
+      void this.refreshCredentials('DEEPSEEK_API_KEY');
       if (this.pendingNotificationSessionId) {
         const navId = this.pendingNotificationSessionId;
         this.pendingNotificationSessionId = null;
@@ -2282,6 +2387,7 @@ export class Store {
         this.keepFullWarm = true;
         this.persistUiCache();
         this.emitEngine({ type: 'PROOT_CONNECTED' });
+        void this.syncUnifiedDeepSeekKeyToFullHost();
       } else {
         this.emitEngine({ type: 'REMOTE_ATTACHED' });
         void this.syncPhoneVaultToRemote();
@@ -3477,42 +3583,101 @@ export class Store {
     }
   }
 
-  async saveCredential(ref: string, value: string): Promise<boolean> {
-    if (!this.client) return false;
-    try {
-      await this.client.request('credentials.set', { ref, value });
-      if (ref === 'DEEPSEEK_API_KEY') {
-        const trimmed = value.trim();
-        this.deepSeekSpeechKey = trimmed || null;
-        await saveDeepSeekSpeechKey(trimmed);
-        if (this.state.engineKind === 'light') {
-          const base = this.lightSetup ?? (await loadLightConfig().catch(() => null));
-          if (!base || isDeepSeekEndpoint(base.baseURL)) {
-            const nextSetup = normalizeSetup({
-              ...(base ?? DEEPSEEK_DEFAULT),
-              apiKey: trimmed,
-            });
-            this.lightSetup = nextSetup;
-            await saveLightConfig(nextSetup).catch(() => undefined);
-            if (this.lightDaemonWsUrl) {
-              void configureNativeLightDaemon(JSON.stringify(nextSetup));
-            }
-          }
-          await this.refreshProviders().catch(() => undefined);
-        } else if (this.lightDaemonWsUrl) {
-          const base = this.lightSetup ?? (await loadLightConfig().catch(() => null));
-          if (!base || isDeepSeekEndpoint(base.baseURL)) {
-            const nextSetup = normalizeSetup({
-              ...(base ?? DEEPSEEK_DEFAULT),
-              apiKey: trimmed,
-            });
-            this.lightSetup = nextSetup;
-            await saveLightConfig(nextSetup).catch(() => undefined);
-            void configureNativeLightDaemon(JSON.stringify(nextSetup));
-          }
+  /**
+   * 统一同步 DeepSeek API Key（快速模式 / 完整模式 / 语音配置单一真源）：
+   * 无论用户在「设置 → API Key」「模型提供商 → DeepSeek」「快速模式配置」还是「语音配置 → DeepSeek 官方」
+   * 填写或清除 DeepSeek sk-... 密钥，都统一写入本地安全存储并双向同步到轻引擎与完整引擎宿主。
+   */
+  private async syncUnifiedDeepSeekApiKey(
+    rawKey: string,
+    opts: { pushToHost?: boolean; syncLight?: boolean } = {},
+  ): Promise<void> {
+    const trimmed = rawKey.trim();
+    const prevKey = this.deepSeekSpeechKey ?? '';
+    this.deepSeekSpeechKey = trimmed || null;
+    await saveDeepSeekSpeechKey(trimmed);
+
+    if (opts.syncLight !== false) {
+      const base = this.lightSetup ?? (await this.engineDeps.loadLightConfig().catch(() => null));
+      if (!base || isDeepSeekEndpoint(base.baseURL)) {
+        const nextSetup = normalizeSetup({
+          ...(base ?? DEEPSEEK_DEFAULT),
+          apiKey: trimmed,
+        });
+        this.lightSetup = nextSetup;
+        await saveLightConfig(nextSetup).catch(() => undefined);
+        if (this.lightDaemonWsUrl) {
+          void configureNativeLightDaemon(JSON.stringify(nextSetup));
         }
       }
-      await this.refreshCredentials(ref);
+    }
+
+    if (opts.pushToHost !== false && this.client && this.state.engineKind !== 'light') {
+      if (trimmed || prevKey) {
+        try {
+          await this.client.request('credentials.set', { ref: 'DEEPSEEK_API_KEY', value: trimmed });
+          await this.refreshCredentials('DEEPSEEK_API_KEY');
+        } catch {
+          // 宿主暂不支持或只读时忽略，本地统一密钥仍已持久化生效
+        }
+      }
+    } else if (this.state.engineKind === 'light' || this.state.engineKind === null) {
+      this.patch({
+        credentials: {
+          ...this.state.credentials,
+          DEEPSEEK_API_KEY: { configured: Boolean(trimmed), writable: true },
+        },
+      });
+    }
+
+    this.refreshVoiceState();
+  }
+
+  /** 切到本机完整模式时，若宿主尚未存 DEEPSEEK_API_KEY 而本地统一密钥已存在，自动同步过去 */
+  private async syncUnifiedDeepSeekKeyToFullHost(): Promise<void> {
+    if (!this.client || this.state.engineKind !== 'proot') return;
+    try {
+      const { credentials } = await this.client.request('credentials.describe', {
+        refs: ['DEEPSEEK_API_KEY'],
+      });
+      if (credentials.DEEPSEEK_API_KEY?.configured) {
+        this.patch({ credentials });
+        return;
+      }
+      await this.ensureVoiceCredentialsLoaded();
+      const unified =
+        this.deepSeekSpeechKey ||
+        (this.lightSetup && isDeepSeekEndpoint(this.lightSetup.baseURL)
+          ? this.lightSetup.apiKey?.trim() || null
+          : null);
+      if (!unified) {
+        this.patch({ credentials });
+        return;
+      }
+      await this.client.request('credentials.set', { ref: 'DEEPSEEK_API_KEY', value: unified });
+      await this.refreshCredentials('DEEPSEEK_API_KEY');
+      appendHostLog('[voice] synced unified DEEPSEEK_API_KEY to full proot host');
+    } catch {
+      // 忽略自动同步失败，不打扰主流程
+    }
+  }
+
+  async saveCredential(ref: string, value: string): Promise<boolean> {
+    try {
+      if (this.client) {
+        await this.client.request('credentials.set', { ref, value });
+      } else if (ref !== 'DEEPSEEK_API_KEY') {
+        return false;
+      }
+      if (ref === 'DEEPSEEK_API_KEY') {
+        await this.syncUnifiedDeepSeekApiKey(value, { pushToHost: false });
+        if (this.state.engineKind === 'light') {
+          await this.refreshProviders().catch(() => undefined);
+        }
+      }
+      if (this.client) {
+        await this.refreshCredentials(ref);
+      }
       return true;
     } catch (err) {
       this.fail(err);
@@ -3686,6 +3851,15 @@ export class Store {
     if (!this.client) return;
     const { providers } = await this.client.request('providers.save', input);
     this.patch({ providers });
+    // 若在完整模式下配置了 DeepSeek 提供商 Key，同步进全模式统一密钥池，避免切快速模式或朗读时找不到 Key
+    const apiKey = input.apiKey?.trim() ?? '';
+    const isDs =
+      input.mode === 'custom'
+        ? isDeepSeekEndpoint(input.baseURL)
+        : input.id.toLowerCase() === 'deepseek' || isDeepSeekEndpoint(input.baseURL ?? '');
+    if (apiKey && isDs) {
+      await this.syncUnifiedDeepSeekApiKey(apiKey, { pushToHost: true });
+    }
     // 新渠道的模型要能马上出现在会话的模型选择里
     void this.refreshModels();
   }
@@ -5911,6 +6085,58 @@ export class Store {
     });
   }
 
+  private refreshVoiceState(): void {
+    const asrInput = this.mergedAsrInput();
+    const hasDeepSeekKey = Boolean(resolveDeepSeekTtsTarget(asrInput));
+    const voiceReadiness = computeVoiceReadiness(
+      asrInput,
+      this.state.offlineAsrStatus,
+      this.state.ttsVoice,
+    );
+    if (
+      hasDeepSeekKey !== this.state.hasDeepSeekKey ||
+      JSON.stringify(voiceReadiness) !== JSON.stringify(this.state.voiceReadiness)
+    ) {
+      this.patch({ hasDeepSeekKey, voiceReadiness });
+    }
+  }
+
+  private setVoiceFeedback(raw: unknown, scene: 'tts' | 'asr' | 'offline-download'): void {
+    this.patch({
+      voiceFeedback: classifyVoiceError(raw, scene),
+      error: null,
+    });
+  }
+
+  dismissVoiceFeedback(): void {
+    if (this.state.voiceFeedback !== null) this.patch({ voiceFeedback: null });
+  }
+
+  dismissTtsSetupModal(): void {
+    if (this.state.ttsSetupModalOpen) this.patch({ ttsSetupModalOpen: false });
+  }
+
+  /** 从朗读引导弹窗或语音反馈卡片一键跳转 DeepSeek API Key 配置页 */
+  openTtsKeySettings(): void {
+    this.patch({
+      view: 'settings',
+      viewReturn: null,
+      settingsRoute: 'credentials',
+      settingsDirectEntry: true,
+      ttsSetupModalOpen: false,
+      voiceFeedback: null,
+      voiceHint: null,
+      error: null,
+    });
+  }
+
+  async setTtsVoice(voice: DeepSeekVoiceId): Promise<void> {
+    if (!isDeepSeekVoiceId(voice)) return;
+    await saveTtsVoice(voice);
+    this.patch({ ttsVoice: voice });
+    this.refreshVoiceState();
+  }
+
   dismissVoiceHint(): void {
     if (this.state.voiceHint !== null) this.patch({ voiceHint: null });
   }
@@ -5920,7 +6146,9 @@ export class Store {
       view: 'settings',
       viewReturn: null,
       settingsRoute: 'providers',
-      settingsDirectEntry: false,
+      settingsDirectEntry: true,
+      ttsSetupModalOpen: false,
+      voiceFeedback: null,
       voiceHint: null,
       error: null,
     });
@@ -5928,7 +6156,7 @@ export class Store {
 
   async saveSpeechConfig(input: { baseURL: string; apiKey: string; model?: string }): Promise<void> {
     const baseURL = input.baseURL.trim().replace(/\/+$/, '');
-    const apiKey = input.apiKey.trim();
+    const apiKey = input.apiKey.trim() || this.speechSetup?.apiKey?.trim() || '';
     const model = (input.model ?? '').trim();
     if (!/^https?:\/\//i.test(baseURL)) {
       throw new Error('语音服务 Base URL 需以 http:// 或 https:// 开头');
@@ -5942,14 +6170,21 @@ export class Store {
     this.voiceHintShownThisSession = false;
     this.patch({
       voiceHint: null,
+      voiceFeedback: null,
       speechConfig: { baseURL, model, hasApiKey: true },
     });
+    if (isDeepSeekEndpoint(baseURL)) {
+      await this.syncUnifiedDeepSeekApiKey(apiKey);
+    } else {
+      this.refreshVoiceState();
+    }
   }
 
   async clearSpeechConfig(): Promise<void> {
     await eraseSpeechConfig();
     this.speechSetup = null;
     this.patch({ speechConfig: null });
+    this.refreshVoiceState();
   }
 
   private commitVoiceText(rawText: string): string | null {
@@ -5967,18 +6202,19 @@ export class Store {
     const status = await this.voiceDeps.getOfflineAsrStatus().catch(() => null);
     if (status) {
       this.patch({ offlineAsrStatus: status });
+      this.refreshVoiceState();
     }
     return status;
   }
 
   async downloadOfflineAsrModel(): Promise<boolean> {
-    this.patch({ error: null });
+    this.patch({ error: null, voiceFeedback: null });
     try {
       const started = await this.voiceDeps.downloadOfflineAsrModel();
       await this.refreshOfflineAsrStatus();
       return started;
     } catch (err) {
-      this.fail(err);
+      this.setVoiceFeedback(err, 'offline-download');
       return false;
     }
   }
@@ -6020,6 +6256,7 @@ export class Store {
     if (!this.deepSeekSpeechKey) {
       this.deepSeekSpeechKey = await loadDeepSeekSpeechKey().catch(() => null);
     }
+    this.refreshVoiceState();
   }
 
   private async isOfflineAsrReady(): Promise<boolean> {
@@ -6035,20 +6272,20 @@ export class Store {
   ): Promise<boolean> {
     const granted = await this.voiceDeps.requestAudioPermission();
     if (!granted) {
-      this.setError(permErrMsg);
+      this.setVoiceFeedback(permErrMsg, 'asr');
       return false;
     }
     try {
       const started = await this.voiceDeps.startAudioRecord();
       if (!started) {
-        this.setError('当前设备不支持原生录音');
+        this.setVoiceFeedback('当前设备不支持原生录音', 'asr');
         return false;
       }
       this.voiceMode = mode;
-      this.patch({ recordingVoice: true, voicePartialText: '', error: null });
+      this.patch({ recordingVoice: true, voicePartialText: '', error: null, voiceFeedback: null });
       return true;
     } catch (err) {
-      this.fail(err);
+      this.setVoiceFeedback(err, 'asr');
       return false;
     }
   }
@@ -6059,25 +6296,25 @@ export class Store {
   ): Promise<string | null> {
     const recorded = await this.voiceDeps.stopAudioRecord();
     if (!recorded || recorded.bytes <= 44 || recorded.durationMs < opts.minDurationMs) {
-      this.setError(opts.shortErrMsg);
+      this.setVoiceFeedback(opts.shortErrMsg, 'asr');
       return null;
     }
     if (mode === 'offline') {
       const text = (await this.voiceDeps.transcribeOfflineAudio(recorded.uri)).trim();
       if (!text) {
-        this.setError('未识别出语音内容，请重试');
+        this.setVoiceFeedback('未识别出语音内容，请重试', 'asr');
         return null;
       }
       return text;
     }
     const asrInput = this.mergedAsrInput();
     if (!resolveCloudAsrTarget(asrInput)) {
-      this.setError('请先填写自用语音 API Key（支持 DeepSeek / 硅基流动 / Groq）');
+      this.setVoiceFeedback('请先填写自用语音 API Key（支持 DeepSeek / 硅基流动 / Groq）', 'asr');
       return null;
     }
     const text = (await this.voiceDeps.transcribeCloudAsr(asrInput, recorded.uri)).trim();
     if (!text) {
-      this.setError('未识别出语音内容，请重试');
+      this.setVoiceFeedback('未识别出语音内容，请重试', 'asr');
       return null;
     }
     appendHostLog(`[voice] ${opts.logTag}Mode=api len=${text.length}`);
@@ -6106,7 +6343,7 @@ export class Store {
     if (nativeAvailable) {
       const granted = await this.voiceDeps.requestAudioPermission();
       if (!granted) {
-        this.setError('需要麦克风权限才能按住说话');
+        this.setVoiceFeedback('需要麦克风权限才能按住说话', 'asr');
         return false;
       }
       this.clearSpeechListener();
@@ -6169,14 +6406,14 @@ export class Store {
         const text = (result?.text || fallbackPartial).trim();
         if (!text) {
           this.patch({ voicePartialText: '' });
-          this.setError('没听清刚才的话，请按住重新说');
+          this.setVoiceFeedback('没听清刚才的话，请按住重新说', 'asr');
           return null;
         }
         return commitToDraft ? this.commitVoiceText(text) : text;
       } catch (err) {
         this.clearSpeechListener();
         void this.voiceDeps.cancelSpeechRecognition();
-        this.fail(err);
+        this.setVoiceFeedback(err, 'asr');
         return null;
       } finally {
         this.patch({ transcribingVoice: false, voicePartialText: '' });
@@ -6194,7 +6431,7 @@ export class Store {
       return commitToDraft ? this.commitVoiceText(text) : text;
     } catch (err) {
       appendHostLog(`[voice] holdAsrError=${err instanceof Error ? err.message : String(err)}`);
-      this.fail(err);
+      this.setVoiceFeedback(err, 'asr');
       return null;
     } finally {
       this.patch({ transcribingVoice: false, voicePartialText: '' });
@@ -6229,7 +6466,7 @@ export class Store {
           if (res && !res.cancelled) {
             const committed = this.commitVoiceText(res.text);
             if (!committed) {
-              this.setError('没听清刚才的话，请再试一次');
+              this.setVoiceFeedback('没听清刚才的话，请再试一次', 'asr');
               return null;
             }
             this.maybeShowVoiceApiHint();
@@ -6248,7 +6485,7 @@ export class Store {
       if (nativeAvailable) {
         const granted = await this.voiceDeps.requestAudioPermission();
         if (!granted) {
-          this.setError('需要麦克风权限才能使用语音输入');
+          this.setVoiceFeedback('需要麦克风权限才能使用语音输入', 'asr');
           return null;
         }
         this.clearSpeechListener();
@@ -6264,7 +6501,7 @@ export class Store {
             this.voiceMode = null;
             this.patch({ recordingVoice: false, transcribingVoice: false });
             const committed = this.commitVoiceText(evt.text ?? '');
-            if (!committed) this.setError('没听清刚才的话，请再试一次');
+            if (!committed) this.setVoiceFeedback('没听清刚才的话，请再试一次', 'asr');
             else this.maybeShowVoiceApiHint();
             return;
           }
@@ -6272,7 +6509,7 @@ export class Store {
             this.clearSpeechListener();
             this.voiceMode = null;
             this.patch({ recordingVoice: false, transcribingVoice: false, voicePartialText: '' });
-            if (evt.message) this.setError(evt.message);
+            if (evt.message) this.setVoiceFeedback(evt.message, 'asr');
           }
         });
         try {
@@ -6318,7 +6555,7 @@ export class Store {
         const text = (result?.text || fallbackPartial).trim();
         if (!text) {
           this.patch({ voicePartialText: '' });
-          this.setError('未识别出语音内容，请再试一次');
+          this.setVoiceFeedback('未识别出语音内容，请再试一次', 'asr');
           return null;
         }
         const committed = this.commitVoiceText(text);
@@ -6328,7 +6565,7 @@ export class Store {
         this.clearSpeechListener();
         void this.voiceDeps.cancelSpeechRecognition();
         this.patch({ voicePartialText: '' });
-        this.fail(err);
+        this.setVoiceFeedback(err, 'asr');
         return null;
       } finally {
         this.patch({ transcribingVoice: false });
@@ -6346,7 +6583,7 @@ export class Store {
       return this.commitVoiceText(text);
     } catch (err) {
       appendHostLog(`[voice] asrError=${err instanceof Error ? err.message : String(err)}`);
-      this.fail(err);
+      this.setVoiceFeedback(err, 'asr');
       return null;
     } finally {
       this.patch({ transcribingVoice: false, voicePartialText: '' });
@@ -6355,56 +6592,88 @@ export class Store {
 
   async toggleSpeakTurn(turnId: string, text: string): Promise<void> {
     if (this.state.speakingTurnId === turnId) {
-      await stopAudioPlayback();
-      this.patch({ speakingTurnId: null });
+      this.ttsEpoch += 1;
+      await this.voiceDeps.stopAudioPlayback();
+      this.patch({ speakingTurnId: null, speakingPhase: 'idle' });
       return;
     }
-    if (!this.lightSetup) {
-      this.lightSetup = await this.engineDeps.loadLightConfig().catch(() => null);
-    }
-    if (!this.speechSetup) {
-      const saved = await loadSpeechConfig().catch(() => null);
-      if (saved) this.speechSetup = saved;
-    }
-    if (!this.deepSeekSpeechKey) {
-      this.deepSeekSpeechKey = await loadDeepSeekSpeechKey().catch(() => null);
-    }
 
+    await this.ensureVoiceCredentialsLoaded();
     const asrInput = this.mergedAsrInput();
     const ttsTarget = resolveDeepSeekTtsTarget(asrInput);
     if (!ttsTarget) {
-      this.setError('请先在「设置 → API Key」或「模型提供商 → 语音转文字」配置 DeepSeek API Key 后再朗读');
+      // 未配置 DeepSeek API Key 时不弹生硬红条，弹出温和引导弹窗引导去配置
+      this.patch({ ttsSetupModalOpen: true, voiceFeedback: null, error: null });
       return;
     }
-    await stopAudioPlayback();
-    this.patch({ speakingTurnId: turnId, error: null });
+
+    const normalized = normalizeTextForTts(text);
+    if (!normalized) {
+      this.setVoiceFeedback('没有可朗读的文本内容', 'tts');
+      return;
+    }
+
+    const epoch = ++this.ttsEpoch;
+    await this.voiceDeps.stopAudioPlayback();
+    this.patch({
+      speakingTurnId: turnId,
+      speakingPhase: 'loading',
+      error: null,
+      voiceFeedback: null,
+    });
+
+    const voiceId = this.state.ttsVoice;
+    const endpoint = `${deepSeekRootUrl(ttsTarget.baseURL)}/v1/tools/tts`;
+    const authHeader = `Bearer ${ttsTarget.apiKey}`;
+    const cacheKey = buildTtsCacheKey(voiceId, normalized);
+
     try {
-      let uri: string;
-      if (nativeSpeechHttpAvailable) {
-        const normalized = normalizeTextForTts(text);
-        if (!normalized) throw new Error('没有可朗读的文本内容');
-        uri = await synthesizeTtsToFileNative({
-          endpoint: `${deepSeekRootUrl(ttsTarget.baseURL)}/v1/tools/tts`,
-          authHeader: `Bearer ${ttsTarget.apiKey}`,
+      if (this.voiceDeps.nativeStreamingTtsAvailable) {
+        await this.voiceDeps.streamTtsAndPlay({
+          endpoint,
+          authHeader,
           text: normalized,
-          voiceId: 'stella',
+          voiceId,
+          turnId,
+          cacheKey,
+          timeoutMs: 45_000,
+        });
+        if (
+          epoch === this.ttsEpoch &&
+          this.state.speakingTurnId === turnId &&
+          this.state.speakingPhase === 'loading'
+        ) {
+          this.patch({ speakingPhase: 'playing' });
+        }
+        return;
+      }
+
+      let uri: string;
+      if (this.voiceDeps.nativeSpeechHttpAvailable) {
+        uri = await this.voiceDeps.synthesizeTtsToFile({
+          endpoint,
+          authHeader,
+          text: normalized,
+          voiceId,
           format: 'wav',
           turnId,
           timeoutMs: 45_000,
         });
       } else {
-        const wavBytes = await synthesizeSpeechWithDeepSeek(asrInput, text);
-        if (this.state.speakingTurnId !== turnId) return;
-        uri = await writeTempTtsWav(wavBytes, turnId);
+        const wavBytes = await this.voiceDeps.synthesizeSpeech(asrInput, text, voiceId);
+        if (epoch !== this.ttsEpoch || this.state.speakingTurnId !== turnId) return;
+        uri = await this.voiceDeps.writeTempTtsWav(wavBytes, turnId);
       }
-      if (this.state.speakingTurnId !== turnId) return;
-      await playAudioFile(uri);
+      if (epoch !== this.ttsEpoch || this.state.speakingTurnId !== turnId) return;
+      this.patch({ speakingPhase: 'playing' });
+      await this.voiceDeps.playAudioFile(uri);
     } catch (err) {
+      if (epoch !== this.ttsEpoch) return;
       appendHostLog(`[voice] ttsError=${err instanceof Error ? err.message : String(err)}`);
       if (this.state.speakingTurnId === turnId) {
-        this.patch({ speakingTurnId: null });
+        this.patch({ speakingTurnId: null, speakingPhase: 'idle' });
       }
-      this.fail(err);
+      this.setVoiceFeedback(err, 'tts');
     }
   }
 
@@ -7416,7 +7685,14 @@ export class Store {
    * 3. 账号 token 过期/不存在，才要求用户配置或切完整模式。
    */
   private async resolveLightSetup(): Promise<LightEngineSetup | null> {
+    if (!this.deepSeekSpeechKey) {
+      this.deepSeekSpeechKey = await loadDeepSeekSpeechKey().catch(() => null);
+    }
     let setup = this.lightSetup ?? (await this.engineDeps.loadLightConfig());
+    // 若已存统一 DeepSeek API Key 且当前快速模式是 DeepSeek 渠道但缺 apiKey，自动注入
+    if (setup && isDeepSeekEndpoint(setup.baseURL) && !setup.apiKey && this.deepSeekSpeechKey) {
+      setup = { ...setup, apiKey: this.deepSeekSpeechKey };
+    }
     // 旧版本保存的账号配置可能没有 authMode/authToken：只要没有 API Key，就补账号 token，
     // 否则会连上一个“无鉴权”的轻引擎，发消息必 401（2026-11-05 真机就是 auth=none）。
     if (setup && !setup.apiKey && !setup.authToken) {
@@ -7432,11 +7708,16 @@ export class Store {
       if (token) {
         setup = {
           baseURL: 'https://api.deepseek.com/v1',
-          apiKey: '',
+          apiKey: this.deepSeekSpeechKey ?? '',
           model: 'deepseek-chat',
           providerName: 'DeepSeek 账号',
           authMode: 'account',
           authToken: token,
+        };
+      } else if (this.deepSeekSpeechKey) {
+        setup = {
+          ...DEEPSEEK_DEFAULT,
+          apiKey: this.deepSeekSpeechKey,
         };
       }
     }

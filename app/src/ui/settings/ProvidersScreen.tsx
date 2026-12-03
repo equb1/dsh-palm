@@ -2,9 +2,17 @@ import React from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 
 import { offlineAsrAvailable, type OfflineAsrStatus } from '../../lib/audio';
-import { SPEECH_PROVIDER_PRESETS } from '../../engine/light/speech';
+import { classifyVoiceError } from '../../lib/voiceErrors';
+import {
+  SPEECH_PROVIDER_PRESETS,
+  type DeepSeekVoiceId,
+  type VoiceReadinessSummary,
+} from '../../engine/light/speech';
 import { store, useStore } from '../useStore';
 import { Btn, IconButton, Pill } from '../parts';
+import { BrandIcon } from '../components/BrandIcon';
+import { DeepSeekVoicePicker } from '../components/DeepSeekVoicePicker';
+import { VoiceFeedbackCard } from '../components/VoiceFeedbackCard';
 import { ProvidersCard } from '../ProvidersCard';
 import { SmoothKeyboardAvoid, useKeyboardScrollAssist } from '../SmoothKeyboardAvoid';
 import { radius, space, topInset, useTheme, useThemedStyles, type Theme } from '../theme';
@@ -41,7 +49,16 @@ export function ProvidersScreen({ onClose }: { onClose: () => void }): React.Rea
           keyboardShouldPersistTaps="handled"
         >
           <ProvidersCard />
-          <VoiceAsrCard current={state.speechConfig} />
+          <VoiceOverviewCard
+            readiness={state.voiceReadiness}
+            hasDeepSeekKey={state.hasDeepSeekKey}
+            ttsVoice={state.ttsVoice}
+          />
+          <VoiceAsrCard
+            current={state.speechConfig}
+            hasDeepSeekKey={state.hasDeepSeekKey}
+            offlineReady={Boolean(state.offlineAsrStatus?.readyForUse)}
+          />
           <OfflineAsrCard status={state.offlineAsrStatus} />
           {Boolean(state.error) ? (
             <Pressable onPress={() => store.clearError()}>
@@ -54,10 +71,97 @@ export function ProvidersScreen({ onClose }: { onClose: () => void }): React.Rea
   );
 }
 
+function VoiceOverviewCard({
+  readiness,
+  hasDeepSeekKey,
+  ttsVoice,
+}: {
+  readiness: VoiceReadinessSummary;
+  hasDeepSeekKey: boolean;
+  ttsVoice: DeepSeekVoiceId;
+}): React.ReactElement {
+  const { palette: c } = useTheme();
+  const styles = useThemedStyles(createStyles);
+
+  return (
+    <View style={styles.voiceCard}>
+      <View style={styles.voiceHead}>
+        <Text style={styles.voiceTitle}>当前语音能力总览</Text>
+        <Pill>
+          <Text style={[styles.voiceBadge, hasDeepSeekKey && { color: c.ok }]}>
+            {hasDeepSeekKey ? '全模式同步' : '按需配置'}
+          </Text>
+        </Pill>
+      </View>
+
+      <View style={styles.overviewRows}>
+        <View style={styles.overviewRow}>
+          <View style={[styles.overviewIcon, { backgroundColor: c.blueSoft }]}>
+            <BrandIcon name="mic" size={14} color={c.blue} />
+          </View>
+          <View style={styles.overviewBody}>
+            <View style={styles.overviewTop}>
+              <Text style={styles.overviewLabel}>语音输入（识别）</Text>
+              <Text style={[styles.overviewStatus, { color: c.ok }]}>{readiness.asr.label}</Text>
+            </View>
+            <Text style={styles.overviewDetail}>{readiness.asr.detail}</Text>
+          </View>
+        </View>
+
+        <View style={styles.overviewDivider} />
+
+        <View style={styles.overviewRow}>
+          <View
+            style={[
+              styles.overviewIcon,
+              { backgroundColor: readiness.tts.ready ? c.blueSoft : c.glassStrong },
+            ]}
+          >
+            <BrandIcon
+              name="volume"
+              size={14}
+              color={readiness.tts.ready ? c.blue : c.textDim}
+            />
+          </View>
+          <View style={styles.overviewBody}>
+            <View style={styles.overviewTop}>
+              <Text style={styles.overviewLabel}>会话朗读（TTS）</Text>
+              <Text
+                style={[
+                  styles.overviewStatus,
+                  { color: readiness.tts.ready ? c.ok : c.textDim },
+                ]}
+              >
+                {readiness.tts.label}
+              </Text>
+            </View>
+            <Text style={styles.overviewDetail}>{readiness.tts.detail}</Text>
+            {!readiness.tts.ready ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => store.openTtsKeySettings()}
+                style={({ pressed }) => [styles.overviewLinkBtn, pressed && { opacity: 0.7 }]}
+              >
+                <Text style={styles.overviewLinkText}>前往配置 DeepSeek API Key ›</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        </View>
+      </View>
+
+      {hasDeepSeekKey ? <DeepSeekVoicePicker value={ttsVoice} embedded /> : null}
+    </View>
+  );
+}
+
 function VoiceAsrCard({
   current,
+  hasDeepSeekKey,
+  offlineReady,
 }: {
   current: { baseURL: string; model: string; hasApiKey: boolean } | null;
+  hasDeepSeekKey: boolean;
+  offlineReady: boolean;
 }): React.ReactElement {
   const { palette: c } = useTheme();
   const styles = useThemedStyles(createStyles);
@@ -81,6 +185,15 @@ function VoiceAsrCard({
     (p) => p.baseURL.toLowerCase() === baseURL.trim().replace(/\/+$/, '').toLowerCase(),
   );
 
+  const badgeLabel = current?.hasApiKey
+    ? '已启用直录'
+    : hasDeepSeekKey
+      ? '已复用 DeepSeek Key'
+      : offlineReady
+        ? '已启用离线识别'
+        : '默认系统弹窗';
+  const badgeActive = Boolean(current?.hasApiKey || hasDeepSeekKey || offlineReady);
+
   const onSave = async (): Promise<void> => {
     setErr(null);
     setStatus(null);
@@ -88,7 +201,11 @@ function VoiceAsrCard({
     try {
       await store.saveSpeechConfig({ baseURL, apiKey, model });
       setApiKey('');
-      setStatus('已保存自用语音 Key · 下次点麦克风直接录音转写（无需系统弹窗）');
+      setStatus(
+        activePreset?.id === 'deepseek'
+          ? '已保存并同步为全模式统一 DeepSeek Key · 快速与完整模式及朗读均已生效'
+          : '已保存自用语音 Key · 下次点麦克风直接录音转写（无需系统弹窗）',
+      );
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     } finally {
@@ -101,7 +218,7 @@ function VoiceAsrCard({
     setStatus(null);
     await store.clearSpeechConfig();
     setApiKey('');
-    setStatus('已清除 · 麦克风将默认唤起系统语音输入弹窗');
+    setStatus('已清除独立语音配置 · 将按优先级回退至 DeepSeek Key / 离线模型 / 系统语音');
   };
 
   return (
@@ -109,13 +226,13 @@ function VoiceAsrCard({
       <View style={styles.voiceHead}>
         <Text style={styles.voiceTitle}>语音转文字 · 自用 API Key（可选）</Text>
         <Pill>
-          <Text style={[styles.voiceBadge, current?.hasApiKey && { color: c.ok }]}>
-            {current?.hasApiKey ? '已启用直录' : '默认系统弹窗'}
+          <Text style={[styles.voiceBadge, badgeActive && { color: c.ok }]}>
+            {badgeLabel}
           </Text>
         </Pill>
       </View>
       <Text style={styles.voiceSub}>
-        默认点击麦克风会唤起手机系统语音弹窗（免 Key）。如需应用内免弹窗高精转写，可填入自己的免费或付费语音 API Key（不影响当前对话模型）。
+        语音输入默认免 Key（支持系统语音或下方离线 SenseVoice）。若需应用内云端高精转写，可填第三方免费 Key；如已有 DeepSeek 对话 Key 会自动复用，无需重复填写。
       </Text>
 
       <View style={styles.presetRow}>
@@ -187,7 +304,12 @@ function VoiceAsrCard({
         style={styles.input}
       />
 
-      {err ? <Text style={styles.voiceErr}>{err}</Text> : null}
+      {err ? (
+        <VoiceFeedbackCard
+          feedback={classifyVoiceError(err, 'asr')}
+          onDismiss={() => setErr(null)}
+        />
+      ) : null}
       {status ? <Text style={styles.voiceOk}>{status}</Text> : null}
 
       <View style={styles.voiceActions}>
@@ -225,8 +347,18 @@ function OfflineAsrCard({ status }: { status: OfflineAsrStatus | null }): React.
   const totalMb = ((status?.totalBytes || 239_233_841) / (1024 * 1024)).toFixed(0);
   const doneMb = ((status?.bytesDownloaded || 0) / (1024 * 1024)).toFixed(1);
 
+  const mirrorLabel = status?.mirrorLabel || '国内镜像';
+  const stageLabel =
+    status?.stage === 'downloading_tokens'
+      ? `正在从${mirrorLabel}下载词表文件…`
+      : status?.stage === 'verifying'
+        ? '下载完成，正在校验文件完整性 (SHA-256)…'
+        : `正在从${mirrorLabel}下载模型：${doneMb} MB / ${totalMb} MB (${progress}%)`;
+
   const badgeText = downloading
-    ? `下载中 ${progress}%`
+    ? status?.stage === 'verifying'
+      ? '校验中…'
+      : `下载中 ${progress}%`
     : installed && enabled
       ? '已启用'
       : installed
@@ -280,9 +412,7 @@ function OfflineAsrCard({ status }: { status: OfflineAsrStatus | null }): React.
               ]}
             />
           </View>
-          <Text style={styles.presetHint}>
-            正在下载模型与词表：{doneMb} MB / {totalMb} MB ({progress}%)
-          </Text>
+          <Text style={styles.presetHint}>{stageLabel}</Text>
           <View style={styles.voiceActions}>
             <Btn
               label="取消下载"
@@ -325,7 +455,12 @@ function OfflineAsrCard({ status }: { status: OfflineAsrStatus | null }): React.
         </View>
       ) : null}
 
-      {status?.error ? <Text style={styles.voiceErr}>{status.error}</Text> : null}
+      {status?.error ? (
+        <VoiceFeedbackCard
+          feedback={classifyVoiceError(status.error, 'offline-download')}
+          onAction={() => void store.downloadOfflineAsrModel()}
+        />
+      ) : null}
     </View>
   );
 }
@@ -454,5 +589,59 @@ const createStyles = ({ palette: c }: Theme) =>
       alignItems: 'center',
       gap: 10,
       paddingTop: 2,
+    },
+    overviewRows: {
+      gap: 10,
+    },
+    overviewRow: {
+      flexDirection: 'row',
+      alignItems: 'flex-start',
+      gap: 10,
+    },
+    overviewIcon: {
+      width: 28,
+      height: 28,
+      borderRadius: 14,
+      alignItems: 'center',
+      justifyContent: 'center',
+      marginTop: 1,
+    },
+    overviewBody: {
+      flex: 1,
+      gap: 2,
+    },
+    overviewTop: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 8,
+    },
+    overviewLabel: {
+      color: c.text,
+      fontSize: 13,
+      fontWeight: '600',
+    },
+    overviewStatus: {
+      fontSize: 12,
+      fontWeight: '600',
+    },
+    overviewDetail: {
+      color: c.textDim,
+      fontSize: 12,
+      lineHeight: 17,
+    },
+    overviewDivider: {
+      height: StyleSheet.hairlineWidth,
+      backgroundColor: c.border,
+    },
+    overviewLinkBtn: {
+      alignSelf: 'flex-start',
+      marginTop: 4,
+      paddingVertical: 2,
+    },
+    overviewLinkText: {
+      color: c.blue,
+      fontSize: 12,
+      fontWeight: '600',
     },
   });

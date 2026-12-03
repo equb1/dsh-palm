@@ -42,7 +42,16 @@ export async function stopAudioPlayback(): Promise<boolean> {
   return false;
 }
 
+export interface AudioPlaybackStateEvent {
+  state: 'playing' | 'ended';
+  turnId?: string;
+}
+
 export function onAudioPlaybackEnded(_listener: () => void): () => void {
+  return () => undefined;
+}
+
+export function onAudioPlaybackState(_listener: (event: AudioPlaybackStateEvent) => void): () => void {
   return () => undefined;
 }
 
@@ -103,7 +112,18 @@ export interface NativeTtsParams {
   timeoutMs?: number;
 }
 
+export interface NativeStreamTtsParams {
+  endpoint: string;
+  authHeader?: string;
+  text: string;
+  voiceId?: string;
+  turnId: string;
+  cacheKey: string;
+  timeoutMs?: number;
+}
+
 export const nativeSpeechHttpAvailable = false;
+export const nativeStreamingTtsAvailable = false;
 
 export async function uploadAudioMultipartNative(_params: NativeAsrUploadParams): Promise<string> {
   throw new Error('当前环境不支持原生音频上传');
@@ -111,6 +131,10 @@ export async function uploadAudioMultipartNative(_params: NativeAsrUploadParams)
 
 export async function synthesizeTtsToFileNative(_params: NativeTtsParams): Promise<string> {
   throw new Error('当前环境不支持原生语音合成下载');
+}
+
+export async function streamTtsAndPlayNative(_params: NativeStreamTtsParams): Promise<boolean> {
+  throw new Error('当前环境不支持原生流式语音朗读');
 }
 
 export interface OfflineAsrStatus {
@@ -123,6 +147,8 @@ export interface OfflineAsrStatus {
   totalBytes: number;
   loaded: boolean;
   error: string | null;
+  stage?: 'idle' | 'downloading_tokens' | 'downloading_model' | 'verifying';
+  mirrorLabel?: string | null;
 }
 
 export const offlineAsrAvailable = false;

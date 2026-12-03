@@ -26,10 +26,12 @@ import { engineTagForLink } from '../state/sessionList';
 import { Composer } from './Composer';
 import { shouldShowComposerPresets } from './composerPresets';
 import { ScreenshotPromptBanner } from './components';
+import { VoiceFeedbackCard } from './components/VoiceFeedbackCard';
 import { SmoothKeyboardAvoid } from './SmoothKeyboardAvoid';
 import { ModelSheet } from './ModelSheet';
 import { GeneratedFilesSheet } from './GeneratedFilesSheet';
 import { SessionMetricsModal } from './chat/SessionMetricsModal';
+import { TtsSetupModal } from './chat/TtsSetupModal';
 import {
   nextSuppressAutoScrollUntil,
   shouldSuppressAutoScroll,
@@ -119,6 +121,9 @@ function selectChatScreenState(state: StoreAppState) {
     error: state.error,
     speechSupported: state.speechSupported,
     speakingTurnId: state.speakingTurnId,
+    speakingPhase: state.speakingPhase,
+    ttsSetupModalOpen: state.ttsSetupModalOpen,
+    voiceFeedback: state.voiceFeedback,
     recordingVoice: state.recordingVoice,
     transcribingVoice: state.transcribingVoice,
     voicePartialText: state.voicePartialText,
@@ -153,6 +158,9 @@ function chatScreenStateEqual(a: ChatScreenSlice, b: ChatScreenSlice): boolean {
     a.error === b.error &&
     a.speechSupported === b.speechSupported &&
     a.speakingTurnId === b.speakingTurnId &&
+    a.speakingPhase === b.speakingPhase &&
+    a.ttsSetupModalOpen === b.ttsSetupModalOpen &&
+    a.voiceFeedback === b.voiceFeedback &&
     a.recordingVoice === b.recordingVoice &&
     a.transcribingVoice === b.transcribingVoice &&
     a.voicePartialText === b.voicePartialText &&
@@ -1242,6 +1250,14 @@ function ChatScreenInner({
     void store.toggleSpeakTurn(turnId, text);
   }, []);
 
+  React.useEffect(() => {
+    if (state.voiceFeedback?.tone !== 'info') return;
+    const timer = setTimeout(() => {
+      store.dismissVoiceFeedback();
+    }, 3500);
+    return () => clearTimeout(timer);
+  }, [state.voiceFeedback]);
+
   const handleRegenerateTurn = React.useCallback((userTurnId: string, userText: string): void => {
     void store.rewindAndRerun(userTurnId, userText);
   }, []);
@@ -1498,6 +1514,7 @@ function ChatScreenInner({
           onApproveNativePlan={!readOnly ? handleApproveNativePlan : undefined}
           speechSupported={state.speechSupported}
           speakingTurnId={state.speakingTurnId}
+          speakingPhase={state.speakingPhase}
           onToggleSpeak={handleToggleSpeak}
           isPastTurn={realIndex < turns.length - 1}
           interactiveDisabled={readOnly}
@@ -1533,6 +1550,7 @@ function ChatScreenInner({
       state.lastStreamActivityAt,
       state.speechSupported,
       state.speakingTurnId,
+      state.speakingPhase,
       timelineMeta,
       turnWindowStart,
       turns.length,
@@ -1947,6 +1965,16 @@ function ChatScreenInner({
           </View>
         </View>
 
+        <AnimatedBannerSlot visible={Boolean(state.voiceFeedback)} direction="bottom">
+          {state.voiceFeedback ? (
+            <VoiceFeedbackCard
+              feedback={state.voiceFeedback}
+              onDismiss={() => store.dismissVoiceFeedback()}
+              compact
+            />
+          ) : null}
+        </AnimatedBannerSlot>
+
         <AnimatedBannerSlot visible={Boolean(state.error)} direction="bottom">
           <View style={styles.errorCard}>
             <View style={styles.errorRow}>
@@ -2002,6 +2030,7 @@ function ChatScreenInner({
         </AnimatedBannerSlot>
 
         <ModelSheet />
+        <TtsSetupModal visible={state.ttsSetupModalOpen} />
         <SessionMetricsModal
           visible={metricsModalOpen}
           onClose={() => setMetricsModalOpen(false)}

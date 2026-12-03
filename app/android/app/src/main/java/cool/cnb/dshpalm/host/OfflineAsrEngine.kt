@@ -62,6 +62,9 @@ class OfflineAsrEngine(
     @Volatile private var bytesDownloaded = 0L
     @Volatile private var totalBytes = EXPECTED_MODEL_BYTES
     @Volatile private var lastError: String? = null
+    @Volatile private var downloadStage: String = STAGE_IDLE
+    @Volatile private var currentMirrorLabel: String? = null
+    @Volatile private var activeDownloadConn: HttpURLConnection? = null
 
     init {
         activeInstance = WeakReference(this)
@@ -90,16 +93,19 @@ class OfflineAsrEngine(
     fun statusMap(): WritableMap {
         val installed = isInstalled()
         val enabled = isEnabled()
+        val isDownloading = downloading.get()
         return Arguments.createMap().apply {
             putBoolean("installed", installed)
             putBoolean("enabled", enabled)
             putBoolean("readyForUse", installed && enabled)
-            putBoolean("downloading", downloading.get())
-            putInt("progress", if (installed && !downloading.get()) 100 else progressPct)
-            putDouble("bytesDownloaded", (if (installed && !downloading.get()) modelFile().length() else bytesDownloaded).toDouble())
+            putBoolean("downloading", isDownloading)
+            putInt("progress", if (installed && !isDownloading) 100 else progressPct)
+            putDouble("bytesDownloaded", (if (installed && !isDownloading) modelFile().length() else bytesDownloaded).toDouble())
             putDouble("totalBytes", totalBytes.toDouble())
             putBoolean("loaded", recognizer != null)
             putString("error", lastError)
+            putString("stage", if (isDownloading) downloadStage else STAGE_IDLE)
+            putString("mirrorLabel", if (isDownloading) currentMirrorLabel else null)
         }
     }
 
@@ -119,33 +125,48 @@ class OfflineAsrEngine(
         }
         cancelRequested.set(false)
         lastError = null
-        progressPct = 0
-        bytesDownloaded = 0L
+        val existingPart = File(modelDir(), "$MODEL_FILE_NAME.part")
+        val initialBytes = if (existingPart.isFile && existingPart.length() in 1L..EXPECTED_MODEL_BYTES) {
+            existingPart.length()
+        } else {
+            0L
+        }
+        bytesDownloaded = initialBytes
         totalBytes = EXPECTED_MODEL_BYTES
+        progressPct = ((initialBytes * 100L) / EXPECTED_MODEL_BYTES).toInt().coerceIn(0, 99)
+        downloadStage = STAGE_TOKENS
+        currentMirrorLabel = MODEL_MIRRORS.first().label
         emitStatus()
 
         downloadExecutor.execute {
+            val dir = modelDir().apply { mkdirs() }
+            val tokensPart = File(dir, "$TOKENS_FILE_NAME.part")
+            val modelPart = File(dir, "$MODEL_FILE_NAME.part")
             try {
-                val dir = modelDir().apply { mkdirs() }
-                val tokensTmp = File(dir, "$TOKENS_FILE_NAME.tmp")
-                val modelTmp = File(dir, "$MODEL_FILE_NAME.tmp")
-                runCatching { tokensTmp.delete() }
-                runCatching { modelTmp.delete() }
+                // 校验剩余可用空间（模型 ~228MB + 缓冲余量 = 300MB，已下部分计入）
+                val neededBytes = (MIN_REQUIRED_FREE_BYTES - modelPart.length()).coerceAtLeast(80_000_000L)
+                if (dir.usableSpace in 1L until neededBytes) {
+                    throw IllegalStateException("手机可用存储空间不足（至少需要约 300 MB）")
+                }
 
+                downloadStage = STAGE_TOKENS
+                emitStatus()
                 downloadWithMirrors(
-                    urls = TOKENS_URLS,
-                    dest = tokensTmp,
-                    expectedBytes = null,
-                    expectedSha256 = null,
+                    mirrors = TOKENS_MIRRORS,
+                    dest = tokensPart,
+                    expectedBytes = EXPECTED_TOKENS_BYTES,
+                    expectedSha256 = EXPECTED_TOKENS_SHA256,
                     reportProgress = false,
                 )
                 if (cancelRequested.get()) {
                     throw IllegalStateException("已取消下载")
                 }
 
+                downloadStage = STAGE_MODEL
+                emitStatus()
                 downloadWithMirrors(
-                    urls = MODEL_URLS,
-                    dest = modelTmp,
+                    mirrors = MODEL_MIRRORS,
+                    dest = modelPart,
                     expectedBytes = EXPECTED_MODEL_BYTES,
                     expectedSha256 = EXPECTED_MODEL_SHA256,
                     reportProgress = true,
@@ -158,7 +179,7 @@ class OfflineAsrEngine(
                 val targetModel = modelFile()
                 targetTokens.delete()
                 targetModel.delete()
-                if (!tokensTmp.renameTo(targetTokens) || !modelTmp.renameTo(targetModel)) {
+                if (!tokensPart.renameTo(targetTokens) || !modelPart.renameTo(targetModel)) {
                     throw IllegalStateException("模型文件落盘重命名失败")
                 }
 
@@ -168,9 +189,15 @@ class OfflineAsrEngine(
                 lastError = null
             } catch (t: Throwable) {
                 lastError = if (cancelRequested.get()) "已取消下载" else (t.message ?: "模型下载失败")
-                runCatching { File(modelDir(), "$TOKENS_FILE_NAME.tmp").delete() }
-                runCatching { File(modelDir(), "$MODEL_FILE_NAME.tmp").delete() }
+                // 仅在取消/网络中断以外的校验失败时删除 .part；断点文件保留供下次 Range 续传
+                if (t.message?.contains("SHA-256") == true || t.message?.contains("大小不匹配") == true) {
+                    runCatching { modelPart.delete() }
+                    runCatching { tokensPart.delete() }
+                }
             } finally {
+                activeDownloadConn = null
+                downloadStage = STAGE_IDLE
+                currentMirrorLabel = null
                 downloading.set(false)
                 emitStatus()
             }
@@ -180,6 +207,9 @@ class OfflineAsrEngine(
 
     fun cancelDownload() {
         cancelRequested.set(true)
+        val conn = activeDownloadConn
+        activeDownloadConn = null
+        runCatching { conn?.disconnect() }
     }
 
     fun deleteModel(): Boolean {
@@ -189,30 +219,59 @@ class OfflineAsrEngine(
         lastError = null
         progressPct = 0
         bytesDownloaded = 0L
+        downloadStage = STAGE_IDLE
+        currentMirrorLabel = null
         val deleted = runCatching { modelDir().deleteRecursively() }.getOrDefault(false)
         emitStatus()
         return deleted || !isInstalled()
     }
 
     private fun downloadWithMirrors(
-        urls: List<String>,
+        mirrors: List<MirrorSource>,
         dest: File,
         expectedBytes: Long?,
         expectedSha256: String?,
         reportProgress: Boolean,
     ) {
-        var lastEx: Throwable? = null
-        for (url in urls) {
+        val errors = mutableListOf<String>()
+        for (mirror in mirrors) {
             if (cancelRequested.get()) throw IllegalStateException("已取消下载")
+            currentMirrorLabel = mirror.label
+            if (reportProgress) {
+                downloadStage = STAGE_MODEL
+            }
+            emitStatus()
             try {
-                downloadSingleUrl(url, dest, expectedBytes, expectedSha256, reportProgress)
+                downloadSingleUrl(mirror.url, dest, expectedBytes, expectedSha256, reportProgress)
                 return
             } catch (t: Throwable) {
-                lastEx = t
-                runCatching { dest.delete() }
+                if (cancelRequested.get()) throw IllegalStateException("已取消下载")
+                errors.add("${mirror.label}: ${t.message ?: t.javaClass.simpleName}")
+                // 只有完整性/大小校验失败时才删掉损坏的 .part；连接超时则保留已下载字节给下一个镜像续传
+                val isIntegrityErr = t.message?.contains("SHA-256") == true ||
+                    t.message?.contains("大小不匹配") == true
+                if (isIntegrityErr) {
+                    runCatching { dest.delete() }
+                }
             }
         }
-        throw lastEx ?: IllegalStateException("所有镜像源下载失败")
+        throw IllegalStateException(
+            if (errors.isNotEmpty()) errors.joinToString(" | ") else "所有镜像源下载失败",
+        )
+    }
+
+    private fun computeFileSha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(128 * 1024)
+        BufferedInputStream(FileInputStream(file)).use { input ->
+            while (true) {
+                if (cancelRequested.get()) throw IllegalStateException("已取消下载")
+                val n = input.read(buf)
+                if (n <= 0) break
+                digest.update(buf, 0, n)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
     private fun downloadSingleUrl(
@@ -222,42 +281,90 @@ class OfflineAsrEngine(
         expectedSha256: String?,
         reportProgress: Boolean,
     ) {
+        var existingLen = if (dest.isFile) dest.length() else 0L
+        if (expectedBytes != null && existingLen > expectedBytes) {
+            runCatching { dest.delete() }
+            existingLen = 0L
+        }
+
+        // 若断点文件字节数已齐，先直接校验 SHA-256，省去重复下载
+        if (expectedBytes != null && existingLen == expectedBytes) {
+            if (expectedSha256 != null) {
+                if (reportProgress) {
+                    downloadStage = STAGE_VERIFYING
+                    progressPct = 99
+                    bytesDownloaded = existingLen
+                    emitStatus()
+                }
+                val actualHash = computeFileSha256(dest)
+                if (actualHash.equals(expectedSha256, ignoreCase = true)) {
+                    return
+                }
+                runCatching { dest.delete() }
+                existingLen = 0L
+                if (reportProgress) {
+                    downloadStage = STAGE_MODEL
+                    emitStatus()
+                }
+            } else {
+                return
+            }
+        }
+
         var currentUrl = urlString
         var conn: HttpURLConnection? = null
         try {
-            for (hop in 0..5) {
+            var responseCode = 0
+            for (hop in 0..6) {
+                if (cancelRequested.get()) throw IllegalStateException("已取消下载")
                 conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
                     instanceFollowRedirects = false
-                    connectTimeout = 20_000
+                    connectTimeout = 15_000
                     readTimeout = 45_000
                     setRequestProperty("User-Agent", "Crabstack-Android/1.0")
+                    if (existingLen > 0L) {
+                        setRequestProperty("Range", "bytes=$existingLen-")
+                    }
                 }
-                val code = conn.responseCode
-                if (code in 300..399) {
+                activeDownloadConn = conn
+                responseCode = conn.responseCode
+                if (responseCode in 300..399) {
                     val loc = conn.getHeaderField("Location") ?: break
                     currentUrl = URL(URL(currentUrl), loc).toString()
                     conn.disconnect()
                     continue
                 }
-                if (code !in 200..299) {
-                    throw IllegalStateException("HTTP $code")
+                if (responseCode == 416 && existingLen > 0L) {
+                    // Range 越界，清空重来
+                    conn.disconnect()
+                    runCatching { dest.delete() }
+                    existingLen = 0L
+                    continue
+                }
+                if (responseCode !in 200..299) {
+                    throw IllegalStateException("HTTP $responseCode")
                 }
                 break
             }
             val activeConn = conn ?: throw IllegalStateException("无法建立连接")
+            val isResumed = responseCode == HttpURLConnection.HTTP_PARTIAL && existingLen > 0L
+            val startOffset = if (isResumed) existingLen else 0L
             val contentLen = activeConn.contentLengthLong
-            if (reportProgress && contentLen > 0L) {
-                totalBytes = contentLen
+            if (reportProgress) {
+                totalBytes = when {
+                    expectedBytes != null && expectedBytes > 0L -> expectedBytes
+                    contentLen > 0L -> startOffset + contentLen
+                    else -> EXPECTED_MODEL_BYTES
+                }
             }
 
-            val digest = if (expectedSha256 != null) MessageDigest.getInstance("SHA-256") else null
             val buffer = ByteArray(64 * 1024)
-            var total = 0L
+            var total = startOffset
             var lastEmitAt = 0L
             var lastPct = -1
 
             BufferedInputStream(activeConn.inputStream).use { input ->
-                FileOutputStream(dest).use { output ->
+                FileOutputStream(dest, isResumed).use { output ->
                     while (true) {
                         if (cancelRequested.get()) {
                             throw IllegalStateException("已取消下载")
@@ -265,7 +372,6 @@ class OfflineAsrEngine(
                         val n = input.read(buffer)
                         if (n <= 0) break
                         output.write(buffer, 0, n)
-                        digest?.update(buffer, 0, n)
                         total += n
                         if (reportProgress) {
                             bytesDownloaded = total
@@ -286,13 +392,20 @@ class OfflineAsrEngine(
             if (expectedBytes != null && total != expectedBytes) {
                 throw IllegalStateException("文件大小不匹配（实收 $total，预期 $expectedBytes）")
             }
-            if (digest != null && expectedSha256 != null) {
-                val actualHash = digest.digest().joinToString("") { "%02x".format(it) }
+            if (expectedSha256 != null) {
+                if (reportProgress) {
+                    downloadStage = STAGE_VERIFYING
+                    progressPct = 99
+                    bytesDownloaded = total
+                    emitStatus()
+                }
+                val actualHash = computeFileSha256(dest)
                 if (!actualHash.equals(expectedSha256, ignoreCase = true)) {
-                    throw IllegalStateException("SHA-256 校验失败")
+                    throw IllegalStateException("SHA-256 校验失败（预期 ${expectedSha256.take(12)}，实际 ${actualHash.take(12)}）")
                 }
             }
         } finally {
+            if (activeDownloadConn === conn) activeDownloadConn = null
             runCatching { conn?.disconnect() }
         }
     }
@@ -464,22 +577,57 @@ class OfflineAsrEngine(
         runCatching { idleScheduler.shutdownNow() }
     }
 
+    private data class MirrorSource(val label: String, val url: String)
+
     companion object {
         private const val MODEL_FILE_NAME = "model.int8.onnx"
         private const val TOKENS_FILE_NAME = "tokens.txt"
         private const val PREF_ENABLED = "offlineAsrEnabled"
         private const val IDLE_UNLOAD_MINUTES = 5L
+        private const val MIN_REQUIRED_FREE_BYTES = 300_000_000L
+
+        private const val STAGE_IDLE = "idle"
+        private const val STAGE_TOKENS = "downloading_tokens"
+        private const val STAGE_MODEL = "downloading_model"
+        private const val STAGE_VERIFYING = "verifying"
+
+        // 与 dsh-Go voice_model_assets.dart 及 HuggingFace LFS 实测完全一致的字节数与 SHA-256
         private const val EXPECTED_MODEL_BYTES = 239_233_841L
         private const val EXPECTED_MODEL_SHA256 =
-            "c45ba1d6a13329c4aca1dc118cabdc643ca09cb8192abb979648dd68f9917323"
+            "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51"
+        private const val EXPECTED_TOKENS_BYTES = 315_894L
+        private const val EXPECTED_TOKENS_SHA256 =
+            "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc"
 
-        private val MODEL_URLS = listOf(
-            "https://hf-mirror.com/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/model.int8.onnx",
-            "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/model.int8.onnx",
+        private const val MODELSCOPE_REV = "73eca47697f980daa3d16112404174b6b950b514"
+
+        private val MODEL_MIRRORS = listOf(
+            MirrorSource(
+                "魔搭国内镜像",
+                "https://www.modelscope.cn/models/pengzhendong/sherpa-onnx-sense-voice-zh-en-ja-ko-yue/resolve/$MODELSCOPE_REV/model.int8.onnx",
+            ),
+            MirrorSource(
+                "HF 镜像",
+                "https://hf-mirror.com/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/model.int8.onnx",
+            ),
+            MirrorSource(
+                "Hugging Face",
+                "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/model.int8.onnx",
+            ),
         )
-        private val TOKENS_URLS = listOf(
-            "https://hf-mirror.com/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/tokens.txt",
-            "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/tokens.txt",
+        private val TOKENS_MIRRORS = listOf(
+            MirrorSource(
+                "魔搭国内镜像",
+                "https://www.modelscope.cn/models/pengzhendong/sherpa-onnx-sense-voice-zh-en-ja-ko-yue/resolve/$MODELSCOPE_REV/tokens.txt",
+            ),
+            MirrorSource(
+                "HF 镜像",
+                "https://hf-mirror.com/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/tokens.txt",
+            ),
+            MirrorSource(
+                "Hugging Face",
+                "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/tokens.txt",
+            ),
         )
 
         @Volatile private var activeInstance: WeakReference<OfflineAsrEngine>? = null

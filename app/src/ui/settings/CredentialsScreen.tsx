@@ -3,6 +3,7 @@ import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-
 
 import { store, useStore } from '../useStore';
 import { Btn, IconButton, Pill } from '../parts';
+import { DeepSeekVoicePicker } from '../components/DeepSeekVoicePicker';
 import { SmoothKeyboardAvoid, useKeyboardScrollAssist } from '../SmoothKeyboardAvoid';
 import { radius, space, topInset, useTheme, useThemedStyles, type Theme } from '../theme';
 
@@ -22,7 +23,7 @@ export function CredentialsScreen({ onClose }: { onClose: () => void }): React.R
   const [key, setKey] = React.useState('');
   const [saved, setSaved] = React.useState(false);
   const status = state.credentials[REF];
-  const configured = status?.configured === true;
+  const configured = status?.configured === true || state.hasDeepSeekKey;
   const isLight = state.engineKind === 'light';
   /** 未配置时直接展开输入框方便填 Key；已配置时默认收起 */
   const [showKey, setShowKey] = React.useState(!configured);
@@ -78,8 +79,8 @@ export function CredentialsScreen({ onClose }: { onClose: () => void }): React.R
               <>
                 <Text style={styles.hint}>
                   {isLight
-                    ? '快速模式下 API Key 加密存在本机，保存后直接生效于对话模型以及 DeepSeek 语音输入/朗读。'
-                    : '完整模式下 Key 存在宿主上（连电脑时存在电脑，本机模式下存在这台手机），并同步解锁 DeepSeek 语音输入与朗读。'}
+                    ? '只需配置一次 DeepSeek sk-... Key：自动加密保存在本机，并在快速模式、完整模式与 DeepSeek 语音朗读/输入间全模式同步。'
+                    : '只需配置一次 DeepSeek sk-... Key：写入当前宿主并同步至本机安全存储，切换快速模式与使用语音朗读时无需重复填写。'}
                 </Text>
                 <TextInput
                   style={styles.input}
@@ -112,8 +113,10 @@ export function CredentialsScreen({ onClose }: { onClose: () => void }): React.R
               <>
                 <Text style={styles.hint}>
                   {configured
-                    ? '已配置。换 Key 或清除都在这里；账号登录正常时用不到它。'
-                    : '没有账号授权时，也可以直接填一个 DeepSeek API Key。'}
+                    ? state.hasDeepSeekKey
+                      ? '已配置且已全模式同步（快速模式 / 完整模式 / 语音朗读共用同一把 Key）。'
+                      : '当前仅宿主侧已存旧版 Key；如需在快速模式与语音朗读中自动复用，点下方「更换 API Key」重新粘贴保存一次即可。'
+                    : '配置标准 DeepSeek API Key 后，可用于对话模型以及官方语音朗读。'}
                 </Text>
                 <View style={styles.actions}>
                   <Btn
@@ -125,6 +128,10 @@ export function CredentialsScreen({ onClose }: { onClose: () => void }): React.R
               </>
             )}
           </View>
+
+          {state.hasDeepSeekKey ? (
+            <DeepSeekVoicePicker value={state.ttsVoice} />
+          ) : null}
 
           {Boolean(state.error) ? (
             <Pressable onPress={() => store.clearError()}>
