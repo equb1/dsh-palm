@@ -1,7 +1,7 @@
 import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { type PlanTurnLifecycle } from '../../lib/planMode';
+import { type ExecutionWalkthroughSummary, type PlanTurnLifecycle } from '../../lib/planMode';
 import { BrandIcon } from '../components/BrandIcon';
 import { MarkdownView } from '../MarkdownView';
 import { radius, space, useTheme, useThemedStyles, type Theme } from '../theme';
@@ -18,9 +18,15 @@ function extractPlanPreview(text: string): { text: string; totalLines: number; t
   return { text: `${preview}\n…`, totalLines: nonEmpty.length, truncated: true };
 }
 
+function fileBasename(path: string): string {
+  const parts = path.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] ?? path;
+}
+
 /**
- * Plan 模式独立计划卡片：将计划回合与普通正文区分开，
- * 避免长计划刷屏，并支持一键进入独立审查窗口或直接批准执行。
+ * Plan 模式非阻塞产物卡片（对标 Antigravity）：
+ * - 行内结构化预览，不强制全屏遮罩阻塞对话；
+ * - 支持查看全文、仅保留方案（不执行并立即解阻）、批准并执行，以及已保留后的二次执行。
  */
 export const PlanCard = React.memo(function PlanCard({
   text,
@@ -33,6 +39,8 @@ export const PlanCard = React.memo(function PlanCard({
   onMorphStart,
   onOpenReview,
   onApprove,
+  onKeepOnly,
+  onExecuteKept,
 }: {
   text: string;
   approved?: boolean;
@@ -44,6 +52,8 @@ export const PlanCard = React.memo(function PlanCard({
   onMorphStart?: () => void;
   onOpenReview: () => void;
   onApprove?: () => void;
+  onKeepOnly?: () => void;
+  onExecuteKept?: () => void;
 }): React.ReactElement {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
@@ -51,9 +61,11 @@ export const PlanCard = React.memo(function PlanCard({
     status ?? (streaming ? 'streaming' : approved ? 'approved' : superseded ? 'superseded' : 'pending');
   const isStreaming = resolvedStatus === 'streaming';
   const isApproved = resolvedStatus === 'approved';
+  const isKept = resolvedStatus === 'kept';
   const isSuperseded = resolvedStatus === 'superseded';
-  const canApprove = resolvedStatus === 'pending' && Boolean(onApprove);
-  const approveMotion = useCollapsibleMotion(canApprove, 42);
+  const isPending = resolvedStatus === 'pending';
+  const canApprove = isPending && Boolean(onApprove);
+  const approveMotion = useCollapsibleMotion(canApprove, 44);
   const prevCanApproveRef = React.useRef(canApprove);
   React.useEffect(() => {
     if (prevCanApproveRef.current && !canApprove) {
@@ -77,37 +89,47 @@ export const PlanCard = React.memo(function PlanCard({
 
   return (
     <CardEntrance animate={animateEntrance}>
-      <View style={[styles.card, (isApproved || isSuperseded) && styles.cardMuted]}>
+      <View style={[styles.card, (isApproved || isSuperseded || isKept) && styles.cardMuted]}>
       <View style={styles.header}>
         <View style={styles.titleRow}>
           <View
             style={[
               styles.iconBox,
               isApproved && styles.iconBoxApproved,
-              isSuperseded && styles.iconBoxSuperseded,
+              (isSuperseded || isKept) && styles.iconBoxSuperseded,
             ]}
           >
             <BrandIcon
-              name={isApproved ? 'check' : 'layers'}
+              name={isApproved ? 'check' : isKept ? 'fileText' : 'layers'}
               size={14}
-              color={isApproved ? palette.ok : isSuperseded ? palette.textDim : palette.blue}
+              color={
+                isApproved
+                  ? palette.ok
+                  : isKept
+                    ? palette.text
+                    : isSuperseded
+                      ? palette.textDim
+                      : palette.blue
+              }
               strokeWidth={2}
             />
           </View>
           <View style={{ flex: 1 }}>
             <Text style={styles.title}>
-              {isStreaming ? '正在制定执行计划…' : '执行计划'}
+              {isStreaming ? '正在起草方案…' : '计划 / 评估方案'}
             </Text>
             <Text style={styles.meta}>
               {isStreaming
                 ? preview.totalLines > 0
                   ? `已起草 ${preview.totalLines} 行 · ${text.trim().length} 字`
-                  : '正在整理可执行步骤，完成后将弹出确认窗口'
+                  : '正在整理方案与清单，完成后将保留在对话中'
                 : isApproved
                   ? '已批准并进入执行 · 可随时回看'
-                  : isSuperseded
-                    ? '已有修订版 · 当前版本仅保留回看'
-                    : `共 ${Math.max(1, preview.totalLines)} 行 · 确认后再执行`}
+                  : isKept
+                    ? '已保留方案（暂不执行）· 会话已可自由继续'
+                    : isSuperseded
+                      ? '已有更新版本 · 当前版本仅保留回看'
+                      : `共 ${Math.max(1, preview.totalLines)} 行 · 直接发消息可修订，不阻塞对话`}
             </Text>
           </View>
         </View>
@@ -116,9 +138,11 @@ export const PlanCard = React.memo(function PlanCard({
             styles.badge,
             isApproved
               ? styles.badgeOk
-              : isSuperseded
-                ? styles.badgeSuperseded
-                : styles.badgePending,
+              : isKept
+                ? styles.badgeKept
+                : isSuperseded
+                  ? styles.badgeSuperseded
+                  : styles.badgePending,
           ]}
         >
           <Text
@@ -126,56 +150,89 @@ export const PlanCard = React.memo(function PlanCard({
               styles.badgeText,
               isApproved
                 ? styles.badgeTextOk
-                : isSuperseded
-                  ? styles.badgeTextSuperseded
-                  : styles.badgeTextPending,
+                : isKept
+                  ? styles.badgeTextKept
+                  : isSuperseded
+                    ? styles.badgeTextSuperseded
+                    : styles.badgeTextPending,
             ]}
           >
-            {isStreaming ? '生成中' : isApproved ? '已批准' : isSuperseded ? '已修改' : '待确认'}
+            {isStreaming
+              ? '生成中'
+              : isApproved
+                ? '已批准'
+                : isKept
+                  ? '已保留'
+                  : isSuperseded
+                    ? '已更新'
+                    : '待确认'}
           </Text>
         </View>
       </View>
 
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={isStreaming ? '实时查看执行计划草稿' : '查看完整执行计划'}
+        accessibilityLabel={isStreaming ? '实时查看方案草稿' : '查看完整方案'}
         onPress={onOpenReview}
         style={({ pressed }) => [styles.previewWrap, pressed && { opacity: 0.82 }]}
       >
         {isStreaming ? (
           <Text style={styles.streamingHint}>
             {preview.totalLines > 0
-              ? `方案已在独立计划窗口实时生成（已起草 ${preview.totalLines} 行 · ${text.trim().length} 字），点击可打开窗口查看…`
-              : '正在独立计划窗口构思可执行步骤，稍候可直接在窗口内确认或修改…'}
+              ? `方案正在生成（已起草 ${preview.totalLines} 行 · ${text.trim().length} 字），点击可展开全文阅读…`
+              : '正在分析并整理可执行方案或评估清单…'}
           </Text>
         ) : preview.text ? (
           <MarkdownView text={preview.text} fontScale={fontScale} selectable={false} />
         ) : (
-          <Text style={styles.streamingHint}>点击打开独立窗口查看执行计划…</Text>
+          <Text style={styles.streamingHint}>点击打开全文窗口查看方案详情…</Text>
         )}
         {!isStreaming && preview.truncated ? (
-          <Text style={styles.expandHint}>点击打开独立窗口阅读完整计划 ›</Text>
+          <Text style={styles.expandHint}>点击打开全文窗口阅读完整内容 ›</Text>
         ) : null}
       </Pressable>
 
       <View style={styles.actionsWrap}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={isStreaming ? '实时查看草稿' : '查看完整计划'}
-          onPress={onOpenReview}
-          style={({ pressed }) => [styles.secondaryBtn, pressed && { opacity: 0.72 }]}
-        >
-          <BrandIcon name="fileText" size={14} color={palette.text} />
-          <Text style={styles.secondaryText}>
-            {isStreaming
-              ? '实时查看草稿'
-              : isApproved
-                ? '查看计划详情'
-                : isSuperseded
-                  ? '查看旧版计划'
-                  : '独立窗口查看'}
-          </Text>
-        </Pressable>
+        <View style={styles.actions}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={isStreaming ? '实时查看草稿' : '查看完整方案'}
+            onPress={onOpenReview}
+            style={({ pressed }) => [styles.secondaryBtn, pressed && { opacity: 0.72 }]}
+          >
+            <BrandIcon name="fileText" size={14} color={palette.text} />
+            <Text style={styles.secondaryText}>
+              {isStreaming
+                ? '实时查看'
+                : isApproved
+                  ? '查看方案详情'
+                  : isSuperseded
+                    ? '查看旧版方案'
+                    : '查看全文'}
+            </Text>
+          </Pressable>
+          {isPending && onKeepOnly ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="仅保留方案，暂不执行"
+              onPress={onKeepOnly}
+              style={({ pressed }) => [styles.secondaryBtn, pressed && { opacity: 0.72 }]}
+            >
+              <Text style={styles.secondaryText}>仅保留方案</Text>
+            </Pressable>
+          ) : null}
+          {isKept && onExecuteKept ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="按此方案执行"
+              onPress={onExecuteKept}
+              style={({ pressed }) => [styles.secondaryBtn, pressed && { opacity: 0.72 }]}
+            >
+              <BrandIcon name="check" size={14} color={palette.blue} strokeWidth={2.2} />
+              <Text style={[styles.secondaryText, { color: palette.blue }]}>按此方案执行</Text>
+            </Pressable>
+          ) : null}
+        </View>
         <CollapsibleReveal motion={approveMotion} innerStyle={styles.approveSlotInner}>
           {onApprove ? (
             <Pressable
@@ -192,6 +249,72 @@ export const PlanCard = React.memo(function PlanCard({
       </View>
       </View>
     </CardEntrance>
+  );
+});
+
+/**
+ * 计划执行完成报告（Walkthrough）轻量产物卡：
+ * 零额外大模型轮次，基于本次执行回合的工具块与最终总结生成紧凑验收入口，
+ * 点击直接打开统一全屏文档窗阅读与复制。
+ */
+export const WalkthroughCard = React.memo(function WalkthroughCard({
+  summary,
+  onOpenReport,
+}: {
+  summary: ExecutionWalkthroughSummary;
+  onOpenReport: () => void;
+}): React.ReactElement {
+  const { palette } = useTheme();
+  const styles = useThemedStyles(createStyles);
+  const shownFiles = summary.touchedFiles.slice(0, 3);
+  const extraFiles = Math.max(0, summary.touchedFiles.length - shownFiles.length);
+  const metaParts: string[] = [];
+  if (summary.toolCount > 0) metaParts.push(`执行 ${summary.toolCount} 次工具`);
+  if (summary.touchedFiles.length > 0) metaParts.push(`涉及 ${summary.touchedFiles.length} 个文件`);
+  metaParts.push(`总结 ${summary.lineCount} 行`);
+
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel="查看完整执行完成报告"
+      onPress={onOpenReport}
+      style={({ pressed }) => [styles.walkthroughCard, pressed && { opacity: 0.84 }]}
+    >
+      <View style={styles.header}>
+        <View style={styles.titleRow}>
+          <View style={[styles.iconBox, styles.iconBoxApproved]}>
+            <BrandIcon name="check" size={14} color={palette.ok} strokeWidth={2.2} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.title}>执行完成报告</Text>
+            <Text style={styles.meta}>{metaParts.join(' · ')}</Text>
+          </View>
+        </View>
+        <View style={[styles.badge, styles.badgeOk]}>
+          <Text style={[styles.badgeText, styles.badgeTextOk]}>已完成</Text>
+        </View>
+      </View>
+      {shownFiles.length > 0 ? (
+        <View style={styles.fileChipRow}>
+          {shownFiles.map((file) => (
+            <View key={file} style={styles.fileChip}>
+              <Text style={styles.fileChipText} numberOfLines={1}>
+                {fileBasename(file)}
+              </Text>
+            </View>
+          ))}
+          {extraFiles > 0 ? (
+            <View style={styles.fileChip}>
+              <Text style={styles.fileChipText}>+{extraFiles}</Text>
+            </View>
+          ) : null}
+        </View>
+      ) : null}
+      <View style={styles.walkthroughFooter}>
+        <BrandIcon name="fileText" size={13} color={palette.blue} />
+        <Text style={styles.walkthroughLink}>打开独立窗口查看完整报告 ›</Text>
+      </View>
+    </Pressable>
   );
 });
 
@@ -258,6 +381,9 @@ const createStyles = ({ palette: c }: Theme) =>
     badgeSuperseded: {
       backgroundColor: c.glassStrong,
     },
+    badgeKept: {
+      backgroundColor: c.glassStrong,
+    },
     badgeText: {
       fontSize: 11,
       fontWeight: '600',
@@ -270,6 +396,46 @@ const createStyles = ({ palette: c }: Theme) =>
     },
     badgeTextSuperseded: {
       color: c.textDim,
+    },
+    badgeTextKept: {
+      color: c.text,
+    },
+    walkthroughCard: {
+      marginTop: 4,
+      borderRadius: radius.lg,
+      backgroundColor: c.bgElevated,
+      borderWidth: 1,
+      borderColor: c.border,
+      padding: space.md,
+      gap: 8,
+    },
+    fileChipRow: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 6,
+    },
+    fileChip: {
+      paddingHorizontal: 8,
+      paddingVertical: 3,
+      borderRadius: radius.sm,
+      backgroundColor: c.glass,
+      maxWidth: 150,
+    },
+    fileChipText: {
+      color: c.textDim,
+      fontSize: 11,
+      fontWeight: '500',
+    },
+    walkthroughFooter: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      paddingTop: 2,
+    },
+    walkthroughLink: {
+      color: c.blue,
+      fontSize: 12.5,
+      fontWeight: '600',
     },
     previewWrap: {
       backgroundColor: c.glass,

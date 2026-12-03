@@ -188,7 +188,10 @@ import {
 } from './approvalDedupe';
 import { isThemeMode, type ThemeMode } from '../ui/theme/presets';
 import {
+  PLAN_KEPT_RESOLUTION_MARKER,
   buildPlanPrompt,
+  findPendingPlanReviewApproval,
+  isWaitingOnlyForPlanReview,
   resolvePlanModePermissionForEngine,
 } from '../lib/planMode';
 import type { AttachmentEngine, AttachmentKind, IntakeSource } from '../lib/attachments/types';
@@ -4621,7 +4624,14 @@ export class Store {
 
   async send(
     text: string,
-    options: { skipRoute?: boolean; route?: RouteTurnResult; planOnly?: boolean; delivery?: 'steer' | 'queue' } = {},
+    options: {
+      skipRoute?: boolean;
+      route?: RouteTurnResult;
+      planOnly?: boolean;
+      delivery?: 'steer' | 'queue';
+      /** 当前仅停在原生 plan-review 等待确认时，把本次非执行消息自动转为 Keep planning 修订反馈，避免走 steer 死锁 */
+      keepPlanningOnReview?: boolean;
+    } = {},
   ): Promise<boolean> {
     const { currentId, detail } = this.state;
     const trimmed = text.trim();
@@ -4687,6 +4697,28 @@ export class Store {
       }
     }
     const physicalId = this.physicalIdFor(currentId);
+    // 非阻塞计划模式核心防死锁守卫：当会话仅因原生 exit_plan_mode（plan-review）停在 waiting_approval 时，
+    // 绝不把用户输入误送进 sessions.steer（DSH 的 steer 无法回答挂起的 exit_plan_mode 等待通道）。
+    const pendingPlanReview =
+      findPendingPlanReviewApproval(this.state.approvals, physicalId) ??
+      findPendingPlanReviewApproval(this.state.approvals, currentId);
+    const waitingOnlyPlanReview =
+      Boolean(pendingPlanReview) &&
+      (isWaitingOnlyForPlanReview(detail.status, this.state.approvals, physicalId) ||
+        isWaitingOnlyForPlanReview(detail.status, this.state.approvals, currentId));
+    if (pendingPlanReview && waitingOnlyPlanReview) {
+      if (options.keepPlanningOnReview === true && outgoing.length > 0 && stagedList.length === 0) {
+        try {
+          await this.answerPlanReview(pendingPlanReview.id, 'revise', outgoing);
+          return true;
+        } catch (err) {
+          this.fail(err);
+          return false;
+        }
+      }
+      await this.dismissPlanReview(pendingPlanReview.id, { exitPlanMode: false });
+    }
+    const latestDetail = this.state.detail && this.state.detail.id === currentId ? this.state.detail : detail;
     const pendingSeed =
       this.state.engineKind === 'remote' ? this.pendingRemoteSeeds.get(physicalId) : undefined;
     const pendingTitle = pendingSeed
@@ -4695,7 +4727,7 @@ export class Store {
     const wireText = pendingSeed
       ? `${pendingSeed}\n\n---\n\n以下是用户接续后的最新提问：\n${outgoing}`
       : outgoing;
-    const running = detail.status === 'running' || detail.status === 'waiting_approval';
+    const running = latestDetail.status === 'running' || latestDetail.status === 'waiting_approval';
     // 附件只传路径引用；文件早已由原生收件落进 workspace/uploads
     const files = stagedList.filter((item) => item.status === 'ready').map(toFileRef);
     this.patch({ busy: true, error: null });
@@ -4870,6 +4902,14 @@ export class Store {
     }
     try {
       const physicalId = this.physicalIdFor(currentId);
+      if (!active) {
+        const pendingPlan =
+          findPendingPlanReviewApproval(this.state.approvals, physicalId) ??
+          findPendingPlanReviewApproval(this.state.approvals, currentId);
+        if (pendingPlan) {
+          await this.dismissPlanReview(pendingPlan.id, { exitPlanMode: false });
+        }
+      }
       const res = await this.client.request('sessions.setPlanMode', {
         sessionId: physicalId,
         active,
@@ -4889,6 +4929,93 @@ export class Store {
     } catch {
       return false;
     }
+  }
+
+  /**
+   * 仅保留方案（不执行）：静默解除 DSH 原生 exit_plan_mode 阻塞等待（不消耗额外模型轮次），
+   * 将卡片标记为中性「已保留」产物态并立刻恢复会话空闲，按需一并退出原生计划模式。
+   */
+  async dismissPlanReview(
+    approvalId: string,
+    options: { exitPlanMode?: boolean } = {},
+  ): Promise<boolean> {
+    const { currentId } = this.state;
+    if (!this.client || !currentId) return false;
+    const link = this.linkForSession(currentId);
+    if (
+      this.state.detailReadOnlyEngine ||
+      (link && isConversationReadOnly(link, this.state.engine.mode))
+    ) {
+      return false;
+    }
+    const physicalId = this.physicalIdFor(currentId);
+    const snapshot = this.state.approvals[approvalId] ?? this.approvalSnapshot(approvalId);
+    const now = Date.now();
+    const resolvedPayload: ApprovalResolution = {
+      decision: 'reject',
+      by: 'user',
+      custom: PLAN_KEPT_RESOLUTION_MARKER,
+      at: now,
+    };
+    // 先登记 plan_kept 标记，防止 sessions.stop 触发的 cancelled 广播抢先覆盖卡片中性「已保留」状态
+    this.resolvedApprovalCache[approvalId] = resolvedPayload;
+    if (snapshot?.callId && snapshot.callId !== approvalId) {
+      this.resolvedApprovalCache[snapshot.callId] = resolvedPayload;
+    }
+    await this.client.request('sessions.stop', { sessionId: physicalId }).catch(() => undefined);
+    const nextApprovals = { ...this.state.approvals };
+    delete nextApprovals[approvalId];
+    if (snapshot?.callId) delete nextApprovals[snapshot.callId];
+    const hasOtherPendingForSession = Object.values(nextApprovals).some(
+      (a) =>
+        !a.resolution &&
+        (!a.sessionId || a.sessionId === physicalId || a.sessionId === currentId),
+    );
+
+    const resolvedDetail = this.markApprovalResolved(approvalId, resolvedPayload, { commit: false });
+    const baseDetail = resolvedDetail ?? this.state.detail;
+    let nextDetail: SessionDetail | undefined;
+    if (baseDetail && baseDetail.id === currentId) {
+      const finalizedTurns = baseDetail.turns.map((t) =>
+        t.status === 'streaming' ? { ...t, status: 'done' as const } : t,
+      );
+      nextDetail = {
+        ...baseDetail,
+        turns: finalizedTurns,
+        status: hasOtherPendingForSession ? 'waiting_approval' : 'idle',
+        updatedAt: now,
+        ...(baseDetail.planMode?.native && options.exitPlanMode !== false
+          ? { planMode: { ...baseDetail.planMode, active: false, pending: false } }
+          : {}),
+      };
+      this.rememberDetail(currentId, nextDetail);
+    }
+
+    if (!hasOtherPendingForSession) {
+      this.activeRun = null;
+      this.runStartedAt = null;
+      this.reportRunActive(false);
+    }
+    this.clearPendingSteers();
+    const statusPatch = this.syncSessionStatusInCaches(
+      currentId,
+      hasOtherPendingForSession ? 'waiting_approval' : 'idle',
+      now,
+    );
+    this.patch({
+      approvals: nextApprovals,
+      busy: false,
+      ...(nextDetail ? { detail: nextDetail } : {}),
+      ...statusPatch,
+    });
+    this.persistUiCache();
+
+    if (options.exitPlanMode !== false && baseDetail?.planMode?.native) {
+      await this.client
+        .request('sessions.setPlanMode', { sessionId: physicalId, active: false })
+        .catch(() => undefined);
+    }
+    return true;
   }
 
   /** P1-1: 回答 DSH 原生 exit_plan_mode 确认卡片（批准 'Approve' 或带反馈退回 'Keep planning'） */
@@ -9105,6 +9232,16 @@ export class Store {
           data.decision === 'approve' || data.decision === 'reject'
             ? data.decision
             : current?.resolution?.decision ?? 'reject';
+        const rawCustom = typeof data.custom === 'string' ? data.custom : undefined;
+        const cachedKept =
+          this.resolvedApprovalCache[approvalId]?.custom === PLAN_KEPT_RESOLUTION_MARKER ||
+          (current?.callId
+            ? this.resolvedApprovalCache[current.callId]?.custom === PLAN_KEPT_RESOLUTION_MARKER
+            : false) ||
+          current?.resolution?.custom === PLAN_KEPT_RESOLUTION_MARKER;
+        const resolvedCustom = cachedKept ? PLAN_KEPT_RESOLUTION_MARKER : rawCustom;
+        const isCancelledOrKept =
+          resolvedCustom === 'cancelled' || resolvedCustom === PLAN_KEPT_RESOLUTION_MARKER;
         const hadLive =
           approvalId in this.state.approvals ||
           Boolean(current?.callId && current.callId in this.state.approvals);
@@ -9113,7 +9250,7 @@ export class Store {
           {
             decision,
             ...(Array.isArray(data.selected) ? { selected: data.selected as string[] } : {}),
-            ...(typeof data.custom === 'string' ? { custom: data.custom } : {}),
+            ...(resolvedCustom ? { custom: resolvedCustom } : {}),
             by: typeof data.by === 'string' ? data.by : 'user',
             at: typeof data.at === 'number' ? data.at : Date.now(),
           },
@@ -9125,20 +9262,21 @@ export class Store {
           if (current?.callId) delete next[current.callId];
         }
         const baseDetail = resolvedDetail ?? this.state.detail;
-        const shouldFlipRunning = Boolean(
+        const shouldFlipStatus = Boolean(
           baseDetail && Object.keys(next).length === 0 && baseDetail.status === 'waiting_approval',
         );
         // 幂等去重：本地 resolveApproval/answerQuestion 已经完成单次原子更新时，服务端回执直接跳过避免二次重渲染
-        if (!hadLive && !resolvedDetail && !shouldFlipRunning) {
+        if (!hadLive && !resolvedDetail && !shouldFlipStatus) {
           return;
         }
         const nextDetail =
-          shouldFlipRunning && baseDetail
-            ? { ...baseDetail, status: 'running' as const }
+          shouldFlipStatus && baseDetail
+            ? { ...baseDetail, status: (isCancelledOrKept ? 'idle' : 'running') as 'idle' | 'running' }
             : resolvedDetail;
         this.patch({
           ...(hadLive ? { approvals: next } : {}),
           ...(nextDetail ? { detail: nextDetail } : {}),
+          ...(shouldFlipStatus && isCancelledOrKept ? { busy: false } : {}),
         });
         return;
       }
