@@ -31,6 +31,7 @@ import java.net.URL
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.pow
 import kotlin.math.sqrt
 import org.json.JSONObject
@@ -44,10 +45,12 @@ class HostAudio(
     private val onPlaybackDone: () -> Unit,
     private val onSpeechEvent: (WritableMap) -> Unit = {},
     private val onAudioAmplitude: (Float) -> Unit = {},
+    private val onPlaybackState: (WritableMap) -> Unit = {},
 ) {
     companion object {
         private const val TAG = "DshPalmAudio"
         private const val SAMPLE_RATE = 16_000
+        private const val TTS_PCM_SAMPLE_RATE = 24_000
         private const val MAX_BYTES = 8 * 1024 * 1024 - 44
         private const val MAX_DURATION_MS = 120_000L
     }
@@ -63,6 +66,7 @@ class HostAudio(
     @Volatile private var pcmTrack: AudioTrack? = null
     @Volatile private var pcmPlayThread: Thread? = null
     @Volatile private var activeTtsConn: HttpURLConnection? = null
+    private val ttsStreamEpoch = AtomicLong(0L)
 
     private data class WavInfo(
         val audioFormat: Int,
@@ -462,11 +466,21 @@ class HostAudio(
     }
 
     fun stopPlayback(promise: Promise) {
+        ttsStreamEpoch.incrementAndGet()
         val conn = activeTtsConn
         activeTtsConn = null
         runCatching { conn?.disconnect() }
         stopPlaybackInternal(notify = false)
         promise.resolve(true)
+    }
+
+    private fun emitPlaybackState(state: String, turnId: String) {
+        onPlaybackState(
+            Arguments.createMap().apply {
+                putString("state", state)
+                putString("turnId", turnId)
+            },
+        )
     }
 
     /**
@@ -594,6 +608,7 @@ class HostAudio(
                     put("text", text)
                     put("voice_id", voiceId.ifBlank { "stella" })
                     put("format", format.ifBlank { "wav" })
+                    put("filter_markdown", true)
                 }.toString().toByteArray(Charsets.UTF_8)
 
                 conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
@@ -697,6 +712,326 @@ class HostAudio(
         }, "dsh-audio-tts").start()
     }
 
+    /**
+     * 低延迟流式 DeepSeek TTS：
+     *  - 若本地已有同一文本+音色的 WAV 缓存，0ms 直接秒播；
+     *  - 否则以 `format: "pcm"` + `filter_markdown: true` 发起流式请求，收到首包（约 4KB / 80ms 音频）
+     *    立刻启动 24kHz 16-bit 单声道 AudioTrack(MODE_STREAM) 边下边播，同时在后台落盘 WAV 缓存供二次秒播。
+     *  - 仅在真正开始出声时向 JS 派发 `dshPalmAudioPlaybackState(playing)`，彻底消除“长时间无声却显示播放中”的割裂感。
+     */
+    fun streamTtsAndPlay(
+        endpoint: String,
+        authHeader: String?,
+        text: String,
+        voiceId: String,
+        turnId: String,
+        cacheKey: String,
+        timeoutMs: Int,
+        promise: Promise,
+    ) {
+        val myEpoch = ttsStreamEpoch.incrementAndGet()
+        val prevConn = activeTtsConn
+        activeTtsConn = null
+        runCatching { prevConn?.disconnect() }
+        stopPlaybackInternal(notify = false)
+
+        Thread({
+            var conn: HttpURLConnection? = null
+            var promiseSettled = false
+            var tmpPcmFile: File? = null
+            var tmpOut: BufferedOutputStream? = null
+            var track: AudioTrack? = null
+            var totalPcmBytes = 0L
+            var completedNaturally = false
+
+            fun resolveOnce(value: Boolean) {
+                if (!promiseSettled) {
+                    promiseSettled = true
+                    promise.resolve(value)
+                }
+            }
+
+            fun rejectOnce(code: String, message: String, cause: Throwable? = null) {
+                if (!promiseSettled) {
+                    promiseSettled = true
+                    if (cause != null) promise.reject(code, message, cause)
+                    else promise.reject(code, message)
+                }
+            }
+
+            try {
+                val dir = File(context.cacheDir, "tts").apply { mkdirs() }
+                val safeCacheKey = cacheKey.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(64).ifBlank { "tts" }
+                val cachedWav = File(dir, "tts_$safeCacheKey.wav")
+                if (cachedWav.exists() && cachedWav.length() > 44L) {
+                    val wavInfo = runCatching { inspectAndRepairWavFile(cachedWav) }.getOrNull()
+                    if (wavInfo != null && ttsStreamEpoch.get() == myEpoch) {
+                        cachedWav.setLastModified(System.currentTimeMillis())
+                        if (playWavWithAudioTrack(cachedWav, wavInfo)) {
+                            Log.i(TAG, "streamTtsAndPlay cache hit key=$safeCacheKey bytes=${cachedWav.length()}")
+                            emitPlaybackState("playing", turnId)
+                            resolveOnce(true)
+                            return@Thread
+                        }
+                    }
+                }
+
+                if (ttsStreamEpoch.get() != myEpoch) {
+                    resolveOnce(false)
+                    return@Thread
+                }
+
+                val timeout = timeoutMs.coerceIn(5_000, 120_000)
+                val payload = JSONObject().apply {
+                    put("text", text)
+                    put("voice_id", voiceId.ifBlank { "stella" })
+                    put("format", "pcm")
+                    put("filter_markdown", true)
+                }.toString().toByteArray(Charsets.UTF_8)
+
+                conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    doInput = true
+                    useCaches = false
+                    connectTimeout = minOf(timeout, 15_000)
+                    readTimeout = timeout
+                    setFixedLengthStreamingMode(payload.size)
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    if (!authHeader.isNullOrBlank()) {
+                        setRequestProperty("Authorization", authHeader)
+                    }
+                }
+                activeTtsConn = conn
+
+                conn.outputStream.use { out ->
+                    out.write(payload)
+                    out.flush()
+                }
+
+                if (ttsStreamEpoch.get() != myEpoch) {
+                    resolveOnce(false)
+                    return@Thread
+                }
+
+                val status = conn.responseCode
+                if (status !in 200..299) {
+                    val raw = conn.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                    val detail = extractApiErrorDetail(raw)
+                    rejectOnce("tts_http_$status", "语音合成失败（HTTP $status）：$detail")
+                    return@Thread
+                }
+
+                val contentType = conn.contentType.orEmpty()
+                if (
+                    contentType.contains("application/json", ignoreCase = true) ||
+                    contentType.contains("text/html", ignoreCase = true)
+                ) {
+                    val raw = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText().take(512) }
+                    val detail = extractApiErrorDetail(raw)
+                    rejectOnce("tts_invalid_body", "语音合成返回异常内容：$detail")
+                    return@Thread
+                }
+
+                val minBuf = AudioTrack.getMinBufferSize(
+                    TTS_PCM_SAMPLE_RATE,
+                    AudioFormat.CHANNEL_OUT_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                )
+                if (minBuf <= 0) {
+                    rejectOnce("tts_track_init", "设备音频输出通道不可用")
+                    return@Thread
+                }
+
+                val prebufferTarget = 4096
+                val prebuffer = ByteArray(prebufferTarget * 2)
+                var preLen = 0
+                val readBuf = ByteArray(4096)
+
+                conn.inputStream.use { input ->
+                    // 先攒齐首包（约 4KB / ~85ms 音频，或极短句子的全部音频），验证不是错误 JSON 后立刻开播
+                    while (preLen < prebufferTarget && ttsStreamEpoch.get() == myEpoch) {
+                        val n = input.read(prebuffer, preLen, prebuffer.size - preLen)
+                        if (n <= 0) break
+                        preLen += n
+                    }
+
+                    if (ttsStreamEpoch.get() != myEpoch) {
+                        resolveOnce(false)
+                        return@Thread
+                    }
+                    if (preLen <= 0) {
+                        rejectOnce("tts_empty", "语音合成返回音频为空")
+                        return@Thread
+                    }
+
+                    val headTrim = String(prebuffer, 0, minOf(preLen, 64), Charsets.UTF_8).trimStart()
+                    if (
+                        headTrim.startsWith("{") ||
+                        headTrim.startsWith("<!DOCTYPE", ignoreCase = true) ||
+                        headTrim.startsWith("<html", ignoreCase = true)
+                    ) {
+                        val rest = runCatching { input.bufferedReader(Charsets.UTF_8).readText().take(512) }.getOrDefault("")
+                        val detail = extractApiErrorDetail(headTrim + rest)
+                        rejectOnce("tts_invalid_body", "语音合成返回异常内容：$detail")
+                        return@Thread
+                    }
+
+                    // 若服务端忽略 format=pcm 仍返回了 RIFF/WAVE 头，跳过 WAV 头直接播内部 PCM
+                    var startOffset = 0
+                    if (
+                        preLen >= 44 &&
+                        prebuffer[0] == 'R'.code.toByte() &&
+                        prebuffer[1] == 'I'.code.toByte() &&
+                        prebuffer[2] == 'F'.code.toByte() &&
+                        prebuffer[3] == 'F'.code.toByte() &&
+                        prebuffer[8] == 'W'.code.toByte() &&
+                        prebuffer[9] == 'A'.code.toByte() &&
+                        prebuffer[10] == 'V'.code.toByte() &&
+                        prebuffer[11] == 'E'.code.toByte()
+                    ) {
+                        startOffset = 44
+                    }
+
+                    val builtTrack = AudioTrack.Builder()
+                        .setAudioAttributes(
+                            AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_MEDIA)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                .build(),
+                        )
+                        .setAudioFormat(
+                            AudioFormat.Builder()
+                                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                                .setSampleRate(TTS_PCM_SAMPLE_RATE)
+                                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                                .build(),
+                        )
+                        .setBufferSizeInBytes(maxOf(minBuf * 2, 16 * 1024))
+                        .setTransferMode(AudioTrack.MODE_STREAM)
+                        .build()
+
+                    track = builtTrack
+                    pcmTrack = builtTrack
+                    pcmPlayThread = Thread.currentThread()
+                    pcmPlaying.set(true)
+                    builtTrack.play()
+
+                    // 真正开始出声，立刻通知 JS 将按钮从「加载中…」切为「停止」
+                    emitPlaybackState("playing", turnId)
+                    resolveOnce(true)
+
+                    tmpPcmFile = File(dir, "tts_${safeCacheKey}_${myEpoch}.pcm.tmp")
+                    tmpOut = runCatching { BufferedOutputStream(FileOutputStream(tmpPcmFile!!), 16 * 1024) }.getOrNull()
+
+                    var carryByte = 0.toByte()
+                    var hasCarry = false
+
+                    fun writePcmChunk(src: ByteArray, offset: Int, length: Int) {
+                        if (length <= 0) return
+                        val chunk: ByteArray
+                        val total: Int
+                        if (hasCarry) {
+                            chunk = ByteArray(length + 1)
+                            chunk[0] = carryByte
+                            System.arraycopy(src, offset, chunk, 1, length)
+                            total = length + 1
+                            hasCarry = false
+                        } else {
+                            chunk = if (offset == 0 && length == src.size) src else src.copyOfRange(offset, offset + length)
+                            total = length
+                        }
+                        val usable = total - (total and 1)
+                        if (total and 1 == 1) {
+                            carryByte = chunk[total - 1]
+                            hasCarry = true
+                        }
+                        if (usable > 0) {
+                            val written = builtTrack.write(chunk, 0, usable, AudioTrack.WRITE_BLOCKING)
+                            if (written > 0) {
+                                totalPcmBytes += written
+                                runCatching { tmpOut?.write(chunk, 0, written) }
+                            }
+                        }
+                    }
+
+                    writePcmChunk(prebuffer, startOffset, preLen - startOffset)
+
+                    while (pcmPlaying.get() && ttsStreamEpoch.get() == myEpoch) {
+                        val n = input.read(readBuf)
+                        if (n <= 0) break
+                        writePcmChunk(readBuf, 0, n)
+                    }
+
+                    completedNaturally = pcmPlaying.get() && ttsStreamEpoch.get() == myEpoch && totalPcmBytes > 0L
+                }
+
+                runCatching { tmpOut?.flush() }
+                runCatching { tmpOut?.close() }
+                tmpOut = null
+
+                if (completedNaturally && tmpPcmFile != null && totalPcmBytes > 0L) {
+                    val finishedTmp = tmpPcmFile!!
+                    runCatching {
+                        wrapRawPcmAsWav(finishedTmp, sampleRate = TTS_PCM_SAMPLE_RATE)
+                        if (cachedWav.exists()) cachedWav.delete()
+                        if (!finishedTmp.renameTo(cachedWav)) {
+                            finishedTmp.copyTo(cachedWav, overwrite = true)
+                            finishedTmp.delete()
+                        }
+                        pruneOldTtsCache(dir)
+                    }
+                    tmpPcmFile = null
+                }
+
+                if (completedNaturally && track != null) {
+                    // MODE_STREAM 下调用 stop() 让 AudioTrack 播放完环形缓冲区剩余尾音，避免截断最后几个字
+                    runCatching { track!!.stop() }
+                    val totalFrames = (totalPcmBytes / 2L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                    val drainDeadline = System.currentTimeMillis() + 2_500L
+                    while (
+                        pcmPlaying.get() &&
+                        ttsStreamEpoch.get() == myEpoch &&
+                        System.currentTimeMillis() < drainDeadline
+                    ) {
+                        val headPos = runCatching { track!!.playbackHeadPosition }.getOrDefault(totalFrames)
+                        if (headPos >= totalFrames - 240) break
+                        try {
+                            Thread.sleep(30L)
+                        } catch (_: InterruptedException) {
+                            break
+                        }
+                    }
+                    Log.i(TAG, "streamTtsAndPlay finished naturally bytes=$totalPcmBytes key=$safeCacheKey")
+                }
+            } catch (t: Throwable) {
+                if (ttsStreamEpoch.get() == myEpoch) {
+                    Log.w(TAG, "streamTtsAndPlay failed: ${t.message}")
+                    rejectOnce("tts_network_error", t.message ?: "语音合成网络请求失败", t)
+                } else {
+                    resolveOnce(false)
+                }
+            } finally {
+                runCatching { tmpOut?.close() }
+                runCatching { tmpPcmFile?.delete() }
+                if (activeTtsConn === conn) activeTtsConn = null
+                runCatching { conn?.disconnect() }
+                if (track != null && pcmTrack === track) {
+                    pcmPlaying.set(false)
+                    pcmTrack = null
+                    if (pcmPlayThread === Thread.currentThread()) pcmPlayThread = null
+                    runCatching { track!!.release() }
+                }
+                if (completedNaturally && ttsStreamEpoch.get() == myEpoch) {
+                    emitPlaybackState("ended", turnId)
+                    onPlaybackDone()
+                } else if (!promiseSettled) {
+                    resolveOnce(false)
+                }
+            }
+        }, "dsh-audio-tts-stream").start()
+    }
+
     private fun extractApiErrorDetail(raw: String): String {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return "服务返回空错误"
@@ -710,6 +1045,7 @@ class HostAudio(
     }
 
     fun release() {
+        ttsStreamEpoch.incrementAndGet()
         recording.set(false)
         runCatching { recordThread?.join(500) }
         recordThread = null

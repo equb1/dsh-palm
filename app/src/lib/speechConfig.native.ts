@@ -1,11 +1,13 @@
 import * as SecureStore from 'expo-secure-store';
 
+import type { DeepSeekVoiceId } from '../engine/light/speech';
 import type { StoredSpeechConfig } from './speechConfig';
 
 export type { StoredSpeechConfig };
 
 const KEY = 'dsh-palm.speech.config.v1';
 const DS_SPEECH_KEY = 'dsh-palm.deepseek.speech.key.v1';
+const DS_TTS_VOICE_KEY = 'dsh-palm.deepseek.tts.voice.v1';
 
 export async function loadSpeechConfig(): Promise<StoredSpeechConfig | null> {
   try {
@@ -64,4 +66,21 @@ export async function saveDeepSeekSpeechKey(apiKey: string): Promise<void> {
 
 export async function clearDeepSeekSpeechKey(): Promise<void> {
   await saveDeepSeekSpeechKey('');
+}
+
+export async function loadTtsVoice(): Promise<DeepSeekVoiceId> {
+  try {
+    const raw = await SecureStore.getItemAsync(DS_TTS_VOICE_KEY);
+    return raw === 'tide' ? 'tide' : 'stella';
+  } catch {
+    return 'stella';
+  }
+}
+
+export async function saveTtsVoice(voice: DeepSeekVoiceId): Promise<void> {
+  try {
+    await SecureStore.setItemAsync(DS_TTS_VOICE_KEY, voice);
+  } catch {
+    // ignore
+  }
 }

@@ -87,6 +87,7 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
                 Arguments.createMap().apply { putDouble("level", level.toDouble()) },
             )
         },
+        onPlaybackState = { evt -> emitJsEvent("dshPalmAudioPlaybackState", evt) },
     )
     private val stopRunReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -583,6 +584,29 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
             voiceId = voiceId,
             format = format,
             turnId = turnId,
+            timeoutMs = if (timeoutMs > 0) timeoutMs.toInt() else 45_000,
+            promise = promise,
+        )
+    }
+
+    @ReactMethod
+    fun streamTtsAndPlay(
+        endpoint: String,
+        authHeader: String?,
+        text: String,
+        voiceId: String,
+        turnId: String,
+        cacheKey: String,
+        timeoutMs: Double,
+        promise: Promise,
+    ) {
+        hostAudio.streamTtsAndPlay(
+            endpoint = endpoint,
+            authHeader = authHeader,
+            text = text,
+            voiceId = voiceId,
+            turnId = turnId,
+            cacheKey = cacheKey,
             timeoutMs = if (timeoutMs > 0) timeoutMs.toInt() else 45_000,
             promise = promise,
         )

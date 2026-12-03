@@ -776,7 +776,7 @@ function AssistantActions({
   sessionTitle,
   onRegenerate,
   speechSupported,
-  speaking,
+  speakingPhase = 'idle',
   onToggleSpeak,
 }: {
   text: string;
@@ -784,7 +784,7 @@ function AssistantActions({
   sessionTitle?: string;
   onRegenerate?: () => void;
   speechSupported?: boolean;
-  speaking?: boolean;
+  speakingPhase?: 'idle' | 'loading' | 'playing';
   onToggleSpeak?: () => void;
 }): React.ReactElement | null {
   const { palette } = useTheme();
@@ -836,18 +836,43 @@ function AssistantActions({
         {speechSupported && onToggleSpeak ? (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={speaking ? '停止朗读' : '朗读回答'}
+            accessibilityLabel={
+              speakingPhase === 'loading'
+                ? '取消语音加载'
+                : speakingPhase === 'playing'
+                  ? '停止朗读'
+                  : '朗读回答'
+            }
             onPress={onToggleSpeak}
             hitSlop={6}
-            style={({ pressed }) => [styles.actionPill, pressed && { opacity: 0.7 }]}
+            style={({ pressed }) => [
+              styles.actionPill,
+              speakingPhase !== 'idle' && {
+                backgroundColor: palette.blueSoft,
+              },
+              pressed && { opacity: 0.7 },
+            ]}
           >
-            <BrandIcon
-              name={speaking ? 'square' : 'volume'}
-              size={13}
-              color={speaking ? palette.blue : palette.textDim}
-            />
-            <Text style={[styles.actionLabel, speaking && { color: palette.blue }]}>
-              {speaking ? '停止' : '朗读'}
+            {speakingPhase === 'loading' ? (
+              <LivePulseDot size={6} color={palette.blue} />
+            ) : (
+              <BrandIcon
+                name={speakingPhase === 'playing' ? 'square' : 'volume'}
+                size={13}
+                color={speakingPhase === 'playing' ? palette.blue : palette.textDim}
+              />
+            )}
+            <Text
+              style={[
+                styles.actionLabel,
+                speakingPhase !== 'idle' && { color: palette.blue, fontWeight: '600' },
+              ]}
+            >
+              {speakingPhase === 'loading'
+                ? '加载中…'
+                : speakingPhase === 'playing'
+                  ? '停止'
+                  : '朗读'}
             </Text>
           </Pressable>
         ) : null}
@@ -999,6 +1024,7 @@ const AssistantTurn = React.memo(function AssistantTurn({
   onOpenPlanReview,
   speechSupported,
   speakingTurnId,
+  speakingPhase,
   onToggleSpeak,
   isPastTurn = false,
   interactiveDisabled = false,
@@ -1026,6 +1052,7 @@ const AssistantTurn = React.memo(function AssistantTurn({
   onOpenPlanReview?: (turnId: string, auto?: boolean) => void;
   speechSupported?: boolean;
   speakingTurnId?: string | null;
+  speakingPhase?: 'idle' | 'loading' | 'playing';
   onToggleSpeak?: (turnId: string, text: string) => void;
   isPastTurn?: boolean;
   interactiveDisabled?: boolean;
@@ -1341,7 +1368,9 @@ const AssistantTurn = React.memo(function AssistantTurn({
             sessionTitle={sessionTitle}
             onRegenerate={handleRegenerate}
             speechSupported={speechSupported}
-            speaking={speakingTurnId === turn.id}
+            speakingPhase={
+              speakingTurnId === turn.id ? (speakingPhase ?? 'playing') : 'idle'
+            }
             onToggleSpeak={handleToggleSpeak}
           />
         }
@@ -1700,6 +1729,7 @@ interface TurnViewProps {
   onOpenPlanReview?: (turnId: string, auto?: boolean) => void;
   speechSupported?: boolean;
   speakingTurnId?: string | null;
+  speakingPhase?: 'idle' | 'loading' | 'playing';
   onToggleSpeak?: (turnId: string, text: string) => void;
   isPastTurn?: boolean;
   interactiveDisabled?: boolean;
@@ -1991,6 +2021,7 @@ function TurnViewImpl({
   onOpenPlanReview,
   speechSupported,
   speakingTurnId,
+  speakingPhase,
   onToggleSpeak,
   isPastTurn = false,
   interactiveDisabled = false,
@@ -2049,6 +2080,7 @@ function TurnViewImpl({
         lastStreamActivityAt={lastStreamActivityAt}
         speechSupported={speechSupported}
         speakingTurnId={speakingTurnId}
+        speakingPhase={speakingPhase}
         onToggleSpeak={onToggleSpeak}
         onOpenNativePlanReview={onOpenNativePlanReview}
         onApproveNativePlan={onApproveNativePlan}
@@ -2076,8 +2108,10 @@ function sameRelevantApprovals(
 }
 
 function areTurnViewPropsEqual(prev: TurnViewProps, next: TurnViewProps): boolean {
-  const prevSpeaking = prev.speakingTurnId === prev.turn.id;
-  const nextSpeaking = next.speakingTurnId === next.turn.id;
+  const prevSpeakingPhase =
+    prev.speakingTurnId === prev.turn.id ? (prev.speakingPhase ?? 'playing') : 'idle';
+  const nextSpeakingPhase =
+    next.speakingTurnId === next.turn.id ? (next.speakingPhase ?? 'playing') : 'idle';
   return (
     prev.turn === next.turn &&
     sameRelevantApprovals(prev.turn, prev.approvals, next.approvals) &&
@@ -2092,7 +2126,7 @@ function areTurnViewPropsEqual(prev: TurnViewProps, next: TurnViewProps): boolea
     prev.planApproved === next.planApproved &&
     prev.planStatus === next.planStatus &&
     prev.speechSupported === next.speechSupported &&
-    prevSpeaking === nextSpeaking &&
+    prevSpeakingPhase === nextSpeakingPhase &&
     (prev.turn.status !== 'streaming' || prev.lastStreamActivityAt === next.lastStreamActivityAt) &&
     prev.onToggleThinking === next.onToggleThinking &&
     prev.onPressUserTurn === next.onPressUserTurn &&

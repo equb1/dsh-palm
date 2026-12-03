@@ -19,6 +19,43 @@ export const MAX_TTS_CHARS = 10_000;
 
 export type DeepSeekVoiceId = 'stella' | 'tide';
 
+export interface DeepSeekVoiceOption {
+  id: DeepSeekVoiceId;
+  label: string;
+  gender: '女声' | '男声';
+  tagline: string;
+}
+
+/** DeepSeek 官方 /v1/tools/tts 内置音色（对齐 dsh-Go） */
+export const DEEPSEEK_TTS_VOICES: readonly DeepSeekVoiceOption[] = [
+  { id: 'stella', label: '海星', gender: '女声', tagline: '清澈自然 · 默认音色' },
+  { id: 'tide', label: '暗潮', gender: '男声', tagline: '沉稳清晰 · 播报质感' },
+] as const;
+
+export function isDeepSeekVoiceId(value: unknown): value is DeepSeekVoiceId {
+  return value === 'stella' || value === 'tide';
+}
+
+export function deepSeekVoiceLabel(voiceId: DeepSeekVoiceId): string {
+  const found = DEEPSEEK_TTS_VOICES.find((v) => v.id === voiceId);
+  return found ? `${found.label}（${found.gender}）` : '海星（女声）';
+}
+
+/** 生成稳定的 TTS 本地音频缓存键（同一段回复+同一音色再次点击 0ms 秒播） */
+export function buildTtsCacheKey(voiceId: DeepSeekVoiceId, normalizedText: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  const src = `${voiceId}\u0000${normalizedText}`;
+  for (let i = 0; i < src.length; i += 1) {
+    const code = src.charCodeAt(i);
+    h1 ^= code;
+    h1 = Math.imul(h1, 0x01000193) >>> 0;
+    h2 ^= code + ((i & 0xff) << 8);
+    h2 = Math.imul(h2, 0x85ebca6b) >>> 0;
+  }
+  return `${voiceId}_${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`;
+}
+
 export interface SpeechProviderPreset {
   id: 'siliconflow' | 'groq' | 'deepseek' | 'openai';
   label: string;
@@ -79,6 +116,22 @@ export interface ResolvedCloudAsrTarget {
 export interface ResolvedDeepSeekTtsTarget {
   baseURL: string;
   apiKey: string;
+}
+
+export interface VoiceReadinessSummary {
+  asr: {
+    mode: 'cloud-deepseek' | 'cloud-openai' | 'offline' | 'system';
+    ready: boolean;
+    label: string;
+    detail: string;
+  };
+  tts: {
+    ready: boolean;
+    source: 'dedicated' | 'primary' | 'shared' | 'none';
+    label: string;
+    detail: string;
+    voiceId: DeepSeekVoiceId;
+  };
 }
 
 export function defaultAsrModelForBaseUrl(baseURL: string): string {
@@ -166,6 +219,98 @@ export function resolveDeepSeekTtsTarget(
     return { baseURL: 'https://api.deepseek.com/v1', apiKey: dsKey };
   }
   return null;
+}
+
+/** 计算当前「语音输入」与「会话朗读」的实际生效链路，供设置页总览卡展示 */
+export function computeVoiceReadiness(
+  config: CloudAsrConfigInput | null | undefined,
+  offlineAsr: { installed?: boolean; enabled?: boolean; readyForUse?: boolean } | null | undefined,
+  ttsVoice: DeepSeekVoiceId = 'stella',
+): VoiceReadinessSummary {
+  const cloudAsr = resolveCloudAsrTarget(config);
+  const offlineReady = Boolean(offlineAsr?.readyForUse || (offlineAsr?.installed && offlineAsr?.enabled));
+  let asr: VoiceReadinessSummary['asr'];
+  if (cloudAsr?.kind === 'deepseek') {
+    asr = {
+      mode: 'cloud-deepseek',
+      ready: true,
+      label: 'DeepSeek 云端直录',
+      detail: '共用 DeepSeek API Key，按住或点击麦克风直接转写',
+    };
+  } else if (cloudAsr?.kind === 'openai-stt') {
+    const lower = cloudAsr.baseURL.toLowerCase();
+    const providerLabel = lower.includes('siliconflow')
+      ? '硅基流动 SenseVoice'
+      : lower.includes('groq.com')
+        ? 'Groq Whisper'
+        : '自定义云端语音';
+    asr = {
+      mode: 'cloud-openai',
+      ready: true,
+      label: providerLabel,
+      detail: `应用内免弹窗直录${cloudAsr.model ? ` · ${cloudAsr.model}` : ''}`,
+    };
+  } else if (offlineReady) {
+    asr = {
+      mode: 'offline',
+      ready: true,
+      label: '本地离线 SenseVoice',
+      detail: '端侧离线中英混读，免 Key 且无需网络',
+    };
+  } else {
+    asr = {
+      mode: 'system',
+      ready: true,
+      label: '系统语音输入（免 Key）',
+      detail: '可选填自用语音 Key 或下载离线 SenseVoice 开启免弹窗直录',
+    };
+  }
+
+  const ttsTarget = resolveDeepSeekTtsTarget(config);
+  const voiceText = deepSeekVoiceLabel(ttsVoice);
+  let tts: VoiceReadinessSummary['tts'];
+  if (ttsTarget) {
+    const dedicatedHit = Boolean(
+      config?.asrApiKey?.trim() &&
+        config?.asrBaseURL?.trim() &&
+        isDeepSeekEndpoint(config.asrBaseURL),
+    );
+    const primaryHit =
+      !dedicatedHit &&
+      Boolean(
+        config?.apiKey?.trim() &&
+          config?.baseURL?.trim() &&
+          isDeepSeekEndpoint(config.baseURL),
+      );
+    const source: 'dedicated' | 'primary' | 'shared' = dedicatedHit
+      ? 'dedicated'
+      : primaryHit
+        ? 'primary'
+        : 'shared';
+    const sourceDetail =
+      source === 'primary'
+        ? '自动复用当前 DeepSeek 对话 Key · 全模式通用'
+        : source === 'dedicated'
+          ? '使用已配置的 DeepSeek 语音 Key · 全模式通用'
+          : '自动复用统一 DeepSeek API Key · 切换模式不丢失';
+    tts = {
+      ready: true,
+      source,
+      label: `已就绪 · ${voiceText}`,
+      detail: sourceDetail,
+      voiceId: ttsVoice,
+    };
+  } else {
+    tts = {
+      ready: false,
+      source: 'none',
+      label: '需配置 DeepSeek Key',
+      detail: '与对话共用同一把 DeepSeek sk-... Key，配置一次全模式通用',
+      voiceId: ttsVoice,
+    };
+  }
+
+  return { asr, tts };
 }
 
 export interface AsrOptions {
@@ -533,6 +678,7 @@ export async function synthesizeSpeechWithDeepSeek(
         text,
         voice_id: options.voiceId ?? 'stella',
         format: options.format ?? 'wav',
+        filter_markdown: true,
       }),
       signal: controller.signal as unknown as RequestInit['signal'],
     });
