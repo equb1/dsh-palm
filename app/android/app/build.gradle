@@ -104,8 +104,8 @@ android {
         applicationId 'cool.cnb.dshpalm'
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode envVersionCode ? envVersionCode.toInteger() : 52
-        versionName envVersionName ?: "0.2.32"
+        versionCode envVersionCode ? envVersionCode.toInteger() : 53
+        versionName envVersionName ?: "0.2.33"
 
         buildConfigField "String", "REACT_NATIVE_RELEASE_LEVEL", "\"${findProperty('reactNativeReleaseLevel') ?: 'stable'}\""
     }

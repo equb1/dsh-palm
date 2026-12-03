@@ -1,6 +1,6 @@
 {
   "name": "dsh-palm-app",
-  "version": "0.2.32",
+  "version": "0.2.33",
   "private": true,
   "main": "index.js",
   "scripts": {
