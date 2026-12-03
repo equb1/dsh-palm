@@ -28,7 +28,7 @@ export function TtsSetupModal({ visible }: { visible: boolean }): React.ReactEle
           </View>
           <View style={styles.heroText}>
             <Text style={styles.title}>配置 DeepSeek API Key 开启朗读</Text>
-            <Text style={styles.subtitle}>支持流式秒播 · 海星女声 / 暗潮男声自由切换</Text>
+            <Text style={styles.subtitle}>支持流式秒播 · 女声 / 男声自由切换</Text>
           </View>
         </View>
 
@@ -44,7 +44,7 @@ export function TtsSetupModal({ visible }: { visible: boolean }): React.ReactEle
             <BrandIcon name="sparkles" size={14} color={c.blue} />
             <Text style={styles.bulletText}>
               <Text style={styles.bulletBold}>配置后解锁音色选择：</Text>
-              保存 DeepSeek Key 后即可在设置中自由切换「海星（女声）」与「暗潮（男声）」。
+              保存 DeepSeek Key 后即可在「语音与朗读」中自由切换女声与男声。
             </Text>
           </View>
           <View style={styles.bulletRow}>
@@ -67,7 +67,7 @@ export function TtsSetupModal({ visible }: { visible: boolean }): React.ReactEle
               onPress={() => store.openVoiceApiSettings()}
               style={({ pressed }) => [styles.secondaryBtn, pressed && { opacity: 0.7 }]}
             >
-              <Text style={styles.secondaryBtnText}>查看模型与语音设置</Text>
+              <Text style={styles.secondaryBtnText}>前往语音与朗读</Text>
             </Pressable>
             <Pressable
               accessibilityRole="button"

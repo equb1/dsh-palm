@@ -149,7 +149,7 @@ export function classifyVoiceError(
           scene,
           tone: 'warn',
           title: 'DeepSeek API Key 无效或已失效',
-          description: '请检查「设置 → API Key」中保存的 sk-... 密钥是否正确且未过期。',
+          description: '请检查「设置 → 模型与 API Key」中保存的 sk-... 密钥是否正确且未过期。',
           actionLabel: '去检查 Key',
           actionKind: 'open-tts-key',
         },

@@ -47,20 +47,22 @@ import { EngineScreen } from './EngineScreen';
 import { LightEngineScreen } from './LightEngineScreen';
 import { AccountScreen } from './settings/AccountScreen';
 import { VaultScreen } from './settings/VaultScreen';
-import { CredentialsScreen } from './settings/CredentialsScreen';
 import { HostScreen } from './settings/HostScreen';
 import { LabScreen } from './settings/LabScreen';
 import { ProvidersScreen } from './settings/ProvidersScreen';
+import { VoiceSettingsScreen } from './settings/VoiceSettingsScreen';
 import { ThemeScreen } from './settings/ThemeScreen';
 import { UpdateScreen } from './settings/UpdateScreen';
 import { SettingsGroup, type SettingsRow } from './settings/SettingsTile';
 import { ScreenStack } from './components/ScreenStack';
+import { deepSeekVoiceLabel } from '../engine/light/speech';
 
 /** U4：设置首页只做导航；每行点进独立二级页 */
 type SettingsRoute =
   | 'account'
   | 'credentials'
   | 'providers'
+  | 'voice'
   | 'host'
   | 'lab'
   | 'engine'
@@ -300,6 +302,24 @@ export function SettingsScreen(): React.ReactElement {
   const floatingPetActive = Boolean(petStatus?.isShowing ?? entryStatus?.floatingPetActive);
   const overlayAllowed = Boolean(petStatus?.allowed ?? entryStatus?.overlayAllowed);
 
+  const hasDsKey =
+    state.credentials.DEEPSEEK_API_KEY?.configured === true || state.hasDeepSeekKey;
+  const modelsKeyValue =
+    hasDsKey && providerCount > 0
+      ? `DeepSeek Key · ${providerCount} 个第三方`
+      : hasDsKey
+        ? 'DeepSeek Key 已配置'
+        : providerCount > 0
+          ? `${providerCount} 个提供商`
+          : '未配置';
+  const voiceSummaryValue = state.voiceReadiness.tts.ready
+    ? `朗读已就绪 · ${deepSeekVoiceLabel(state.ttsVoice)}`
+    : state.offlineAsrStatus?.readyForUse
+      ? '离线语音已启用'
+      : state.speechConfig?.hasApiKey
+        ? '云端语音已配置'
+        : '系统语音';
+
   const allGroups: Array<{ key: string; title: string; rows: SettingsRow[] }> = [
     {
       key: 'account-model',
@@ -322,23 +342,24 @@ export function SettingsScreen(): React.ReactElement {
         },
         {
           id: 'providers',
-          title: '模型提供商',
-          value: `${providerCount} 个`,
+          title: '模型与 API Key',
+          value: modelsKeyValue,
           icon: '模',
           tone: 'blue',
-          hint: lightModel !== '未配置' ? `当前 ${lightModel}` : undefined,
+          hint:
+            lightModel !== '未配置'
+              ? `当前 ${lightModel} · DeepSeek Key 与第三方模型双引擎同步`
+              : 'DeepSeek API Key 与第三方/自定义模型渠道',
           onPress: () => setRoute('providers'),
         },
         {
-          id: 'key',
-          title: 'API Key（备选）',
-          value:
-            state.credentials.DEEPSEEK_API_KEY?.configured === true || state.hasDeepSeekKey
-              ? '已配置'
-              : '未配置',
-          icon: '钥',
+          id: 'voice',
+          title: '语音与朗读',
+          value: voiceSummaryValue,
+          icon: '声',
           tone: 'blue',
-          onPress: () => setRoute('credentials'),
+          hint: '朗读音色（女声/男声）、离线 SenseVoice 与语音转文字',
+          onPress: () => setRoute('voice'),
         },
         {
           id: 'light-engine',
@@ -622,10 +643,10 @@ export function SettingsScreen(): React.ReactElement {
     subScreen = <EngineScreen onClose={closeSub} />;
   } else if (subKey === 'account') {
     subScreen = <AccountScreen onClose={closeSub} />;
-  } else if (subKey === 'credentials') {
-    subScreen = <CredentialsScreen onClose={closeSub} />;
-  } else if (subKey === 'providers') {
+  } else if (subKey === 'credentials' || subKey === 'providers') {
     subScreen = <ProvidersScreen onClose={closeSub} />;
+  } else if (subKey === 'voice') {
+    subScreen = <VoiceSettingsScreen onClose={closeSub} />;
   } else if (subKey === 'host') {
     subScreen = <HostScreen onClose={closeSub} />;
   } else if (subKey === 'lab') {

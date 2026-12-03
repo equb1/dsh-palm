@@ -47,8 +47,8 @@ describe('语音朗读 / 离线模型 / 统一 Key 体验打磨', () => {
 
   it('DEEPSEEK_TTS_VOICES / buildTtsCacheKey / computeVoiceReadiness 正确计算音色与生效链路', () => {
     assert.equal(DEEPSEEK_TTS_VOICES.length, 2);
-    assert.equal(deepSeekVoiceLabel('stella'), '海星（女声）');
-    assert.equal(deepSeekVoiceLabel('tide'), '暗潮（男声）');
+    assert.equal(deepSeekVoiceLabel('stella'), '女声');
+    assert.equal(deepSeekVoiceLabel('tide'), '男声');
     assert.notEqual(buildTtsCacheKey('stella', '你好世界'), buildTtsCacheKey('tide', '你好世界'));
     assert.equal(buildTtsCacheKey('stella', '你好世界'), buildTtsCacheKey('stella', '你好世界'));
 
@@ -64,7 +64,7 @@ describe('语音朗读 / 离线模型 / 统一 Key 体验打磨', () => {
     assert.equal(offlineAsrWithDs.asr.mode, 'cloud-deepseek');
     assert.equal(offlineAsrWithDs.tts.ready, true);
     assert.equal(offlineAsrWithDs.tts.source, 'shared');
-    assert.ok(offlineAsrWithDs.tts.label.includes('暗潮'));
+    assert.ok(offlineAsrWithDs.tts.label.includes('男声'));
 
     const offlineOnly = computeVoiceReadiness(
       { baseURL: 'https://api.deepseek.com/v1', authToken: 'dsh_oauth' },
@@ -110,7 +110,12 @@ describe('语音朗读 / 离线模型 / 统一 Key 体验打磨', () => {
     const afterNav = store.getSnapshot();
     assert.equal(afterNav.ttsSetupModalOpen, false);
     assert.equal(afterNav.view, 'settings');
-    assert.equal(afterNav.settingsRoute, 'credentials');
+    assert.equal(afterNav.settingsRoute, 'providers');
+
+    store.openVoiceApiSettings();
+    const afterVoiceNav = store.getSnapshot();
+    assert.equal(afterVoiceNav.view, 'settings');
+    assert.equal(afterVoiceNav.settingsRoute, 'voice');
   });
 
   it('配置统一 DeepSeek Key 后全模式复用且解锁音色切换与三态流式朗读（idle -> loading -> playing -> idle）', async () => {
@@ -149,7 +154,7 @@ describe('语音朗读 / 离线模型 / 统一 Key 体验打磨', () => {
     assert.equal(store.getSnapshot().hasDeepSeekKey, true);
     assert.equal(store.getSnapshot().voiceReadiness.tts.ready, true);
 
-    // 2. 切换二级音色选项为 暗潮 (tide)
+    // 2. 切换二级音色选项为 男声 (tide)
     await store.setTtsVoice('tide');
     assert.equal(store.getSnapshot().ttsVoice, 'tide');
 
