@@ -332,7 +332,10 @@ export function SettingsScreen(): React.ReactElement {
         {
           id: 'key',
           title: 'API Key（备选）',
-          value: state.credentials.DEEPSEEK_API_KEY?.configured === true ? '已配置' : '未配置',
+          value:
+            state.credentials.DEEPSEEK_API_KEY?.configured === true || state.hasDeepSeekKey
+              ? '已配置'
+              : '未配置',
           icon: '钥',
           tone: 'blue',
           onPress: () => setRoute('credentials'),
