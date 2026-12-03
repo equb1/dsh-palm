@@ -61,7 +61,6 @@ export function ProvidersCard(): React.ReactElement {
 
   const catalog = state.providerCatalog;
   const selected = draft ? catalog.find((c) => c.id === draft.id) : undefined;
-  const light = state.engineKind === 'light';
 
   const openNew = (mode: Tab): void => {
     setError(null);
@@ -190,9 +189,7 @@ export function ProvidersCard(): React.ReactElement {
         </Pill>
       </View>
       <Text style={styles.hint}>
-        {light
-          ? '快速模式也支持第三方模型：选目录填 Key，或自定义 Base URL；保存后自动切到该渠道，账号登录的 token 会继续复用。'
-          : '除 DeepSeek 外的模型都从这里加：第三方提供商选目录，自定义 API 自己填协议和地址。'}
+        除 DeepSeek 外的第三方与自定义模型都从这里添加：配置一次后，快速模式与本机完整模式自动同步、列表与数量保持一致。
       </Text>
 
       {state.providers.map((p) => (
@@ -212,11 +209,9 @@ export function ProvidersCard(): React.ReactElement {
             <Pressable accessibilityRole="button" onPress={() => openEdit(p)}>
               <Text style={styles.rowAction}>编辑</Text>
             </Pressable>
-            {light ? null : (
-              <Pressable accessibilityRole="button" onPress={() => void remove(p)} disabled={busy !== null}>
-                <Text style={[styles.rowAction, styles.danger]}>删除</Text>
-              </Pressable>
-            )}
+            <Pressable accessibilityRole="button" onPress={() => void remove(p)} disabled={busy !== null}>
+              <Text style={[styles.rowAction, styles.danger]}>删除</Text>
+            </Pressable>
           </View>
         </View>
       ))}
@@ -428,7 +423,7 @@ export function ProvidersCard(): React.ReactElement {
       ) : (
         <View style={styles.actions}>
           <Btn
-            label={light ? '设置模型渠道' : '添加模型提供商'}
+            label="添加模型提供商"
             onPress={() => openNew('catalog')}
             style={{ flex: 1 }}
           />

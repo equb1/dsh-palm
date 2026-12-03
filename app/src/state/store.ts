@@ -125,6 +125,16 @@ import {
   saveTtsVoice,
   type StoredSpeechConfig,
 } from '../lib/speechConfig';
+import {
+  deriveLightProviderRows,
+  EMPTY_UNIFIED_PROVIDERS,
+  loadUnifiedProviders,
+  mergeHostProvidersIntoRegistry,
+  removeUnifiedProvider,
+  saveUnifiedProviders,
+  upsertUnifiedProvider,
+  type UnifiedProviderRegistry,
+} from '../lib/unifiedProviders';
 import { classifyVoiceError, type VoiceFeedback } from '../lib/voiceErrors';
 import {
   audioNativeAvailable,
@@ -955,6 +965,9 @@ export class Store {
   private autoReturnSwitching = false;
   /** 最近一次轻引擎配置；没配置时是 null，界面给「配置轻引擎」入口 */
   private lightSetup: LightEngineSetup | null = null;
+  /** 手机端统一模型提供商注册表（快速模式 / 本机完整模式共用，保证列表与数量严格一致） */
+  private unifiedProviders: UnifiedProviderRegistry = { ...EMPTY_UNIFIED_PROVIDERS };
+  private unifiedProvidersLoaded = false;
 
   /* ------------------------------------------------------------ */
 
@@ -1573,20 +1586,35 @@ export class Store {
   /** 启动时瞬间恢复本地缓存的会话列表与设备密钥，保证首屏 0 秒直达 */
   async hydrateLocalCache(): Promise<void> {
     try {
-      const [key, rawCache, savedSpeech, savedDsSpeechKey, savedTtsVoice, savedLight, offlineAsr] =
-        await Promise.all([
-          loadDeviceKey(),
-          readHostUiCache(),
-          loadSpeechConfig(),
-          loadDeepSeekSpeechKey(),
-          loadTtsVoice(),
-          this.engineDeps.loadLightConfig().catch(() => null),
-          this.voiceDeps.getOfflineAsrStatus().catch(() => null),
-        ]);
+      const [
+        key,
+        rawCache,
+        savedSpeech,
+        savedDsSpeechKey,
+        savedTtsVoice,
+        savedLight,
+        savedUnifiedProviders,
+        offlineAsr,
+      ] = await Promise.all([
+        loadDeviceKey(),
+        readHostUiCache(),
+        loadSpeechConfig(),
+        loadDeepSeekSpeechKey(),
+        loadTtsVoice(),
+        this.engineDeps.loadLightConfig().catch(() => null),
+        loadUnifiedProviders().catch(() => ({ entries: [], pendingRemovals: [] })),
+        this.voiceDeps.getOfflineAsrStatus().catch(() => null),
+      ]);
       const nextPatch: Partial<AppState> = {};
       if (key) nextPatch.deviceKey = key;
       if (offlineAsr) nextPatch.offlineAsrStatus = offlineAsr;
       if (savedLight && !this.lightSetup) this.lightSetup = savedLight;
+      this.unifiedProviders = savedUnifiedProviders;
+      this.unifiedProvidersLoaded = true;
+      const hydratedProviders = deriveLightProviderRows(savedUnifiedProviders, this.lightSetup);
+      if (hydratedProviders.length > 0 && this.state.providers.length === 0) {
+        nextPatch.providers = hydratedProviders;
+      }
       if (savedDsSpeechKey) {
         this.deepSeekSpeechKey = savedDsSpeechKey;
       } else if (savedLight && isDeepSeekEndpoint(savedLight.baseURL) && savedLight.apiKey?.trim()) {
@@ -2388,6 +2416,7 @@ export class Store {
         this.persistUiCache();
         this.emitEngine({ type: 'PROOT_CONNECTED' });
         void this.syncUnifiedDeepSeekKeyToFullHost();
+        void this.syncUnifiedProvidersToFullHost();
       } else {
         this.emitEngine({ type: 'REMOTE_ATTACHED' });
         void this.syncPhoneVaultToRemote();
@@ -3809,11 +3838,149 @@ export class Store {
 
   /* ------------------------ 模型提供商 ------------------------ */
 
+  private async ensureUnifiedProvidersLoaded(): Promise<UnifiedProviderRegistry> {
+    if (!this.unifiedProvidersLoaded) {
+      this.unifiedProviders = await loadUnifiedProviders().catch(() => ({
+        entries: [],
+        pendingRemovals: [],
+      }));
+      this.unifiedProvidersLoaded = true;
+    }
+    return this.unifiedProviders;
+  }
+
+  private async persistUnifiedProviders(next: UnifiedProviderRegistry): Promise<void> {
+    this.unifiedProviders = next;
+    this.unifiedProvidersLoaded = true;
+    await saveUnifiedProviders(next).catch(() => undefined);
+  }
+
+  /** 切入本机完整模式时，把快速模式下新增/删除的第三方模型提供商双向同步给 proot 宿主 */
+  private async syncUnifiedProvidersToFullHost(): Promise<void> {
+    if (!this.client || this.state.engineKind !== 'proot') return;
+    try {
+      let reg = await this.ensureUnifiedProvidersLoaded();
+
+      // 1. 先消费在快速模式下删除的提供商
+      if (reg.pendingRemovals.length > 0) {
+        const remaining: string[] = [];
+        for (const removedId of reg.pendingRemovals) {
+          try {
+            await this.client.request('providers.remove', { id: removedId });
+          } catch {
+            // 宿主本来就没有或已删除，不再重试
+          }
+        }
+        reg = { ...reg, pendingRemovals: remaining };
+        await this.persistUnifiedProviders(reg);
+      }
+
+      // 2. 兼容老版本只在 lightSetup 里保存过的非 DeepSeek 渠道
+      if (
+        this.lightSetup &&
+        this.lightSetup.baseURL &&
+        !isDeepSeekEndpoint(this.lightSetup.baseURL) &&
+        this.lightSetup.apiKey?.trim()
+      ) {
+        const setupBase = this.lightSetup.baseURL.trim().replace(/\/+$/, '').toLowerCase();
+        const exists = reg.entries.some(
+          (e) => e.baseURL.trim().replace(/\/+$/, '').toLowerCase() === setupBase,
+        );
+        if (!exists) {
+          const fallbackId =
+            (this.lightSetup.providerName ?? '')
+              .trim()
+              .toLowerCase()
+              .replace(/[^a-z0-9-]+/g, '-')
+              .replace(/^-+|-+$/g, '') || 'custom-light';
+          reg = upsertUnifiedProvider(reg, {
+            id: fallbackId,
+            mode: 'custom',
+            displayName: this.lightSetup.providerName?.trim() || '自定义模型渠道',
+            baseURL: this.lightSetup.baseURL.trim().replace(/\/+$/, ''),
+            api: 'openai-completions',
+            models: this.lightSetup.model
+              ? [{ id: this.lightSetup.model, name: this.lightSetup.model }]
+              : [],
+            apiKey: this.lightSetup.apiKey.trim(),
+            configured: true,
+          });
+          await this.persistUnifiedProviders(reg);
+        }
+      }
+
+      // 3. 把本地统一注册表里有 Key 但完整宿主缺失的提供商补推过去
+      const { providers: initialHostRows } = await this.client.request('providers.list', {});
+      const hostIds = new Set(initialHostRows.map((r) => r.id));
+      let pushedAny = false;
+      for (const entry of reg.entries) {
+        if (hostIds.has(entry.id) || !entry.apiKey?.trim()) continue;
+        try {
+          if (entry.mode === 'catalog') {
+            await this.client.request('providers.save', {
+              mode: 'catalog',
+              id: entry.id,
+              apiKey: entry.apiKey,
+              ...(entry.baseURL ? { baseURL: entry.baseURL } : {}),
+            });
+          } else {
+            await this.client.request('providers.save', {
+              mode: 'custom',
+              id: entry.id,
+              ...(entry.displayName ? { displayName: entry.displayName } : {}),
+              baseURL: entry.baseURL,
+              api: entry.api,
+              models: entry.models,
+              apiKey: entry.apiKey,
+            });
+          }
+          pushedAny = true;
+        } catch {
+          // 单个渠道同步失败不阻断其余渠道
+        }
+      }
+
+      const finalHostRows = pushedAny
+        ? (await this.client.request('providers.list', {})).providers
+        : initialHostRows;
+      const merged = mergeHostProvidersIntoRegistry(reg, finalHostRows);
+      await this.persistUnifiedProviders(merged);
+      if (JSON.stringify(finalHostRows) !== JSON.stringify(this.state.providers)) {
+        this.patch({ providers: finalHostRows });
+      }
+      if (pushedAny) {
+        appendHostLog('[providers] synced unified providers to full proot host');
+        void this.refreshModels();
+      }
+    } catch {
+      // 忽略自动同步异常，不打扰主连接流程
+    }
+  }
+
   async refreshProviders(): Promise<void> {
+    // 快速模式与未连接本机态：统一从手机端提供商注册表派生（与完整模式口径严格一致，不把默认 DeepSeek 误计为 1 个）
+    if (this.state.engineKind === 'light' || this.state.engineKind === null) {
+      const reg = await this.ensureUnifiedProvidersLoaded();
+      const providers = deriveLightProviderRows(reg, this.lightSetup);
+      if (JSON.stringify(providers) !== JSON.stringify(this.state.providers)) {
+        this.patch({ providers });
+      }
+      return;
+    }
     if (!this.client) return;
     try {
       const { providers } = await this.client.request('providers.list', {});
-      if (JSON.stringify(providers) !== JSON.stringify(this.state.providers)) this.patch({ providers });
+      // 本机完整模式：把宿主上的提供商同步镜像到手机端统一注册表，确保切回快速模式数量与列表一致
+      if (this.state.engineKind === 'proot') {
+        const reg = await this.ensureUnifiedProvidersLoaded();
+        const merged = mergeHostProvidersIntoRegistry(reg, providers);
+        if (JSON.stringify(merged) !== JSON.stringify(reg)) {
+          await this.persistUnifiedProviders(merged);
+        }
+      }
+      if (JSON.stringify(providers) !== JSON.stringify(this.state.providers)) {
+        this.patch({ providers });
+      }
     } catch {
       if (this.state.providers.length > 0) this.patch({ providers: [] });
     }
@@ -3851,6 +4018,47 @@ export class Store {
     if (!this.client) return;
     const { providers } = await this.client.request('providers.save', input);
     this.patch({ providers });
+
+    // 本机完整模式：同步记录到手机端统一提供商注册表，切到快速模式后列表与个数严格一致
+    if (this.state.engineKind === 'proot') {
+      const reg = await this.ensureUnifiedProvidersLoaded();
+      const savedRow = providers.find((p) => p.id === input.id);
+      const apiKey = input.apiKey?.trim() ?? '';
+      const entryMeta =
+        input.mode === 'catalog'
+          ? this.state.providerCatalog.find((c) => c.id === input.id)
+          : undefined;
+      let nextReg = upsertUnifiedProvider(reg, {
+        id: input.id,
+        mode: input.mode,
+        displayName:
+          savedRow?.displayName ||
+          (input.mode === 'custom' ? input.displayName?.trim() : entryMeta?.displayName) ||
+          input.id,
+        baseURL:
+          savedRow?.baseURL ||
+          input.baseURL?.trim() ||
+          entryMeta?.defaultBaseURL ||
+          '',
+        api:
+          input.mode === 'custom'
+            ? input.api
+            : savedRow?.api === 'openai-responses' || savedRow?.api === 'anthropic-messages'
+              ? savedRow.api
+              : 'openai-completions',
+        models:
+          savedRow?.models.length
+            ? savedRow.models
+            : input.mode === 'custom'
+              ? input.models
+              : [],
+        ...(apiKey ? { apiKey } : {}),
+        configured: savedRow?.configured ?? Boolean(apiKey),
+      });
+      nextReg = mergeHostProvidersIntoRegistry(nextReg, providers);
+      await this.persistUnifiedProviders(nextReg);
+    }
+
     // 若在完整模式下配置了 DeepSeek 提供商 Key，同步进全模式统一密钥池，避免切快速模式或朗读时找不到 Key
     const apiKey = input.apiKey?.trim() ?? '';
     const isDs =
@@ -3864,16 +4072,22 @@ export class Store {
     void this.refreshModels();
   }
 
-  /** M2.5：把 ProvidersCard 的保存落到轻引擎单渠道并重连；失败不覆盖旧配置 */
+  /** M2.5：把 ProvidersCard 的保存落到轻引擎单渠道并写入统一提供商注册表；失败不覆盖旧配置 */
   private async saveLightProvider(input: RequestParams['providers.save']): Promise<void> {
+    const reg = await this.ensureUnifiedProvidersLoaded();
+    const existingEntry = reg.entries.find((e) => e.id === input.id);
+
     if (input.mode === 'catalog') {
       // 第三方目录（OpenRouter / SiliconFlow / OpenAI …）：目录只给默认地址，
       // 轻引擎用它拉一次模型列表，取第一个可用模型作为单渠道。
       const entry = this.state.providerCatalog.find((item) => item.id === input.id);
       if (!entry) throw new Error('没找到这个内置提供商；刷新目录或改用手动配置');
-      const baseURL = (input.baseURL?.trim() || entry.defaultBaseURL || '').replace(/\/+$/, '');
+      const baseURL = (input.baseURL?.trim() || entry.defaultBaseURL || existingEntry?.baseURL || '').replace(
+        /\/+$/,
+        '',
+      );
       if (!baseURL) throw new Error('这个提供商没有默认地址，请手动填写 API 地址');
-      const apiKey = input.apiKey.trim();
+      const apiKey = input.apiKey.trim() || existingEntry?.apiKey?.trim() || '';
       if (!apiKey) throw new Error('先填 API Key');
       const models = await this.discoverProviderModels({
         baseURL,
@@ -3896,18 +4110,31 @@ export class Store {
         this.lightSetup = previous;
         throw new Error('新渠道没连上，旧配置未覆盖；检查 Base URL / API Key / 模型名');
       }
+      const nextReg = upsertUnifiedProvider(reg, {
+        id: input.id,
+        mode: 'catalog',
+        displayName: entry.displayName || input.id,
+        baseURL,
+        api: 'openai-completions',
+        models: models.slice(0, 50),
+        apiKey,
+        configured: true,
+      });
+      await this.persistUnifiedProviders(nextReg);
       await this.refreshProviders();
       void this.refreshModels();
       return;
     }
+
     const setup = this.lightSetup ?? DEEPSEEK_DEFAULT;
+    const effectiveKey = input.apiKey?.trim() || existingEntry?.apiKey?.trim() || '';
     const next = applyProviderSave(setup, {
       mode: 'custom',
       baseURL: input.baseURL,
       api: input.api,
       models: input.models,
       ...(input.displayName ? { displayName: input.displayName } : {}),
-      ...(input.apiKey ? { apiKey: input.apiKey } : {}),
+      ...(effectiveKey ? { apiKey: effectiveKey } : {}),
     });
     const previous = this.lightSetup;
     await this.connectLight(next);
@@ -3916,6 +4143,17 @@ export class Store {
       this.lightSetup = previous;
       throw new Error('新渠道没连上，旧配置未覆盖；检查 Base URL / API Key / 模型名');
     }
+    const nextReg = upsertUnifiedProvider(reg, {
+      id: input.id,
+      mode: 'custom',
+      displayName: input.displayName?.trim() || existingEntry?.displayName || input.id,
+      baseURL: input.baseURL.trim().replace(/\/+$/, ''),
+      api: input.api,
+      models: input.models,
+      ...(effectiveKey ? { apiKey: effectiveKey } : {}),
+      configured: Boolean(effectiveKey || existingEntry?.configured),
+    });
+    await this.persistUnifiedProviders(nextReg);
     await this.refreshProviders();
     void this.refreshModels();
   }
@@ -3933,9 +4171,49 @@ export class Store {
   }
 
   async removeProvider(id: string): Promise<void> {
+    // 快速模式 / 未连接本机态：从统一注册表移除，并在下次切入完整模式时同步删除宿主侧记录
+    if (this.state.engineKind === 'light' || this.state.engineKind === null) {
+      const reg = await this.ensureUnifiedProvidersLoaded();
+      const target = reg.entries.find((e) => e.id === id);
+      const nextReg = removeUnifiedProvider(reg, id, true);
+      await this.persistUnifiedProviders(nextReg);
+
+      // 若快速模式当前正好挂在这个被删除的第三方渠道上，回落到 DeepSeek 默认渠道
+      const removedBase = target?.baseURL.trim().replace(/\/+$/, '').toLowerCase();
+      const currentBase = this.lightSetup?.baseURL.trim().replace(/\/+$/, '').toLowerCase();
+      const matchesCurrent =
+        Boolean(currentBase && !isDeepSeekEndpoint(currentBase)) &&
+        (!removedBase || removedBase === currentBase);
+      if (matchesCurrent) {
+        const token = await loadAccountToken().catch(() => null);
+        const dsKey = this.deepSeekSpeechKey || (await loadDeepSeekSpeechKey().catch(() => null));
+        if (token || dsKey) {
+          const fallbackSetup = normalizeSetup({
+            ...DEEPSEEK_DEFAULT,
+            apiKey: dsKey ?? '',
+            ...(token ? { authMode: 'account' as const, authToken: token, providerName: 'DeepSeek 账号' } : {}),
+          });
+          await this.connectLight(fallbackSetup);
+        } else {
+          this.lightSetup = null;
+        }
+      }
+      await this.refreshProviders();
+      void this.refreshModels();
+      return;
+    }
+
     if (!this.client) return;
     try {
       const { providers } = await this.client.request('providers.remove', { id });
+      if (this.state.engineKind === 'proot') {
+        const reg = await this.ensureUnifiedProvidersLoaded();
+        const nextReg = mergeHostProvidersIntoRegistry(
+          removeUnifiedProvider(reg, id, false),
+          providers,
+        );
+        await this.persistUnifiedProviders(nextReg);
+      }
       this.patch({ providers });
       void this.refreshModels();
     } catch (err) {
