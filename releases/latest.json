@@ -3,7 +3,8 @@
   "versionCode": 53,
   "title": "发现新版本 v0.2.33",
   "publishedAt": "2026-12-03",
-  "apkUrl": "https://expo.dev/artifacts/eas/lh3ir4O7TuXoWaOKw9c4vxdwWjOpT_CIgq0YDyUPNq0.apk",
+  "sizeBytes": 290893053,
+  "apkUrl": "https://expo.dev/artifacts/eas/8XCmooK2O0N4B3OhdL0D0snbg0dYBi6t4efR2PbzTDw.apk",
   "notes": [
     "新增统一更新弹窗：热更新与完整安装包均先展示清晰更新日志，确认后再下载更新",
     "新增应用内 APK 完整安装包下载进度条与一键调起系统安装器",
