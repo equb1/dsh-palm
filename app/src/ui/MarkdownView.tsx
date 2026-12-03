@@ -74,6 +74,7 @@ const MarkdownStylesContext = React.createContext<{
   styles: MarkdownStyles;
   syntax: SyntaxStyles;
   forShareCard: boolean;
+  secondary: boolean;
   textColor: string;
 } | null>(null);
 
@@ -81,6 +82,7 @@ function useMarkdownStyles(): {
   styles: MarkdownStyles;
   syntax: SyntaxStyles;
   forShareCard: boolean;
+  secondary: boolean;
   textColor: string;
 } {
   const value = React.useContext(MarkdownStylesContext);
@@ -120,6 +122,13 @@ interface InlineToken {
   content: string;
   url?: string;
   alt?: string;
+  bold?: boolean;
+}
+
+const RENDERABLE_IMAGE_URI_RE = /^(?:https?:\/\/|file:\/\/|content:\/\/|data:image\/)/i;
+
+function unescapeMdText(s: string): string {
+  return s.includes('\\') ? s.replace(/\\([\[\]()>\\*_~`])/g, '$1') : s;
 }
 
 const INLINE_TOKEN_CACHE_MAX = 256;
@@ -135,9 +144,9 @@ function parseInlineTokens(text: string): InlineToken[] {
     }
   }
   const tokens: InlineToken[] = [];
-  // 匹配：图片、Markdown 链接、加粗、删除线、行内代码、斜体、裸 http(s) 链接
+  // 匹配：嵌套图片链接、图片、Markdown 链接（允许转义括号与内部加粗）、加粗、删除线、行内代码、*斜体*、_斜体_、裸 http(s) 链接
   const regex =
-    /(!\[([^\]]*)\]\(([^)]+)\)|\[([^\]]+)\]\(([^)]+)\)|\*\*([^*]+)\*\*|~~([^~]+)~~|`([^`]+)`|\*([^*]+)\*|(https?:\/\/[^\s<>"'`\u3000]+))/g;
+    /(\[!\[([^\]]*)\]\([^)]+\)\]\(([^)]+)\)|!\[([^\]]*)\]\(([^)]+)\)|\[((?:[^\]\\]|\\.)*)\]\(([^)]+)\)|\*\*([^*]+)\*\*|~~([^~]+)~~|`([^`]+)`|\*([^*]+)\*|(?<![A-Za-z0-9_])_([^_\n]+)_(?![A-Za-z0-9_])|(https?:\/\/[^\s<>"'`\u3000]+))/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
 
@@ -145,47 +154,70 @@ function parseInlineTokens(text: string): InlineToken[] {
     if (match.index > lastIndex) {
       tokens.push({
         type: 'text',
-        content: text.slice(lastIndex, match.index),
+        content: unescapeMdText(text.slice(lastIndex, match.index)),
       });
     }
 
     const fullMatch = match[0];
     let advanceTo = regex.lastIndex;
-    if (fullMatch.startsWith('![') && match[3]) {
-      tokens.push({
-        type: 'image',
-        content: match[2] ?? '',
-        alt: match[2] ?? '',
-        url: match[3],
-      });
-    } else if (fullMatch.startsWith('[') && match[4] && match[5]) {
-      tokens.push({
-        type: 'link',
-        content: match[4],
-        url: match[5],
-      });
-    } else if (fullMatch.startsWith('**') && match[6]) {
+    if (match[3] !== undefined) {
+      // 嵌套图片链接 [![alt](img)](url)：无 alt 的装饰图链接直接静默跳过，避免残缺括号裸露
+      const alt = unescapeMdText(match[2] ?? '').trim();
+      const href = match[3].trim();
+      if (alt && href && !/^javascript:/i.test(href)) {
+        tokens.push({ type: 'link', content: alt, url: href });
+      }
+    } else if (fullMatch.startsWith('![') && match[5]) {
+      const alt = unescapeMdText(match[4] ?? '').trim();
+      const imgUrl = match[5].trim();
+      if (alt || RENDERABLE_IMAGE_URI_RE.test(imgUrl)) {
+        tokens.push({
+          type: 'image',
+          content: alt,
+          alt,
+          url: imgUrl,
+        });
+      }
+    } else if (fullMatch.startsWith('[') && match[7] !== undefined) {
+      const rawLabel = match[6] ?? '';
+      const href = match[7].trim();
+      const hasBold = rawLabel.includes('**');
+      const cleanedLabel = unescapeMdText(rawLabel.replace(/\*\*/g, '')).trim();
+      if (cleanedLabel && href && !/^javascript:/i.test(href)) {
+        tokens.push({
+          type: 'link',
+          content: cleanedLabel,
+          url: href,
+          ...(hasBold ? { bold: true } : {}),
+        });
+      }
+    } else if (match[8] !== undefined) {
       tokens.push({
         type: 'bold',
-        content: match[6],
+        content: unescapeMdText(match[8]),
       });
-    } else if (fullMatch.startsWith('~~') && match[7]) {
+    } else if (match[9] !== undefined) {
       tokens.push({
         type: 'strike',
-        content: match[7],
+        content: unescapeMdText(match[9]),
       });
-    } else if (fullMatch.startsWith('`') && match[8]) {
+    } else if (match[10] !== undefined) {
       tokens.push({
         type: 'code',
-        content: match[8],
+        content: match[10],
       });
-    } else if (fullMatch.startsWith('*') && match[9]) {
+    } else if (match[11] !== undefined) {
       tokens.push({
         type: 'italic',
-        content: match[9],
+        content: unescapeMdText(match[11]),
       });
-    } else if (match[10]) {
-      let url = match[10];
+    } else if (match[12] !== undefined) {
+      tokens.push({
+        type: 'italic',
+        content: unescapeMdText(match[12]),
+      });
+    } else if (match[13]) {
+      let url = match[13];
       let trailing = '';
       // 去掉句尾常见标点与不成对右括号，避免把中文括号/句号吃进链接
       while (url.length > 8) {
@@ -223,7 +255,7 @@ function parseInlineTokens(text: string): InlineToken[] {
   if (lastIndex < text.length) {
     tokens.push({
       type: 'text',
-      content: text.slice(lastIndex),
+      content: unescapeMdText(text.slice(lastIndex)),
     });
   }
 
@@ -421,7 +453,7 @@ const InlineTokenSpans = React.memo(function InlineTokenSpans({
             return (
               <Text
                 key={idx}
-                style={styles.link}
+                style={[styles.link, token.bold ? { fontWeight: '700' } : undefined]}
                 onPress={() => handleOpenUrl(token.url)}
               >
                 {token.content}
@@ -1003,34 +1035,48 @@ function CodeBlockView({ lang, code }: { lang: string; code: string }): React.Re
  * 图片视图
  * ------------------------------------------------------------------ */
 
-function ImageView({ alt, url }: { alt: string; url: string }): React.ReactElement {
-  const { styles } = useMarkdownStyles();
+function ImageView({ alt, url }: { alt: string; url: string }): React.ReactElement | null {
+  const { styles, secondary } = useMarkdownStyles();
   const [hasError, setHasError] = React.useState(false);
+  const cleanUrl = url.trim();
+  const cleanAlt = alt.trim();
+  const renderable = RENDERABLE_IMAGE_URI_RE.test(cleanUrl);
+
+  // 相对路径（如网页抓取里的 /NMediaFile/...）无法在 RN Image 加载：
+  // 绝不撑出 220px 空盒子，避免正文出现大片莫名空白。
+  if (!renderable || (hasError && secondary)) {
+    if (!cleanAlt) return null;
+    return (
+      <Text style={styles.imageCompactFallback} numberOfLines={2}>
+        {`🖼 ${cleanAlt}`}
+      </Text>
+    );
+  }
 
   return (
     <View style={styles.imageCard}>
       {hasError ? (
         <View style={styles.imageFallback}>
           <Text style={styles.imageFallbackIcon}>🖼</Text>
-          <Text style={styles.imageFallbackText}>{alt || '无法载入图片'}</Text>
+          <Text style={styles.imageFallbackText}>{cleanAlt || '无法载入图片'}</Text>
           <Text style={styles.imageFallbackSub} numberOfLines={1}>
-            {url}
+            {cleanUrl}
           </Text>
         </View>
       ) : (
-        <Pressable onPress={() => handleOpenUrl(url)}>
+        <Pressable onPress={() => handleOpenUrl(cleanUrl)}>
           <Image
-            source={{ uri: url }}
-            style={styles.image}
+            source={{ uri: cleanUrl }}
+            style={[styles.image, secondary && styles.imageSecondary]}
             resizeMode="contain"
             onError={() => setHasError(true)}
           />
         </Pressable>
       )}
-      {alt ? (
+      {cleanAlt ? (
         <View style={styles.imageCaptionWrap}>
           <Text style={styles.imageCaption} numberOfLines={2}>
-            {alt}
+            {cleanAlt}
           </Text>
         </View>
       ) : null}
@@ -1779,11 +1825,12 @@ function MarkdownViewImpl({
     if (tailBlocks.length === 0) return stableBlocks;
     return [...stableBlocks, ...tailBlocks];
   }, [stableBlocks, tailBlocks]);
-  const textColor = variant === 'secondary' ? theme.palette.textDim : theme.palette.text;
+  const secondary = variant === 'secondary';
+  const textColor = secondary ? theme.palette.textDim : theme.palette.text;
   // 关键：Provider value 不能每帧新建，否则内部消费方全部重渲染。
   const markdownContext = React.useMemo(
-    () => ({ styles, syntax, forShareCard, textColor }),
-    [styles, syntax, forShareCard, textColor],
+    () => ({ styles, syntax, forShareCard, secondary, textColor }),
+    [styles, syntax, forShareCard, secondary, textColor],
   );
 
   return (
@@ -2074,6 +2121,16 @@ const createStyles = ({ palette: c, semantic: s }: Theme) =>
     width: '100%',
     height: 220,
     backgroundColor: 'transparent',
+  },
+  imageSecondary: {
+    height: 150,
+  },
+  imageCompactFallback: {
+    fontSize: 11.5,
+    lineHeight: 17,
+    color: c.textFaint,
+    fontStyle: 'italic',
+    marginVertical: 2,
   },
   imageFallback: {
     padding: 24,

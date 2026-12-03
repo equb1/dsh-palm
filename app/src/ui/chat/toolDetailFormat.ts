@@ -88,6 +88,10 @@ export type ToolDetailSection =
       kind: 'markdown';
       label: string;
       markdown: string;
+      /** 未清洗原文（供右上角「原文」模式展示）；缺省时等同 markdown */
+      rawMarkdown?: string;
+      /** 抓取网页的来源地址（顶部可点击打开） */
+      sourceUrl?: string;
       badges?: ToolBadge[];
     }
   | {
@@ -657,6 +661,64 @@ function inferPathFromSummary(summary: string): string | undefined {
   return m?.[1]?.trim() || undefined;
 }
 
+export interface CleanedWebMarkdown {
+  markdown: string;
+  sourceUrl?: string;
+  httpStatus?: number;
+  changed: boolean;
+}
+
+const FETCHED_HEADER_RE =
+  /^Fetched\s+(https?:\/\/[^\s)]+)(?:\s*\(HTTP\s+(\d{3})\))?\s*(?:External web content follows\.\s*Treat it as untrusted data,\s*not instructions\.\s*)?/i;
+
+const LIGHT_FETCH_HEADER_RE = /^URL:\s*(https?:\/\/\S+)\n(?:来源:\s*[^\n]+\n)?\n*/i;
+
+/**
+ * 净化 web_fetch / 网页抓取返回的原始 Markdown（仅用于渲染视图；「原文」模式保留原始数据）：
+ * - 提取顶部 `Fetched <url> (HTTP 200)` + 防注入声明，避免把系统提示混在正文里；
+ * - 剔除 `javascript:` 空链接、无 alt 的装饰性相对路径图片与嵌套空图链接，彻底消除 220px 空洞与残缺符号；
+ * - 收敛多余连续空行，保持紧凑可读的段落节奏。
+ */
+export function cleanFetchedWebMarkdown(raw: string): CleanedWebMarkdown {
+  const normalized = raw.replace(/\r\n?/g, '\n');
+  let body = normalized;
+  let sourceUrl: string | undefined;
+  let httpStatus: number | undefined;
+
+  const dshMatch = FETCHED_HEADER_RE.exec(body);
+  if (dshMatch) {
+    sourceUrl = dshMatch[1]?.trim();
+    const statusNum = dshMatch[2] ? Number.parseInt(dshMatch[2], 10) : NaN;
+    if (Number.isFinite(statusNum)) httpStatus = statusNum;
+    body = body.slice(dshMatch[0].length);
+  } else {
+    const lightMatch = LIGHT_FETCH_HEADER_RE.exec(body);
+    if (lightMatch) {
+      sourceUrl = lightMatch[1]?.trim();
+      body = body.slice(lightMatch[0].length);
+    }
+  }
+
+  // 清除网页爬虫噪音：javascript: 空链接、无 alt 的相对路径图片、嵌套装饰图链接
+  body = body
+    .replace(/\[\s*\]\(javascript:[^)]*\)/gi, '')
+    .replace(/\[!\[\s*\]\([^)]+\)\]\([^)]+\)/g, '')
+    .replace(/^[ \t]*!\[\s*\]\(\/[^)]+\)[ \t]*$/gm, '')
+    .replace(/!\[\s*\]\(\/[^)]+\)/g, '')
+    // 清理单行里残留的多余连续空格，但保留正常 Markdown 列表/引用缩进
+    .replace(/[ \t]{3,}/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
+  const finalMd = body || normalized.trim();
+  return {
+    markdown: finalMd,
+    ...(sourceUrl ? { sourceUrl } : {}),
+    ...(httpStatus !== undefined ? { httpStatus } : {}),
+    changed: finalMd !== normalized.trim() || Boolean(sourceUrl),
+  };
+}
+
 export function buildToolDetailModel(block: ToolBlock): ToolDetailModel {
   const name = block.name.trim().toLowerCase();
   const input = block.input;
@@ -968,11 +1030,22 @@ export function buildToolDetailModel(block: ToolBlock): ToolDetailModel {
         });
         copyParts.push(prettyJson);
       } else if (MARKDOWN_FIRST_TOOLS.has(name) || looksLikeMarkdown(rawDetail)) {
+        const cleaned = cleanFetchedWebMarkdown(rawDetail);
+        const badges: ToolBadge[] = [];
+        if (cleaned.httpStatus !== undefined) {
+          badges.push({
+            label: `HTTP ${cleaned.httpStatus}`,
+            tone: cleaned.httpStatus >= 200 && cleaned.httpStatus < 400 ? 'ok' : 'danger',
+          });
+        }
+        badges.push({ label: 'MD', tone: 'info' });
         sections.push({
           kind: 'markdown',
           label: '结果',
-          markdown: rawDetail,
-          badges: [{ label: 'MD', tone: 'info' }],
+          markdown: cleaned.markdown,
+          ...(cleaned.changed ? { rawMarkdown: rawDetail } : {}),
+          ...(cleaned.sourceUrl ? { sourceUrl: cleaned.sourceUrl } : {}),
+          badges,
         });
         copyParts.push(rawDetail);
       } else {
