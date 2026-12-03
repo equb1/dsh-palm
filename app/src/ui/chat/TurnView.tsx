@@ -14,6 +14,7 @@ import type { Approval, Block, Turn } from '../../protocol';
 import {
   isPlanReviewApprovalApproved,
   isPlanReviewApprovalKept,
+  PLAN_KEPT_RESOLUTION_MARKER,
   summarizeExecutionWalkthrough,
   type PlanTurnLifecycle,
 } from '../../lib/planMode';
@@ -55,6 +56,7 @@ import {
   CHAT_EASING,
   LivePulseDot,
   ShimmerLabel,
+  StreamStepEntrance,
   ThinkingCadenceLabel,
 } from './chatMotion';
 import { CHAT_MOTION_DURATION } from './chatMotionLogic';
@@ -521,6 +523,21 @@ const ToolRow = React.memo(function ToolRow({
     const tokStr = formatCompactTokens(resolvedTokens, block.estimatedTokens !== false);
     return [dur, tokStr].filter(Boolean).join(' · ');
   }, [block]);
+  const prevStateRef = React.useRef(block.state);
+  const settleOpacity = React.useRef(new Animated.Value(1)).current;
+  React.useEffect(() => {
+    const wasRunning = prevStateRef.current === 'running';
+    prevStateRef.current = block.state;
+    if (wasRunning && block.state !== 'running') {
+      settleOpacity.setValue(0.25);
+      Animated.timing(settleOpacity, {
+        toValue: 1,
+        duration: CHAT_MOTION_DURATION.micro,
+        easing: CHAT_EASING.enter,
+        useNativeDriver: true,
+      }).start();
+    }
+  }, [block.state, settleOpacity]);
 
   return (
     <View>
@@ -542,7 +559,11 @@ const ToolRow = React.memo(function ToolRow({
         <Text style={styles.rowText} numberOfLines={1}>
           {block.summary}
         </Text>
-        {metricBadge ? <Text style={styles.stepMetricText}>{metricBadge}</Text> : null}
+        {metricBadge ? (
+          <Animated.Text style={[styles.stepMetricText, { opacity: settleOpacity }]}>
+            {metricBadge}
+          </Animated.Text>
+        ) : null}
         {canExpand ? (
           <Animated.View style={{ transform: [{ rotate: motion.chevronRotate }] }}>
             <BrandIcon name="back" size={14} color={palette.textFaint} />
@@ -551,9 +572,9 @@ const ToolRow = React.memo(function ToolRow({
         {block.state === 'running' ? (
           <LivePulseDot size={5} color={color} ripple={false} />
         ) : (
-          <Text style={[styles.rowState, { color }]}>
+          <Animated.Text style={[styles.rowState, { color, opacity: settleOpacity }]}>
             {block.state === 'error' ? '×' : '✓'}
-          </Text>
+          </Animated.Text>
         )}
       </Pressable>
       {canExpand ? (
@@ -657,6 +678,34 @@ function trimOuterBlankLines(text: string): string {
     .replace(/(?:\n[ \t]*)+$/, '');
 }
 
+const PlanRevisionFeedbackBubble = React.memo(function PlanRevisionFeedbackBubble({
+  text,
+  fontScale = 1,
+  animate = false,
+}: {
+  text: string;
+  fontScale?: number;
+  animate?: boolean;
+}): React.ReactElement {
+  const styles = useThemedStyles(createStyles);
+  const inner = (
+    <View style={styles.userRow}>
+      <View style={styles.userBubble}>
+        <Text
+          selectable
+          style={[
+            styles.userText,
+            fontScale !== 1 && { fontSize: 14 * fontScale, lineHeight: 22 * fontScale },
+          ]}
+        >
+          {text}
+        </Text>
+      </View>
+    </View>
+  );
+  return animate ? <StreamStepEntrance animate>{inner}</StreamStepEntrance> : inner;
+});
+
 function renderBlock(
   block: Block,
   approvals: Record<string, Approval>,
@@ -672,8 +721,7 @@ function renderBlock(
   onToggleExpand?: () => void,
   turnId?: string,
   onTextSettled?: () => void,
-  onKeepNativePlan?: (approval: Approval) => void,
-  onExecuteKeptNativePlan?: (approval: Approval) => void,
+  animateBlockEntrance = false,
 ): React.ReactElement | null {
   switch (block.kind) {
     case 'thinking':
@@ -691,6 +739,8 @@ function renderBlock(
         />
       );
     case 'tool': {
+      // exit_plan_mode 由 PlanCard 完整承载；修订退回在 DSH 底层会以 tool/result isError 表达，绝不画成红叉工具行
+      if (block.name === 'exit_plan_mode') return null;
       const qa = qaViewFromToolBlock(block);
       return qa ? (
         <ReadonlyQaCard key={block.id} qa={qa} />
@@ -726,23 +776,38 @@ function renderBlock(
     case 'approval': {
       const view = approvalBlockView(block, approvals, { isPastTurn });
       if (!view) return null;
-      if (view.mode === 'interactive' && view.approval.intent?.kind === 'plan-review') {
-        return (
-          <PlanCard
-            key={block.id}
-            text={view.approval.detail ?? view.approval.summary}
-            status="pending"
-            fontScale={fontScale}
-            animateEntrance={live === true}
-            onMorphStart={onToggleExpand}
-            onOpenReview={() => onOpenNativePlanReview?.(view.approval)}
-            onApprove={!interactiveDisabled && onApproveNativePlan ? () => onApproveNativePlan(view.approval) : undefined}
-            onKeepOnly={!interactiveDisabled && onKeepNativePlan ? () => onKeepNativePlan(view.approval) : undefined}
-          />
-        );
-      }
-      if (view.mode === 'readonly' && block.snapshot?.intent?.kind === 'plan-review') {
-        const snap = block.snapshot;
+      const planReviewSnap =
+        view.mode === 'interactive' && view.approval.intent?.kind === 'plan-review'
+          ? view.approval
+          : view.mode === 'readonly' && block.snapshot?.intent?.kind === 'plan-review'
+            ? block.snapshot
+            : null;
+      if (planReviewSnap) {
+        const stablePlanKey =
+          planReviewSnap.intent?.callId ||
+          planReviewSnap.callId ||
+          block.approvalId ||
+          block.id;
+        if (view.mode === 'interactive') {
+          return (
+            <View key={`plan-slot-${stablePlanKey}`} style={{ gap: 10 }}>
+              <PlanCard
+                text={view.approval.detail ?? view.approval.summary}
+                status="pending"
+                fontScale={fontScale}
+                animateEntrance={animateBlockEntrance || live === true}
+                onMorphStart={onToggleExpand}
+                onOpenReview={() => onOpenNativePlanReview?.(view.approval)}
+                onApprove={
+                  !interactiveDisabled && onApproveNativePlan
+                    ? () => onApproveNativePlan(view.approval)
+                    : undefined
+                }
+              />
+            </View>
+          );
+        }
+        const snap = planReviewSnap;
         const isKept = isPlanReviewApprovalKept(snap);
         const approveLabel = snap.intent?.approve || 'Approve';
         const isApproved =
@@ -756,22 +821,34 @@ function renderBlock(
           : isKept
             ? 'kept'
             : 'superseded';
+        const rawFeedback = (snap.resolution?.custom ?? view.qa.custom ?? '').trim();
+        const revisionFeedback =
+          readonlyStatus === 'superseded' &&
+          rawFeedback.length > 0 &&
+          rawFeedback !== PLAN_KEPT_RESOLUTION_MARKER &&
+          rawFeedback !== 'cancelled'
+            ? rawFeedback
+            : '';
         return (
-          <PlanCard
-            key={block.id}
-            text={snap.detail ?? snap.summary}
-            approved={isApproved}
-            superseded={readonlyStatus === 'superseded'}
-            status={readonlyStatus}
-            fontScale={fontScale}
-            onMorphStart={onToggleExpand}
-            onOpenReview={() => onOpenNativePlanReview?.(snap)}
-            onExecuteKept={
-              isKept && !interactiveDisabled && onExecuteKeptNativePlan
-                ? () => onExecuteKeptNativePlan(snap)
-                : undefined
-            }
-          />
+          <View key={`plan-slot-${stablePlanKey}`} style={{ gap: 10 }}>
+            <PlanCard
+              text={snap.detail ?? snap.summary}
+              approved={isApproved}
+              superseded={readonlyStatus === 'superseded'}
+              status={readonlyStatus}
+              fontScale={fontScale}
+              animateEntrance={false}
+              onMorphStart={onToggleExpand}
+              onOpenReview={() => onOpenNativePlanReview?.(snap)}
+            />
+            {revisionFeedback ? (
+              <PlanRevisionFeedbackBubble
+                text={revisionFeedback}
+                fontScale={fontScale}
+                animate={animateBlockEntrance}
+              />
+            ) : null}
+          </View>
         );
       }
       return (
@@ -935,7 +1012,7 @@ function processSummary(blocks: Block[]): string {
   const tools = blocks
     .filter(
       (b): b is Extract<Block, { kind: 'tool' }> =>
-        b.kind === 'tool' && b.name !== 'ask_user_question',
+        b.kind === 'tool' && b.name !== 'ask_user_question' && b.name !== 'exit_plan_mode',
     )
     .map((b) => b.name.toLowerCase());
   const has = (names: string[]): boolean => tools.some((t) => names.some((n) => t.includes(n)));
@@ -1041,8 +1118,6 @@ const AssistantTurn = React.memo(function AssistantTurn({
   planApproved = false,
   planStatus,
   onApprovePlan,
-  onKeepPlan,
-  onExecuteKeptPlan,
   onOpenPlanReview,
   isPlanExecutionTurn = false,
   onOpenWalkthrough,
@@ -1055,8 +1130,6 @@ const AssistantTurn = React.memo(function AssistantTurn({
   lastStreamActivityAt,
   onOpenNativePlanReview,
   onApproveNativePlan,
-  onKeepNativePlan,
-  onExecuteKeptNativePlan,
 }: {
   turn: Turn;
   approvals: Record<string, Approval>;
@@ -1075,8 +1148,6 @@ const AssistantTurn = React.memo(function AssistantTurn({
   planApproved?: boolean;
   planStatus?: PlanTurnLifecycle;
   onApprovePlan?: (turnId: string) => void;
-  onKeepPlan?: (turnId: string) => void;
-  onExecuteKeptPlan?: (turnId: string) => void;
   onOpenPlanReview?: (turnId: string, auto?: boolean) => void;
   isPlanExecutionTurn?: boolean;
   onOpenWalkthrough?: (turnId: string) => void;
@@ -1089,8 +1160,6 @@ const AssistantTurn = React.memo(function AssistantTurn({
   lastStreamActivityAt?: number;
   onOpenNativePlanReview?: (approval: Approval) => void;
   onApproveNativePlan?: (approval: Approval) => void;
-  onKeepNativePlan?: (approval: Approval) => void;
-  onExecuteKeptNativePlan?: (approval: Approval) => void;
 }): React.ReactElement {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
@@ -1108,8 +1177,25 @@ const AssistantTurn = React.memo(function AssistantTurn({
   const completed = turn.status !== 'streaming';
   const wasStreamingRef = React.useRef(!completed);
   if (!completed) wasStreamingRef.current = true;
+  // 记录首次挂载时已有的 block ID：仅流式期间新追加的思考/工具步骤行播轻柔入场动画
+  const initialBlockIdsRef = React.useRef<Set<string> | null>(null);
+  if (initialBlockIdsRef.current === null) {
+    initialBlockIdsRef.current = new Set(turn.blocks.map((b) => b.id));
+  }
+  const hasNativePlanReview = React.useMemo(
+    () =>
+      turn.blocks.some(
+        (b) => b.kind === 'approval' && b.snapshot?.intent?.kind === 'plan-review',
+      ),
+    [turn.blocks],
+  );
   const visibleBlocks = React.useMemo(
-    () => turn.blocks.filter((b) => !(b.kind === 'thinking' && !b.text.trim())),
+    () =>
+      turn.blocks.filter(
+        (b) =>
+          !(b.kind === 'thinking' && !b.text.trim()) &&
+          !(b.kind === 'tool' && b.name === 'exit_plan_mode'),
+      ),
     [turn.blocks],
   );
   const qaToolIds = React.useMemo(
@@ -1173,7 +1259,11 @@ const AssistantTurn = React.memo(function AssistantTurn({
     }
   }, [completed, expandProcess]);
 
-  const showPlanCard = isPlanTurn && (!completed || answerText.trim().length > 0);
+  // 结构性守卫：存在原生 plan-review 方案卡时永不叠加第二张 PlanCard；
+  // 轻引擎/旧宿主也需等到方案正文开始输出后再呈现，避免思考下方悬空一张空「正在起草方案」卡片。
+  const showPlanCard =
+    isPlanTurn && !hasNativePlanReview && answerText.trim().length > 0;
+  const hadPlanCardInitiallyRef = React.useRef(showPlanCard);
   const walkthroughSummary = React.useMemo(
     () =>
       completed && isPlanExecutionTurn && !showPlanCard
@@ -1188,14 +1278,6 @@ const AssistantTurn = React.memo(function AssistantTurn({
   const handleApprovePlan = React.useMemo(
     () => (onApprovePlan && planStatus === 'pending' ? () => onApprovePlan(turn.id) : undefined),
     [onApprovePlan, planStatus, turn.id],
-  );
-  const handleKeepPlan = React.useMemo(
-    () => (onKeepPlan && planStatus === 'pending' ? () => onKeepPlan(turn.id) : undefined),
-    [onKeepPlan, planStatus, turn.id],
-  );
-  const handleExecuteKeptPlan = React.useMemo(
-    () => (onExecuteKeptPlan && planStatus === 'kept' ? () => onExecuteKeptPlan(turn.id) : undefined),
-    [onExecuteKeptPlan, planStatus, turn.id],
   );
   const handleOpenWalkthrough = React.useCallback(
     () => onOpenWalkthrough?.(turn.id),
@@ -1289,28 +1371,33 @@ const AssistantTurn = React.memo(function AssistantTurn({
 
       {completed
         ? [
-            ...noticeBlocks.map((b) => (
-              <React.Fragment key={b.id}>
-                {renderBlock(
-                  b,
-                  approvals,
-                  expandedThinking,
-                  toggleThinkingId,
-                  undefined,
-                  fontScale,
-                  selectionResetKey,
-                  isPastTurn,
-                  interactiveDisabled,
-                  onOpenNativePlanReview,
-                  onApproveNativePlan,
-                  onToggleThinking,
-                  turn.id,
-                  undefined,
-                  onKeepNativePlan,
-                  onExecuteKeptNativePlan,
-                )}
-              </React.Fragment>
-            )),
+            ...noticeBlocks.map((b) => {
+              const stableKey =
+                b.kind === 'approval' && b.snapshot?.intent?.kind === 'plan-review'
+                  ? `plan-slot-${b.snapshot.intent.callId || b.snapshot.callId || b.approvalId || b.id}`
+                  : b.id;
+              return (
+                <React.Fragment key={stableKey}>
+                  {renderBlock(
+                    b,
+                    approvals,
+                    expandedThinking,
+                    toggleThinkingId,
+                    undefined,
+                    fontScale,
+                    selectionResetKey,
+                    isPastTurn,
+                    interactiveDisabled,
+                    onOpenNativePlanReview,
+                    onApproveNativePlan,
+                    onToggleThinking,
+                    turn.id,
+                    undefined,
+                    !initialBlockIdsRef.current?.has(b.id),
+                  )}
+                </React.Fragment>
+              );
+            }),
             ...(showPlanCard
               ? [
                   <PlanCard
@@ -1319,10 +1406,10 @@ const AssistantTurn = React.memo(function AssistantTurn({
                     approved={planApproved}
                     status={planStatus}
                     fontScale={fontScale}
+                    animateEntrance={!hadPlanCardInitiallyRef.current}
+                    onMorphStart={onToggleThinking}
                     onOpenReview={handleOpenPlanReview}
                     onApprove={handleApprovePlan}
-                    onKeepOnly={handleKeepPlan}
-                    onExecuteKept={handleExecuteKeptPlan}
                   />,
                 ]
               : answerBlocks.length > 1
@@ -1367,31 +1454,47 @@ const AssistantTurn = React.memo(function AssistantTurn({
               : []),
           ]
         : [
-            ...streamingBlocks.map((b, i) => (
-              <React.Fragment key={b.id}>
-                {renderBlock(
-                  b,
-                  approvals,
-                  expandedThinking,
-                  toggleThinkingId,
-                  turn.status === 'streaming' &&
-                    !('done' in b && b.done) &&
-                    i === streamingBlocks.length - 1 &&
-                    !(isPlanTurn && answerBlocks.length > 0),
-                  fontScale,
-                  selectionResetKey,
-                  isPastTurn,
-                  interactiveDisabled,
-                  onOpenNativePlanReview,
-                  onApproveNativePlan,
-                  onToggleThinking,
-                  turn.id,
-                  undefined,
-                  onKeepNativePlan,
-                  onExecuteKeptNativePlan,
-                )}
-              </React.Fragment>
-            )),
+            ...streamingBlocks.map((b, i) => {
+              const rendered = renderBlock(
+                b,
+                approvals,
+                expandedThinking,
+                toggleThinkingId,
+                turn.status === 'streaming' &&
+                  !('done' in b && b.done) &&
+                  i === streamingBlocks.length - 1 &&
+                  !(isPlanTurn && answerBlocks.length > 0),
+                fontScale,
+                selectionResetKey,
+                isPastTurn,
+                interactiveDisabled,
+                onOpenNativePlanReview,
+                onApproveNativePlan,
+                onToggleThinking,
+                turn.id,
+                undefined,
+                !initialBlockIdsRef.current?.has(b.id),
+              );
+              if (!rendered) return null;
+              const isLiveStep =
+                (b.kind === 'thinking' || b.kind === 'tool') &&
+                !initialBlockIdsRef.current?.has(b.id);
+              if (isLiveStep) {
+                const prevBlock = i > 0 ? streamingBlocks[i - 1] : undefined;
+                const relayDelay =
+                  b.kind === 'tool' && prevBlock?.kind === 'thinking' ? 30 : 0;
+                return (
+                  <StreamStepEntrance key={b.id} animate delayMs={relayDelay}>
+                    {rendered}
+                  </StreamStepEntrance>
+                );
+              }
+              const stableKey =
+                b.kind === 'approval' && b.snapshot?.intent?.kind === 'plan-review'
+                  ? `plan-slot-${b.snapshot.intent.callId || b.snapshot.callId || b.approvalId || b.id}`
+                  : b.id;
+              return <React.Fragment key={stableKey}>{rendered}</React.Fragment>;
+            }),
             ...(showPlanCard
               ? [
                   <PlanCard
@@ -1401,6 +1504,8 @@ const AssistantTurn = React.memo(function AssistantTurn({
                     approved={planApproved}
                     status={planStatus}
                     fontScale={fontScale}
+                    animateEntrance={!hadPlanCardInitiallyRef.current}
+                    onMorphStart={onToggleThinking}
                     onOpenReview={handleOpenPlanReview}
                   />,
                 ]
@@ -1782,8 +1887,6 @@ interface TurnViewProps {
   planApproved?: boolean;
   planStatus?: PlanTurnLifecycle;
   onApprovePlan?: (turnId: string) => void;
-  onKeepPlan?: (turnId: string) => void;
-  onExecuteKeptPlan?: (turnId: string) => void;
   onOpenPlanReview?: (turnId: string, auto?: boolean) => void;
   isPlanExecutionTurn?: boolean;
   onOpenWalkthrough?: (turnId: string) => void;
@@ -1796,8 +1899,6 @@ interface TurnViewProps {
   lastStreamActivityAt?: number;
   onOpenNativePlanReview?: (approval: Approval) => void;
   onApproveNativePlan?: (approval: Approval) => void;
-  onKeepNativePlan?: (approval: Approval) => void;
-  onExecuteKeptNativePlan?: (approval: Approval) => void;
   /** 仅对会话打开后新追加的回合播轻柔 GPU 入场动画，历史消息绝不重播 */
   animateEntrance?: boolean;
 }
@@ -2080,8 +2181,6 @@ function TurnViewImpl({
   planApproved,
   planStatus,
   onApprovePlan,
-  onKeepPlan,
-  onExecuteKeptPlan,
   onOpenPlanReview,
   isPlanExecutionTurn,
   onOpenWalkthrough,
@@ -2094,8 +2193,6 @@ function TurnViewImpl({
   lastStreamActivityAt,
   onOpenNativePlanReview,
   onApproveNativePlan,
-  onKeepNativePlan,
-  onExecuteKeptNativePlan,
   animateEntrance = false,
 }: TurnViewProps): React.ReactElement {
   if (turn.role === 'user') {
@@ -2142,8 +2239,6 @@ function TurnViewImpl({
         planApproved={planApproved}
         planStatus={planStatus}
         onApprovePlan={onApprovePlan}
-        onKeepPlan={onKeepPlan}
-        onExecuteKeptPlan={onExecuteKeptPlan}
         onOpenPlanReview={onOpenPlanReview}
         isPlanExecutionTurn={isPlanExecutionTurn}
         onOpenWalkthrough={onOpenWalkthrough}
@@ -2156,8 +2251,6 @@ function TurnViewImpl({
         onToggleSpeak={onToggleSpeak}
         onOpenNativePlanReview={onOpenNativePlanReview}
         onApproveNativePlan={onApproveNativePlan}
-        onKeepNativePlan={onKeepNativePlan}
-        onExecuteKeptNativePlan={onExecuteKeptNativePlan}
       />
     </TurnEntrance>
   );
@@ -2207,15 +2300,11 @@ function areTurnViewPropsEqual(prev: TurnViewProps, next: TurnViewProps): boolea
     prev.onPressUserTurn === next.onPressUserTurn &&
     prev.onRegenerate === next.onRegenerate &&
     prev.onApprovePlan === next.onApprovePlan &&
-    prev.onKeepPlan === next.onKeepPlan &&
-    prev.onExecuteKeptPlan === next.onExecuteKeptPlan &&
     prev.onOpenPlanReview === next.onOpenPlanReview &&
     prev.onOpenWalkthrough === next.onOpenWalkthrough &&
     prev.onToggleSpeak === next.onToggleSpeak &&
     prev.onOpenNativePlanReview === next.onOpenNativePlanReview &&
-    prev.onApproveNativePlan === next.onApproveNativePlan &&
-    prev.onKeepNativePlan === next.onKeepNativePlan &&
-    prev.onExecuteKeptNativePlan === next.onExecuteKeptNativePlan
+    prev.onApproveNativePlan === next.onApproveNativePlan
   );
 }
 

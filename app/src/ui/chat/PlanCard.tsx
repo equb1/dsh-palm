@@ -1,12 +1,15 @@
 import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { type ExecutionWalkthroughSummary, type PlanTurnLifecycle } from '../../lib/planMode';
+import {
+  extractPlanTitle,
+  type ExecutionWalkthroughSummary,
+  type PlanTurnLifecycle,
+} from '../../lib/planMode';
 import { BrandIcon } from '../components/BrandIcon';
 import { MarkdownView } from '../MarkdownView';
 import { radius, space, useTheme, useThemedStyles, type Theme } from '../theme';
 import { CardEntrance } from './chatMotion';
-import { CollapsibleReveal, useCollapsibleMotion } from './useCollapsibleMotion';
 
 function extractPlanPreview(text: string): { text: string; totalLines: number; truncated: boolean } {
   const lines = text.split('\n');
@@ -24,9 +27,9 @@ function fileBasename(path: string): string {
 }
 
 /**
- * Plan 模式非阻塞产物卡片（对标 Antigravity）：
- * - 行内结构化预览，不强制全屏遮罩阻塞对话；
- * - 支持查看全文、仅保留方案（不执行并立即解阻）、批准并执行，以及已保留后的二次执行。
+ * Plan 模式非阻塞产物卡片（对齐 Antigravity）：
+ * - 展示真实方案标题与精简正文预览；
+ * - 仅保留「查看全文」与「批准并执行」，修改意见直接在聊天输入框发送即可。
  */
 export const PlanCard = React.memo(function PlanCard({
   text,
@@ -39,8 +42,6 @@ export const PlanCard = React.memo(function PlanCard({
   onMorphStart,
   onOpenReview,
   onApprove,
-  onKeepOnly,
-  onExecuteKept,
 }: {
   text: string;
   approved?: boolean;
@@ -52,8 +53,6 @@ export const PlanCard = React.memo(function PlanCard({
   onMorphStart?: () => void;
   onOpenReview: () => void;
   onApprove?: () => void;
-  onKeepOnly?: () => void;
-  onExecuteKept?: () => void;
 }): React.ReactElement {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
@@ -61,11 +60,11 @@ export const PlanCard = React.memo(function PlanCard({
     status ?? (streaming ? 'streaming' : approved ? 'approved' : superseded ? 'superseded' : 'pending');
   const isStreaming = resolvedStatus === 'streaming';
   const isApproved = resolvedStatus === 'approved';
-  const isKept = resolvedStatus === 'kept';
+  const isDismissed = resolvedStatus === 'kept';
   const isSuperseded = resolvedStatus === 'superseded';
   const isPending = resolvedStatus === 'pending';
+  const planTitle = React.useMemo(() => extractPlanTitle(text), [text]);
   const canApprove = isPending && Boolean(onApprove);
-  const approveMotion = useCollapsibleMotion(canApprove, 44);
   const prevCanApproveRef = React.useRef(canApprove);
   React.useEffect(() => {
     if (prevCanApproveRef.current && !canApprove) {
@@ -89,47 +88,45 @@ export const PlanCard = React.memo(function PlanCard({
 
   return (
     <CardEntrance animate={animateEntrance}>
-      <View style={[styles.card, (isApproved || isSuperseded || isKept) && styles.cardMuted]}>
+      <View style={[styles.card, (isApproved || isSuperseded || isDismissed) && styles.cardMuted]}>
       <View style={styles.header}>
         <View style={styles.titleRow}>
           <View
             style={[
               styles.iconBox,
               isApproved && styles.iconBoxApproved,
-              (isSuperseded || isKept) && styles.iconBoxSuperseded,
+              (isSuperseded || isDismissed) && styles.iconBoxSuperseded,
             ]}
           >
             <BrandIcon
-              name={isApproved ? 'check' : isKept ? 'fileText' : 'layers'}
+              name={isApproved ? 'check' : isDismissed ? 'fileText' : 'layers'}
               size={14}
               color={
                 isApproved
                   ? palette.ok
-                  : isKept
-                    ? palette.text
-                    : isSuperseded
-                      ? palette.textDim
-                      : palette.blue
+                  : isDismissed || isSuperseded
+                    ? palette.textDim
+                    : palette.blue
               }
               strokeWidth={2}
             />
           </View>
           <View style={{ flex: 1 }}>
-            <Text style={styles.title}>
-              {isStreaming ? '正在起草方案…' : '计划 / 评估方案'}
+            <Text style={styles.title} numberOfLines={1}>
+              {isStreaming ? '正在生成计划…' : planTitle}
             </Text>
             <Text style={styles.meta}>
               {isStreaming
                 ? preview.totalLines > 0
-                  ? `已起草 ${preview.totalLines} 行 · ${text.trim().length} 字`
-                  : '正在整理方案与清单，完成后将保留在对话中'
+                  ? `已生成 ${preview.totalLines} 行 · ${text.trim().length} 字`
+                  : '正在整理实施计划…'
                 : isApproved
-                  ? '已批准并进入执行 · 可随时回看'
-                  : isKept
-                    ? '已保留方案（暂不执行）· 会话已可自由继续'
+                  ? '已批准并开始执行 · 可随时回看'
+                  : isDismissed
+                    ? '已退出计划模式 · 方案保留供回看'
                     : isSuperseded
                       ? '已有更新版本 · 当前版本仅保留回看'
-                      : `共 ${Math.max(1, preview.totalLines)} 行 · 直接发消息可修订，不阻塞对话`}
+                      : `共 ${Math.max(1, preview.totalLines)} 行 · 直接发消息可修改方案`}
             </Text>
           </View>
         </View>
@@ -138,11 +135,9 @@ export const PlanCard = React.memo(function PlanCard({
             styles.badge,
             isApproved
               ? styles.badgeOk
-              : isKept
-                ? styles.badgeKept
-                : isSuperseded
-                  ? styles.badgeSuperseded
-                  : styles.badgePending,
+              : isDismissed || isSuperseded
+                ? styles.badgeSuperseded
+                : styles.badgePending,
           ]}
         >
           <Text
@@ -150,19 +145,17 @@ export const PlanCard = React.memo(function PlanCard({
               styles.badgeText,
               isApproved
                 ? styles.badgeTextOk
-                : isKept
-                  ? styles.badgeTextKept
-                  : isSuperseded
-                    ? styles.badgeTextSuperseded
-                    : styles.badgeTextPending,
+                : isDismissed || isSuperseded
+                  ? styles.badgeTextSuperseded
+                  : styles.badgeTextPending,
             ]}
           >
             {isStreaming
               ? '生成中'
               : isApproved
                 ? '已批准'
-                : isKept
-                  ? '已保留'
+                : isDismissed
+                  ? '已关闭'
                   : isSuperseded
                     ? '已更新'
                     : '待确认'}
@@ -211,30 +204,7 @@ export const PlanCard = React.memo(function PlanCard({
                     : '查看全文'}
             </Text>
           </Pressable>
-          {isPending && onKeepOnly ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="仅保留方案，暂不执行"
-              onPress={onKeepOnly}
-              style={({ pressed }) => [styles.secondaryBtn, pressed && { opacity: 0.72 }]}
-            >
-              <Text style={styles.secondaryText}>仅保留方案</Text>
-            </Pressable>
-          ) : null}
-          {isKept && onExecuteKept ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="按此方案执行"
-              onPress={onExecuteKept}
-              style={({ pressed }) => [styles.secondaryBtn, pressed && { opacity: 0.72 }]}
-            >
-              <BrandIcon name="check" size={14} color={palette.blue} strokeWidth={2.2} />
-              <Text style={[styles.secondaryText, { color: palette.blue }]}>按此方案执行</Text>
-            </Pressable>
-          ) : null}
-        </View>
-        <CollapsibleReveal motion={approveMotion} innerStyle={styles.approveSlotInner}>
-          {onApprove ? (
+          {canApprove && onApprove ? (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="批准并开始执行"
@@ -245,7 +215,7 @@ export const PlanCard = React.memo(function PlanCard({
               <Text style={styles.primaryText}>批准并执行</Text>
             </Pressable>
           ) : null}
-        </CollapsibleReveal>
+        </View>
       </View>
       </View>
     </CardEntrance>

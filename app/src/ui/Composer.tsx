@@ -165,6 +165,7 @@ export function Composer({
   onCommand,
   scope = 'chat',
   planModeActive = false,
+  onExitPlanMode,
   petMode,
   petAvoidBottom = 0,
   focusSignal,
@@ -212,6 +213,7 @@ export function Composer({
   onCommand?: (command: CommandDef) => void;
   scope?: 'home' | 'chat';
   planModeActive?: boolean;
+  onExitPlanMode?: () => void;
   petMode?: 'home' | 'chat';
   petAvoidBottom?: number;
   focusSignal?: number;
@@ -515,7 +517,9 @@ export function Composer({
     permissions.find((p) => p.value === activePermission) ?? permissions[0];
 
   const showBar =
-    (permissions.length > 0 && Boolean(onPickPermission)) || (showPresets && presets.length > 0);
+    planModeActive ||
+    (permissions.length > 0 && Boolean(onPickPermission)) ||
+    (showPresets && presets.length > 0);
 
   // chip 下面那行：只保存/不解析、超大文件、读取中，各说一句
   const hints = React.useMemo(() => {
@@ -621,6 +625,24 @@ export function Composer({
           contentContainerStyle={styles.bar}
           keyboardShouldPersistTaps="handled"
         >
+          {planModeActive ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="退出计划模式"
+              onPress={onExitPlanMode}
+              disabled={!onExitPlanMode}
+              style={({ pressed }) => [
+                styles.barPill,
+                styles.barPillPlan,
+                pressed && onExitPlanMode && { opacity: 0.7 },
+              ]}
+            >
+              <BrandIcon name="layers" size={13} color={palette.blue} />
+              <Text style={styles.barPillPlanText}>计划模式</Text>
+              {onExitPlanMode ? <BrandIcon name="close" size={11} color={palette.blue} /> : null}
+            </Pressable>
+          ) : null}
+
           {permissions.length > 0 && onPickPermission ? (
             <View ref={permissionBtnRef} collapsable={false}>
               <Pressable
@@ -1142,6 +1164,14 @@ const createStyles = ({ palette: c }: Theme) =>
   },
   barPillStatic: {
     backgroundColor: c.glass,
+  },
+  barPillPlan: {
+    backgroundColor: c.blueSoft,
+  },
+  barPillPlanText: {
+    color: c.blue,
+    fontSize: 12,
+    fontWeight: '600',
   },
   barPillGlyph: { color: c.textDim, fontSize: 11, fontWeight: '600' },
   barPillText: { color: c.text, fontSize: 12, flexShrink: 1 },

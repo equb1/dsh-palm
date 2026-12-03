@@ -644,6 +644,25 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
               break;
             }
           }
+          const liveTool = toolCallId
+            ? liveTurns
+                .get(agentId)
+                ?.blocks.find(
+                  (b): b is Extract<Block, { kind: 'tool' }> =>
+                    b.kind === 'tool' && b.callId === toolCallId,
+                )
+            : undefined;
+          const liveCmd = (() => {
+            const inp = liveTool?.input;
+            if (inp && typeof inp === 'object') {
+              for (const key of ['command', 'cmd', 'script', 'CommandLine']) {
+                const v = (inp as Record<string, unknown>)[key];
+                if (typeof v === 'string' && v.trim()) return v.trim();
+              }
+            }
+            if (liveTool?.summary && liveTool.summary.trim()) return liveTool.summary.trim();
+            return '';
+          })();
           const approval: Approval = {
             id: eventId,
             ...(toolCallId ? { callId: toolCallId } : {}),
@@ -652,7 +671,7 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
             createdAt: pendingEvents.get(eventId)?.approval?.createdAt ?? Date.now(),
             kind: 'approval',
             title: '要执行：' + toolName,
-            command: rawReason || undefined,
+            command: liveCmd || rawReason || undefined,
             risk: 'medium',
             summary,
             actions: ['approve', 'reject'],

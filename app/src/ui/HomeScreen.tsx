@@ -319,11 +319,12 @@ export function HomeScreen(): React.ReactElement {
     const parsed = parseSlashCommand(text);
     if (parsed) {
       if (parsed.command.id === 'plan' && parsed.args) {
+        const isLight = state.engineKind === 'light';
         setPlanMode(true);
-        markNextStartPlan(true);
+        if (isLight) markNextStartPlan(true);
         void store
           .startWith(parsed.args, {
-            planOnly: state.engineKind === 'light',
+            planOnly: isLight,
             planMode: true,
           })
           .then((ok) => {
@@ -333,7 +334,7 @@ export function HomeScreen(): React.ReactElement {
               }
               setPlanMode(false);
             } else {
-              markNextStartPlan(false);
+              if (isLight) markNextStartPlan(false);
               setDraft((current) => (current.trim().length > 0 ? current : parsed.args));
             }
           });
@@ -349,7 +350,8 @@ export function HomeScreen(): React.ReactElement {
     }
     const activeCapability = findHomeCapability(activeCapabilityId);
     const effectivePlanMode = planMode || Boolean(activeCapability?.planMode);
-    if (effectivePlanMode) markNextStartPlan(true);
+    const markLegacyPlan = effectivePlanMode && state.engineKind === 'light';
+    if (markLegacyPlan) markNextStartPlan(true);
     // 发送成功才清空草稿：引擎没连上/切完整引擎失败时，用户这句话不能丢
     void store
       .startWith(text, {
@@ -364,7 +366,7 @@ export function HomeScreen(): React.ReactElement {
           if (planMode) setPlanMode(false);
           setActiveCapabilityId(null);
         } else {
-          if (effectivePlanMode) markNextStartPlan(false);
+          if (markLegacyPlan) markNextStartPlan(false);
           setDraft((current) => (current.trim().length > 0 ? current : text));
         }
       });
@@ -531,21 +533,6 @@ export function HomeScreen(): React.ReactElement {
           );
         })()}
 
-        {planMode ? (
-          <View style={styles.planBanner}>
-            <BrandIcon name="layers" size={14} color={palette.blue} />
-            <Text style={styles.planBannerText}>计划模式已开启：首轮只出计划、不调用工具</Text>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="退出计划模式"
-              onPress={() => setPlanMode(false)}
-              style={styles.planBannerClose}
-            >
-              <Text style={styles.planBannerCloseText}>关闭</Text>
-            </Pressable>
-          </View>
-        ) : null}
-
         <ScreenshotPromptBanner />
 
         <Composer
@@ -555,7 +542,8 @@ export function HomeScreen(): React.ReactElement {
           onCommand={executeHomeCommand}
           scope="home"
           planModeActive={planMode}
-          placeholder={planMode ? '计划模式：描述任务，我只出计划、不动手…' : '给 Crabstack 发消息…'}
+          onExitPlanMode={() => setPlanMode(false)}
+          placeholder={planMode ? '计划模式：描述任务，先调研并制定实施计划…' : '给 Crabstack 发消息…'}
           presets={presets}
           activePresetId={state.draftPresetId}
           showPresets={shouldShowComposerPresets(state.engineKind, presets)}

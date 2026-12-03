@@ -13,6 +13,7 @@ import {
 import {
   checkForUpdate,
   downloadUpdate,
+  OtaDownloadProgressObserver,
   reloadWithUpdate,
   updateFailureMessage,
   updateRuntimeInfo,
@@ -59,6 +60,7 @@ export function UpdateScreen({ onClose }: { onClose: () => void }): React.ReactE
   const [modalStage, setModalStage] = React.useState<UpdateModalStage>('ready');
   const [modalError, setModalError] = React.useState<string | null>(null);
   const [apkProgress, setApkProgress] = React.useState<ApkDownloadProgress | null>(null);
+  const [otaProgress, setOtaProgress] = React.useState<number | null>(null);
   const [downloadedApkPath, setDownloadedApkPath] = React.useState<string | null>(null);
 
   // 完整模式 DSH 内核热更新状态
@@ -235,6 +237,7 @@ export function UpdateScreen({ onClose }: { onClose: () => void }): React.ReactE
     setModalError(null);
 
     if (offer.kind === 'ota') {
+      setOtaProgress(null);
       setModalStage('downloading');
       try {
         const fetched = await downloadUpdate();
@@ -247,6 +250,7 @@ export function UpdateScreen({ onClose }: { onClose: () => void }): React.ReactE
           setNote('当前已是最新版本，无需下载。');
           return;
         }
+        setOtaProgress(1);
         setModalStage('ota-ready');
         refresh();
       } catch (error) {
@@ -436,11 +440,16 @@ export function UpdateScreen({ onClose }: { onClose: () => void }): React.ReactE
         </ScrollView>
       </SmoothKeyboardAvoid>
 
+      {modalOpen && modalStage === 'downloading' && offer?.kind === 'ota' && info.enabled ? (
+        <OtaDownloadProgressObserver onProgress={setOtaProgress} />
+      ) : null}
+
       <AppUpdateModal
         visible={modalOpen}
         offer={offer}
         stage={modalStage}
         apkProgress={apkProgress}
+        otaProgress={otaProgress}
         errorMessage={modalError}
         nativeApkSupported={apkUpdaterAvailable}
         onClose={() => setModalOpen(false)}

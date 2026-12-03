@@ -187,7 +187,18 @@ export function approvalBlockView(
   approvals: Record<string, Approval>,
   options?: { isPastTurn?: boolean },
 ): ApprovalBlockView | null {
-  const live = approvals[block.approvalId];
+  let live = approvals[block.approvalId];
+  if (!live && block.snapshot?.id) {
+    live = approvals[block.snapshot.id];
+  }
+  if (!live) {
+    const targetCallId = block.snapshot?.callId || block.approvalId;
+    if (targetCallId) {
+      live = Object.values(approvals).find(
+        (a) => a.id === targetCallId || a.callId === targetCallId,
+      );
+    }
+  }
   const snapshot = live?.resolution ? live : block.snapshot;
   if (block.snapshot?.resolution) {
     const qa = qaViewFromApproval(block.snapshot);
@@ -218,14 +229,21 @@ export function readonlyQaToolBlockIds(
   blocks: Block[],
   approvals: Record<string, Approval>,
 ): Set<string> {
-  const approvalIds = new Set(
-    blocks
-      .filter((block): block is Extract<Block, { kind: 'approval' }> => block.kind === 'approval')
-      .map((block) => block.approvalId),
-  );
+  const approvalIds = new Set<string>();
+  for (const block of blocks) {
+    if (block.kind !== 'approval') continue;
+    approvalIds.add(block.approvalId);
+    if (block.snapshot?.id) approvalIds.add(block.snapshot.id);
+    if (block.snapshot?.callId) approvalIds.add(block.snapshot.callId);
+    if (block.snapshot?.intent?.callId) approvalIds.add(block.snapshot.intent.callId);
+  }
   const ids = new Set<string>();
   for (const block of blocks) {
     if (block.kind !== 'tool') continue;
+    if (block.name === 'exit_plan_mode') {
+      ids.add(block.id);
+      continue;
+    }
     if (block.callId && approvalIds.has(block.callId)) {
       ids.add(block.id);
       continue;

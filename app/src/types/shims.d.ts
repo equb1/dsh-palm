@@ -27,4 +27,8 @@ declare module 'expo-updates' {
   export function checkForUpdateAsync(): Promise<{ isAvailable: boolean; manifest?: Record<string, unknown> }>;
   export function fetchUpdateAsync(): Promise<{ isNew: boolean; isRollBackToEmbedded?: boolean; manifest?: Record<string, unknown> }>;
   export function reloadAsync(): Promise<void>;
+  export function useUpdates(): {
+    isDownloading?: boolean;
+    downloadProgress?: number;
+  };
 }

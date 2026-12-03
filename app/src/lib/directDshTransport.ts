@@ -115,6 +115,7 @@ export class DirectDshTransport implements EngineTransport {
   private closed = false;
   private activeFollow: { sessionId: string; streamId: string } | null = null;
   private lastAssistantSeq = new Map<string, number>();
+  private toolCallsById = new Map<string, { name: string; command?: string }>();
   private workspaceBySession = new Map<string, string>();
   private workspacesCache: Workspace[] = [];
   private listeners = new Map<string, Set<(data: unknown, event: EngineEvent) => void>>();
@@ -867,6 +868,35 @@ export class DirectDshTransport implements EngineTransport {
           text,
         });
       }
+    } else if (kind === 'tool/call') {
+      const callId = typeof data.callId === 'string' ? data.callId : '';
+      const name = typeof data.name === 'string' ? data.name : '';
+      if (callId && name) {
+        let command: string | undefined;
+        try {
+          const parsed =
+            typeof data.arguments === 'string'
+              ? (JSON.parse(data.arguments) as Record<string, unknown>)
+              : data.arguments && typeof data.arguments === 'object'
+                ? (data.arguments as Record<string, unknown>)
+                : null;
+          if (parsed) {
+            for (const key of ['command', 'cmd', 'script', 'CommandLine', 'path', 'file_path']) {
+              if (typeof parsed[key] === 'string' && parsed[key].trim()) {
+                command = parsed[key].trim();
+                break;
+              }
+            }
+          }
+        } catch {
+          /* ignore malformed args */
+        }
+        if (this.toolCallsById.size > 200) {
+          const oldest = this.toolCallsById.keys().next().value;
+          if (oldest) this.toolCallsById.delete(oldest);
+        }
+        this.toolCallsById.set(callId, { name, ...(command ? { command } : {}) });
+      }
     } else if (kind === 'turn/completed') {
       const turnNum = typeof data.turn === 'number' ? data.turn : 0;
       const runId = `t-${turnNum}`;
@@ -937,6 +967,33 @@ export class DirectDshTransport implements EngineTransport {
               }
             : {}),
           ...(typeof q.detail === 'string' ? { detail: q.detail } : {}),
+        };
+        this.emit('approval.requested', { approval });
+        return;
+      }
+      if (event === 'approval/request') {
+        const toolCallId = typeof request.callId === 'string' ? request.callId : '';
+        const cachedTool = toolCallId ? this.toolCallsById.get(toolCallId) : undefined;
+        const toolName = String(request.toolName ?? cachedTool?.name ?? 'tool');
+        const rawReason = typeof request.reason === 'string' ? request.reason : '';
+        const display = (request.displayReason ?? {}) as Record<string, unknown>;
+        const summary =
+          (typeof display.zh === 'string' && display.zh) ||
+          (typeof display.en === 'string' && display.en) ||
+          rawReason ||
+          '这个操作需要你确认';
+        const approval: Approval = {
+          id: frame.eventId,
+          ...(toolCallId ? { callId: toolCallId } : {}),
+          sessionId: String(frame.agentId ?? ''),
+          runId: String(frame.eventId),
+          createdAt: Date.now(),
+          kind: 'approval',
+          title: '要执行：' + toolName,
+          command: cachedTool?.command || rawReason || undefined,
+          risk: 'medium',
+          summary,
+          actions: ['approve', 'reject'],
         };
         this.emit('approval.requested', { approval });
         return;

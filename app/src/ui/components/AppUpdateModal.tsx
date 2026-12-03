@@ -1,5 +1,5 @@
 import React from 'react';
-import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Animated, Easing, Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import type { UnifiedUpdateOffer } from '../../lib/appRelease';
 import { formatBytesCompact } from '../../lib/dshRuntimeUpdate';
@@ -40,6 +40,7 @@ export function AppUpdateModal({
   offer,
   stage,
   apkProgress,
+  otaProgress = null,
   errorMessage,
   nativeApkSupported,
   onClose,
@@ -52,6 +53,7 @@ export function AppUpdateModal({
   offer: UnifiedUpdateOffer | null;
   stage: UpdateModalStage;
   apkProgress: ApkDownloadProgress | null;
+  otaProgress?: number | null;
   errorMessage: string | null;
   nativeApkSupported: boolean;
   onClose: () => void;
@@ -63,9 +65,81 @@ export function AppUpdateModal({
   const { palette: c } = useTheme();
   const styles = useThemedStyles(createStyles);
 
+  const isApk = offer?.kind === 'apk';
+  const otaDownloading = Boolean(visible && offer && !isApk && stage === 'downloading');
+  const [otaDisplayPct, setOtaDisplayPct] = React.useState(0);
+  const otaRealRef = React.useRef<number | null>(otaProgress);
+  otaRealRef.current = otaProgress;
+  const fillAnim = React.useRef(new Animated.Value(0)).current;
+  const shimmerAnim = React.useRef(new Animated.Value(0)).current;
+  const [trackWidth, setTrackWidth] = React.useState(0);
+
+  // OTA 下载动态进度：优先跟踪 expo-updates 原生 downloadProgress，无 Content-Length 时以平滑曲线持续推进
+  React.useEffect(() => {
+    if (!otaDownloading) {
+      setOtaDisplayPct(stage === 'ota-ready' ? 100 : 0);
+      return;
+    }
+    setOtaDisplayPct(8);
+    const timer = setInterval(() => {
+      setOtaDisplayPct((prev) => {
+        const nativeRatio = otaRealRef.current;
+        if (typeof nativeRatio === 'number' && Number.isFinite(nativeRatio) && nativeRatio > 0) {
+          const nativeTarget = nativeRatio >= 0.99 ? 98 : Math.min(96, Math.round(nativeRatio * 96));
+          if (nativeTarget > prev) {
+            return Math.min(nativeTarget, prev + Math.max(2, Math.ceil((nativeTarget - prev) * 0.45)));
+          }
+          return prev;
+        }
+        if (prev >= 88) return prev;
+        const step = Math.max(0.7, (88 - prev) * 0.075);
+        return Math.min(88, Number((prev + step).toFixed(1)));
+      });
+    }, 120);
+    return () => clearInterval(timer);
+  }, [otaDownloading, stage]);
+
+  const rawApkPct = Math.max(0, Math.min(100, Math.round(apkProgress?.progress ?? 0)));
+  const activePct = isApk
+    ? Math.max(4, rawApkPct)
+    : stage === 'ota-ready'
+      ? 100
+      : Math.max(6, Math.min(99, Math.round(otaDisplayPct)));
+
+  React.useEffect(() => {
+    if (stage !== 'downloading') {
+      fillAnim.setValue(0);
+      return;
+    }
+    Animated.timing(fillAnim, {
+      toValue: activePct / 100,
+      duration: 180,
+      easing: Easing.out(Easing.quad),
+      useNativeDriver: false,
+    }).start();
+  }, [activePct, fillAnim, stage]);
+
+  React.useEffect(() => {
+    if (!otaDownloading) {
+      shimmerAnim.stopAnimation();
+      shimmerAnim.setValue(0);
+      return;
+    }
+    shimmerAnim.setValue(0);
+    const loop = Animated.loop(
+      Animated.timing(shimmerAnim, {
+        toValue: 1,
+        duration: 1150,
+        easing: Easing.inOut(Easing.ease),
+        useNativeDriver: true,
+      }),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [otaDownloading, shimmerAnim]);
+
   if (!offer) return null;
 
-  const isApk = offer.kind === 'apk';
   const dateText = formatPublishedAt(offer.publishedAt);
   const sizeText = isApk && offer.sizeBytes ? formatBytesCompact(offer.sizeBytes) : null;
   const metaParts = [
@@ -74,13 +148,27 @@ export function AppUpdateModal({
     ...(dateText ? [dateText] : []),
   ];
 
-  const pct = Math.max(0, Math.min(100, Math.round(apkProgress?.progress ?? 0)));
+  const pct = rawApkPct;
   const dlText =
     apkProgress && apkProgress.totalBytes > 0
       ? `${formatBytesCompact(apkProgress.bytesDownloaded)} / ${formatBytesCompact(apkProgress.totalBytes)} (${pct}%)`
       : apkProgress && apkProgress.bytesDownloaded > 0
         ? `已下载 ${formatBytesCompact(apkProgress.bytesDownloaded)}`
         : '准备下载…';
+  const otaStageLabel =
+    activePct < 15
+      ? '正在连接更新服务器…'
+      : activePct >= 90
+        ? '正在校验并写入热更新…'
+        : '正在下载热更新资源…';
+  const animatedFillWidth = fillAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: ['0%', '100%'],
+  });
+  const shimmerTranslateX = shimmerAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [-72, Math.max(180, trackWidth + 72)],
+  });
 
   const handleClose = (): void => {
     if (stage === 'downloading') return;
@@ -127,20 +215,37 @@ export function AppUpdateModal({
           <View style={styles.progressBox}>
             <View style={styles.progressTop}>
               <Text style={styles.progressLabel}>
-                {isApk ? (apkProgress?.phase || '正在下载安装包…') : '正在下载热更新资源…'}
+                {isApk ? (apkProgress?.phase || '正在下载安装包…') : otaStageLabel}
               </Text>
-              {isApk ? <Text style={styles.progressMeta}>{dlText}</Text> : null}
+              <Text style={styles.progressMeta}>
+                {isApk ? dlText : `${activePct}%`}
+              </Text>
             </View>
-            <View style={styles.progressTrack}>
-              <View
+            <View
+              style={styles.progressTrack}
+              onLayout={(e) => {
+                const w = e.nativeEvent.layout.width;
+                if (w > 0) setTrackWidth(w);
+              }}
+            >
+              <Animated.View
                 style={[
                   styles.progressFill,
                   {
-                    width: `${isApk ? Math.max(4, pct) : 65}%`,
+                    width: animatedFillWidth,
                     backgroundColor: c.blue,
                   },
                 ]}
               />
+              {otaDownloading ? (
+                <Animated.View
+                  pointerEvents="none"
+                  style={[
+                    styles.progressShimmer,
+                    { transform: [{ translateX: shimmerTranslateX }] },
+                  ]}
+                />
+              ) : null}
             </View>
           </View>
         ) : null}
@@ -377,6 +482,15 @@ const createStyles = ({ palette: c }: Theme) =>
     progressFill: {
       height: '100%',
       borderRadius: 3,
+    },
+    progressShimmer: {
+      position: 'absolute',
+      top: 0,
+      bottom: 0,
+      left: 0,
+      width: 64,
+      borderRadius: 3,
+      backgroundColor: 'rgba(255, 255, 255, 0.34)',
     },
     banner: {
       borderRadius: radius.md,

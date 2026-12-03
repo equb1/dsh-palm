@@ -14,6 +14,8 @@ export interface ChatTurnMeta {
   previousUserText?: string;
   planState: PlanTurnLifecycle | null;
   hasApprovalOrTool: boolean;
+  /** 该回合内是否已经包含原生 plan-review 方案卡（绝不叠加旧版 PlanCard） */
+  hasNativePlanReview?: boolean;
   /** 该回合是否属于「已批准计划之后的执行回合」（用于零额外轮次呈现执行完成报告） */
   isPlanExecutionTurn?: boolean;
 }
@@ -68,6 +70,7 @@ export function buildChatTimelineMeta(
       lastAssistantIndex = i;
     }
     let hasApprovalOrTool = false;
+    let hasNativePlanReview = false;
     let hasApprovedNativePlanReview = false;
     if (Array.isArray(turn.blocks)) {
       for (let bIdx = 0; bIdx < turn.blocks.length; bIdx += 1) {
@@ -75,6 +78,9 @@ export function buildChatTimelineMeta(
         const kind = blk?.kind;
         if (kind === 'approval' || kind === 'tool') {
           hasApprovalOrTool = true;
+        }
+        if (kind === 'approval' && blk?.snapshot?.intent?.kind === 'plan-review') {
+          hasNativePlanReview = true;
         }
         if (kind === 'approval' && isPlanReviewApprovalApproved(blk?.snapshot)) {
           hasApprovedNativePlanReview = true;
@@ -89,6 +95,7 @@ export function buildChatTimelineMeta(
       ...(lastUserText !== undefined ? { previousUserText: lastUserText } : {}),
       planState: null,
       hasApprovalOrTool,
+      ...(hasNativePlanReview ? { hasNativePlanReview: true } : {}),
       ...(isPlanExecutionTurn ? { isPlanExecutionTurn: true } : {}),
     };
   }
@@ -107,6 +114,8 @@ export function buildChatTimelineMeta(
     if (turn.role !== 'assistant') continue;
 
     const entry = byIndex[i]!;
+    // 原生 plan-review 方案卡由块本身承载状态与操作，绝不再套一层旧版 PlanCard
+    if (entry.hasNativePlanReview) continue;
     const isPlan =
       Boolean(options?.planTurnIds?.[turn.id]) ||
       isPlanTurnMetaOrText(turn, entry.previousUserText);

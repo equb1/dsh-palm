@@ -6,6 +6,7 @@
  * - 只改 JS / TS / 图片可以热更新；改 Kotlin、权限、原生依赖必须提升
  *   runtimeVersion 并重新打 APK。
  */
+import React from 'react';
 import { Platform } from 'react-native';
 import Constants from 'expo-constants';
 import * as Updates from 'expo-updates';
@@ -133,6 +134,25 @@ export async function downloadUpdate(): Promise<UpdateFetchSummary> {
 /** 重启并应用已下载的更新 */
 export async function reloadWithUpdate(): Promise<void> {
   await Updates.reloadAsync();
+}
+
+/**
+ * 订阅 expo-updates 原生下载进度（0..1）。
+ * 仅在原生已启用热更新且处于 OTA 下载中时挂载，确保 Web / 测试 / 开发构建安全降级。
+ */
+export function OtaDownloadProgressObserver({
+  onProgress,
+}: {
+  onProgress: (progress: number | null) => void;
+}): null {
+  const { isDownloading, downloadProgress } = Updates.useUpdates();
+  React.useEffect(() => {
+    if (!isDownloading) return;
+    if (typeof downloadProgress === 'number' && Number.isFinite(downloadProgress)) {
+      onProgress(Math.max(0, Math.min(1, downloadProgress)));
+    }
+  }, [isDownloading, downloadProgress, onProgress]);
+  return null;
 }
 
 export function updateFailureMessage(error: unknown): string {

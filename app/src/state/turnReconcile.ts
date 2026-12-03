@@ -83,22 +83,156 @@ export function sameTurnContent(a: Turn, b: Turn): boolean {
   return true;
 }
 
+function planReviewKeys(block: Extract<Block, { kind: 'approval' }>): string[] {
+  const keys = new Set<string>();
+  if (block.approvalId) keys.add(block.approvalId);
+  if (block.snapshot?.id) keys.add(block.snapshot.id);
+  if (block.snapshot?.callId) keys.add(block.snapshot.callId);
+  if (block.snapshot?.intent?.callId) keys.add(block.snapshot.intent.callId);
+  return Array.from(keys);
+}
+
+function isPlanReviewApprovalBlock(
+  block: Block,
+): block is Extract<Block, { kind: 'approval' }> {
+  return block.kind === 'approval' && block.snapshot?.intent?.kind === 'plan-review';
+}
+
+function firstTextSnippet(turn: Turn): string {
+  for (const b of turn.blocks) {
+    if (b.kind === 'text' && b.text.trim().length > 0) {
+      return b.text.trim().slice(0, 80);
+    }
+  }
+  return '';
+}
+
+function preserveStickyPlanArtifacts(prev: Turn, next: Turn): Turn {
+  let out = next;
+
+  // 1. 保留旧 turn 上已有的原生 plan-review 方案卡（含已批准 / 已修订快照），
+  //    防止 sessions.get 在执行期对账时因服务端快照暂缺或丢失 resolution 把方案卡冲消失。
+  const prevPlanBlocks = prev.blocks.filter(isPlanReviewApprovalBlock);
+  if (prevPlanBlocks.length > 0) {
+    let blocks = out.blocks;
+    for (const prevBlk of prevPlanBlocks) {
+      const prevKeys = planReviewKeys(prevBlk);
+      const matchIdx = blocks.findIndex((candidate) => {
+        if (candidate.kind !== 'approval') return false;
+        const candKeys = planReviewKeys(candidate);
+        return prevKeys.some((k) => candKeys.includes(k));
+      });
+      if (matchIdx < 0) {
+        if (blocks === out.blocks) blocks = out.blocks.slice();
+        const prevPos = prev.blocks.indexOf(prevBlk);
+        const insertAt = Math.min(blocks.length, Math.max(0, prevPos));
+        blocks.splice(insertAt, 0, prevBlk);
+      } else {
+        const existing = blocks[matchIdx] as Extract<Block, { kind: 'approval' }>;
+        const needsIdStability = existing.id !== prevBlk.id;
+        const needsSnapshot = !existing.snapshot && Boolean(prevBlk.snapshot);
+        const needsDetail = Boolean(prevBlk.snapshot?.detail && !existing.snapshot?.detail);
+        const needsResolution =
+          Boolean(prevBlk.snapshot?.resolution) && !existing.snapshot?.resolution;
+        if (needsIdStability || needsSnapshot || needsDetail || needsResolution) {
+          if (blocks === out.blocks) blocks = out.blocks.slice();
+          blocks[matchIdx] = {
+            ...existing,
+            id: prevBlk.id,
+            snapshot: existing.snapshot
+              ? {
+                  ...existing.snapshot,
+                  ...(prevBlk.snapshot?.detail && !existing.snapshot.detail
+                    ? { detail: prevBlk.snapshot.detail }
+                    : {}),
+                  ...(prevBlk.snapshot?.resolution
+                    ? { resolution: prevBlk.snapshot.resolution }
+                    : {}),
+                }
+              : prevBlk.snapshot,
+          };
+        }
+      }
+    }
+    if (blocks !== out.blocks) {
+      out = { ...out, blocks };
+    }
+  }
+
+  // 2. 保留兜底方案卡的 meta.plan / planApproved / planSuperseded 标记，防止对账重置丢卡
+  if (
+    (prev.meta?.plan && !out.meta?.plan) ||
+    (prev.meta?.planApproved && !out.meta?.planApproved) ||
+    (prev.meta?.planSuperseded && !out.meta?.planSuperseded)
+  ) {
+    out = {
+      ...out,
+      meta: {
+        ...out.meta,
+        ...(prev.meta.plan ? { plan: true } : {}),
+        ...(prev.meta.planApproved ? { planApproved: true } : {}),
+        ...(prev.meta.planSuperseded ? { planSuperseded: true } : {}),
+      },
+    };
+  }
+
+  return out;
+}
+
 /**
  * 异步快照（sessions.get）回来后复用未发生变化的 Turn/Block 对象引用：
  * - 让 `React.memo(TurnView)` 对未改变的历史轮次直接命中引用相等跳过重渲染；
- * - 若整组轮次结构完全一致，直接返回原数组引用，消除详情页骨架屏退场后列表重排微闪。
+ * - 若整组轮次结构完全一致，直接返回原数组引用，消除详情页骨架屏退场后列表重排微闪；
+ * - 保护已渲染的方案卡（原生 plan-review 与兜底 meta.plan）不被对账快照冲掉。
  */
 export function reconcileTurns(prevTurns: Turn[], nextTurns: Turn[]): Turn[] {
   if (prevTurns.length === 0 || nextTurns.length === 0) return nextTurns;
 
   const prevById = new Map<string, Turn>();
+  const prevByRunId = new Map<string, Turn>();
+  const prevPlanBySnippet = new Map<string, Turn>();
+  const prevPlanByCallKey = new Map<string, Turn>();
   for (const t of prevTurns) {
     prevById.set(t.id, t);
+    if (t.role === 'assistant' && t.runId && !prevByRunId.has(t.runId)) {
+      prevByRunId.set(t.runId, t);
+    }
+    if (t.role === 'assistant' && (t.meta?.plan || t.blocks.some(isPlanReviewApprovalBlock))) {
+      const snippet = firstTextSnippet(t);
+      if (snippet && !prevPlanBySnippet.has(snippet)) {
+        prevPlanBySnippet.set(snippet, t);
+      }
+      for (const blk of t.blocks) {
+        if (!isPlanReviewApprovalBlock(blk)) continue;
+        for (const key of planReviewKeys(blk)) {
+          if (!prevPlanByCallKey.has(key)) prevPlanByCallKey.set(key, t);
+        }
+      }
+    }
   }
 
   let allSame = prevTurns.length === nextTurns.length;
-  const out = nextTurns.map((next, idx) => {
-    const prev = prevById.get(next.id);
+  const matchedPrevTurns = new Set<Turn>();
+  const out = nextTurns.map((rawNext, idx) => {
+    let prev =
+      prevById.get(rawNext.id) ??
+      (rawNext.role === 'assistant' && rawNext.runId ? prevByRunId.get(rawNext.runId) : undefined) ??
+      (rawNext.role === 'assistant' ? prevPlanBySnippet.get(firstTextSnippet(rawNext)) : undefined);
+    if (!prev && rawNext.role === 'assistant') {
+      for (const blk of rawNext.blocks) {
+        if (blk.kind !== 'approval') continue;
+        for (const key of planReviewKeys(blk)) {
+          const hit = prevPlanByCallKey.get(key);
+          if (hit) {
+            prev = hit;
+            break;
+          }
+        }
+        if (prev) break;
+      }
+    }
+    if (prev) matchedPrevTurns.add(prev);
+    const next = prev ? preserveStickyPlanArtifacts(prev, rawNext) : rawNext;
     if (prev && sameTurnContent(prev, next)) {
       if (prevTurns[idx] !== prev) allSame = false;
       return prev;
@@ -121,6 +255,36 @@ export function reconcileTurns(prevTurns: Turn[], nextTurns: Turn[]): Turn[] {
     allSame = false;
     return next;
   });
+
+  // 兜底：若某个旧助手回合（例如临时 turn-ap-* 合成回合）带 plan-review 方案卡但未能通过 id/runId 匹配到 nextTurns，
+  // 且 nextTurns 中也不存在同 key 的方案卡，将其挂回对应/末个助手回合，彻底杜绝方案卡因对账凭空消失。
+  const existingPlanKeys = new Set<string>();
+  for (const t of out) {
+    for (const blk of t.blocks) {
+      if (blk.kind !== 'approval') continue;
+      for (const k of planReviewKeys(blk)) existingPlanKeys.add(k);
+    }
+  }
+  const orphanedPlanBlocks: Array<Extract<Block, { kind: 'approval' }>> = [];
+  for (const prev of prevTurns) {
+    if (prev.role !== 'assistant' || matchedPrevTurns.has(prev)) continue;
+    for (const blk of prev.blocks) {
+      if (!isPlanReviewApprovalBlock(blk)) continue;
+      const keys = planReviewKeys(blk);
+      if (keys.some((k) => existingPlanKeys.has(k))) continue;
+      orphanedPlanBlocks.push(blk);
+      for (const k of keys) existingPlanKeys.add(k);
+    }
+  }
+  if (orphanedPlanBlocks.length > 0) {
+    for (let i = out.length - 1; i >= 0; i -= 1) {
+      const target = out[i];
+      if (!target || target.role !== 'assistant') continue;
+      out[i] = { ...target, blocks: [...orphanedPlanBlocks, ...target.blocks] };
+      allSame = false;
+      break;
+    }
+  }
 
   return allSame ? prevTurns : out;
 }

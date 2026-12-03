@@ -8,12 +8,13 @@ import {
   Text,
   TextInput,
   View,
+  type LayoutChangeEvent,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
 } from 'react-native';
 
 import { getBottomInsetDp } from '../../lib/host';
-import { type PlanTurnLifecycle } from '../../lib/planMode';
+import { extractPlanTitle, type PlanTurnLifecycle } from '../../lib/planMode';
 import { BottomSheet } from '../components/BottomSheet';
 import { BrandIcon } from '../components/BrandIcon';
 import { MarkdownView } from '../MarkdownView';
@@ -39,8 +40,6 @@ export function PlanReviewSheet({
   onApprove,
   onRevise,
   onReviseWithText,
-  onKeepOnly,
-  onExecuteKept,
 }: {
   visible: boolean;
   text: string;
@@ -54,8 +53,6 @@ export function PlanReviewSheet({
   onApprove?: () => void;
   onRevise?: () => void;
   onReviseWithText?: (feedback: string) => void;
-  onKeepOnly?: () => void;
-  onExecuteKept?: () => void;
 }): React.ReactElement {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
@@ -81,8 +78,9 @@ export function PlanReviewSheet({
   const isWalkthrough = activeVariant === 'walkthrough';
   const isStreaming = !isWalkthrough && resolvedStatus === 'streaming';
   const isApproved = !isWalkthrough && resolvedStatus === 'approved';
-  const isKept = !isWalkthrough && resolvedStatus === 'kept';
+  const isDismissed = !isWalkthrough && resolvedStatus === 'kept';
   const isSuperseded = !isWalkthrough && resolvedStatus === 'superseded';
+  const planTitle = React.useMemo(() => extractPlanTitle(activeText), [activeText]);
   const [copied, setCopied] = React.useState(false);
   const [reviseInputOpen, setReviseInputOpen] = React.useState(false);
   const [reviseDraft, setReviseDraft] = React.useState('');
@@ -97,7 +95,11 @@ export function PlanReviewSheet({
   latestTextRef.current = activeText;
 
   const scrollRef = React.useRef<React.ComponentRef<typeof ScrollView>>(null);
-  const stickToBottomRef = React.useRef(true);
+  const stickToBottomRef = React.useRef(false);
+  const scrollOffsetRef = React.useRef(0);
+  const contentHeightRef = React.useRef(0);
+  const viewportHeightRef = React.useRef(0);
+  const pendingScrollTopRef = React.useRef(false);
   const [showScrollBottom, setShowScrollBottom] = React.useState(false);
   const prevVisibleRef = React.useRef(visible);
 
@@ -122,8 +124,15 @@ export function PlanReviewSheet({
       setCopied(false);
       setReviseInputOpen(false);
       setReviseDraft('');
-      stickToBottomRef.current = true;
+      stickToBottomRef.current = Boolean(streaming);
+      scrollOffsetRef.current = 0;
+      pendingScrollTopRef.current = !streaming;
       setShowScrollBottom(false);
+      if (!streaming) {
+        requestAnimationFrame(() => {
+          scrollRef.current?.scrollTo({ y: 0, animated: false });
+        });
+      }
     }
     if (!visible) {
       if (throttleTimerRef.current) {
@@ -173,18 +182,37 @@ export function PlanReviewSheet({
     setTimeout(() => setCopied(false), 1500);
   };
 
-  const handleScroll = React.useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
-    const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
-    const distanceFromBottom = contentSize.height - (contentOffset.y + layoutMeasurement.height);
-    const nearBottom = distanceFromBottom <= 28;
-    if (nearBottom) {
-      stickToBottomRef.current = true;
-      setShowScrollBottom(false);
-    } else {
-      stickToBottomRef.current = false;
-      setShowScrollBottom(true);
-    }
-  }, []);
+  const evaluateScrollBottom = React.useCallback(
+    (offsetY: number, contentH: number, viewportH: number) => {
+      scrollOffsetRef.current = offsetY;
+      contentHeightRef.current = contentH;
+      viewportHeightRef.current = viewportH;
+      const overflow = contentH - viewportH;
+      if (viewportH <= 0 || overflow <= 64) {
+        stickToBottomRef.current = Boolean(streaming);
+        setShowScrollBottom(false);
+        return;
+      }
+      const distanceFromBottom = Math.max(0, overflow - offsetY);
+      const nearBottom = distanceFromBottom <= 48;
+      if (nearBottom) {
+        stickToBottomRef.current = Boolean(streaming);
+        setShowScrollBottom(false);
+      } else {
+        stickToBottomRef.current = false;
+        setShowScrollBottom(true);
+      }
+    },
+    [streaming],
+  );
+
+  const handleScroll = React.useCallback(
+    (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+      const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
+      evaluateScrollBottom(contentOffset.y, contentSize.height, layoutMeasurement.height);
+    },
+    [evaluateScrollBottom],
+  );
 
   const scrollToEnd = React.useCallback((animated: boolean) => {
     requestAnimationFrame(() => {
@@ -201,15 +229,46 @@ export function PlanReviewSheet({
     }
   }, [streaming, visible, scrollToEnd]);
 
-  const handleContentSizeChange = React.useCallback(() => {
-    if (!visible || !streaming || !stickToBottomRef.current) return;
-    scrollToEnd(false);
-  }, [visible, streaming, scrollToEnd]);
+  const handleContentSizeChange = React.useCallback(
+    (_width: number, height: number) => {
+      contentHeightRef.current = height;
+      if (!visible) return;
+      if (streaming && stickToBottomRef.current) {
+        scrollToEnd(false);
+        return;
+      }
+      if (pendingScrollTopRef.current) {
+        pendingScrollTopRef.current = false;
+        scrollOffsetRef.current = 0;
+        requestAnimationFrame(() => {
+          scrollRef.current?.scrollTo({ y: 0, animated: false });
+        });
+      }
+      evaluateScrollBottom(scrollOffsetRef.current, height, viewportHeightRef.current);
+    },
+    [visible, streaming, scrollToEnd, evaluateScrollBottom],
+  );
 
-  const handleScrollLayout = React.useCallback(() => {
-    if (!visible || !stickToBottomRef.current) return;
-    scrollToEnd(false);
-  }, [visible, scrollToEnd]);
+  const handleScrollLayout = React.useCallback(
+    (e: LayoutChangeEvent) => {
+      const vh = e.nativeEvent.layout.height;
+      viewportHeightRef.current = vh;
+      if (!visible) return;
+      if (streaming && stickToBottomRef.current) {
+        scrollToEnd(false);
+        return;
+      }
+      if (pendingScrollTopRef.current) {
+        pendingScrollTopRef.current = false;
+        scrollOffsetRef.current = 0;
+        requestAnimationFrame(() => {
+          scrollRef.current?.scrollTo({ y: 0, animated: false });
+        });
+      }
+      evaluateScrollBottom(scrollOffsetRef.current, contentHeightRef.current, vh);
+    },
+    [visible, streaming, scrollToEnd, evaluateScrollBottom],
+  );
 
   return (
     <BottomSheet
@@ -226,50 +285,42 @@ export function PlanReviewSheet({
             style={[
               styles.iconBox,
               (isWalkthrough || isApproved) && styles.iconBoxOk,
-              (isSuperseded || isKept) && { backgroundColor: palette.glassStrong },
+              (isSuperseded || isDismissed) && { backgroundColor: palette.glassStrong },
             ]}
           >
             <BrandIcon
-              name={isWalkthrough || isApproved ? 'check' : isKept ? 'fileText' : 'layers'}
+              name={isWalkthrough || isApproved ? 'check' : isDismissed ? 'fileText' : 'layers'}
               size={16}
               color={
                 isWalkthrough || isApproved
                   ? palette.ok
-                  : isKept
-                    ? palette.text
-                    : isSuperseded
-                      ? palette.textDim
-                      : palette.blue
+                  : isDismissed || isSuperseded
+                    ? palette.textDim
+                    : palette.blue
               }
               strokeWidth={2}
             />
           </View>
           <View style={{ flex: 1 }}>
-            <Text style={styles.title}>
+            <Text style={styles.title} numberOfLines={1}>
               {isWalkthrough
                 ? '执行完成报告'
                 : isStreaming
-                  ? '正在起草方案…'
-                  : isApproved
-                    ? '计划方案（已批准）'
-                    : isKept
-                      ? '计划方案（已保留）'
-                      : isSuperseded
-                        ? '计划方案（旧版 · 已更新）'
-                        : '审阅计划方案'}
+                  ? '正在生成计划…'
+                  : planTitle}
             </Text>
             <Text style={styles.sub}>
               {isWalkthrough
                 ? '本次计划执行已完成 · 正文支持长按选词与一键复制'
                 : isStreaming
-                  ? '方案生成中，完成后可批准执行、仅保留方案或直接对话修订'
+                  ? '方案生成中，完成后可批准执行或直接对话修改'
                   : isApproved
                     ? '本方案已通过确认并进入执行'
-                    : isKept
-                      ? '已仅保留方案供参考，会话未阻塞；如需落实可随时执行'
+                    : isDismissed
+                      ? '已退出计划模式 · 当前方案仅保留回看'
                       : isSuperseded
-                        ? '此方案已有更新版本，仅保留回看，不可重复执行'
-                        : '可批准执行、仅保留方案，或关闭窗口直接在聊天框发消息修订'}
+                        ? '此方案已有更新版本 · 仅保留回看'
+                        : '可批准执行，或关闭窗口直接在聊天框发消息修改'}
             </Text>
           </View>
         </View>
@@ -305,7 +356,9 @@ export function PlanReviewSheet({
           contentContainerStyle={styles.scrollContent}
           showsVerticalScrollIndicator
           onScroll={handleScroll}
-          scrollEventThrottle={32}
+          onScrollEndDrag={handleScroll}
+          onMomentumScrollEnd={handleScroll}
+          scrollEventThrottle={16}
           onLayout={handleScrollLayout}
           onContentSizeChange={handleContentSizeChange}
         >
@@ -367,57 +420,35 @@ export function PlanReviewSheet({
           </View>
         </View>
       ) : !isWalkthrough && resolvedStatus === 'pending' ? (
-        <View style={styles.footerStack}>
-          <View style={styles.footerRow}>
-            {onReviseWithText || onRevise ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="补充修改意见"
-                onPress={() => {
-                  if (onReviseWithText) {
-                    setReviseInputOpen(true);
-                  } else {
-                    onRevise?.();
-                  }
-                }}
-                style={({ pressed }) => [styles.secondaryBtn, styles.flexBtn, pressed && { opacity: 0.72 }]}
-              >
-                <BrandIcon name="pen" size={14} color={palette.text} />
-                <Text style={styles.secondaryText}>提修改意见</Text>
-              </Pressable>
-            ) : null}
+        <View style={styles.footer}>
+          {onReviseWithText || onRevise ? (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={onKeepOnly ? '仅保留方案，暂不执行' : '暂不执行'}
-              onPress={onKeepOnly ?? onClose}
-              style={({ pressed }) => [styles.secondaryBtn, styles.flexBtn, pressed && { opacity: 0.72 }]}
+              accessibilityLabel="补充修改意见"
+              onPress={() => {
+                if (onReviseWithText) {
+                  setReviseInputOpen(true);
+                } else {
+                  onRevise?.();
+                }
+              }}
+              style={({ pressed }) => [styles.secondaryBtn, pressed && { opacity: 0.72 }]}
             >
-              <Text style={styles.secondaryText}>{onKeepOnly ? '仅保留方案' : '暂不执行'}</Text>
+              <BrandIcon name="pen" size={14} color={palette.text} />
+              <Text style={styles.secondaryText}>提修改意见</Text>
             </Pressable>
-          </View>
+          ) : null}
           {onApprove ? (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="批准并开始执行"
               onPress={onApprove}
-              style={({ pressed }) => [styles.primaryBtnFull, pressed && { opacity: 0.82 }]}
+              style={({ pressed }) => [styles.primaryBtn, pressed && { opacity: 0.82 }]}
             >
               <BrandIcon name="check" size={15} color="#FFFFFF" strokeWidth={2.2} />
-              <Text style={styles.primaryText}>批准并开始执行</Text>
+              <Text style={styles.primaryText}>批准并执行</Text>
             </Pressable>
           ) : null}
-        </View>
-      ) : !isWalkthrough && isKept && onExecuteKept ? (
-        <View style={styles.footer}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="按此方案执行"
-            onPress={onExecuteKept}
-            style={({ pressed }) => [styles.primaryBtn, pressed && { opacity: 0.82 }]}
-          >
-            <BrandIcon name="check" size={15} color="#FFFFFF" strokeWidth={2.2} />
-            <Text style={styles.primaryText}>按此方案执行</Text>
-          </Pressable>
         </View>
       ) : null}
     </BottomSheet>

@@ -190,9 +190,12 @@ import { isThemeMode, type ThemeMode } from '../ui/theme/presets';
 import {
   PLAN_KEPT_RESOLUTION_MARKER,
   buildPlanPrompt,
+  classifyPlanModeToolApproval,
   findPendingPlanReviewApproval,
   isWaitingOnlyForPlanReview,
+  markSessionNextTurnPlan,
   resolvePlanModePermissionForEngine,
+  type PlanModeMatchingToolLike,
 } from '../lib/planMode';
 import type { AttachmentEngine, AttachmentKind, IntakeSource } from '../lib/attachments/types';
 import {
@@ -941,6 +944,21 @@ export class Store {
   private authBrowserOpened = false;
   /** 已经弹过通知的审批，避免重连/重放时重复打扰 */
   private notifiedApprovals = new Set<string>();
+  /** 计划模式自动静默放行/拒绝的审批 ID，避免插卡、通知与回执闪烁 */
+  private silentApprovalIds = new Set<string>();
+  /** 当前处于计划模式的会话集合（含逻辑 ID 与物理 ID），避免 session.updated 或 pending 态短暂冲掉 */
+  private planModeSessions = new Set<string>();
+  /**
+   * 已显式批准执行或主动退出的计划模式会话守卫：
+   * DSH 在 exit_plan_mode 批准后直到下一个 pre-step 前仍会短暂推送 { active: true, pending: true }，
+   * 守卫确保批准瞬间立刻恢复正常审批卡流程，绝不被旧态或退出过渡态误伤为静默拦截写操作。
+   */
+  private planModeExplicitlyExited = new Set<string>();
+  /** 计划模式下 $events 早于 session/follow 到达时的短窗缓冲，等 tool/call 到齐再判定静默放行或拦写 */
+  private pendingPlanApprovals = new Map<
+    string,
+    { approval: Approval; timer: ReturnType<typeof setTimeout> }
+  >();
 
   /* ------------------------ EngineManager 内部状态 ------------------------ */
   private engineStarted = false;
@@ -1529,6 +1547,23 @@ export class Store {
   /** 已处理/回答过的审批/提问持久化记录，避免重启加载服务端旧快照后卡片再度变回可点击 */
   private resolvedApprovalCache: Record<string, ApprovalResolution> = {};
 
+  private approvalCacheKeys(id: string, snapshot?: Approval | null): string[] {
+    const keys = new Set<string>();
+    if (id) keys.add(id);
+    if (snapshot?.id) keys.add(snapshot.id);
+    if (snapshot?.callId) keys.add(snapshot.callId);
+    if (snapshot?.intent?.callId) keys.add(snapshot.intent.callId);
+    return Array.from(keys);
+  }
+
+  private lookupResolvedApproval(id: string, snapshot?: Approval | null): ApprovalResolution | undefined {
+    for (const key of this.approvalCacheKeys(id, snapshot)) {
+      const hit = this.resolvedApprovalCache[key];
+      if (hit) return hit;
+    }
+    return undefined;
+  }
+
   private applyResolvedApprovalsToTurns(turns: Turn[]): Turn[] {
     if (Object.keys(this.resolvedApprovalCache).length === 0) return turns;
     let out = turns;
@@ -1538,9 +1573,7 @@ export class Store {
       for (let bi = 0; bi < nextBlocks.length; bi += 1) {
         const block = nextBlocks[bi]!;
         if (block.kind !== 'approval' || !block.snapshot) continue;
-        const cachedRes =
-          this.resolvedApprovalCache[block.approvalId] ??
-          (block.snapshot.callId ? this.resolvedApprovalCache[block.snapshot.callId] : undefined);
+        const cachedRes = this.lookupResolvedApproval(block.approvalId, block.snapshot);
         if (!cachedRes) continue;
         const merged = withApprovalResolution(block.snapshot, cachedRes);
         if (merged === block.snapshot) continue;
@@ -1555,6 +1588,245 @@ export class Store {
     return out;
   }
 
+  private syncSessionPlanModeInCaches(
+    sessionId: string,
+    planMode: SessionSummary['planMode'],
+  ): { sessions: SessionSummary[]; sessionCache: Record<SessionSource, SessionSummary[]> } {
+    const physicalId = this.physicalIdFor(sessionId);
+    const matches = (s: SessionSummary): boolean =>
+      s.id === sessionId || (Boolean(physicalId) && s.id === physicalId) || this.physicalIdFor(s.id) === sessionId;
+    const updateList = (list: SessionSummary[]): SessionSummary[] => {
+      let hit = false;
+      const mapped = list.map((s) => {
+        if (!matches(s)) return s;
+        hit = true;
+        return {
+          ...s,
+          ...(planMode ? { planMode: { ...(s.planMode ?? {}), ...planMode } } : {}),
+        };
+      });
+      return hit ? mapped : list;
+    };
+    const sessions = updateList(this.state.sessions);
+    const sessionCache: Record<SessionSource, SessionSummary[]> = {
+      'phone-light': updateList(this.state.sessionCache['phone-light']),
+      'phone-proot': updateList(this.state.sessionCache['phone-proot']),
+      computer: updateList(this.state.sessionCache.computer),
+    };
+    return { sessions, sessionCache };
+  }
+
+  private isPlanModeExplicitlyExited(sessionId: string): boolean {
+    const physicalId = this.physicalIdFor(sessionId);
+    return (
+      this.planModeExplicitlyExited.has(sessionId) ||
+      (Boolean(physicalId) && this.planModeExplicitlyExited.has(physicalId))
+    );
+  }
+
+  private sanitizePlanModeForSession(
+    sessionId: string,
+    incoming: SessionSummary['planMode'],
+  ): SessionSummary['planMode'] {
+    if (!this.isPlanModeExplicitlyExited(sessionId)) return incoming;
+    if (incoming && !incoming.active && !incoming.pending) {
+      const physicalId = this.physicalIdFor(sessionId);
+      this.planModeExplicitlyExited.delete(sessionId);
+      if (physicalId) this.planModeExplicitlyExited.delete(physicalId);
+      return incoming;
+    }
+    return incoming ? { ...incoming, active: false, pending: false } : incoming;
+  }
+
+  private releaseBufferedPlanApprovalsAsInteractive(sessionId: string): void {
+    const physicalId = this.physicalIdFor(sessionId);
+    const released: Approval[] = [];
+    for (const [id, entry] of this.pendingPlanApprovals) {
+      const sid = entry.approval.sessionId;
+      if (sid !== sessionId && sid !== physicalId && this.physicalIdFor(sid) !== sessionId) {
+        continue;
+      }
+      clearTimeout(entry.timer);
+      this.pendingPlanApprovals.delete(id);
+      released.push(entry.approval);
+    }
+    for (const approval of released) {
+      this.presentInteractiveApproval(approval);
+    }
+  }
+
+  private presentInteractiveApproval(approval: Approval): void {
+    const alreadyKnown = Object.values(this.state.approvals).some((existing) =>
+      isSameApproval(existing, approval),
+    );
+    this.notifyApproval(approval);
+    if (!alreadyKnown) {
+      this.reportRunProgress(`等待确认：${approval.title}`, 100, true);
+    }
+    const nextApprovals = upsertApprovalMap(this.state.approvals, approval);
+    const d = this.state.detail;
+    if (!d) {
+      this.patch({ approvals: nextApprovals });
+      this.touchLease(approval.sessionId, 'waiting_approval', approval.runId);
+      return;
+    }
+    const turns = upsertApprovalBlockInTurns(d.turns, approval);
+    this.patch({
+      approvals: nextApprovals,
+      detail: { ...d, turns, status: 'waiting_approval' as const },
+    });
+    this.touchLease(approval.sessionId, 'waiting_approval', approval.runId);
+  }
+
+  /** 供 ChatScreen（含降级旧宿主/快速模式）同步计划模式激活态，确保调研审批静默策略生效 */
+  setLocalPlanModeFlag(sessionId: string | null | undefined, active: boolean): void {
+    if (!sessionId) return;
+    const physicalId = this.physicalIdFor(sessionId);
+    if (active) {
+      this.planModeExplicitlyExited.delete(sessionId);
+      if (physicalId) this.planModeExplicitlyExited.delete(physicalId);
+      this.planModeSessions.add(sessionId);
+      if (physicalId) this.planModeSessions.add(physicalId);
+    } else {
+      this.planModeSessions.delete(sessionId);
+      if (physicalId) this.planModeSessions.delete(physicalId);
+      this.planModeExplicitlyExited.add(sessionId);
+      if (physicalId) this.planModeExplicitlyExited.add(physicalId);
+      this.releaseBufferedPlanApprovalsAsInteractive(sessionId);
+      const d = this.state.detail;
+      const planPatch = d?.planMode
+        ? { ...d.planMode, active: false, pending: false }
+        : { active: false, pending: false };
+      const cachePatch = this.syncSessionPlanModeInCaches(sessionId, planPatch);
+      const detailMatch =
+        d && (d.id === sessionId || (physicalId && d.id === physicalId) || this.physicalIdFor(d.id) === sessionId);
+      if (detailMatch && d.planMode && (d.planMode.active || d.planMode.pending)) {
+        const nextDetail: SessionDetail = {
+          ...d,
+          planMode: { ...d.planMode, active: false, pending: false },
+        };
+        this.rememberDetail(d.id, nextDetail);
+        this.patch({ detail: nextDetail, ...cachePatch });
+      } else if (cachePatch.sessions !== this.state.sessions) {
+        this.patch(cachePatch);
+      }
+    }
+  }
+
+  private recordSilentApproval(approval: Approval): void {
+    if (this.silentApprovalIds.size > 160) {
+      const oldest = this.silentApprovalIds.values().next().value;
+      if (oldest) this.silentApprovalIds.delete(oldest);
+    }
+    this.silentApprovalIds.add(approval.id);
+    if (approval.callId) this.silentApprovalIds.add(approval.callId);
+    if (approval.intent?.callId) this.silentApprovalIds.add(approval.intent.callId);
+  }
+
+  private isSessionInPlanMode(sessionId: string): boolean {
+    const physicalId = this.physicalIdFor(sessionId);
+    if (this.isPlanModeExplicitlyExited(sessionId)) {
+      return false;
+    }
+    if (this.planModeSessions.has(sessionId) || (physicalId && this.planModeSessions.has(physicalId))) {
+      return true;
+    }
+    const d = this.state.detail;
+    if (d && (d.id === sessionId || this.physicalIdFor(d.id) === sessionId)) {
+      if (d.planMode !== undefined) {
+        return d.planMode.active === true || d.planMode.pending === true;
+      }
+    }
+    return this.state.sessions.some(
+      (s) =>
+        (s.id === sessionId || this.physicalIdFor(s.id) === sessionId) &&
+        (s.planMode?.active === true || s.planMode?.pending === true),
+    );
+  }
+
+  private settlePlanModeToolApproval(approval: Approval): boolean {
+    if (approval.kind !== 'approval' || approval.intent) return false;
+    if (!this.isSessionInPlanMode(approval.sessionId)) return false;
+    const policy = classifyPlanModeToolApproval(
+      approval,
+      this.findMatchingToolForApproval(approval),
+    );
+    if (policy !== 'auto-approve' && policy !== 'auto-reject') return false;
+    this.recordSilentApproval(approval);
+    const decision: ApprovalDecision = policy === 'auto-approve' ? 'approve' : 'reject';
+    void this.client
+      ?.request('approvals.resolve', {
+        approvalId: approval.id,
+        decision,
+      })
+      .catch(() => undefined);
+    return true;
+  }
+
+  /** 供兜底方案卡同步写入 turn.meta.plan，确保 sessions.get 对账改写 turn.id 后卡片永不丢失 */
+  markTurnAsPlan(turnId: string): void {
+    const detail = this.state.detail;
+    if (!detail) return;
+    const idx = detail.turns.findIndex((t) => t.id === turnId);
+    if (idx < 0) return;
+    const turn = detail.turns[idx]!;
+    if (turn.role !== 'assistant' || turn.meta?.plan) return;
+    const nextTurns = detail.turns.slice();
+    nextTurns[idx] = { ...turn, meta: { ...turn.meta, plan: true } };
+    const nextDetail = { ...detail, turns: nextTurns };
+    this.rememberDetail(detail.id, nextDetail);
+    this.patch({ detail: nextDetail });
+  }
+
+  private flushPendingPlanApprovalsForSession(sessionId: string): void {
+    for (const [id, entry] of this.pendingPlanApprovals) {
+      if (
+        entry.approval.sessionId !== sessionId &&
+        this.physicalIdFor(entry.approval.sessionId) !== sessionId
+      ) {
+        continue;
+      }
+      if (!this.findMatchingToolForApproval(entry.approval)) continue;
+      clearTimeout(entry.timer);
+      this.pendingPlanApprovals.delete(id);
+      if (!this.settlePlanModeToolApproval(entry.approval)) {
+        this.presentInteractiveApproval(entry.approval);
+      }
+    }
+  }
+
+  private findMatchingToolForApproval(approval: Approval): PlanModeMatchingToolLike | null {
+    const d = this.state.detail;
+    if (!d) return null;
+    if (d.id !== approval.sessionId && this.physicalIdFor(d.id) !== approval.sessionId) return null;
+    const targetName = approval.title.replace(/^(?:要执行|执行)[:：]\s*/, '').trim().toLowerCase();
+    let fallbackRunning: PlanModeMatchingToolLike | null = null;
+    for (let i = d.turns.length - 1; i >= Math.max(0, d.turns.length - 4); i -= 1) {
+      const turn = d.turns[i];
+      if (!turn || turn.role !== 'assistant') continue;
+      for (let j = turn.blocks.length - 1; j >= 0; j -= 1) {
+        const blk = turn.blocks[j];
+        if (!blk || blk.kind !== 'tool') continue;
+        if (approval.callId && blk.callId === approval.callId) {
+          return { name: blk.name, summary: blk.summary, input: blk.input };
+        }
+        // 若审批带明确 callId，绝不能错配到另一个已有不同 callId 的旧 tool 块
+        if (approval.callId && blk.callId && blk.callId !== approval.callId) {
+          continue;
+        }
+        if (
+          !fallbackRunning &&
+          blk.state === 'running' &&
+          targetName &&
+          blk.name.trim().toLowerCase() === targetName
+        ) {
+          fallbackRunning = { name: blk.name, summary: blk.summary, input: blk.input };
+        }
+      }
+    }
+    return fallbackRunning;
+  }
+
   private filterUnresolvedApprovals(
     approvals: Approval[],
     logicalSessionId?: string,
@@ -1565,9 +1837,13 @@ export class Store {
       if (targetPhysicalId && a.sessionId !== targetPhysicalId && (!logicalSessionId || a.sessionId !== logicalSessionId)) {
         continue;
       }
-      const cached =
-        this.resolvedApprovalCache[a.id] ??
-        (a.callId ? this.resolvedApprovalCache[a.callId] : undefined);
+      if (this.silentApprovalIds.has(a.id) || (a.callId && this.silentApprovalIds.has(a.callId))) {
+        continue;
+      }
+      if (this.settlePlanModeToolApproval(a)) {
+        continue;
+      }
+      const cached = this.lookupResolvedApproval(a.id, a);
       if (cached) continue;
       map[a.id] = logicalSessionId ? { ...a, sessionId: logicalSessionId } : a;
     }
@@ -4601,8 +4877,19 @@ export class Store {
       }
       let sendText = outgoing;
       if (options?.planMode && this.state.engineKind !== 'light') {
+        this.setLocalPlanModeFlag(session.id, true);
         const nativeEntered = await this.setPlanMode(true);
         if (!nativeEntered) {
+          markSessionNextTurnPlan(session.id);
+          const cur = this.state.detail;
+          if (cur && cur.id === session.id) {
+            const nextDetail: SessionDetail = {
+              ...cur,
+              planMode: { active: true, native: false },
+            };
+            this.rememberDetail(session.id, nextDetail);
+            this.patch({ detail: nextDetail });
+          }
           const planPerm = resolvePlanModePermissionForEngine(
             this.state.engineKind,
             this.state.permissions,
@@ -4877,6 +5164,11 @@ export class Store {
         }
       }
 
+      const targetSid = options.sessionId ?? detail?.id ?? this.state.currentId ?? '';
+      if (targetSid) this.setLocalPlanModeFlag(targetSid, false);
+      if (detail?.planMode?.native && (detail.planMode.active || detail.planMode.pending)) {
+        await this.setPlanMode(false).catch(() => undefined);
+      }
       if (options.restorePermission) {
         await this.setPermission(options.restorePermission, options.sessionId).catch(
           () => undefined,
@@ -4916,11 +5208,16 @@ export class Store {
         ...(prompt ? { prompt } : {}),
       });
       if (!res?.native) return false;
+      this.setLocalPlanModeFlag(currentId, active);
       const detail = this.state.detail;
       if (detail && detail.id === currentId) {
         const nextDetail: SessionDetail = {
           ...detail,
-          planMode: res.session?.planMode ?? { active, native: true },
+          planMode: {
+            ...(res.session?.planMode ?? {}),
+            active,
+            native: true,
+          },
         };
         this.rememberDetail(currentId, nextDetail);
         this.patch({ detail: nextDetail });
@@ -4958,9 +5255,8 @@ export class Store {
       at: now,
     };
     // 先登记 plan_kept 标记，防止 sessions.stop 触发的 cancelled 广播抢先覆盖卡片中性「已保留」状态
-    this.resolvedApprovalCache[approvalId] = resolvedPayload;
-    if (snapshot?.callId && snapshot.callId !== approvalId) {
-      this.resolvedApprovalCache[snapshot.callId] = resolvedPayload;
+    for (const key of this.approvalCacheKeys(approvalId, snapshot)) {
+      this.resolvedApprovalCache[key] = resolvedPayload;
     }
     await this.client.request('sessions.stop', { sessionId: physicalId }).catch(() => undefined);
     const nextApprovals = { ...this.state.approvals };
@@ -5010,6 +5306,9 @@ export class Store {
     });
     this.persistUiCache();
 
+    if (options.exitPlanMode !== false) {
+      this.setLocalPlanModeFlag(currentId, false);
+    }
     if (options.exitPlanMode !== false && baseDetail?.planMode?.native) {
       await this.client
         .request('sessions.setPlanMode', { sessionId: physicalId, active: false })
@@ -5028,12 +5327,16 @@ export class Store {
     const approveLabel = snapshot?.intent?.approve || 'Approve';
     const selected = decision === 'approve' ? [approveLabel] : ['Keep planning'];
     const custom = decision === 'revise' && feedback?.trim() ? feedback.trim() : undefined;
+    const targetSid = this.state.detail?.id ?? this.state.currentId ?? snapshot?.sessionId;
+    if (decision === 'approve' && targetSid) {
+      // 在发出批准 RPC 之前就立刻解除计划模式静默拦截守卫并同步清 sessions 缓存，
+      // 确保 DSH 收到批准进入执行步发出的第一张写/升级审批卡就能正常弹给用户，绝不被误判为计划模式静默拒掉。
+      this.setLocalPlanModeFlag(targetSid, false);
+    }
     await this.answerQuestion(approvalId, snapshot?.questionId ?? 'plan-review', selected, custom);
     if (decision === 'approve') {
       const d = this.state.detail;
-      if (d?.planMode?.native) {
-        this.patch({ detail: { ...d, planMode: { ...d.planMode, active: false, pending: false } } });
-      }
+      if (d) this.setLocalPlanModeFlag(d.id, false);
     }
   }
 
@@ -7461,14 +7764,14 @@ export class Store {
     options?: { commit?: boolean },
   ): SessionDetail | null {
     const base = this.state.approvals[approvalId] ?? this.approvalSnapshot(approvalId);
-    this.resolvedApprovalCache[approvalId] = resolution;
+    const cacheKeys = this.approvalCacheKeys(approvalId, base);
+    for (const key of cacheKeys) {
+      this.resolvedApprovalCache[key] = resolution;
+    }
     if (base) {
       for (const k of approvalNotifyKeys(base)) this.notifiedApprovals.delete(k);
     } else {
       this.notifiedApprovals.delete(approvalId);
-    }
-    if (base?.callId && base.callId !== approvalId) {
-      this.resolvedApprovalCache[base.callId] = resolution;
     }
     this.schedulePersistUiCache(60);
     const detail = this.state.detail;
@@ -7481,10 +7784,8 @@ export class Store {
       for (let blockIndex = 0; blockIndex < blocks.length; blockIndex += 1) {
         const block = blocks[blockIndex]!;
         if (block.kind !== 'approval') continue;
-        const matches =
-          block.approvalId === approvalId ||
-          (base?.callId ? block.approvalId === base.callId : false) ||
-          block.snapshot?.callId === approvalId;
+        const blockKeys = this.approvalCacheKeys(block.approvalId, block.snapshot);
+        const matches = cacheKeys.some((k) => blockKeys.includes(k));
         if (!matches) continue;
         const snapshot = base ?? block.snapshot;
         if (!snapshot) continue;
@@ -7645,6 +7946,7 @@ export class Store {
       const next = { ...prev };
       delete next[callId];
       if (snapshot?.callId) delete next[snapshot.callId];
+      if (snapshot?.intent?.callId) delete next[snapshot.intent.callId];
       return next;
     };
 
@@ -8599,8 +8901,10 @@ export class Store {
         turns = turns.map((t) => (t.status === 'streaming' ? { ...t, status: 'done' as const } : t));
       }
       const prevTurns = this.state.detail?.turns ?? [];
+      const sanitizedPlanMode = this.sanitizePlanModeForSession(currentId, session.planMode);
       const syncedDetail = {
         ...session,
+        ...(sanitizedPlanMode !== undefined ? { planMode: sanitizedPlanMode } : {}),
         turns: dedupeTurnApprovalBlocks(
           this.applyResolvedApprovalsToTurns(reconcileTurns(prevTurns, turns)),
         ),
@@ -8729,9 +9033,11 @@ export class Store {
         turns = turns.map((t) => (t.status === 'streaming' ? { ...t, status: 'done' as const } : t));
       }
       const prevTurns = this.state.detail?.turns ?? [];
+      const sanitizedPlanMode = this.sanitizePlanModeForSession(currentId, session.planMode);
       const syncedDetail: SessionDetail = {
         ...session,
         id: currentId,
+        ...(sanitizedPlanMode !== undefined ? { planMode: sanitizedPlanMode } : {}),
         turns: dedupeTurnApprovalBlocks(
           this.applyResolvedApprovalsToTurns(reconcileTurns(prevTurns, turns)),
         ),
@@ -8976,6 +9282,9 @@ export class Store {
       status: incoming.status,
       updatedAt: incoming.updatedAt,
       preview: incoming.preview,
+      ...(incoming.planMode ?? existing?.planMode
+        ? { planMode: incoming.planMode ?? existing?.planMode }
+        : {}),
       ...(incoming.runningSince ? { runningSince: incoming.runningSince } : {}),
     };
     const sessions = existing
@@ -9060,7 +9369,15 @@ export class Store {
 
       case 'session.created':
       case 'session.updated': {
-        const session = data.session as SessionSummary;
+        const rawSession = data.session as SessionSummary;
+        const sanitizedSessionPlanMode = this.sanitizePlanModeForSession(
+          rawSession.id,
+          rawSession.planMode,
+        );
+        const session: SessionSummary =
+          sanitizedSessionPlanMode !== rawSession.planMode
+            ? { ...rawSession, planMode: sanitizedSessionPlanMode }
+            : rawSession;
         if (session.status !== 'running' && session.status !== 'waiting_approval') {
           this.detailCache.delete(session.id);
         }
@@ -9071,7 +9388,25 @@ export class Store {
         sessions.sort((a, b) => b.updatedAt - a.updatedAt);
         const patch: Partial<AppState> = { sessions };
         if (detail && detail.id === session.id) {
-          let nextDetail = { ...detail, ...session };
+          const explicitlyExited = this.isPlanModeExplicitlyExited(session.id);
+          const preservedPlanMode = explicitlyExited
+            ? session.planMode
+              ? { ...session.planMode, active: false, pending: false }
+              : detail.planMode
+                ? { ...detail.planMode, active: false, pending: false }
+                : undefined
+            : session.planMode !== undefined
+              ? session.planMode.active || session.planMode.pending
+                ? { ...session.planMode, active: true }
+                : this.planModeSessions.has(session.id)
+                  ? detail.planMode
+                  : session.planMode
+              : detail.planMode;
+          let nextDetail = {
+            ...detail,
+            ...session,
+            ...(preservedPlanMode ? { planMode: preservedPlanMode } : {}),
+          };
           if (session.status !== 'running' && session.status !== 'waiting_approval') {
             nextDetail = finalizeDetailTurn(nextDetail, session.updatedAt);
           }
@@ -9104,6 +9439,7 @@ export class Store {
         const turn: Turn = { ...raw, blocks };
         const turns = mergeNearbyTurns(detail.turns, turn);
         this.patch({ detail: { ...detail, turns } });
+        this.flushPendingPlanApprovalsForSession(data.sessionId);
         const lastBlock = blocks[blocks.length - 1];
         if (lastBlock?.kind === 'tool') {
           this.reportRunProgress(`工具：${lastBlock.summary || lastBlock.name}`, -1);
@@ -9197,37 +9533,53 @@ export class Store {
           void this.resolveApproval(approval.id, 'approve').catch(() => undefined);
           return;
         }
-        const alreadyKnown = Object.values(this.state.approvals).some((existing) =>
-          isSameApproval(existing, approval),
-        );
-        this.notifyApproval(approval);
-        if (!alreadyKnown) {
-          this.reportRunProgress(`等待确认：${approval.title}`, 100, true);
+        // 对齐 Antigravity 计划模式：调研阶段只读/非写工具自动静默放行，写操作自动静默拦截，绝不弹审批卡
+        if (
+          approval.kind === 'approval' &&
+          !approval.intent &&
+          this.isSessionInPlanMode(approval.sessionId)
+        ) {
+          const rawName = approval.title.replace(/^(?:要执行|执行)[:：]\s*/, '').trim().toLowerCase();
+          const isShell = /^(?:bash|sh|shell|pwsh|powershell|cmd|exec|execute|run_?command|terminal)/i.test(
+            rawName,
+          );
+          const matchedTool = this.findMatchingToolForApproval(approval);
+          const hasCmdAlready =
+            Boolean(matchedTool) ||
+            Boolean(approval.command && !/^escalate\s+sandbox\s+to\s+/i.test(approval.command.trim()));
+          // $events 常比 session/follow 早到几十毫秒：给 bash 120ms 缓冲等 tool/call 命令原文到齐，
+          // 既能精准拦下 rm / > 等写命令，又绝不把普通调研命令漏成审批卡。
+          if (isShell && !hasCmdAlready && approval.callId) {
+            const existingPending = this.pendingPlanApprovals.get(approval.id);
+            if (existingPending) clearTimeout(existingPending.timer);
+            const timer = setTimeout(() => {
+              this.pendingPlanApprovals.delete(approval.id);
+              if (!this.settlePlanModeToolApproval(approval)) {
+                this.presentInteractiveApproval(approval);
+              }
+            }, 120);
+            this.pendingPlanApprovals.set(approval.id, { approval, timer });
+            return;
+          }
+          if (this.settlePlanModeToolApproval(approval)) {
+            return;
+          }
         }
-        const nextApprovals = upsertApprovalMap(this.state.approvals, approval);
-        const d = this.state.detail;
-
-        // 卡片是挂在回合的 block 上渲染的，所以必须往时间线里插一个 block，
-        // 否则 approvals 里有数据、界面上却什么都不画（这就是"一直没有卡片"）。
-        if (!d) {
-          this.patch({ approvals: nextApprovals });
-          // 轻出身租约：有审批就不自动回轻，等下一个回合边界
-          this.touchLease(data.sessionId, 'waiting_approval', approval.runId);
-          return;
-        }
-        const turns = upsertApprovalBlockInTurns(d.turns, approval);
-        this.patch({
-          approvals: nextApprovals,
-          detail: { ...d, turns, status: 'waiting_approval' as const },
-        });
-        // 轻出身租约：有审批就不自动回轻，等下一个回合边界
-        this.touchLease(data.sessionId, 'waiting_approval', approval.runId);
+        this.presentInteractiveApproval(approval);
         return;
       }
 
       case 'approval.resolved': {
         const approvalId = data.approvalId as string;
         const current = this.state.approvals[approvalId] ?? this.approvalSnapshot(approvalId);
+        if (
+          this.silentApprovalIds.has(approvalId) ||
+          (current?.callId && this.silentApprovalIds.has(current.callId))
+        ) {
+          this.silentApprovalIds.delete(approvalId);
+          if (current?.callId) this.silentApprovalIds.delete(current.callId);
+          return;
+        }
         const decision: ApprovalDecision =
           data.decision === 'approve' || data.decision === 'reject'
             ? data.decision
@@ -9289,13 +9641,23 @@ export class Store {
 
       case 'session.planMode': {
         const ev = data as { sessionId: string; active: boolean; pending?: boolean; native?: boolean };
+        const rawPlanMode = {
+          active: ev.active === true,
+          ...(ev.pending !== undefined ? { pending: ev.pending } : {}),
+          native: ev.native !== false,
+        };
+        const sanitized = this.sanitizePlanModeForSession(ev.sessionId, rawPlanMode) ?? rawPlanMode;
+        const effectiveActive = sanitized.active === true || sanitized.pending === true;
+        if (!this.isPlanModeExplicitlyExited(ev.sessionId)) {
+          this.setLocalPlanModeFlag(ev.sessionId, effectiveActive);
+        }
         const detailNow = this.state.detail;
         if (detailNow && (detailNow.id === ev.sessionId || this.physicalIdFor(detailNow.id) === ev.sessionId)) {
           const nextDetail: SessionDetail = {
             ...detailNow,
             planMode: {
-              active: ev.active,
-              ...(ev.pending !== undefined ? { pending: ev.pending } : {}),
+              ...sanitized,
+              active: effectiveActive,
               native: ev.native !== false,
             },
           };

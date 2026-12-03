@@ -454,7 +454,11 @@ export const ApprovalCardSlot = React.memo(function ApprovalCardSlot({
     </Animated.View>
   );
 
-  return <CardEntrance animate={animateOnMount}>{morphedCard}</CardEntrance>;
+  return (
+    <CardEntrance animate={animateOnMount}>
+      {morphedCard}
+    </CardEntrance>
+  );
 });
 
 const createStyles = ({ palette: c }: Theme) =>

@@ -243,6 +243,510 @@ export function isPlanTurnKeptMeta(turn: { id: string; meta?: { planKept?: boole
 
 export const PLAN_KEPT_RESOLUTION_MARKER = 'plan_kept';
 
+/** 从计划 Markdown 中提取首个 `# 标题`，用于卡片与审阅窗标题（对齐 Antigravity） */
+export function extractPlanTitle(markdown: string | null | undefined): string {
+  const raw = markdown ?? '';
+  for (const line of raw.split('\n')) {
+    const match = /^\s*#{1,6}\s+(.+?)\s*#*$/.exec(line);
+    if (match?.[1]) {
+      const clean = match[1].replace(/[*_`~[\]]/g, '').trim();
+      if (clean.length > 0) return clean;
+    }
+  }
+  return '实施计划';
+}
+
+export type PlanModeToolApprovalDecision = 'auto-approve' | 'auto-reject' | 'ask';
+
+export interface PlanModeMatchingToolLike {
+  name?: string;
+  summary?: string;
+  input?: Record<string, unknown>;
+}
+
+const READ_ONLY_TOOL_RE =
+  /^(?:read(?:_?file|_?image|_?url|_?resource)?|view(?:_?file|_?file_?outline|_?code_?item)?|list(?:_?dir|_?directory|_?files|_?resources|_?agents|_?subagent_?models|_?tools)?|ls|dir|glob|grep(?:_?search)?|rg|ripgrep|find(?:_?by_?name|_?files)?|search(?:_?files|_?code|_?web)?|fs_(?:read|list|stat|search|glob|grep)|file_(?:read|search|info|stat)|stat|web_?(?:search|fetch)|fetch(?:_?url)?|session_(?:query|search|trace|event_read|event_search|event_trace)|cordis_inspect_(?:list|query)|job_(?:list|output)|terminal_(?:list|read)|schedule_(?:list|view)|team_task_(?:list|get)|working_directory|load_workspace_dependencies|inspect|get_[a-z0-9_]+|todo_?read|skill)$/i;
+
+const WRITE_TOOL_RE =
+  /^(?:write|write_?file|edit|edit_?file|str_replace(?:_?editor)?|replace_?file_?content|multi_?replace_?file_?content|patch|apply_?patch|create_?file|delete|delete_?file|remove|remove_?file|unlink|rm|mv|move|rename|mkdir|make_?dir|fs_(?:write|edit|patch|delete|remove|mkdir|move|rename)|file_(?:write|edit|delete|create)|todo_?write|save_?file|office_(?:convert|recalculate)|schedule_(?:create|edit)|team_task_(?:create|update)|create_goal|update_goal)$/i;
+
+const SHELL_TOOL_RE =
+  /^(?:bash|sh|shell|pwsh|powershell|cmd|exec|execute|run_?command|terminal|bash_?persistent|pwsh_?persistent)$/i;
+
+const MUTATING_SHELL_VERBS = new Set([
+  'rm',
+  'rmdir',
+  'mv',
+  'cp',
+  'mkdir',
+  'touch',
+  'chmod',
+  'chown',
+  'chgrp',
+  'ln',
+  'dd',
+  'tee',
+  'truncate',
+  'install',
+  'mktemp',
+  'shred',
+  'unlink',
+  'set-content',
+  'add-content',
+  'out-file',
+  'remove-item',
+  'new-item',
+  'move-item',
+  'copy-item',
+  'rename-item',
+  'clear-content',
+  'del',
+  'ri',
+  'mi',
+  'ni',
+]);
+
+const READ_ONLY_SHELL_VERBS = new Set([
+  'ls',
+  'll',
+  'la',
+  'dir',
+  'tree',
+  'pwd',
+  'cat',
+  'head',
+  'tail',
+  'nl',
+  'less',
+  'more',
+  'bat',
+  'tac',
+  'rev',
+  'find',
+  'fd',
+  'rg',
+  'ripgrep',
+  'grep',
+  'egrep',
+  'fgrep',
+  'ag',
+  'ack',
+  'wc',
+  'file',
+  'stat',
+  'readlink',
+  'realpath',
+  'dirname',
+  'basename',
+  'which',
+  'where',
+  'whereis',
+  'type',
+  'command',
+  'du',
+  'df',
+  'uname',
+  'whoami',
+  'id',
+  'hostname',
+  'date',
+  'uptime',
+  'echo',
+  'printf',
+  'true',
+  'false',
+  'test',
+  '[',
+  'sort',
+  'uniq',
+  'cut',
+  'tr',
+  'fold',
+  'fmt',
+  'column',
+  'paste',
+  'comm',
+  'diff',
+  'cmp',
+  'md5sum',
+  'sha1sum',
+  'sha256sum',
+  'cksum',
+  'strings',
+  'hexdump',
+  'xxd',
+  'od',
+  'jq',
+  'yq',
+  'ps',
+  'pgrep',
+  'lsof',
+  'ss',
+  'netstat',
+  'env',
+  'printenv',
+  'cd',
+  'pushd',
+  'popd',
+  'get-childitem',
+  'get-content',
+  'get-item',
+  'get-location',
+  'select-string',
+  'select-object',
+  'where-object',
+  'measure-object',
+  'sort-object',
+  'format-table',
+  'format-list',
+  'test-path',
+  'write-host',
+  'write-output',
+  'gci',
+  'gc',
+  'sls',
+]);
+
+const GIT_READ_ONLY_SUBCOMMANDS = new Set([
+  'status',
+  'log',
+  'diff',
+  'show',
+  'rev-parse',
+  'ls-files',
+  'ls-tree',
+  'describe',
+  'shortlog',
+  'blame',
+  'grep',
+  'cat-file',
+  'reflog',
+  'rev-list',
+  'merge-base',
+]);
+
+const GIT_MUTATING_SUBCOMMANDS = new Set([
+  'commit',
+  'push',
+  'pull',
+  'merge',
+  'rebase',
+  'reset',
+  'checkout',
+  'switch',
+  'clean',
+  'cherry-pick',
+  'revert',
+  'stash',
+  'add',
+  'rm',
+  'mv',
+  'init',
+  'clone',
+  'apply',
+  'am',
+]);
+
+const PKG_MUTATING_SUBCOMMANDS = new Set([
+  'install',
+  'i',
+  'ci',
+  'add',
+  'remove',
+  'rm',
+  'uninstall',
+  'update',
+  'upgrade',
+  'publish',
+  'link',
+  'init',
+  'purge',
+]);
+
+const PKG_READ_ONLY_SUBCOMMANDS = new Set(['ls', 'list', 'outdated', 'view', 'info', 'why', 'show']);
+
+function splitShellSegments(command: string): string[] {
+  const segments: string[] = [];
+  let current = '';
+  let quote: '"' | "'" | null = null;
+  let escaped = false;
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i]!;
+    if (escaped) {
+      current += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\' && quote !== "'") {
+      current += ch;
+      escaped = true;
+      continue;
+    }
+    if (quote) {
+      current += ch;
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (ch === '\n' || ch === ';') {
+      if (current.trim()) segments.push(current.trim());
+      current = '';
+      continue;
+    }
+    if (ch === '|' || ch === '&') {
+      const next = command[i + 1];
+      if ((ch === '|' && next === '|') || (ch === '&' && next === '&')) {
+        if (current.trim()) segments.push(current.trim());
+        current = '';
+        i += 1;
+        continue;
+      }
+      if (ch === '|') {
+        if (current.trim()) segments.push(current.trim());
+        current = '';
+        continue;
+      }
+    }
+    current += ch;
+  }
+  if (current.trim()) segments.push(current.trim());
+  return segments;
+}
+
+function stripQuotedContent(input: string): string {
+  let out = '';
+  let quote: '"' | "'" | null = null;
+  let escaped = false;
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i]!;
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\' && quote !== "'") {
+      escaped = true;
+      continue;
+    }
+    if (quote) {
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+function tokenizeSegment(segment: string): string[] {
+  const tokens: string[] = [];
+  let cur = '';
+  let quote: '"' | "'" | null = null;
+  let escaped = false;
+  for (let i = 0; i < segment.length; i += 1) {
+    const ch = segment[i]!;
+    if (escaped) {
+      cur += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\' && quote !== "'") {
+      escaped = true;
+      continue;
+    }
+    if (quote) {
+      if (ch === quote) quote = null;
+      else cur += ch;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (cur.length > 0) {
+        tokens.push(cur);
+        cur = '';
+      }
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur.length > 0) tokens.push(cur);
+  return tokens;
+}
+
+function classifyShellCommandForPlanMode(command: string): PlanModeToolApprovalDecision {
+  const trimmed = command.trim();
+  if (!trimmed) return 'auto-approve';
+
+  // 检测引号外的输出重定向（忽略无害的 2>/dev/null、2>&1、1>&2）
+  const unquoted = stripQuotedContent(trimmed)
+    .replace(/\b\d?>\s*\/dev\/null\b/g, '')
+    .replace(/\b[12]>&[12]\b/g, '');
+  if (/(?:^|[^\d])[12]?>>?|\&>/.test(unquoted)) {
+    return 'auto-reject';
+  }
+
+  const segments = splitShellSegments(trimmed);
+  if (segments.length === 0) return 'auto-approve';
+
+  for (const seg of segments) {
+    let tokens = tokenizeSegment(seg);
+    // 跳过前置环境变量赋值 (e.g. LANG=C grep ...) 与 shell 控制词
+    while (
+      tokens.length > 0 &&
+      (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[0]!) ||
+        /^(?:if|then|else|elif|fi|for|do|done|while|until|in|!|time|env|nice|nohup)$/i.test(tokens[0]!))
+    ) {
+      tokens = tokens.slice(1);
+    }
+    if (tokens.length === 0) continue;
+    const rawVerb = tokens[0]!.replace(/^.*\//, '');
+    const verb = rawVerb.toLowerCase();
+    const args = tokens.slice(1);
+
+    if (MUTATING_SHELL_VERBS.has(verb)) return 'auto-reject';
+
+    if (verb === 'sed') {
+      const hasInPlace = args.some((a) => a === '-i' || a.startsWith('-i') || a === '--in-place');
+      if (hasInPlace) return 'auto-reject';
+      continue;
+    }
+
+    if (verb === 'find') {
+      if (args.some((a) => a === '-delete')) return 'auto-reject';
+      continue;
+    }
+
+    if (verb === 'git') {
+      // 跳过 git -C <dir> / --no-pager 等全局选项找到子命令
+      let idx = 0;
+      while (idx < args.length) {
+        const a = args[idx]!;
+        if (a === '-C' || a === '-c' || a === '--git-dir' || a === '--work-tree') {
+          idx += 2;
+          continue;
+        }
+        if (a.startsWith('-')) {
+          idx += 1;
+          continue;
+        }
+        break;
+      }
+      const sub = (args[idx] ?? '').toLowerCase();
+      const subArgs = args.slice(idx + 1);
+      if (GIT_MUTATING_SUBCOMMANDS.has(sub)) return 'auto-reject';
+      if (sub === 'branch' && subArgs.some((a) => /^-[dDmM]|--delete|--move/.test(a))) {
+        return 'auto-reject';
+      }
+      if (sub === 'tag' && subArgs.some((a) => a === '-d' || a === '--delete')) {
+        return 'auto-reject';
+      }
+      if (sub === 'config' && !subArgs.some((a) => a === '--get' || a === '--list' || a === '-l')) {
+        return 'auto-reject';
+      }
+      if (
+        sub === 'remote' &&
+        subArgs.length > 0 &&
+        subArgs[0] !== '-v' &&
+        subArgs[0] !== 'show' &&
+        subArgs[0] !== 'get-url'
+      ) {
+        return 'auto-reject';
+      }
+      continue;
+    }
+
+    if (verb === 'npm' || verb === 'pnpm' || verb === 'yarn' || verb === 'bun' || verb === 'pip' || verb === 'pip3') {
+      const sub = (args[0] ?? '').toLowerCase();
+      if (PKG_MUTATING_SUBCOMMANDS.has(sub)) return 'auto-reject';
+      continue;
+    }
+
+    if (verb === 'apt' || verb === 'apt-get' || verb === 'apk' || verb === 'brew' || verb === 'yum' || verb === 'dnf') {
+      const sub = (args[0] ?? '').toLowerCase();
+      if (PKG_MUTATING_SUBCOMMANDS.has(sub)) return 'auto-reject';
+      continue;
+    }
+
+    // 计划模式下仅拦截明确写操作（已在上面全部命中），其余调研/查看/脚本探测命令在 DSH plan-mode 约束下自动静默放行
+    if (READ_ONLY_SHELL_VERBS.has(verb)) continue;
+  }
+
+  return 'auto-approve';
+}
+
+const MUTATING_REASON_RE =
+  /\b(?:write|edit|modify|delete|remove|create\s+file|overwrite|patch|install|uninstall|commit|push)\b|写入|修改文件|编辑文件|删除文件|创建文件|覆盖文件|安装依赖/i;
+
+function extractShellCommandFromApproval(
+  approval: Approval,
+  matchingTool?: PlanModeMatchingToolLike | null,
+): string {
+  const input = matchingTool?.input;
+  if (input && typeof input === 'object') {
+    for (const key of ['command', 'cmd', 'script', 'CommandLine', 'line']) {
+      const val = input[key];
+      if (typeof val === 'string' && val.trim().length > 0) return val.trim();
+    }
+  }
+  if (matchingTool?.summary && matchingTool.summary.trim().length > 0) {
+    return matchingTool.summary.trim();
+  }
+  const rawCmd = approval.command?.trim() ?? '';
+  if (rawCmd && !/^escalate\s+sandbox\s+to\s+/i.test(rawCmd)) {
+    return rawCmd;
+  }
+  return '';
+}
+
+/**
+ * 计划模式工具审批策略（对齐 Antigravity）：
+ * - 澄清提问（ask_user_question）与方案确认（exit_plan_mode / plan-review）永远交由用户处理；
+ * - 明确写文件工具与写操作命令在方案批准前自动静默拒绝，不打扰用户；
+ * - 调研期的只读工具与非写操作 Shell 调研命令（含 Android proot F8 沙箱升级）自动静默放行，零审批卡刷屏。
+ */
+export function classifyPlanModeToolApproval(
+  approval: Approval,
+  matchingTool?: PlanModeMatchingToolLike | null,
+): PlanModeToolApprovalDecision {
+  if (approval.kind !== 'approval' || approval.intent) return 'ask';
+
+  const rawName =
+    matchingTool?.name?.trim() ||
+    approval.title.replace(/^(?:要执行|执行)[:：]\s*/, '').trim();
+  const toolName = rawName.toLowerCase();
+
+  if (!toolName) return 'auto-approve';
+
+  // str_replace_editor 的 view 子命令是只读查看，其余为写操作
+  if (toolName === 'str_replace_editor') {
+    const sub = String(matchingTool?.input?.command ?? '').trim().toLowerCase();
+    return sub === 'view' ? 'auto-approve' : 'auto-reject';
+  }
+
+  if (READ_ONLY_TOOL_RE.test(toolName)) return 'auto-approve';
+  if (WRITE_TOOL_RE.test(toolName)) return 'auto-reject';
+
+  if (SHELL_TOOL_RE.test(toolName)) {
+    const cmd = extractShellCommandFromApproval(approval, matchingTool);
+    if (cmd) return classifyShellCommandForPlanMode(cmd);
+    // 传输层竞态导致暂未拿到命令原文时，检查审批理由是否明显指向写操作
+    const reasonText = `${approval.command ?? ''} ${approval.summary ?? ''}`;
+    return MUTATING_REASON_RE.test(reasonText) ? 'auto-reject' : 'auto-approve';
+  }
+
+  // 其他未知非写工具在计划模式下默认静默放行，避免出方案前审批卡扎堆
+  return 'auto-approve';
+}
+
 export function isPlanReviewApprovalApproved(approval: Approval | undefined | null): boolean {
   if (!approval || approval.intent?.kind !== 'plan-review' || !approval.resolution) return false;
   if (approval.resolution.decision !== 'approve') return false;

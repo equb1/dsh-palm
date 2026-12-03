@@ -748,12 +748,16 @@ export function projectRecords(records: RealRecord[], options: ProjectOptions = 
           let custom: string | undefined;
           let selectedLabel: string | undefined;
           const trimmed = text.trim();
-          if (/^Approve\b|已批准/i.test(trimmed)) {
+          if (/^Approve\b|Plan approved|plan mode exited|已批准/i.test(trimmed)) {
             planDecision = 'approve';
             selectedLabel = 'Approve';
           } else if (/Keep planning|修改|revise/i.test(trimmed)) {
             planDecision = 'reject';
             selectedLabel = 'Keep planning';
+            const fbMatch = /their feedback:\s*([\s\S]+)$/i.exec(trimmed);
+            if (fbMatch?.[1]?.trim()) {
+              custom = fbMatch[1].trim();
+            }
           } else {
             try {
               const parsed = JSON.parse(trimmed) as {

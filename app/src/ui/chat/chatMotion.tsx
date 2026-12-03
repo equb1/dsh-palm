@@ -259,6 +259,51 @@ export const ThinkingCadenceLabel = React.memo(function ThinkingCadenceLabel({
 });
 
 /**
+ * 流式步骤行轻柔入场（ThinkingRow / ToolRow 共用）：
+ * 仅对实时流式新追加的步骤行播放 180ms GPU 淡入 + 5px 轻柔上浮，支持 30ms 错峰接棒；
+ * 历史记录与进入会话时已存在的步骤零动画直出，彻底消除思考→工具之间的生硬跳切。
+ */
+export const StreamStepEntrance = React.memo(function StreamStepEntrance({
+  animate,
+  delayMs = 0,
+  children,
+}: {
+  animate: boolean;
+  delayMs?: number;
+  children: React.ReactElement;
+}): React.ReactElement {
+  const shouldPlay = React.useRef(Boolean(animate)).current;
+  const delayRef = React.useRef(Math.max(0, delayMs)).current;
+  const progress = React.useRef(new Animated.Value(shouldPlay ? 0 : 1)).current;
+
+  React.useEffect(() => {
+    if (!shouldPlay) return;
+    const anim = Animated.timing(progress, {
+      toValue: 1,
+      delay: delayRef,
+      duration: CHAT_MOTION_DURATION.ticker,
+      easing: CHAT_EASING.enter,
+      useNativeDriver: true,
+    });
+    anim.start();
+    return () => anim.stop();
+  }, [delayRef, progress, shouldPlay]);
+
+  if (!shouldPlay) return children;
+
+  const translateY = progress.interpolate({
+    inputRange: [0, 1],
+    outputRange: [5, 0],
+  });
+
+  return (
+    <Animated.View style={{ opacity: progress, transform: [{ translateY }] }}>
+      {children}
+    </Animated.View>
+  );
+});
+
+/**
  * 动作卡统一平滑入场（ApprovalCardSlot / PlanCard / CapabilityCard 共用）：
  * 参考 dsh-Go StreamFadeIn：实时新卡先离流测量真实高度，再将外层高度从 0 平滑撑开到全高，
  * 同时错峰 35ms 叠加 GPU 淡入 + 10px 轻柔上浮 + 微缩放（0.988 -> 1），
@@ -267,9 +312,11 @@ export const ThinkingCadenceLabel = React.memo(function ThinkingCadenceLabel({
  */
 export const CardEntrance = React.memo(function CardEntrance({
   animate,
+  onEntranceStart,
   children,
 }: {
   animate: boolean;
+  onEntranceStart?: () => void;
   children: React.ReactElement;
 }): React.ReactElement {
   const shouldPlay = React.useRef(Boolean(animate)).current;
@@ -280,6 +327,8 @@ export const CardEntrance = React.memo(function CardEntrance({
   const revealAnim = React.useRef(new Animated.Value(shouldPlay ? 0 : 1)).current;
   const startedRef = React.useRef(!shouldPlay);
   const activeAnimRef = React.useRef<Animated.CompositeAnimation | null>(null);
+  const onEntranceStartRef = React.useRef(onEntranceStart);
+  onEntranceStartRef.current = onEntranceStart;
 
   React.useEffect(() => {
     if (!shouldPlay) return;
@@ -288,7 +337,7 @@ export const CardEntrance = React.memo(function CardEntrance({
       startedRef.current = true;
       revealAnim.setValue(1);
       setPhase('idle');
-    }, 120);
+    }, 420);
     return () => {
       clearTimeout(guard);
       activeAnimRef.current?.stop();
@@ -301,6 +350,7 @@ export const CardEntrance = React.memo(function CardEntrance({
       if (startedRef.current || h <= 0) return;
       startedRef.current = true;
       const duration = computeCardEntranceDurationMs(h);
+      onEntranceStartRef.current?.();
       setPhase('entering');
 
       const anim = Animated.parallel([
