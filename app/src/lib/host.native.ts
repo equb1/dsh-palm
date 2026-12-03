@@ -108,9 +108,18 @@ interface HostNativeModule {
   getBackgroundHealth?(): Promise<BackgroundHealthSnapshot | null>;
   openNotificationSettings?(): Promise<boolean>;
   openOemBackgroundSettings?(): Promise<boolean>;
+  downloadAndInstallApk?(
+    apkUrl: string,
+    version: string,
+    expectedSha256: string | null,
+  ): Promise<ApkInstallResult>;
+  installDownloadedApk?(apkPath: string): Promise<ApkInstallResult>;
+  cancelApkDownload?(): Promise<boolean>;
 }
 
 import type { BackgroundHealthSnapshot } from './backgroundHealth';
+import type { ApkDownloadProgress, ApkInstallResult } from './host';
+export type { ApkDownloadProgress, ApkInstallResult };
 
 export interface DshRuntimeInfo {
   bundledVersion: string;
@@ -702,6 +711,55 @@ export async function readCachedPluginCatalog(): Promise<string | null> {
 export function onDshUpdateProgress(listener: (event: DshUpdateProgress) => void): () => void {
   if (Platform.OS !== 'android') return () => undefined;
   const sub = DeviceEventEmitter.addListener('dshPalmDshUpdateProgress', (raw: DshUpdateProgress) => {
+    if (raw && typeof raw.phase === 'string') {
+      listener(raw);
+    }
+  });
+  return () => sub.remove();
+}
+
+export const apkUpdaterAvailable = Boolean(
+  native?.downloadAndInstallApk && native?.installDownloadedApk,
+);
+
+export async function downloadAndInstallApk(
+  apkUrl: string,
+  version: string,
+  expectedSha256?: string | null,
+): Promise<ApkInstallResult> {
+  if (!native?.downloadAndInstallApk) {
+    return { ok: false, error: '当前安装包版本暂不支持应用内直装，将改用系统浏览器下载' };
+  }
+  try {
+    return await native.downloadAndInstallApk(apkUrl, version, expectedSha256 ?? null);
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export async function installDownloadedApk(apkPath: string): Promise<ApkInstallResult> {
+  if (!native?.installDownloadedApk) {
+    return { ok: false, error: '当前安装包版本暂不支持应用内直装' };
+  }
+  try {
+    return await native.installDownloadedApk(apkPath);
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export async function cancelApkDownload(): Promise<boolean> {
+  if (!native?.cancelApkDownload) return false;
+  try {
+    return await native.cancelApkDownload();
+  } catch {
+    return false;
+  }
+}
+
+export function onApkDownloadProgress(listener: (event: ApkDownloadProgress) => void): () => void {
+  if (Platform.OS !== 'android') return () => undefined;
+  const sub = DeviceEventEmitter.addListener('dshPalmApkDownloadProgress', (raw: ApkDownloadProgress) => {
     if (raw && typeof raw.phase === 'string') {
       listener(raw);
     }
