@@ -10,6 +10,8 @@ import { Platform } from 'react-native';
 import Constants from 'expo-constants';
 import * as Updates from 'expo-updates';
 
+import { extractReleaseNotesFromManifest } from './appRelease';
+
 export interface UpdateRuntimeInfo {
   supported: boolean;
   enabled: boolean;
@@ -26,12 +28,16 @@ export interface UpdateCheckSummary {
   available: boolean;
   updateId?: string;
   createdAt?: string;
+  title?: string;
+  notes?: string[];
 }
 
 export interface UpdateFetchSummary {
   downloaded: boolean;
   updateId?: string;
   createdAt?: string;
+  title?: string;
+  notes?: string[];
   rolledBack: boolean;
 }
 
@@ -72,11 +78,23 @@ export function updateRuntimeInfo(): UpdateRuntimeInfo {
   }
 }
 
-function manifestMeta(manifest: unknown): { updateId?: string; createdAt?: string } {
+function manifestMeta(manifest: unknown): {
+  updateId?: string;
+  createdAt?: string;
+  title?: string;
+  notes?: string[];
+} {
   const value = manifest as { id?: unknown; createdAt?: unknown } | null | undefined;
+  const extracted = extractReleaseNotesFromManifest(manifest);
   return {
     ...(typeof value?.id === 'string' ? { updateId: value.id } : {}),
-    ...(typeof value?.createdAt === 'string' ? { createdAt: value.createdAt } : {}),
+    ...(typeof value?.createdAt === 'string'
+      ? { createdAt: value.createdAt }
+      : extracted.publishedAt
+        ? { createdAt: extracted.publishedAt }
+        : {}),
+    ...(extracted.title ? { title: extracted.title } : {}),
+    ...(extracted.notes.length > 0 ? { notes: extracted.notes } : {}),
   };
 }
 
@@ -123,19 +141,19 @@ export function updateFailureMessage(error: unknown): string {
   const lower = raw.toLowerCase();
   // OkHttp/连接被对端关掉时抛的是 “Connection closed” 这类英文；先给一句人话
   if (/connection closed|socket closed|closed by peer|broken pipe|econnreset|econnaborted|连接关闭/.test(lower)) {
-    return '连不上 Expo 更新服务器（连接被关闭）：检查手机网络后重试。';
+    return '暂时连不上更新服务器：请检查手机网络后重试。';
   }
   if (/network|fetch|timeout|econn|enotfound|unable to resolve|no address|host unreachable/.test(lower)) {
-    return '连不上 Expo 更新服务器：检查手机网络后重试。';
+    return '暂时连不上更新服务器：请检查手机网络后重试。';
   }
   if (/disabled|development|expo go/i.test(lower)) {
-    return '当前安装包没有启用热更新：开发构建需要重新安装 release 包。';
+    return '当前安装包未启用在线热更新，请安装正式版 APK。';
   }
   if (/runtime/i.test(lower)) {
-    return '安装包的 runtimeVersion 与服务器更新不一致：需要重新打包（原生改动必须换 runtimeVersion）。';
+    return '当前安装包与最新热更新不兼容，请下载最新完整安装包。';
   }
   if (/no update available|not available/i.test(lower)) {
     return '已经是最新版本。';
   }
-  return raw.length > 240 ? `${raw.slice(0, 240)}…` : raw;
+  return '检查更新失败，请稍后重试。';
 }

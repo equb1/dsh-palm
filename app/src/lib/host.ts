@@ -389,6 +389,45 @@ export function onDshUpdateProgress(_listener: (event: DshUpdateProgress) => voi
   return () => undefined;
 }
 
+export interface ApkDownloadProgress {
+  phase: string;
+  progress: number;
+  bytesDownloaded: number;
+  totalBytes: number;
+  version: string;
+}
+
+export interface ApkInstallResult {
+  ok: boolean;
+  launchedInstaller?: boolean;
+  needsPermission?: boolean;
+  apkPath?: string;
+  cancelled?: boolean;
+  error?: string;
+}
+
+export const apkUpdaterAvailable = false;
+
+export async function downloadAndInstallApk(
+  _apkUrl: string,
+  _version: string,
+  _expectedSha256?: string | null,
+): Promise<ApkInstallResult> {
+  return { ok: false, error: '当前环境不支持应用内安装 APK' };
+}
+
+export async function installDownloadedApk(_apkPath: string): Promise<ApkInstallResult> {
+  return { ok: false, error: '当前环境不支持应用内安装 APK' };
+}
+
+export async function cancelApkDownload(): Promise<boolean> {
+  return false;
+}
+
+export function onApkDownloadProgress(_listener: (event: ApkDownloadProgress) => void): () => void {
+  return () => undefined;
+}
+
 export async function getBottomInsetDp(): Promise<number> {
   return 0;
 }

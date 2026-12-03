@@ -77,6 +77,9 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
     private val offlineAsr by lazy {
         OfflineAsrEngine(ctx) { evt -> emitJsEvent("dshPalmOfflineAsrProgress", evt) }
     }
+    private val apkUpdater by lazy {
+        AppApkUpdater(ctx) { evt -> emitJsEvent("dshPalmApkDownloadProgress", evt) }
+    }
     private val hostAudio = HostAudio(
         ctx,
         onPlaybackDone = { emitJsEvent("dshPalmAudioPlaybackEnded", null) },
@@ -612,10 +615,32 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
         )
     }
 
+    @ReactMethod
+    fun downloadAndInstallApk(
+        apkUrl: String,
+        version: String,
+        expectedSha256: String?,
+        promise: Promise,
+    ) {
+        apkUpdater.downloadAndInstall(apkUrl, version, expectedSha256, promise)
+    }
+
+    @ReactMethod
+    fun installDownloadedApk(apkPath: String, promise: Promise) {
+        apkUpdater.installLocalApk(apkPath, promise)
+    }
+
+    @ReactMethod
+    fun cancelApkDownload(promise: Promise) {
+        runCatching { apkUpdater.cancelDownload() }
+        promise.resolve(true)
+    }
+
     override fun invalidate() {
         HostService.onNetworkChanged = null
         nativeSse.shutdown()
         offlineAsr.shutdown()
+        apkUpdater.shutdown()
         hostAudio.release()
         if (activeInstance?.get() === this) activeInstance = null
         if (receiverRegistered.compareAndSet(true, false)) {
