@@ -645,6 +645,13 @@ function groupProcessBlocks(blocks: Block[]): ProcessEntry[] {
   return entries;
 }
 
+function trimOuterBlankLines(text: string): string {
+  return text
+    .replace(/\r\n?/g, '\n')
+    .replace(/^(?:[ \t]*\n)+/, '')
+    .replace(/(?:\n[ \t]*)+$/, '');
+}
+
 function renderBlock(
   block: Block,
   approvals: Record<string, Approval>,
@@ -689,12 +696,18 @@ function renderBlock(
         />
       );
     }
-    case 'text':
+    case 'text': {
+      const streamingText = Boolean(live && !block.done);
+      if (!streamingText && block.text.trim().length === 0) return null;
+      const cleanText = streamingText
+        ? block.text.replace(/\r\n?/g, '\n').replace(/^(?:[ \t]*\n)+/, '')
+        : trimOuterBlankLines(block.text);
+      if (!streamingText && !cleanText) return null;
       return (
         <MarkdownView
           key={block.id}
-          text={block.text}
-          streaming={live && !block.done}
+          text={cleanText}
+          streaming={streamingText}
           turnId={turnId}
           streamKey={block.id}
           onSettled={onTextSettled}
@@ -702,6 +715,7 @@ function renderBlock(
           selectionResetKey={selectionResetKey}
         />
       );
+    }
     case 'approval': {
       const view = approvalBlockView(block, approvals, { isPastTurn });
       if (!view) return null;
@@ -1054,7 +1068,11 @@ const AssistantTurn = React.memo(function AssistantTurn({
   );
   const processEntries = React.useMemo(() => groupProcessBlocks(processBlocks), [processBlocks]);
   const answerBlocks = React.useMemo(
-    () => turn.blocks.filter((b): b is Extract<Block, { kind: 'text' }> => b.kind === 'text'),
+    () =>
+      turn.blocks.filter(
+        (b): b is Extract<Block, { kind: 'text' }> =>
+          b.kind === 'text' && b.text.trim().length > 0,
+      ),
     [turn.blocks],
   );
   // 审批/能力卡是"必须看见"的动作卡，不跟着完整过程折叠
@@ -1069,11 +1087,16 @@ const AssistantTurn = React.memo(function AssistantTurn({
     [visibleBlocks, qaToolIds],
   );
   const answerText = React.useMemo(
-    () => answerBlocks.map((b) => b.text).join('\n'),
+    () => answerBlocks.map((b) => trimOuterBlankLines(b.text)).join('\n\n'),
     [answerBlocks],
   );
   const streamingBlocks = React.useMemo(
-    () => (isPlanTurn ? visibleBlocks.filter((b) => b.kind !== 'text') : visibleBlocks),
+    () =>
+      visibleBlocks.filter((b) => {
+        if (isPlanTurn && b.kind === 'text') return false;
+        if (b.kind === 'text' && b.done && b.text.trim().length === 0) return false;
+        return true;
+      }),
     [isPlanTurn, visibleBlocks],
   );
   const duration = formatDuration(turn.meta?.durationMs ?? fallbackDurationMs);
@@ -1231,25 +1254,37 @@ const AssistantTurn = React.memo(function AssistantTurn({
                     onApprove={handleApprovePlan}
                   />,
                 ]
-              : answerBlocks.map((b) => (
-                  <React.Fragment key={b.id}>
-                    {renderBlock(
-                      b,
-                      approvals,
-                      expandedThinking,
-                      toggleThinkingId,
-                      false,
-                      fontScale,
-                      selectionResetKey,
-                      undefined,
-                      undefined,
-                      undefined,
-                      undefined,
-                      undefined,
-                      turn.id,
-                    )}
-                  </React.Fragment>
-                ))),
+              : answerBlocks.length > 1
+                ? [
+                    <MarkdownView
+                      key={answerBlocks[0]!.id}
+                      text={answerText}
+                      streaming={false}
+                      turnId={turn.id}
+                      streamKey={answerBlocks[0]!.id}
+                      fontScale={fontScale}
+                      selectionResetKey={selectionResetKey}
+                    />,
+                  ]
+                : answerBlocks.map((b) => (
+                    <React.Fragment key={b.id}>
+                      {renderBlock(
+                        b,
+                        approvals,
+                        expandedThinking,
+                        toggleThinkingId,
+                        false,
+                        fontScale,
+                        selectionResetKey,
+                        undefined,
+                        undefined,
+                        undefined,
+                        undefined,
+                        undefined,
+                        turn.id,
+                      )}
+                    </React.Fragment>
+                  ))),
           ]
         : [
             ...streamingBlocks.map((b, i) => (

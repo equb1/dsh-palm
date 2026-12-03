@@ -270,18 +270,21 @@ function parseInlineTokens(text: string): InlineToken[] {
   return tokens;
 }
 
-function openGeneratedPath(relPath: string): void {
-  void openWorkspaceFile(relPath).then((res) => {
-    if (!res.ok) {
-      Alert.alert(
-        '无法打开文件',
-        res.message ?? '文件可能已被删除、移动，或手机上没有可用的查看器。',
-      );
+function openGeneratedPath(relPath: string, fallbackRelPath?: string | null): void {
+  void openWorkspaceFile(relPath).then(async (res) => {
+    if (res.ok) return;
+    if (res.reason === 'missing' && fallbackRelPath && fallbackRelPath !== relPath) {
+      const retry = await openWorkspaceFile(fallbackRelPath);
+      if (retry.ok) return;
     }
+    Alert.alert(
+      '无法打开文件',
+      res.message ?? '文件可能已被删除、移动，或手机上没有可用的查看器。',
+    );
   });
 }
 
-function handleOpenUrl(url?: string): void {
+function handleOpenUrl(url?: string, fallbackLabel?: string): void {
   if (!url) return;
   const target = url.trim();
   if (!target) return;
@@ -294,9 +297,14 @@ function handleOpenUrl(url?: string): void {
     Linking.openURL(target).catch(() => {});
     return;
   }
+  const fallbackRel = fallbackLabel ? looksLikeWorkspaceFileRef(fallbackLabel) : null;
   const relPath = normalizeWorkspaceRelPath(target);
   if (relPath) {
-    openGeneratedPath(relPath);
+    openGeneratedPath(relPath, fallbackRel);
+    return;
+  }
+  if (fallbackRel) {
+    openGeneratedPath(fallbackRel);
     return;
   }
   Linking.canOpenURL(target)
@@ -454,7 +462,7 @@ const InlineTokenSpans = React.memo(function InlineTokenSpans({
               <Text
                 key={idx}
                 style={[styles.link, token.bold ? { fontWeight: '700' } : undefined]}
-                onPress={() => handleOpenUrl(token.url)}
+                onPress={() => handleOpenUrl(token.url, token.content)}
               >
                 {token.content}
               </Text>
@@ -1852,11 +1860,11 @@ export const MarkdownView = React.memo(MarkdownViewImpl);
 
 const createStyles = ({ palette: c, semantic: s }: Theme) =>
   StyleSheet.create({
-  root: { gap: space.sm, paddingBottom: 6 },
+  root: { gap: space.sm, paddingBottom: 2 },
   proseContainer: {
-    marginVertical: 1,
-    paddingTop: 2,
-    paddingBottom: 10,
+    marginVertical: 0,
+    paddingTop: 1,
+    paddingBottom: 4,
   },
   proseRootText: {
     color: c.text,

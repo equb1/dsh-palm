@@ -6,12 +6,17 @@
  * + 原生 `HostModule.shareFile`（ACTION_SEND，带读权限）。
  * expo-file-system 已注册 FileProvider（files-path "." 覆盖 workspace），不需要改 Manifest。
  */
-import { File, Paths } from 'expo-file-system';
+import { Directory, File, Paths } from 'expo-file-system';
 
 import { shareWorkspaceFileNative } from './host';
 import type { OpenFileResult } from './fileActions.types';
 
 export type { OpenFileResult } from './fileActions.types';
+
+const COMMON_WORKSPACE_SUBDIRS = ['docs', 'output', 'outputs', 'images', 'uploads'] as const;
+const SKIP_SCAN_DIRS = new Set(['.git', 'node_modules', '.cache', '__pycache__', '.venv']);
+const MAX_SCAN_DEPTH = 4;
+const MAX_SCAN_ENTRIES = 300;
 
 function invalidPath(): OpenFileResult {
   return { ok: false, reason: 'invalid-path', message: '文件路径不合法：只能打开工作区里的文件。' };
@@ -33,11 +38,77 @@ function workspaceSegments(relPath: string): string[] {
   return segments;
 }
 
+/**
+ * 在 `<document>/workspace` 中定位目标文件：
+ * 1. 先精确查 `<workspace>/<segments>`；
+ * 2. 若模型在正文链接里省略了子目录（如把 `docs/悲惨世界_资料汇编.md` 或子工作区文件简写成裸文件名），
+ *    依次探测常见产物目录（`docs/`、`output/`、`outputs/`、`images/`、`uploads/`），再做有界广度扫描兜底；
+ * 3. 优先命中完整相对后缀匹配，其次精确文件名匹配，确保正文超链接与右上角文件夹面板行为一致。
+ */
+function resolveWorkspaceFile(segments: string[]): File | null {
+  const root = new Directory(Paths.document, 'workspace');
+  const direct = new File(root, ...segments);
+  if (direct.exists) return direct;
+
+  for (const sub of COMMON_WORKSPACE_SUBDIRS) {
+    if (segments[0] === sub) continue;
+    const candidate = new File(root, sub, ...segments);
+    if (candidate.exists) return candidate;
+  }
+
+  if (!root.exists) return null;
+  const leaf = segments[segments.length - 1] ?? '';
+  const leafLower = leaf.toLowerCase();
+  const suffix = segments.join('/').toLowerCase();
+  let exactLeafMatch: File | null = null;
+  let ciLeafMatch: File | null = null;
+  let scanned = 0;
+
+  const queue: Array<{ dir: Directory; prefix: string[]; depth: number }> = [
+    { dir: root, prefix: [], depth: 0 },
+  ];
+
+  while (queue.length > 0 && scanned < MAX_SCAN_ENTRIES) {
+    const current = queue.shift()!;
+    let entries: Array<File | Directory>;
+    try {
+      entries = current.dir.list();
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      scanned += 1;
+      if (scanned > MAX_SCAN_ENTRIES) break;
+      const name = entry.name;
+      if (!name || name.startsWith('.') || SKIP_SCAN_DIRS.has(name)) continue;
+      if (entry instanceof Directory) {
+        if (current.depth < MAX_SCAN_DEPTH) {
+          queue.push({ dir: entry, prefix: [...current.prefix, name], depth: current.depth + 1 });
+        }
+        continue;
+      }
+      if (entry instanceof File) {
+        const rel = [...current.prefix, name].join('/').toLowerCase();
+        if (rel === suffix || rel.endsWith(`/${suffix}`)) {
+          return entry;
+        }
+        if (!exactLeafMatch && name === leaf) {
+          exactLeafMatch = entry;
+        } else if (!ciLeafMatch && name.toLowerCase() === leafLower) {
+          ciLeafMatch = entry;
+        }
+      }
+    }
+  }
+
+  return exactLeafMatch ?? ciLeafMatch;
+}
+
 export async function workspaceFileExists(relPath: string): Promise<boolean> {
   const segments = workspaceSegments(relPath);
   if (segments.length === 0) return false;
   try {
-    return new File(Paths.document, 'workspace', ...segments).exists;
+    return resolveWorkspaceFile(segments) !== null;
   } catch {
     return false;
   }
@@ -48,8 +119,8 @@ export async function openWorkspaceFile(relPath: string, mime?: string): Promise
   if (segments.length === 0) return invalidPath();
 
   try {
-    const file = new File(Paths.document, 'workspace', ...segments);
-    if (!file.exists) {
+    const file = resolveWorkspaceFile(segments);
+    if (!file) {
       return {
         ok: false,
         reason: 'missing',
@@ -58,7 +129,7 @@ export async function openWorkspaceFile(relPath: string, mime?: string): Promise
     }
 
     const mimeType = mime || file.type || 'application/octet-stream';
-    const name = segments[segments.length - 1] ?? '';
+    const name = file.name || segments[segments.length - 1] || '';
     let canPreview = false;
     try {
       canPreview = await file.canPreview({ mimeType });
@@ -90,15 +161,15 @@ export async function shareWorkspaceFile(relPath: string, mime?: string): Promis
   if (segments.length === 0) return invalidPath();
 
   try {
-    const file = new File(Paths.document, 'workspace', ...segments);
-    if (!file.exists) {
+    const file = resolveWorkspaceFile(segments);
+    if (!file) {
       return {
         ok: false,
         reason: 'missing',
         message: '文件不在了：可能被清理、改名，或还没生成完。回到会话里重新生成一次。',
       };
     }
-    const name = segments[segments.length - 1] ?? '';
+    const name = file.name || segments[segments.length - 1] || '';
     const mimeType = mime || file.type || 'application/octet-stream';
     const contentUri = String(file.contentUri ?? '');
     if (!contentUri.startsWith('content://')) {
