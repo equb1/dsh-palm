@@ -12,6 +12,7 @@ import {
 import { MarkdownView } from '../MarkdownView';
 import { BrandIcon } from '../components';
 import { highlightLines, type SyntaxKind } from '../syntax';
+import { store } from '../useStore';
 import {
   font,
   radius,
@@ -324,13 +325,14 @@ function MarkdownToolSection({
   const styles = useThemedStyles(createStyles);
   const [rawMode, setRawMode] = React.useState(false);
   const [expandedAll, setExpandedAll] = React.useState(false);
-  const isLong = section.markdown.length > 360 || section.markdown.split('\n').length > 9;
+  const displaySource = rawMode ? (section.rawMarkdown ?? section.markdown) : section.markdown;
+  const isLong = displaySource.length > 360 || displaySource.split('\n').length > 9;
 
   const content = (
     <View style={styles.markdownBodyPad}>
       {rawMode ? (
         <Text selectable={selectable} style={styles.monoText}>
-          {section.markdown}
+          {displaySource}
         </Text>
       ) : (
         <MarkdownView
@@ -349,7 +351,7 @@ function MarkdownToolSection({
       <SectionHeader
         label={section.label}
         badges={section.badges}
-        copyText={section.markdown}
+        copyText={displaySource}
         extraActions={
           <>
             {isLong ? (
@@ -383,6 +385,18 @@ function MarkdownToolSection({
           </>
         }
       />
+      {section.sourceUrl ? (
+        <Pressable
+          onPress={() => store.openInAppBrowser(section.sourceUrl!)}
+          accessibilityRole="link"
+          accessibilityLabel={`打开来源网页 ${section.sourceUrl}`}
+          style={({ pressed }) => [styles.sourceUrlBar, pressed && { opacity: 0.7 }]}
+        >
+          <Text style={styles.sourceUrlText} numberOfLines={1}>
+            {section.sourceUrl}
+          </Text>
+        </Pressable>
+      ) : null}
       {expandedAll ? (
         content
       ) : (
@@ -675,6 +689,20 @@ const createStyles = ({ palette: c, semantic: s }: Theme) =>
     },
     markdownScroll: {
       maxHeight: 340,
+    },
+    sourceUrlBar: {
+      paddingHorizontal: 10,
+      paddingVertical: 5,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: c.border,
+      backgroundColor: c.glass,
+    },
+    sourceUrlText: {
+      fontFamily: font.mono,
+      fontSize: 11,
+      lineHeight: 16,
+      color: s.link,
+      textDecorationLine: 'underline',
     },
     markdownBodyPad: {
       paddingHorizontal: 10,
