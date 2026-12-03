@@ -192,4 +192,19 @@ describe('collectGeneratedFiles', () => {
       ],
     );
   });
+
+  it('normalizeWorkspaceRelPath 解码无协议前缀的中文 URL 编码路径并剥离 hash/query', () => {
+    assert.equal(
+      normalizeWorkspaceRelPath('docs/%E6%82%B2%E6%83%A8%E4%B8%96%E7%95%8C_%E8%B5%84%E6%96%99%E6%B1%87%E7%BC%96.md#intro'),
+      'docs/悲惨世界_资料汇编.md',
+    );
+    assert.equal(
+      normalizeWorkspaceRelPath('./%E6%82%B2%E6%83%A8%E4%B8%96%E7%95%8C_%E8%B5%84%E6%96%99%E6%B1%87%E7%BC%96.docx?v=1'),
+      '悲惨世界_资料汇编.docx',
+    );
+    assert.equal(
+      normalizeWorkspaceRelPath('file://localhost/root/work/docs/a%20b.docx'),
+      'docs/a b.docx',
+    );
+  });
 });

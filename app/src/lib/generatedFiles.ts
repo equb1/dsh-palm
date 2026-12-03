@@ -72,7 +72,8 @@ const RESULT_SPECS: Record<string, ResultSpec> = {
 
 const WORKSPACE_ROOTS = ['/root/work/', '/workspace/', 'files/workspace/', 'workspace/'] as const;
 const EXTERNAL_URL_RE = /^(https?|mailto|tel|sms|data|blob|javascript|dshpalm):/i;
-const FILE_SCHEME_RE = /^(?:file:\/\/|sandbox:\/\/|sandbox:|dshfile:\/\/|dshfile:)/i;
+const FILE_SCHEME_RE = /^(?:file:\/\/localhost(?=\/)|file:\/\/|sandbox:\/\/|sandbox:|dshfile:\/\/|dshfile:)/i;
+const TRAILING_EXT_HASH_QUERY_RE = /(\.[A-Za-z0-9]{1,8})[?#].*$/;
 const DOC_OR_MEDIA_EXT_RE =
   /\.(docx|doc|xlsx|xls|pptx|ppt|pdf|png|jpe?g|webp|gif|svg|csv|html|htm|zip|mp3|wav|mp4)$/i;
 const WORKSPACE_PATH_EXT_RE =
@@ -80,7 +81,7 @@ const WORKSPACE_PATH_EXT_RE =
 
 /**
  * 把轻引擎 `/workspace/...`、完整引擎 `/root/work/...`、原生 files/workspace、
- * `sandbox:` / `file://` URL 以及相对路径统一成工作区 relPath。非法或外链返回 null。
+ * `sandbox:` / `file://` URL、URL 编码中文路径以及相对路径统一成工作区 relPath。非法或外链返回 null。
  */
 export function normalizeWorkspaceRelPath(input: string): string | null {
   let raw = String(input ?? '').trim();
@@ -95,6 +96,17 @@ export function normalizeWorkspaceRelPath(input: string): string | null {
       raw = decodeURIComponent(raw);
     } catch {
       return null;
+    }
+  } else {
+    // 无协议前缀时仅剥离紧跟在扩展名后面的 #anchor / ?query（如 foo.md#intro），
+    // 不误伤文件名本身含 `#` 的合法路径（如 `docs/报销 单 #2 50%.xlsx`）。
+    raw = raw.replace(TRAILING_EXT_HASH_QUERY_RE, '$1');
+    if (/%[0-9A-Fa-f]{2}/.test(raw)) {
+      try {
+        raw = decodeURIComponent(raw);
+      } catch {
+        // 普通文件名含 `%` 时保留原文
+      }
     }
   }
   raw = raw.replace(/\\/g, '/');
@@ -111,7 +123,9 @@ export function normalizeWorkspaceRelPath(input: string): string | null {
   raw = raw.replace(/^\.\//, '').replace(/\/+$/, '');
   if (!raw) return null;
   const segments = raw.split('/');
-  if (segments.some((segment) => !segment || segment === '.' || segment === '..')) return null;
+  if (segments.some((segment) => !segment || segment === '.' || segment === '..')) {
+    return null;
+  }
   return segments.join('/');
 }
 
