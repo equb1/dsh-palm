@@ -13,7 +13,15 @@ export const CHAT_MOTION_DURATION = {
   /** 单行切行、角标切换、只读结论淡入 */
   ticker: 180,
   /** 动作卡入场、审批卡原地收拢变形、操作栏浮现 */
-  card: 220,
+  card: 240,
+  /** 动作卡入场微停顿，让前一步思考/工具先落定 */
+  cardDelay: 70,
+  /** 思考结束后的从容留白停顿（让流体窗滚完尾字再收起） */
+  thinkingDwell: 260,
+  /** 思考 3 行窗结束后的从容收起时长 */
+  thinkingCollapse: 280,
+  /** 工具运行完成（✓ / ×）温和定格时长 */
+  toolSettle: 260,
   /** 顶栏横幅（引擎切换/只读/计划/报错）滑展收起 */
   banner: 220,
   /** 正文原地柔光涌现周期（Antigravity Chunk Opacity Bloom） */
@@ -26,7 +34,45 @@ export const CHAT_MOTION_DURATION = {
   engineDoneHold: 360,
   /** 变形/折叠期抑制 FlatList 无动画硬跳窗口 */
   suppressScrollMs: 340,
+  /** 展开长思考/过程段时延长抑制滚底窗口，防止读到一半被拽回底部 */
+  toggleExpandSuppressMs: 560,
 } as const;
+
+export interface StepRelayTiming {
+  delayMs: number;
+  durationMs: number;
+  translateY: number;
+}
+
+/**
+ * 对标 dsh-Go 的从容步骤接棒节拍（思考 → 工具 → 下一段思考）：
+ * 根据前驱块与当前块的语义切换，给出恰当的留白停顿与柔和入场时长，
+ * 避免一步刚结束下一步 0ms 砸出来显得急促。
+ */
+export function computeStepRelayTiming(
+  prevKind: string | undefined,
+  nextKind: string,
+): StepRelayTiming {
+  if (nextKind === 'tool') {
+    if (prevKind === 'thinking') {
+      return { delayMs: 120, durationMs: 280, translateY: 8 };
+    }
+    if (prevKind === 'tool') {
+      return { delayMs: 60, durationMs: 240, translateY: 6 };
+    }
+    return { delayMs: 40, durationMs: 240, translateY: 6 };
+  }
+  if (nextKind === 'thinking') {
+    if (prevKind === 'tool') {
+      return { delayMs: 100, durationMs: 280, translateY: 8 };
+    }
+    if (prevKind === 'thinking') {
+      return { delayMs: 110, durationMs: 280, translateY: 8 };
+    }
+    return { delayMs: 0, durationMs: 250, translateY: 6 };
+  }
+  return { delayMs: 40, durationMs: 240, translateY: 6 };
+}
 
 /**
  * 判定思考单行预览是否发生了“实质切行”：

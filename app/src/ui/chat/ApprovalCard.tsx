@@ -165,10 +165,12 @@ export type ApprovalSlotView =
 export const ApprovalCardSlot = React.memo(function ApprovalCardSlot({
   view,
   disabled = false,
+  animateEntrance = false,
   onMorphStart,
 }: {
   view: ApprovalSlotView;
   disabled?: boolean;
+  animateEntrance?: boolean;
   onMorphStart?: () => void;
 }): React.ReactElement {
   const { palette } = useTheme();
@@ -176,7 +178,7 @@ export const ApprovalCardSlot = React.memo(function ApprovalCardSlot({
   const [submitting, setSubmitting] = React.useState<'approve' | 'reject' | null>(null);
   const [morphing, setMorphing] = React.useState(false);
 
-  const animateOnMount = React.useRef(view.mode === 'interactive').current;
+  const animateOnMount = React.useRef(Boolean(animateEntrance && view.mode === 'interactive')).current;
   const prevModeRef = React.useRef(view.mode);
   const measuredHeightRef = React.useRef(0);
   const currentHeightRef = React.useRef(0);
@@ -419,15 +421,7 @@ export const ApprovalCardSlot = React.memo(function ApprovalCardSlot({
 
   const settleOpacity = settleAnim.interpolate({
     inputRange: [0, 1],
-    outputRange: [0.32, 1],
-  });
-  const settleY = settleAnim.interpolate({
-    inputRange: [0, 1],
-    outputRange: [4, 0],
-  });
-  const settleScale = settleAnim.interpolate({
-    inputRange: [0, 1],
-    outputRange: [0.985, 1],
+    outputRange: [0.42, 1],
   });
 
   const isMorphClipped = morphing || waitingTargetMeasureRef.current;
@@ -443,10 +437,7 @@ export const ApprovalCardSlot = React.memo(function ApprovalCardSlot({
         onLayout={handleCardLayout}
         style={[
           isMorphClipped && styles.morphInner,
-          isMorphClipped && {
-            opacity: settleOpacity,
-            transform: [{ translateY: settleY }, { scale: settleScale }],
-          },
+          isMorphClipped && { opacity: settleOpacity },
         ]}
       >
         {cardElement}
