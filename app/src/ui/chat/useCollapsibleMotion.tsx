@@ -61,11 +61,12 @@ export function useCollapsibleMotion(
   const prevOpenRef = React.useRef(open);
 
   React.useEffect(() => {
+    if (phase === 'closed' || phase === 'open') return;
     const id = heightAnim.addListener(({ value }) => {
       currentHeightRef.current = value;
     });
     return () => heightAnim.removeListener(id);
-  }, [heightAnim]);
+  }, [heightAnim, phase]);
 
   const commitPhase = React.useCallback((next: CollapsiblePhase): void => {
     phaseRef.current = next;
@@ -164,15 +165,16 @@ export function useCollapsibleMotion(
   );
 
   React.useEffect(() => {
+    // 挂载首帧若状态未变化，绝不空跑 Animated.timing(chevronAnim)，避免展开长列表时并发几十个无意义动画
+    if (prevOpenRef.current === open) return;
+    prevOpenRef.current = open;
+
     Animated.timing(chevronAnim, {
       toValue: open ? 1 : 0,
       duration: CHAT_MOTION_DURATION.ticker,
       easing: CHAT_EASING.enter,
       useNativeDriver: true,
     }).start();
-
-    if (prevOpenRef.current === open) return;
-    prevOpenRef.current = open;
 
     const prevPhase = phaseRef.current;
     const knownHeight =
