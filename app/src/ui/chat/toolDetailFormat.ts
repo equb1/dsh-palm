@@ -719,6 +719,59 @@ export function cleanFetchedWebMarkdown(raw: string): CleanedWebMarkdown {
   };
 }
 
+/**
+ * O(1) 轻量预检工具卡片是否存在可展开详情（绝不在列表中未展开时运行 JSON 格式化 / ANSI 解析 / 行级 LCS diff）。
+ * 结果与 buildToolDetailModel(block).hasExpandableContent 保持完全等价。
+ */
+export function hasToolExpandableContent(block: ToolBlock): boolean {
+  const name = block.name.trim().toLowerCase();
+  const input = block.input;
+  const rawDetail = block.detail ?? '';
+  const hasDetail = rawDetail.trim().length > 0;
+
+  if (TERMINAL_TOOLS.has(name)) {
+    if (hasDetail) return true;
+    const cmdFromInput = strArg(input, 'command', 'cmd', 'script');
+    const cmdFromSummary = block.summary.trim().replace(/^\$\s+/, '');
+    return Boolean(cmdFromInput ?? (cmdFromSummary && cmdFromSummary !== block.name ? cmdFromSummary : undefined));
+  }
+
+  if (DIFF_TOOLS.has(name)) {
+    if (hasDetail) return true;
+    if (strArg(input, 'path', 'file_path', 'filePath', 'target_file') ?? inferPathFromSummary(block.summary)) {
+      return true;
+    }
+    if (strArg(input, 'patch', 'diff')) return true;
+    return (
+      strArg(input, 'old_string', 'old_str') !== undefined &&
+      strArg(input, 'new_string', 'new_str') !== undefined
+    );
+  }
+
+  if (FILE_READ_TOOLS.has(name) || FILE_WRITE_TOOLS.has(name)) {
+    if (strArg(input, 'path', 'file_path', 'filePath', 'target_file') ?? inferPathFromSummary(block.summary)) {
+      return true;
+    }
+    if (FILE_WRITE_TOOLS.has(name)) {
+      return Boolean(hasDetail || strArg(input, 'content', 'text', 'code'));
+    }
+    if (!hasDetail) return false;
+    if (block.state === 'error') return true;
+    const parsedRead = parseReadFileDetail(rawDetail);
+    return Boolean(parsedRead.headerPath || parsedRead.code.trim().length > 0);
+  }
+
+  if (hasDetail) return true;
+  if (input) {
+    const keys = Object.keys(input);
+    if (keys.length > 0) {
+      const queryOrUrl = strArg(input, 'query', 'url', 'pattern', 'path', 'file_path');
+      return keys.length > 1 || Boolean(queryOrUrl && queryOrUrl.length > 60) || block.state === 'running';
+    }
+  }
+  return false;
+}
+
 export function buildToolDetailModel(block: ToolBlock): ToolDetailModel {
   const name = block.name.trim().toLowerCase();
   const input = block.input;

@@ -121,7 +121,7 @@ interface TextBlock {
 }
 
 const MAX_HISTORY_CHARS = 180_000;
-const MAX_STEPS = 20;
+const MAX_STEPS = 60;
 
 /** 把历史里的 imageFiles 解析成 data URL；只读最近的消息，最多 4 张 */
 async function attachVisionImages(
@@ -316,6 +316,7 @@ export class Agent {
     const tools = planOnly ? [] : toolsForPermission(session.permission);
     const toolMap = new Map(tools.map((tool) => [tool.name, tool]));
     const maxSteps = planOnly ? 1 : (this.deps.maxSteps ?? MAX_STEPS);
+    const runStartedAt = this.now();
     let usage: RunOutcome['usage'];
     let totalTtftMs: number | undefined;
     let totalLlmMs = 0;
@@ -324,6 +325,27 @@ export class Agent {
     const visionCache = new Map<string, string>();
     let bgResumeCount = 0;
     const MAX_BG_RESUMES = 8;
+    let lastErrorCallKey = '';
+    let consecutiveSameErrorCount = 0;
+    let executedSteps = 0;
+    // 对齐完整模式（DSH）：整轮 run() 始终复用同一个 assistant Turn，保持 turn.id 稳定不闪烁重建。
+    let turn: Turn | null = null;
+
+    const ensureRunTurn = (): Turn => {
+      if (turn) return turn;
+      turn = {
+        id: newBlockId('t'),
+        runId: run.runId,
+        role: 'assistant',
+        createdAt: runStartedAt,
+        blocks: [],
+        status: 'streaming',
+        ...(planOnly ? { meta: { plan: true } } : {}),
+      };
+      session.turns.push(turn);
+      sink.emit('block.appended', { sessionId: session.id, runId: run.runId, turn: cloneTurn(turn) });
+      return turn;
+    };
 
     try {
       for (let step = 0; step < maxSteps; step += 1) {
@@ -335,19 +357,11 @@ export class Agent {
         if (run.step.signal.aborted) run.step = new AbortController();
         run.abortKind = null;
         const signal = run.step.signal;
+        executedSteps = step + 1;
 
-        /* ------------------------- 一个 assistant 回合 ------------------------- */
-        const turn: Turn = {
-          id: newBlockId('t'),
-          runId: run.runId,
-          role: 'assistant',
-          createdAt: this.now(),
-          blocks: [],
-          status: 'streaming',
-          ...(planOnly ? { meta: { plan: true } } : {}),
-        };
-        session.turns.push(turn);
-        sink.emit('block.appended', { sessionId: session.id, runId: run.runId, turn: cloneTurn(turn) });
+        /* ------------------------- 复用同一 assistant 回合 ------------------------- */
+        const activeTurn = ensureRunTurn();
+        const stepStartBlockCount = activeTurn.blocks.length;
 
         const textBlocks = new Map<string, TextBlock>();
         const ensureTextBlock = (kind: 'text' | 'thinking'): TextBlock => {
@@ -358,10 +372,10 @@ export class Agent {
             kind === 'text'
               ? ({ kind: 'text' as const, id, text: '' } as const)
               : ({ kind: 'thinking' as const, id, text: '' } as const);
-          turn.blocks.push(turnBlock);
+          activeTurn.blocks.push(turnBlock);
           const handle: TextBlock = { kind, id, text: '', block: turnBlock };
           textBlocks.set(id, handle);
-          sink.emit('block.appended', { sessionId: session.id, runId: run.runId, turn: cloneTurn(turn) });
+          sink.emit('block.appended', { sessionId: session.id, runId: run.runId, turn: cloneTurn(activeTurn) });
           return handle;
         };
 
@@ -421,7 +435,7 @@ export class Agent {
           sink.emit('block.delta', {
             sessionId: session.id,
             runId: run.runId,
-            turnId: turn.id,
+            turnId: activeTurn.id,
             blockId: block.id,
             op: 'append',
             text: delta,
@@ -438,7 +452,7 @@ export class Agent {
               const state: 'running' | 'done' =
                 srvCall.status === 'completed' ? 'done' : 'running';
               const detail = formatServerToolDetail(srvCall);
-              const existingIdx = turn.blocks.findIndex((b) => b.id === blockId);
+              const existingIdx = activeTurn.blocks.findIndex((b) => b.id === blockId);
               const nextBlock = {
                 kind: 'tool' as const,
                 id: blockId,
@@ -449,14 +463,14 @@ export class Agent {
                 ...(detail ? { detail } : {}),
               };
               if (existingIdx < 0) {
-                turn.blocks.push(nextBlock);
+                activeTurn.blocks.push(nextBlock);
                 sink.emit('block.appended', {
                   sessionId: session.id,
                   runId: run.runId,
-                  turn: cloneTurn(turn),
+                  turn: cloneTurn(activeTurn),
                 });
               } else {
-                const prev = turn.blocks[existingIdx]!;
+                const prev = activeTurn.blocks[existingIdx]!;
                 if (
                   prev.kind === 'tool' &&
                   prev.state === nextBlock.state &&
@@ -465,11 +479,11 @@ export class Agent {
                 ) {
                   continue;
                 }
-                turn.blocks[existingIdx] = nextBlock;
+                activeTurn.blocks[existingIdx] = nextBlock;
                 sink.emit('block.updated', {
                   sessionId: session.id,
                   runId: run.runId,
-                  turnId: turn.id,
+                  turnId: activeTurn.id,
                   block: nextBlock,
                 });
               }
@@ -480,13 +494,14 @@ export class Agent {
         const invokeStream = (
           enableBuiltinWebTools: boolean,
           overrideMessages: typeof messages = messages,
+          overrideTools: typeof tools = tools,
         ) =>
           this.stream(
             modelConfig,
             // 空闲超时：默认 120s 没有新分片就当超时（transport 里重置）
             {
               messages: overrideMessages,
-              tools,
+              tools: overrideTools,
               signal,
               idleTimeoutMs: SSE_IDLE_TIMEOUT_MS,
               ...(wantAutoTitle ? { generateTitle: true } : {}),
@@ -507,7 +522,7 @@ export class Agent {
                 sink.emit('block.delta', {
                   sessionId: session.id,
                   runId: run.runId,
-                  turnId: turn.id,
+                  turnId: activeTurn.id,
                   blockId: block.id,
                   op: 'append',
                   text: delta,
@@ -548,10 +563,11 @@ export class Agent {
           }
         } catch (error) {
           if (signal.aborted) {
-            turn.status = 'stopped';
-            sink.emit('block.appended', { sessionId: session.id, runId: run.runId, turn: cloneTurn(turn) });
+            activeTurn.status = 'stopped';
+            sink.emit('block.appended', { sessionId: session.id, runId: run.runId, turn: cloneTurn(activeTurn) });
             if (run.abortKind === 'steer' || run.abortKind === null) {
               // steer：用户消息已经在历史里，回到循环顶部重新问模型
+              activeTurn.status = 'streaming';
               continue;
             }
             return this.finish(run, { reason: 'stopped' });
@@ -582,21 +598,21 @@ export class Agent {
               }
             }
             if (!resumed || signal.aborted) {
-              turn.status = 'stopped';
-              sink.emit('block.appended', { sessionId: session.id, runId: run.runId, turn: cloneTurn(turn) });
+              activeTurn.status = 'stopped';
+              sink.emit('block.appended', { sessionId: session.id, runId: run.runId, turn: cloneTurn(activeTurn) });
               return this.finish(run, { reason: 'stopped' });
             }
-            const partialText = turn.blocks
+            const stepBlocks = activeTurn.blocks.slice(stepStartBlockCount);
+            const partialText = stepBlocks
               .filter((b): b is Extract<Turn['blocks'][number], { kind: 'text' }> => b.kind === 'text')
               .map((b) => b.text)
               .join('');
-            const partialThinking = turn.blocks
+            const partialThinking = stepBlocks
               .filter((b): b is Extract<Turn['blocks'][number], { kind: 'thinking' }> => b.kind === 'thinking')
               .map((b) => b.text)
               .join('');
             if (partialText.trim().length > 0) {
-              turn.status = 'done';
-              sink.emit('block.appended', { sessionId: session.id, runId: run.runId, turn: cloneTurn(turn) });
+              sink.emit('block.appended', { sessionId: session.id, runId: run.runId, turn: cloneTurn(activeTurn) });
               session.history.push({ role: 'assistant', content: partialText });
               session.history.push({
                 role: 'user',
@@ -605,9 +621,13 @@ export class Agent {
               });
               await sink.persist().catch(() => undefined);
             } else {
-              // 尚未产出正文（仅思考或空流）：撤掉当前空/半截思考回合，直接重跑本步避免留白卡顿
-              const idx = session.turns.lastIndexOf(turn);
-              if (idx >= 0) session.turns.splice(idx, 1);
+              // 尚未产出正文（仅思考或空流）：撤掉本步半截块，直接重跑本步避免留白卡顿
+              activeTurn.blocks.splice(stepStartBlockCount);
+              if (activeTurn.blocks.length === 0) {
+                const idx = session.turns.lastIndexOf(activeTurn);
+                if (idx >= 0) session.turns.splice(idx, 1);
+                turn = null;
+              }
               if (partialThinking.trim().length > 0) {
                 await sink.persist().catch(() => undefined);
               }
@@ -626,25 +646,42 @@ export class Agent {
           if (stripped.sawDsml) {
             result = { ...result, text: stripped.cleanText };
           }
-          // 若计划模式 / 无工具阶段模型只吐了 <｜DSML｜ calls> 而没有任何正文，自动纠偏重跑 1 次或生成可读计划步骤
+          // 若计划模式 / 无工具阶段模型只吐了 <｜DSML｜ calls> 或硬返回了 toolCalls，自动纠偏重跑 1 次或生成可读计划步骤
           if (
             !signal.aborted &&
-            result.toolCalls.length === 0 &&
-            (dsmlFilter.sawDsml || stripped.sawDsml) &&
-            stripped.cleanText.trim().length === 0
+            ((result.toolCalls.length === 0 &&
+              (dsmlFilter.sawDsml || stripped.sawDsml) &&
+              stripped.cleanText.trim().length === 0) ||
+              (planOnly && result.toolCalls.length > 0 && stripped.cleanText.trim().length === 0))
           ) {
-            const firstCalls = stripped.extractedCalls;
+            const firstCalls =
+              stripped.extractedCalls.length > 0
+                ? stripped.extractedCalls
+                : result.toolCalls.map((c) => {
+                    const params: Record<string, string> = {};
+                    try {
+                      const parsed = JSON.parse(c.function.arguments || '{}') as Record<string, unknown>;
+                      if (parsed && typeof parsed === 'object') {
+                        for (const [k, v] of Object.entries(parsed)) {
+                          params[k] = typeof v === 'string' ? v : JSON.stringify(v);
+                        }
+                      }
+                    } catch {
+                      if (c.function.arguments) params.raw = c.function.arguments;
+                    }
+                    return { name: c.function.name, params };
+                  });
             const retryMessages: typeof messages = [
               ...messages,
               {
                 role: 'system' as const,
                 content:
-                  '【系统纠正】上一条回复误输出了 DSML 工具调用 XML。当前阶段没有启用任何工具，严禁输出 `<｜DSML｜`、`invoke` 或任何 XML 标签；请直接用中文 Markdown 分条列出可执行计划步骤（把需要检索或查看的内容写成文字步骤即可）。',
+                  '【系统纠正】当前处于只读【计划模式】且未启用任何工具，严禁输出工具调用或 XML 标签；请直接用中文 Markdown 分条列出可执行计划步骤或评估清单。',
               },
             ];
             dsmlFilter = createDsmlStreamFilter();
             try {
-              const retryRes = await invokeStream(false, retryMessages);
+              const retryRes = await invokeStream(false, retryMessages, []);
               const retryTail = dsmlFilter.flush();
               if (retryTail) appendTextDelta(retryTail);
               const retryStripped = stripDsmlMarkup(retryRes.text);
@@ -659,12 +696,15 @@ export class Agent {
               if (retryStripped.cleanText.trim().length === 0) {
                 appendTextDelta(finalText);
               }
-              result = { ...retryRes, text: finalText };
+              result = { ...retryRes, text: finalText, toolCalls: [] };
             } catch {
               const fallbackText = buildPlanFallbackFromDsml(firstCalls);
               appendTextDelta(fallbackText);
-              result = { ...result, text: fallbackText };
+              result = { ...result, text: fallbackText, toolCalls: [] };
             }
+          } else if (planOnly && result.toolCalls.length > 0) {
+            // 计划模式已产出正文但模型同时携带 toolCalls：剥离 toolCalls，绝不进工具循环触发步数超限
+            result = { ...result, toolCalls: [] };
           }
         }
 
@@ -685,7 +725,7 @@ export class Agent {
 
         if (result.usage) {
           usage = mergeTokenUsage(usage, result.usage);
-          turn.usage = result.usage;
+          activeTurn.usage = usage;
         }
         const thinkingBlock = [...textBlocks.values()].find((b) => b.kind === 'thinking')?.block;
         if (thinkingBlock && thinkingBlock.kind === 'thinking') {
@@ -701,13 +741,14 @@ export class Agent {
             thinkingBlock.estimatedTokens = true;
           }
         }
-        turn.meta = {
-          ...turn.meta,
+        activeTurn.meta = {
+          ...activeTurn.meta,
           steps: step + 1,
-          llmMs: streamMs,
-          decodeMs: stepDecodeMs,
-          ...(stepTtft !== undefined ? { ttftMs: stepTtft } : {}),
-          ...(result.usage?.outputTokens ? { decodeTokens: result.usage.outputTokens } : {}),
+          llmMs: totalLlmMs,
+          decodeMs: totalDecodeMs,
+          ...(totalTtftMs !== undefined ? { ttftMs: totalTtftMs } : {}),
+          ...(totalToolMs > 0 ? { toolMs: totalToolMs } : {}),
+          ...(usage?.outputTokens ? { decodeTokens: usage.outputTokens } : {}),
         };
         // 一次模型调用只打一行：TTFT（首个非空分片，含 tool_calls）+ 总流时长 + 用量
         this.log?.(
@@ -736,7 +777,7 @@ export class Agent {
             sink.emit('block.delta', {
               sessionId: session.id,
               runId: run.runId,
-              turnId: turn.id,
+              turnId: activeTurn.id,
               blockId: textBlock.id,
               op: 'append',
               text: suffix,
@@ -756,16 +797,26 @@ export class Agent {
         if (signal.aborted) {
           // 停止时 assistant.tool_calls 已经写入历史，补齐未执行的 tool 结果
           closePendingToolCalls(session.history, toolCalls);
-          turn.status = 'stopped';
-          sink.emit('block.appended', { sessionId: session.id, runId: run.runId, turn: cloneTurn(turn) });
+          activeTurn.status = 'stopped';
+          sink.emit('block.appended', { sessionId: session.id, runId: run.runId, turn: cloneTurn(activeTurn) });
           if (run.abortKind === 'stop') return this.finish(run, { reason: 'stopped' });
+          activeTurn.status = 'streaming';
           continue;
         }
 
         if (toolCalls.length === 0) {
-          turn.status = 'done';
-          turn.meta = { ...turn.meta, steps: step + 1, durationMs: streamMs };
-          sink.emit('block.appended', { sessionId: session.id, runId: run.runId, turn: cloneTurn(turn) });
+          activeTurn.status = 'done';
+          activeTurn.meta = {
+            ...activeTurn.meta,
+            steps: step + 1,
+            durationMs: Math.max(1, this.now() - runStartedAt),
+            llmMs: totalLlmMs,
+            decodeMs: totalDecodeMs,
+            ...(totalTtftMs !== undefined ? { ttftMs: totalTtftMs } : {}),
+            ...(totalToolMs > 0 ? { toolMs: totalToolMs } : {}),
+            ...(usage?.outputTokens ? { decodeTokens: usage.outputTokens } : {}),
+          };
+          sink.emit('block.appended', { sessionId: session.id, runId: run.runId, turn: cloneTurn(activeTurn) });
           return this.finish(run, {
             reason: 'done',
             ...(usage ? { usage } : {}),
@@ -832,8 +883,8 @@ export class Agent {
               status: 'pending',
               callId: call.id,
             };
-            turn.blocks.push(capabilityBlock);
-            sink.emit('block.appended', { sessionId: session.id, runId: run.runId, turn: cloneTurn(turn) });
+            activeTurn.blocks.push(capabilityBlock);
+            sink.emit('block.appended', { sessionId: session.id, runId: run.runId, turn: cloneTurn(activeTurn) });
 
             // 从当前调用起（含）都不执行；每个 tool_call 都要有结果，历史里不能悬空。
             // 已执行的工具保持原样，绝不重放。
@@ -847,14 +898,18 @@ export class Agent {
               });
             }
 
-            turn.status = 'done';
-            turn.meta = { ...turn.meta, steps: step + 1 };
-            sink.emit('block.appended', { sessionId: session.id, runId: run.runId, turn: cloneTurn(turn) });
+            activeTurn.status = 'done';
+            activeTurn.meta = {
+              ...activeTurn.meta,
+              steps: step + 1,
+              durationMs: Math.max(1, this.now() - runStartedAt),
+            };
+            sink.emit('block.appended', { sessionId: session.id, runId: run.runId, turn: cloneTurn(activeTurn) });
             await sink.persist();
             sink.emit('capability.missing', {
               sessionId: session.id,
               runId: run.runId,
-              turnId: turn.id,
+              turnId: activeTurn.id,
               callId: call.id,
               tool: capability.tool,
               missing: capability.missing,
@@ -875,8 +930,8 @@ export class Agent {
             state: 'running' as const,
             ...(toolInput ? { input: toolInput } : {}),
           };
-          turn.blocks.push(block);
-          sink.emit('block.appended', { sessionId: session.id, runId: run.runId, turn: cloneTurn(turn) });
+          activeTurn.blocks.push(block);
+          sink.emit('block.appended', { sessionId: session.id, runId: run.runId, turn: cloneTurn(activeTurn) });
 
           const toolStartedAt = this.now();
           const updateBlock = (
@@ -902,12 +957,12 @@ export class Agent {
               ...(toolDurationMs && toolDurationMs > 0 ? { durationMs: toolDurationMs } : {}),
               ...(estTokens > 0 ? { tokens: estTokens, estimatedTokens: true } : {}),
             };
-            const index = turn.blocks.findIndex((candidate) => candidate.id === block.id);
-            if (index >= 0) turn.blocks[index] = next;
+            const index = activeTurn.blocks.findIndex((candidate) => candidate.id === block.id);
+            if (index >= 0) activeTurn.blocks[index] = next;
             sink.emit('block.updated', {
               sessionId: session.id,
               runId: run.runId,
-              turnId: turn.id,
+              turnId: activeTurn.id,
               block: next,
             });
           };
@@ -926,38 +981,170 @@ export class Agent {
           totalToolMs += toolDurationMs;
           const failed = output.startsWith('[错误]') || output.startsWith('[已拒绝]');
           updateBlock(failed ? 'error' : 'done', output, toolDurationMs);
+
+          let toolHistoryContent = output;
+          if (failed) {
+            const callKey = `${call.function.name}:${(call.function.arguments || '').trim()}`;
+            if (callKey === lastErrorCallKey) {
+              consecutiveSameErrorCount += 1;
+            } else {
+              lastErrorCallKey = callKey;
+              consecutiveSameErrorCount = 1;
+            }
+            if (consecutiveSameErrorCount >= 3) {
+              toolHistoryContent += `\n\n[系统提示] 该相同参数的工具调用已连续失败 ${consecutiveSameErrorCount} 次，请勿继续重复相同调用；请检查路径/参数换用其他方法，或直接基于已有信息回答用户。`;
+            }
+          } else {
+            lastErrorCallKey = '';
+            consecutiveSameErrorCount = 0;
+          }
           session.history.push({
             role: 'tool',
             tool_call_id: call.id,
             name: call.function.name,
-            content: output,
+            content: toolHistoryContent,
           });
         }
 
-        turn.status = 'done';
-        turn.meta = {
-          ...turn.meta,
+        activeTurn.meta = {
+          ...activeTurn.meta,
           steps: step + 1,
-          durationMs: streamMs + stepToolMs,
-          ...(stepToolMs > 0 ? { toolMs: stepToolMs } : {}),
+          durationMs: Math.max(1, this.now() - runStartedAt),
+          ...(totalToolMs > 0 ? { toolMs: totalToolMs } : {}),
         };
-        sink.emit('block.appended', { sessionId: session.id, runId: run.runId, turn: cloneTurn(turn) });
+        sink.emit('block.appended', { sessionId: session.id, runId: run.runId, turn: cloneTurn(activeTurn) });
         await sink.persist();
 
         if (signal.aborted) {
           // 工具循环被打断：没跑到的调用也要补结果，历史才合法
           closePendingToolCalls(session.history, toolCalls);
-          if (run.abortKind === 'stop') return this.finish(run, { reason: 'stopped' });
+          if (run.abortKind === 'stop') {
+            activeTurn.status = 'stopped';
+            sink.emit('block.appended', { sessionId: session.id, runId: run.runId, turn: cloneTurn(activeTurn) });
+            return this.finish(run, { reason: 'stopped' });
+          }
           // steer：回到顶部，历史里已经有用户的新消息
           continue;
         }
       }
 
-      this.finalizeStreamingTurns(session, 'error', sink, run.runId);
+      // 跑满 maxSteps 后不直接暴力报红字错误丢失成果：禁用工具再跑 1 次无工具收尾总结，以正常 done 交付当前进展。
+      const wrapTurn = ensureRunTurn();
+      if (run.step.signal.aborted) run.step = new AbortController();
+      run.abortKind = null;
+      const wrapSignal = run.step.signal;
+      const wrapTextBlocks = new Map<string, TextBlock>();
+      const ensureWrapTextBlock = (kind: 'text' | 'thinking'): TextBlock => {
+        const existing = [...wrapTextBlocks.values()].find((block) => block.kind === kind);
+        if (existing) return existing;
+        const id = newBlockId(kind);
+        const turnBlock =
+          kind === 'text'
+            ? ({ kind: 'text' as const, id, text: '' } as const)
+            : ({ kind: 'thinking' as const, id, text: '' } as const);
+        wrapTurn.blocks.push(turnBlock);
+        const handle: TextBlock = { kind, id, text: '', block: turnBlock };
+        wrapTextBlocks.set(id, handle);
+        sink.emit('block.appended', { sessionId: session.id, runId: run.runId, turn: cloneTurn(wrapTurn) });
+        return handle;
+      };
+      let wrapDsmlFilter = createDsmlStreamFilter();
+      const appendWrapTextDelta = (delta: string): void => {
+        if (!delta) return;
+        const block = ensureWrapTextBlock('text');
+        block.text += delta;
+        block.block.text += delta;
+        sink.emit('block.delta', {
+          sessionId: session.id,
+          runId: run.runId,
+          turnId: wrapTurn.id,
+          blockId: block.id,
+          op: 'append',
+          text: delta,
+        });
+      };
+
+      const wrapHistory = sanitizeToolHistory(this.trimHistory(session.history));
+      const wrapMessages = [
+        {
+          role: 'system' as const,
+          content: [
+            this.systemPrompt(session),
+            '',
+            `【步数上限收尾】本轮已达到连续工具调用上限（${maxSteps} 步），当前禁止再调用任何工具。请立刻根据前文已完成的工作与获取的信息，用清晰中文向用户总结：1) 已完成的内容与核心发现 2) 尚未完成的部分 3) 提示用户回复「继续」即可接着执行剩余步骤。`,
+          ].join('\n'),
+        },
+        ...wrapHistory,
+      ];
+      const wrapStartAt = this.now();
+      const wrapRes = await this.stream(
+        modelConfig,
+        {
+          messages: wrapMessages,
+          tools: [],
+          signal: wrapSignal,
+          idleTimeoutMs: SSE_IDLE_TIMEOUT_MS,
+        },
+        {
+          onText: (rawDelta) => {
+            const delta = wrapDsmlFilter.push(rawDelta);
+            if (delta) appendWrapTextDelta(delta);
+          },
+          onThinking: (delta) => {
+            const block = ensureWrapTextBlock('thinking');
+            block.text += delta;
+            block.block.text += delta;
+            sink.emit('block.delta', {
+              sessionId: session.id,
+              runId: run.runId,
+              turnId: wrapTurn.id,
+              blockId: block.id,
+              op: 'append',
+              text: delta,
+            });
+          },
+        },
+      );
+      const wrapTail = wrapDsmlFilter.flush();
+      if (wrapTail) appendWrapTextDelta(wrapTail);
+      const wrapClean = stripDsmlMarkup(wrapRes.text).cleanText.trim();
+      const finalSummaryText =
+        wrapClean.length > 0
+          ? wrapClean
+          : `本轮已完成 ${executedSteps} 步工具操作并保存当前进度；如需要继续处理剩余步骤，请回复「继续」。`;
+      if (wrapClean.length === 0) {
+        appendWrapTextDelta(finalSummaryText);
+      }
+      if (wrapRes.usage) {
+        usage = mergeTokenUsage(usage, wrapRes.usage);
+        wrapTurn.usage = usage;
+      }
+      const wrapElapsed = Math.max(1, this.now() - wrapStartAt);
+      totalLlmMs += wrapElapsed;
+      session.history.push({ role: 'assistant', content: finalSummaryText });
+      wrapTurn.status = 'done';
+      wrapTurn.meta = {
+        ...wrapTurn.meta,
+        steps: executedSteps + 1,
+        durationMs: Math.max(1, this.now() - runStartedAt),
+        llmMs: totalLlmMs,
+        decodeMs: totalDecodeMs,
+        ...(totalTtftMs !== undefined ? { ttftMs: totalTtftMs } : {}),
+        ...(totalToolMs > 0 ? { toolMs: totalToolMs } : {}),
+        ...(usage?.outputTokens ? { decodeTokens: usage.outputTokens } : {}),
+      };
+      sink.emit('block.appended', { sessionId: session.id, runId: run.runId, turn: cloneTurn(wrapTurn) });
+      await sink.persist();
       return this.finish(run, {
-        reason: 'error',
-        error: `超过最大步数（${maxSteps}），已停止`,
+        reason: 'done',
         ...(usage ? { usage } : {}),
+        meta: {
+          ...(totalTtftMs !== undefined ? { ttftMs: totalTtftMs } : {}),
+          llmMs: totalLlmMs,
+          decodeMs: totalDecodeMs,
+          ...(totalToolMs > 0 ? { toolMs: totalToolMs } : {}),
+          ...(usage?.outputTokens ? { decodeTokens: usage.outputTokens } : {}),
+        },
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);

@@ -31,7 +31,7 @@ import { ApprovalCardSlot } from './ApprovalCard';
 import { CapabilityCard } from './CapabilityCard';
 import { PlanCard, WalkthroughCard } from './PlanCard';
 import { ToolDetailView } from './ToolDetailView';
-import { buildToolDetailModel } from './toolDetailFormat';
+import { buildToolDetailModel, hasToolExpandableContent } from './toolDetailFormat';
 import { ReadonlyQaCard } from './ReadonlyQaCard';
 import { ShareTurnSheet } from './ShareTurnSheet';
 import { shouldCollapseUserText, USER_BUBBLE_COLLAPSE_LINES } from './userBubbleCollapse';
@@ -309,9 +309,10 @@ const ThinkingFluidWindow = React.memo(function ThinkingFluidWindow({
   );
 });
 
+const PLAIN_THINKING_MD_RE = /(?:^|\n)\s*(?:#{1,6}\s|```|[-*+]\s|\d+\.\s|\|.+\||>\s)/;
+
 const ThinkingRow = React.memo(function ThinkingRow({
   text,
-  open,
   onToggle,
   live,
   durationMs,
@@ -320,8 +321,7 @@ const ThinkingRow = React.memo(function ThinkingRow({
   fontScale = 1,
 }: {
   text: string;
-  open: boolean;
-  onToggle: () => void;
+  onToggle?: () => void;
   live?: boolean;
   durationMs?: number;
   tokens?: number;
@@ -330,6 +330,7 @@ const ThinkingRow = React.memo(function ThinkingRow({
 }): React.ReactElement {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
+  const [open, setOpen] = React.useState(false);
   const [copied, setCopied] = React.useState(false);
   const scrollRef = React.useRef<React.ElementRef<typeof ScrollView>>(null);
   const isLive = live === true;
@@ -368,7 +369,10 @@ const ThinkingRow = React.memo(function ThinkingRow({
     [showCompletedPreview, text],
   );
   const previewOpacity = React.useRef(new Animated.Value(showCompletedPreview ? 1 : 0)).current;
+  const prevShowPreviewRef = React.useRef(showCompletedPreview);
   React.useEffect(() => {
+    if (prevShowPreviewRef.current === showCompletedPreview) return;
+    prevShowPreviewRef.current = showCompletedPreview;
     Animated.timing(previewOpacity, {
       toValue: showCompletedPreview ? 1 : 0,
       duration: CHAT_MOTION_DURATION.card,
@@ -405,6 +409,14 @@ const ThinkingRow = React.memo(function ThinkingRow({
   const displaySource = canSyncLive && isLive ? throttledLiveText : text;
   const liveTruncated = isLive && displaySource.length > 2400;
   const visibleThinking = liveTruncated ? `……\n${displaySource.slice(-2400)}` : displaySource;
+  const needsMarkdown = React.useMemo(() => {
+    if (!open && !fullMotion.renderBody) return false;
+    return (
+      visibleThinking.includes('**') ||
+      visibleThinking.includes('`') ||
+      PLAIN_THINKING_MD_RE.test(visibleThinking)
+    );
+  }, [fullMotion.renderBody, open, visibleThinking]);
 
   // 思考流式展开态 180ms 节流平滑跟滚，避免生硬瞬跳
   const lastAutoScrollRef = React.useRef(0);
@@ -417,7 +429,10 @@ const ThinkingRow = React.memo(function ThinkingRow({
   }, [isLive]);
 
   const copyOpacity = React.useRef(new Animated.Value(open ? 1 : 0)).current;
+  const prevCopyOpenRef = React.useRef(open);
   React.useEffect(() => {
+    if (prevCopyOpenRef.current === open) return;
+    prevCopyOpenRef.current = open;
     Animated.timing(copyOpacity, {
       toValue: open ? 1 : 0,
       duration: CHAT_MOTION_DURATION.micro,
@@ -427,7 +442,8 @@ const ThinkingRow = React.memo(function ThinkingRow({
   }, [copyOpacity, open]);
 
   const handleTogglePress = React.useCallback((): void => {
-    onToggle();
+    onToggle?.();
+    setOpen((v) => !v);
   }, [onToggle]);
 
   const copyThinking = (): void => {
@@ -446,12 +462,13 @@ const ThinkingRow = React.memo(function ThinkingRow({
           style={styles.thinkingHeaderPress}
         >
           <ThinkingGlyph live={isLive} />
-          <ThinkingCadenceLabel
-            active={isLive}
-            style={[styles.thinkingLabel, isLive && styles.thinkingActive]}
-          >
-            {isLive ? '思考中' : '思考'}
-          </ThinkingCadenceLabel>
+          {isLive ? (
+            <ThinkingCadenceLabel active style={[styles.thinkingLabel, styles.thinkingActive]}>
+              思考中
+            </ThinkingCadenceLabel>
+          ) : (
+            <Text style={styles.thinkingLabel}>思考</Text>
+          )}
           {isLive ? <LivePulseDot size={5} style={{ marginLeft: -2 }} /> : null}
           <Animated.View
             pointerEvents="none"
@@ -504,13 +521,28 @@ const ThinkingRow = React.memo(function ThinkingRow({
           showsVerticalScrollIndicator
           onContentSizeChange={isLive ? handleThinkingContentSizeChange : undefined}
         >
-          <MarkdownView
-            text={visibleThinking}
-            variant="secondary"
-            fontScale={fontScale}
-            streaming={false}
-            selectable={!isLive && fullMotion.phase === 'open'}
-          />
+          {needsMarkdown ? (
+            <MarkdownView
+              text={visibleThinking}
+              variant="secondary"
+              fontScale={fontScale}
+              streaming={false}
+              selectable={!isLive && fullMotion.phase === 'open'}
+            />
+          ) : (
+            <Text
+              selectable={!isLive && fullMotion.phase === 'open'}
+              style={[
+                styles.thinkingBody,
+                fontScale !== 1 && {
+                  fontSize: 12.5 * fontScale,
+                  lineHeight: 19 * fontScale,
+                },
+              ]}
+            >
+              {visibleThinking}
+            </Text>
+          )}
           {isLive ? (
             <ShimmerLabel active style={styles.thinkingMore}>
               {liveTruncated
@@ -536,9 +568,13 @@ const ToolRow = React.memo(function ToolRow({
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
   const [open, setOpen] = React.useState(false);
-  const detailModel = React.useMemo(() => buildToolDetailModel(block), [block]);
-  const canExpand = detailModel.hasExpandableContent;
+  const canExpand = React.useMemo(() => hasToolExpandableContent(block), [block]);
   const motion = useCollapsibleMotion(open && canExpand, 260);
+  // 懒解析：未展开详情时绝不运行 JSON 美化 / ANSI 解析 / 行级 LCS diff，消除长工具列表展开卡顿
+  const detailModel = React.useMemo(
+    () => (canExpand && (open || motion.renderBody) ? buildToolDetailModel(block) : null),
+    [block, canExpand, motion.renderBody, open],
+  );
   const color =
     block.state === 'running' ? palette.blue : block.state === 'error' ? palette.danger : palette.textFaint;
   const metricBadge = React.useMemo(() => {
@@ -642,7 +678,7 @@ const ToolRow = React.memo(function ToolRow({
           </Animated.Text>
         )}
       </Pressable>
-      {canExpand ? (
+      {canExpand && detailModel && detailModel.hasExpandableContent ? (
         <CollapsibleReveal motion={motion} innerStyle={styles.toolDetailSlot}>
           <ToolDetailView
             model={detailModel}
@@ -709,6 +745,121 @@ const ToolGroupRow = React.memo(function ToolGroupRow({
   );
 });
 
+const PROCESS_INITIAL_BATCH = 10;
+const PROCESS_EXPAND_STEP = 15;
+
+/**
+ * 超长过程列表的纯 GPU 轻柔显隐容器（> 10 项时跳过 60fps JS heightAnim 布局重排，彻底消除掉帧）。
+ */
+const LargeProcessFadeContainer = React.memo(function LargeProcessFadeContainer({
+  open,
+  children,
+}: {
+  open: boolean;
+  children: React.ReactNode;
+}): React.ReactElement | null {
+  const opacity = React.useRef(new Animated.Value(open ? 1 : 0)).current;
+  const [mounted, setMounted] = React.useState(open);
+
+  React.useEffect(() => {
+    if (open) {
+      setMounted(true);
+      opacity.setValue(0);
+      const anim = Animated.timing(opacity, {
+        toValue: 1,
+        duration: CHAT_MOTION_DURATION.ticker,
+        easing: CHAT_EASING.enter,
+        useNativeDriver: true,
+      });
+      anim.start();
+      return () => anim.stop();
+    }
+    setMounted(false);
+    opacity.setValue(0);
+    return undefined;
+  }, [opacity, open]);
+
+  if (!mounted) return null;
+  return <Animated.View style={{ opacity, gap: 8 }}>{children}</Animated.View>;
+});
+
+const ProcessEntryList = React.memo(function ProcessEntryList({
+  entries,
+  approvals,
+  onToggleThinking,
+  fontScale,
+  selectionResetKey,
+  isPastTurn,
+  interactiveDisabled,
+}: {
+  entries: readonly ProcessEntry[];
+  approvals: Record<string, Approval>;
+  onToggleThinking?: () => void;
+  fontScale: number;
+  selectionResetKey?: number;
+  isPastTurn: boolean;
+  interactiveDisabled: boolean;
+}): React.ReactElement {
+  const styles = useThemedStyles(createStyles);
+  const [shownCount, setShownCount] = React.useState(() =>
+    entries.length > PROCESS_INITIAL_BATCH ? PROCESS_INITIAL_BATCH : entries.length,
+  );
+  React.useEffect(() => {
+    if (entries.length <= PROCESS_INITIAL_BATCH) {
+      setShownCount(entries.length);
+    }
+  }, [entries.length]);
+  const visibleCount = Math.min(entries.length, Math.max(PROCESS_INITIAL_BATCH, shownCount));
+  const remaining = Math.max(0, entries.length - visibleCount);
+  const slice = visibleCount < entries.length ? entries.slice(0, visibleCount) : entries;
+
+  return (
+    <>
+      {slice.map((entry) =>
+        entry.kind === 'tools' ? (
+          <ToolGroupRow
+            key={entry.key}
+            tools={entry.tools}
+            fontScale={fontScale}
+            onToggleExpand={onToggleThinking}
+          />
+        ) : (
+          <React.Fragment key={entry.key}>
+            {renderBlock(
+              entry.block,
+              approvals,
+              fontScale,
+              selectionResetKey,
+              isPastTurn,
+              interactiveDisabled,
+              undefined,
+              undefined,
+              onToggleThinking,
+            )}
+          </React.Fragment>
+        ),
+      )}
+      {remaining > 0 ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`展开其余 ${remaining} 项步骤`}
+          onPress={() => {
+            onToggleThinking?.();
+            setShownCount((c) =>
+              remaining <= PROCESS_EXPAND_STEP + 5 ? entries.length : c + PROCESS_EXPAND_STEP,
+            );
+          }}
+          style={({ pressed }) => [styles.processMoreBtn, pressed && { opacity: 0.72 }]}
+        >
+          <Text style={styles.processMoreText}>
+            显示其余 {remaining} 项思考/工具步骤 ▾
+          </Text>
+        </Pressable>
+      ) : null}
+    </>
+  );
+});
+
 /**
  * 计划回合的分段可折叠过程条（「规划过程」位于 PlanCard 上方、「执行过程」位于 PlanCard 下方）：
  * 展开任意一段思考/工具时，PlanCard 始终稳稳锚定在规划与执行之间，绝不再被顶到最底部。
@@ -717,8 +868,6 @@ const ProcessSegmentRow = React.memo(function ProcessSegmentRow({
   segment,
   defaultOpen,
   approvals,
-  expandedThinking,
-  toggleThinkingId,
   fontScale,
   selectionResetKey,
   isPastTurn,
@@ -728,8 +877,6 @@ const ProcessSegmentRow = React.memo(function ProcessSegmentRow({
   segment: Extract<CompletedTurnSegment, { kind: 'process' }>;
   defaultOpen: boolean;
   approvals: Record<string, Approval>;
-  expandedThinking: Record<string, boolean>;
-  toggleThinkingId: (id: string) => void;
   fontScale: number;
   selectionResetKey?: number;
   isPastTurn: boolean;
@@ -739,7 +886,39 @@ const ProcessSegmentRow = React.memo(function ProcessSegmentRow({
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
   const [open, setOpen] = React.useState(defaultOpen);
-  const motion = useCollapsibleMotion(open, Math.max(180, segment.entries.length * 46 + 24));
+  const isLargeList = segment.entries.length > PROCESS_INITIAL_BATCH;
+  const motion = useCollapsibleMotion(
+    !isLargeList && open,
+    Math.max(180, segment.entries.length * 46 + 24),
+  );
+  const chevronAnim = React.useRef(new Animated.Value(open ? 1 : 0)).current;
+  const prevOpenRef = React.useRef(open);
+  React.useEffect(() => {
+    if (!isLargeList || prevOpenRef.current === open) return;
+    prevOpenRef.current = open;
+    Animated.timing(chevronAnim, {
+      toValue: open ? 1 : 0,
+      duration: CHAT_MOTION_DURATION.ticker,
+      easing: CHAT_EASING.enter,
+      useNativeDriver: true,
+    }).start();
+  }, [chevronAnim, isLargeList, open]);
+  const largeChevronRotate = React.useMemo(
+    () => chevronAnim.interpolate({ inputRange: [0, 1], outputRange: ['-90deg', '90deg'] }),
+    [chevronAnim],
+  );
+
+  const listNode = (
+    <ProcessEntryList
+      entries={segment.entries}
+      approvals={approvals}
+      onToggleThinking={onToggleThinking}
+      fontScale={fontScale}
+      selectionResetKey={selectionResetKey}
+      isPastTurn={isPastTurn}
+      interactiveDisabled={interactiveDisabled}
+    />
+  );
 
   return (
     <View style={styles.processSegmentWrap}>
@@ -764,39 +943,21 @@ const ProcessSegmentRow = React.memo(function ProcessSegmentRow({
             · {segment.summary}
           </Text>
         ) : null}
-        <Animated.View style={{ transform: [{ rotate: motion.chevronRotate }] }}>
+        <Animated.View
+          style={{ transform: [{ rotate: isLargeList ? largeChevronRotate : motion.chevronRotate }] }}
+        >
           <BrandIcon name="back" size={13} color={palette.textFaint} />
         </Animated.View>
       </Pressable>
-      <CollapsibleReveal motion={motion} innerStyle={{ gap: 8, paddingTop: 4 }}>
-        {segment.entries.map((entry: ProcessEntry) =>
-          entry.kind === 'tools' ? (
-            <ToolGroupRow
-              key={entry.key}
-              tools={entry.tools}
-              fontScale={fontScale}
-              onToggleExpand={onToggleThinking}
-            />
-          ) : (
-            <React.Fragment key={entry.key}>
-              {renderBlock(
-                entry.block,
-                approvals,
-                expandedThinking,
-                toggleThinkingId,
-                false,
-                fontScale,
-                selectionResetKey,
-                isPastTurn,
-                interactiveDisabled,
-                undefined,
-                undefined,
-                onToggleThinking,
-              )}
-            </React.Fragment>
-          ),
-        )}
-      </CollapsibleReveal>
+      {isLargeList ? (
+        <View style={{ paddingTop: open ? 4 : 0 }}>
+          <LargeProcessFadeContainer open={open}>{listNode}</LargeProcessFadeContainer>
+        </View>
+      ) : (
+        <CollapsibleReveal motion={motion} innerStyle={{ gap: 8, paddingTop: 4 }}>
+          {listNode}
+        </CollapsibleReveal>
+      )}
     </View>
   );
 });
@@ -839,9 +1000,6 @@ const PlanRevisionFeedbackBubble = React.memo(function PlanRevisionFeedbackBubbl
 function renderBlock(
   block: Block,
   approvals: Record<string, Approval>,
-  expandedThinking: Record<string, boolean>,
-  onToggleThinkingId: (id: string) => void,
-  live?: boolean,
   fontScale = 1,
   selectionResetKey?: number,
   isPastTurn = false,
@@ -852,6 +1010,7 @@ function renderBlock(
   turnId?: string,
   onTextSettled?: () => void,
   animateBlockEntrance = false,
+  live = false,
 ): React.ReactElement | null {
   switch (block.kind) {
     case 'thinking':
@@ -859,8 +1018,7 @@ function renderBlock(
         <ThinkingRow
           key={block.id}
           text={block.text}
-          open={Boolean(expandedThinking[block.id])}
-          onToggle={() => onToggleThinkingId(block.id)}
+          onToggle={onToggleExpand}
           live={live}
           durationMs={block.durationMs}
           tokens={block.tokens}
@@ -1274,15 +1432,6 @@ const AssistantTurn = React.memo(function AssistantTurn({
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
   const [open, setOpen] = React.useState(expandProcess === true);
-  const [expandedThinking, setExpandedThinking] = React.useState<Record<string, boolean>>({});
-
-  const toggleThinkingId = React.useCallback(
-    (id: string) => {
-      setExpandedThinking((prev) => ({ ...prev, [id]: !prev[id] }));
-      onToggleThinking?.();
-    },
-    [onToggleThinking],
-  );
 
   const completed = turn.status !== 'streaming';
   const wasStreamingRef = React.useRef(!completed);
@@ -1412,9 +1561,26 @@ const AssistantTurn = React.memo(function AssistantTurn({
     [answerText, onToggleSpeak, turn.id],
   );
   const isSegmentedPlanTurn = completed && completedLayout.segmented;
+  const isLargeProcessList = !isSegmentedPlanTurn && processEntries.length > PROCESS_INITIAL_BATCH;
   const processMotion = useCollapsibleMotion(
-    completed && !isSegmentedPlanTurn && open && processEntries.length > 0,
+    completed && !isSegmentedPlanTurn && !isLargeProcessList && open && processEntries.length > 0,
     320,
+  );
+  const largeProcessChevronAnim = React.useRef(new Animated.Value(open ? 1 : 0)).current;
+  const prevLargeOpenRef = React.useRef(open);
+  React.useEffect(() => {
+    if (!isLargeProcessList || prevLargeOpenRef.current === open) return;
+    prevLargeOpenRef.current = open;
+    Animated.timing(largeProcessChevronAnim, {
+      toValue: open ? 1 : 0,
+      duration: CHAT_MOTION_DURATION.ticker,
+      easing: CHAT_EASING.enter,
+      useNativeDriver: true,
+    }).start();
+  }, [isLargeProcessList, largeProcessChevronAnim, open]);
+  const largeProcessChevronRotate = React.useMemo(
+    () => largeProcessChevronAnim.interpolate({ inputRange: [0, 1], outputRange: ['-90deg', '90deg'] }),
+    [largeProcessChevronAnim],
   );
   // 实时直出回复（无思考/工具过程块）完成时，顶部「已完成」摘要栏平滑展开而非单帧硬挤正文
   const animateSummaryReveal = wasStreamingRef.current && processEntries.length === 0;
@@ -1458,12 +1624,30 @@ const AssistantTurn = React.memo(function AssistantTurn({
         </Text>
         {duration ? <Text style={styles.summaryDuration}>，用时 {duration}</Text> : null}
         <View style={{ flex: 1 }} />
-        <Animated.View style={{ transform: [{ rotate: processMotion.chevronRotate }] }}>
+        <Animated.View
+          style={{
+            transform: [
+              { rotate: isLargeProcessList ? largeProcessChevronRotate : processMotion.chevronRotate },
+            ],
+          }}
+        >
           <BrandIcon name="back" size={14} color={palette.textFaint} />
         </Animated.View>
       </View>
       {summary ? <Text style={styles.summarySub}>{summary}</Text> : null}
     </Pressable>
+  );
+
+  const unsegmentedProcessNode = (
+    <ProcessEntryList
+      entries={processEntries}
+      approvals={approvals}
+      onToggleThinking={onToggleThinking}
+      fontScale={fontScale}
+      selectionResetKey={selectionResetKey}
+      isPastTurn={isPastTurn}
+      interactiveDisabled={interactiveDisabled}
+    />
   );
 
   return (
@@ -1474,36 +1658,14 @@ const AssistantTurn = React.memo(function AssistantTurn({
         summaryHeaderNode
       ) : null}
 
-      {completed && !isSegmentedPlanTurn ? (
-        <CollapsibleReveal motion={processMotion} innerStyle={{ gap: 8 }}>
-          {processEntries.map((entry) =>
-            entry.kind === 'tools' ? (
-              <ToolGroupRow
-                key={entry.key}
-                tools={entry.tools}
-                fontScale={fontScale}
-                onToggleExpand={onToggleThinking}
-              />
-            ) : (
-              <React.Fragment key={entry.key}>
-                {renderBlock(
-                  entry.block,
-                  approvals,
-                  expandedThinking,
-                  toggleThinkingId,
-                  false,
-                  fontScale,
-                  selectionResetKey,
-                  isPastTurn,
-                  interactiveDisabled,
-                  undefined,
-                  undefined,
-                  onToggleThinking,
-                )}
-              </React.Fragment>
-            ),
-          )}
-        </CollapsibleReveal>
+      {completed && !isSegmentedPlanTurn && processEntries.length > 0 ? (
+        isLargeProcessList ? (
+          <LargeProcessFadeContainer open={open}>{unsegmentedProcessNode}</LargeProcessFadeContainer>
+        ) : (
+          <CollapsibleReveal motion={processMotion} innerStyle={{ gap: 8 }}>
+            {unsegmentedProcessNode}
+          </CollapsibleReveal>
+        )
       ) : null}
 
       {completed
@@ -1516,8 +1678,6 @@ const AssistantTurn = React.memo(function AssistantTurn({
                       segment={seg}
                       defaultOpen={expandProcess === true}
                       approvals={approvals}
-                      expandedThinking={expandedThinking}
-                      toggleThinkingId={toggleThinkingId}
                       fontScale={fontScale}
                       selectionResetKey={selectionResetKey}
                       isPastTurn={isPastTurn}
@@ -1529,9 +1689,6 @@ const AssistantTurn = React.memo(function AssistantTurn({
                       {renderBlock(
                         seg.block,
                         approvals,
-                        expandedThinking,
-                        toggleThinkingId,
-                        undefined,
                         fontScale,
                         selectionResetKey,
                         isPastTurn,
@@ -1556,9 +1713,6 @@ const AssistantTurn = React.memo(function AssistantTurn({
                       {renderBlock(
                         b,
                         approvals,
-                        expandedThinking,
-                        toggleThinkingId,
-                        undefined,
                         fontScale,
                         selectionResetKey,
                         isPastTurn,
@@ -1604,9 +1758,6 @@ const AssistantTurn = React.memo(function AssistantTurn({
                       {renderBlock(
                         b,
                         approvals,
-                        expandedThinking,
-                        toggleThinkingId,
-                        false,
                         fontScale,
                         selectionResetKey,
                         undefined,
@@ -1634,12 +1785,6 @@ const AssistantTurn = React.memo(function AssistantTurn({
               const rendered = renderBlock(
                 b,
                 approvals,
-                expandedThinking,
-                toggleThinkingId,
-                turn.status === 'streaming' &&
-                  !('done' in b && b.done) &&
-                  i === streamingBlocks.length - 1 &&
-                  !(isPlanTurn && answerBlocks.length > 0),
                 fontScale,
                 selectionResetKey,
                 isPastTurn,
@@ -1650,6 +1795,10 @@ const AssistantTurn = React.memo(function AssistantTurn({
                 turn.id,
                 undefined,
                 isNewInStream,
+                turn.status === 'streaming' &&
+                  !('done' in b && b.done) &&
+                  i === streamingBlocks.length - 1 &&
+                  !(isPlanTurn && answerBlocks.length > 0),
               );
               if (!rendered) return null;
               const isStepKind = b.kind === 'thinking' || b.kind === 'tool';
@@ -2590,6 +2739,21 @@ const createStyles = ({ palette: c }: Theme) =>
     borderRadius: 1,
     backgroundColor: c.border,
     opacity: 0.72,
+  },
+  processMoreBtn: {
+    alignSelf: 'flex-start',
+    paddingVertical: 5,
+    paddingHorizontal: 10,
+    borderRadius: radius.pill,
+    backgroundColor: c.glass,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: c.border,
+    marginTop: 2,
+  },
+  processMoreText: {
+    color: c.blue,
+    fontSize: 12,
+    fontWeight: '600',
   },
   heartbeat: {
     flexDirection: 'row',
