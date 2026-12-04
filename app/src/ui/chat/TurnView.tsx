@@ -59,7 +59,15 @@ import {
   StreamStepEntrance,
   ThinkingCadenceLabel,
 } from './chatMotion';
-import { CHAT_MOTION_DURATION } from './chatMotionLogic';
+import { CHAT_MOTION_DURATION, computeStepRelayTiming } from './chatMotionLogic';
+import {
+  groupProcessBlocks,
+  segmentCompletedTurnBlocks,
+  summarizeProcessBlocks,
+  type CompletedTurnSegment,
+  type ProcessEntry,
+  type ToolBlock,
+} from './turnSegments';
 import {
   extractThinkingFirstLine,
   fluidTickerText,
@@ -335,8 +343,26 @@ const ThinkingRow = React.memo(function ThinkingRow({
     return [dur, tokStr].filter(Boolean).join(' · ');
   }, [durationMs, estimatedTokens, isLive, text, tokens]);
 
-  // 思考完成且收起时展示首行静谧摘要（实时思考中由下方 3 行流体窗承接，不重复显示）
-  const showCompletedPreview = !isLive && !open;
+  // dsh-Go 从容留白收口：思考刚结束时先静置 260ms，让 3 行流体窗把尾字顺滑滚完再柔和收拢，
+  // 避免 0ms 截断并与下方刚弹出的工具行正面撞车。
+  const [tickerLive, setTickerLive] = React.useState(isLive);
+  React.useEffect(() => {
+    if (isLive) {
+      setTickerLive(true);
+      return;
+    }
+    if (open) {
+      setTickerLive(false);
+      return;
+    }
+    const timer = setTimeout(() => {
+      setTickerLive(false);
+    }, CHAT_MOTION_DURATION.thinkingDwell);
+    return () => clearTimeout(timer);
+  }, [isLive, open]);
+
+  // 思考完成且收起时展示首行静谧摘要（实时思考与留白收口期由下方 3 行流体窗承接，不重复显示）
+  const showCompletedPreview = !tickerLive && !open;
   const completedPreview = React.useMemo(
     () => (showCompletedPreview ? extractThinkingFirstLine(text) : ''),
     [showCompletedPreview, text],
@@ -345,7 +371,7 @@ const ThinkingRow = React.memo(function ThinkingRow({
   React.useEffect(() => {
     Animated.timing(previewOpacity, {
       toValue: showCompletedPreview ? 1 : 0,
-      duration: CHAT_MOTION_DURATION.micro,
+      duration: CHAT_MOTION_DURATION.card,
       easing: CHAT_EASING.enter,
       useNativeDriver: true,
     }).start();
@@ -373,7 +399,7 @@ const ThinkingRow = React.memo(function ThinkingRow({
     return () => clearTimeout(timer);
   }, [isLive, open, text]);
 
-  const tickerMotion = useCollapsibleMotion(isLive && !open, THINKING_FLUID_HEIGHT + 8);
+  const tickerMotion = useCollapsibleMotion(tickerLive && !open, THINKING_FLUID_HEIGHT + 8);
   const fullMotion = useCollapsibleMotion(open, 240);
   const canSyncLive = shouldSyncLiveContent(open, fullMotion.phase);
   const displaySource = canSyncLive && isLive ? throttledLiveText : text;
@@ -524,20 +550,44 @@ const ToolRow = React.memo(function ToolRow({
     return [dur, tokStr].filter(Boolean).join(' · ');
   }, [block]);
   const prevStateRef = React.useRef(block.state);
-  const settleOpacity = React.useRef(new Animated.Value(1)).current;
+  const settleAnim = React.useRef(new Animated.Value(1)).current;
+  const metricOpacity = React.useRef(new Animated.Value(block.state === 'running' ? 0 : 1)).current;
   React.useEffect(() => {
     const wasRunning = prevStateRef.current === 'running';
     prevStateRef.current = block.state;
-    if (wasRunning && block.state !== 'running') {
-      settleOpacity.setValue(0.25);
-      Animated.timing(settleOpacity, {
-        toValue: 1,
-        duration: CHAT_MOTION_DURATION.micro,
-        easing: CHAT_EASING.enter,
-        useNativeDriver: true,
-      }).start();
+    if (block.state === 'running') {
+      metricOpacity.setValue(0);
+      return;
     }
-  }, [block.state, settleOpacity]);
+    if (wasRunning) {
+      settleAnim.setValue(0);
+      metricOpacity.setValue(0);
+      Animated.parallel([
+        Animated.timing(settleAnim, {
+          toValue: 1,
+          duration: CHAT_MOTION_DURATION.toolSettle,
+          easing: CHAT_EASING.enter,
+          useNativeDriver: true,
+        }),
+        Animated.sequence([
+          Animated.delay(60),
+          Animated.timing(metricOpacity, {
+            toValue: 1,
+            duration: CHAT_MOTION_DURATION.card,
+            easing: CHAT_EASING.enter,
+            useNativeDriver: true,
+          }),
+        ]),
+      ]).start();
+    } else {
+      settleAnim.setValue(1);
+      metricOpacity.setValue(1);
+    }
+  }, [block.state, metricOpacity, settleAnim]);
+  const settleScale = settleAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0.76, 1],
+  });
 
   return (
     <View>
@@ -555,12 +605,18 @@ const ToolRow = React.memo(function ToolRow({
         style={styles.row}
       >
         <BrandIcon name={toolIconName(block.name)} size={15} color={color} strokeWidth={1.7} />
-        <Text style={styles.toolName}>{block.name}</Text>
+        {block.state === 'running' ? (
+          <ThinkingCadenceLabel active style={[styles.toolName, { color: palette.blue }]}>
+            {block.name}
+          </ThinkingCadenceLabel>
+        ) : (
+          <Text style={styles.toolName}>{block.name}</Text>
+        )}
         <Text style={styles.rowText} numberOfLines={1}>
           {block.summary}
         </Text>
         {metricBadge ? (
-          <Animated.Text style={[styles.stepMetricText, { opacity: settleOpacity }]}>
+          <Animated.Text style={[styles.stepMetricText, { opacity: metricOpacity }]}>
             {metricBadge}
           </Animated.Text>
         ) : null}
@@ -572,7 +628,16 @@ const ToolRow = React.memo(function ToolRow({
         {block.state === 'running' ? (
           <LivePulseDot size={5} color={color} ripple={false} />
         ) : (
-          <Animated.Text style={[styles.rowState, { color, opacity: settleOpacity }]}>
+          <Animated.Text
+            style={[
+              styles.rowState,
+              {
+                color,
+                opacity: settleAnim,
+                transform: [{ scale: settleScale }],
+              },
+            ]}
+          >
             {block.state === 'error' ? '×' : '✓'}
           </Animated.Text>
         )}
@@ -589,8 +654,6 @@ const ToolRow = React.memo(function ToolRow({
     </View>
   );
 });
-
-type ToolBlock = Extract<Block, { kind: 'tool' }>;
 
 /**
  * 连续工具行合并：完整过程展开后，相邻的多个 tool 先收成一行
@@ -646,30 +709,97 @@ const ToolGroupRow = React.memo(function ToolGroupRow({
   );
 });
 
-type ProcessEntry =
-  | { kind: 'block'; block: Block; key: string }
-  | { kind: 'tools'; tools: ToolBlock[]; key: string };
+/**
+ * 计划回合的分段可折叠过程条（「规划过程」位于 PlanCard 上方、「执行过程」位于 PlanCard 下方）：
+ * 展开任意一段思考/工具时，PlanCard 始终稳稳锚定在规划与执行之间，绝不再被顶到最底部。
+ */
+const ProcessSegmentRow = React.memo(function ProcessSegmentRow({
+  segment,
+  defaultOpen,
+  approvals,
+  expandedThinking,
+  toggleThinkingId,
+  fontScale,
+  selectionResetKey,
+  isPastTurn,
+  interactiveDisabled,
+  onToggleThinking,
+}: {
+  segment: Extract<CompletedTurnSegment, { kind: 'process' }>;
+  defaultOpen: boolean;
+  approvals: Record<string, Approval>;
+  expandedThinking: Record<string, boolean>;
+  toggleThinkingId: (id: string) => void;
+  fontScale: number;
+  selectionResetKey?: number;
+  isPastTurn: boolean;
+  interactiveDisabled: boolean;
+  onToggleThinking?: () => void;
+}): React.ReactElement {
+  const { palette } = useTheme();
+  const styles = useThemedStyles(createStyles);
+  const [open, setOpen] = React.useState(defaultOpen);
+  const motion = useCollapsibleMotion(open, Math.max(180, segment.entries.length * 46 + 24));
 
-/** 相邻 tool 长度 >=2 才合并；单独的 tool 保持原样 */
-function groupProcessBlocks(blocks: Block[]): ProcessEntry[] {
-  const entries: ProcessEntry[] = [];
-  let run: ToolBlock[] = [];
-  const flush = (): void => {
-    if (run.length >= 2) entries.push({ kind: 'tools', tools: run, key: `tools-${run[0]?.id ?? ''}` });
-    else if (run.length === 1 && run[0]) entries.push({ kind: 'block', block: run[0], key: run[0].id });
-    run = [];
-  };
-  for (const block of blocks) {
-    if (block.kind === 'tool') {
-      run.push(block);
-      continue;
-    }
-    flush();
-    entries.push({ kind: 'block', block, key: block.id });
-  }
-  flush();
-  return entries;
-}
+  return (
+    <View style={styles.processSegmentWrap}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`${open ? '收起' : '展开'}${segment.label}`}
+        onPress={() => {
+          onToggleThinking?.();
+          setOpen((v) => !v);
+        }}
+        style={({ pressed }) => [styles.processSegmentHeader, pressed && { opacity: 0.72 }]}
+      >
+        <BrandIcon
+          name={segment.phase === 'execution' ? 'terminal' : 'layers'}
+          size={13}
+          color={palette.textDim}
+          strokeWidth={1.8}
+        />
+        <Text style={styles.processSegmentLabel}>{segment.label}</Text>
+        {segment.summary ? (
+          <Text style={styles.processSegmentSub} numberOfLines={1}>
+            · {segment.summary}
+          </Text>
+        ) : null}
+        <Animated.View style={{ transform: [{ rotate: motion.chevronRotate }] }}>
+          <BrandIcon name="back" size={13} color={palette.textFaint} />
+        </Animated.View>
+      </Pressable>
+      <CollapsibleReveal motion={motion} innerStyle={{ gap: 8, paddingTop: 4 }}>
+        {segment.entries.map((entry: ProcessEntry) =>
+          entry.kind === 'tools' ? (
+            <ToolGroupRow
+              key={entry.key}
+              tools={entry.tools}
+              fontScale={fontScale}
+              onToggleExpand={onToggleThinking}
+            />
+          ) : (
+            <React.Fragment key={entry.key}>
+              {renderBlock(
+                entry.block,
+                approvals,
+                expandedThinking,
+                toggleThinkingId,
+                false,
+                fontScale,
+                selectionResetKey,
+                isPastTurn,
+                interactiveDisabled,
+                undefined,
+                undefined,
+                onToggleThinking,
+              )}
+            </React.Fragment>
+          ),
+        )}
+      </CollapsibleReveal>
+    </View>
+  );
+});
 
 function trimOuterBlankLines(text: string): string {
   return text
@@ -795,7 +925,7 @@ function renderBlock(
                 text={view.approval.detail ?? view.approval.summary}
                 status="pending"
                 fontScale={fontScale}
-                animateEntrance={animateBlockEntrance || live === true}
+                animateEntrance={animateBlockEntrance}
                 onMorphStart={onToggleExpand}
                 onOpenReview={() => onOpenNativePlanReview?.(view.approval)}
                 onApprove={
@@ -856,12 +986,13 @@ function renderBlock(
           key={block.id}
           view={view}
           disabled={interactiveDisabled}
+          animateEntrance={animateBlockEntrance}
           onMorphStart={onToggleExpand}
         />
       );
     }
     case 'capability':
-      return <CapabilityCard key={block.id} block={block} animateEntrance={live === true} />;
+      return <CapabilityCard key={block.id} block={block} animateEntrance={animateBlockEntrance} />;
     default:
       return null;
   }
@@ -1006,27 +1137,6 @@ function formatDuration(ms?: number): string {
   if (minutes < 60) return `${minutes} 分 ${seconds} 秒`;
   const hours = Math.floor(minutes / 60);
   return `${hours} 小时 ${minutes % 60} 分`;
-}
-
-function processSummary(blocks: Block[]): string {
-  const tools = blocks
-    .filter(
-      (b): b is Extract<Block, { kind: 'tool' }> =>
-        b.kind === 'tool' && b.name !== 'ask_user_question' && b.name !== 'exit_plan_mode',
-    )
-    .map((b) => b.name.toLowerCase());
-  const has = (names: string[]): boolean => tools.some((t) => names.some((n) => t.includes(n)));
-  const parts: string[] = [];
-  if (has(['bash', 'exec', 'shell', 'command', 'terminal'])) parts.push('执行了命令');
-  if (has(['write', 'edit', 'patch', 'apply'])) parts.push('修改了文件');
-  if (has(['read', 'glob', 'grep', 'search', 'find', 'ls'])) parts.push('读取了文件');
-  if (has(['present', 'deliver', 'share'])) parts.push('交付了文件');
-  const thinking = blocks.filter((b) => b.kind === 'thinking').length;
-  if (parts.length === 0) {
-    if (tools.length > 0) parts.push(`运行了 ${tools.length} 个工具`);
-    else if (thinking > 0) parts.push(`思考了 ${thinking} 次`);
-  }
-  return parts.length > 0 ? parts.join('，') + '等' : '';
 }
 
 /**
@@ -1177,10 +1287,13 @@ const AssistantTurn = React.memo(function AssistantTurn({
   const completed = turn.status !== 'streaming';
   const wasStreamingRef = React.useRef(!completed);
   if (!completed) wasStreamingRef.current = true;
-  // 记录首次挂载时已有的 block ID：仅流式期间新追加的思考/工具步骤行播轻柔入场动画
+  // 记录首次挂载（或首次从空缓存水合）时已有的 block ID：仅活跃流式期间新追加的步骤/卡片播入场动画，
+  // 重开历史/中断/待审批会话零动画直出，彻底消除重开抽搐。
   const initialBlockIdsRef = React.useRef<Set<string> | null>(null);
   if (initialBlockIdsRef.current === null) {
     initialBlockIdsRef.current = new Set(turn.blocks.map((b) => b.id));
+  } else if (initialBlockIdsRef.current.size === 0 && completed && turn.blocks.length > 0) {
+    for (const b of turn.blocks) initialBlockIdsRef.current.add(b.id);
   }
   const hasNativePlanReview = React.useMemo(
     () =>
@@ -1201,6 +1314,10 @@ const AssistantTurn = React.memo(function AssistantTurn({
   const qaToolIds = React.useMemo(
     () => readonlyQaToolBlockIds(turn.blocks, approvals),
     [turn.blocks, approvals],
+  );
+  const completedLayout = React.useMemo(
+    () => segmentCompletedTurnBlocks(visibleBlocks, qaToolIds),
+    [visibleBlocks, qaToolIds],
   );
   const processBlocks = React.useMemo(
     () =>
@@ -1246,7 +1363,7 @@ const AssistantTurn = React.memo(function AssistantTurn({
   );
   const duration = formatDuration(turn.meta?.durationMs ?? fallbackDurationMs);
   const summary = React.useMemo(
-    () => (completed ? processSummary(turn.blocks) : ''),
+    () => (completed ? summarizeProcessBlocks(turn.blocks) : ''),
     [completed, turn.blocks],
   );
 
@@ -1294,12 +1411,32 @@ const AssistantTurn = React.memo(function AssistantTurn({
     () => (onToggleSpeak ? () => onToggleSpeak(turn.id, answerText) : undefined),
     [answerText, onToggleSpeak, turn.id],
   );
-  const processMotion = useCollapsibleMotion(completed && open && processEntries.length > 0, 320);
+  const isSegmentedPlanTurn = completed && completedLayout.segmented;
+  const processMotion = useCollapsibleMotion(
+    completed && !isSegmentedPlanTurn && open && processEntries.length > 0,
+    320,
+  );
   // 实时直出回复（无思考/工具过程块）完成时，顶部「已完成」摘要栏平滑展开而非单帧硬挤正文
   const animateSummaryReveal = wasStreamingRef.current && processEntries.length === 0;
   const summaryMotion = useCollapsibleMotion(completed, 36);
 
-  const summaryHeaderNode = (
+  const summaryHeaderNode = isSegmentedPlanTurn ? (
+    <View style={styles.summary}>
+      <View style={styles.summaryHead}>
+        <BrandIcon
+          name={turn.status === 'error' ? 'close' : 'check'}
+          size={14}
+          color={turn.status === 'error' ? palette.danger : palette.ok}
+          strokeWidth={2}
+        />
+        <Text style={styles.summaryTitle}>
+          {turn.status === 'stopped' ? '已停止' : turn.status === 'error' ? '出错' : '已完成'}
+        </Text>
+        {duration ? <Text style={styles.summaryDuration}>，用时 {duration}</Text> : null}
+      </View>
+      {summary ? <Text style={styles.summarySub}>{summary}</Text> : null}
+    </View>
+  ) : (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={open ? '收起过程' : '展开过程'}
@@ -1337,7 +1474,7 @@ const AssistantTurn = React.memo(function AssistantTurn({
         summaryHeaderNode
       ) : null}
 
-      {completed ? (
+      {completed && !isSegmentedPlanTurn ? (
         <CollapsibleReveal motion={processMotion} innerStyle={{ gap: 8 }}>
           {processEntries.map((entry) =>
             entry.kind === 'tools' ? (
@@ -1371,33 +1508,71 @@ const AssistantTurn = React.memo(function AssistantTurn({
 
       {completed
         ? [
-            ...noticeBlocks.map((b) => {
-              const stableKey =
-                b.kind === 'approval' && b.snapshot?.intent?.kind === 'plan-review'
-                  ? `plan-slot-${b.snapshot.intent.callId || b.snapshot.callId || b.approvalId || b.id}`
-                  : b.id;
-              return (
-                <React.Fragment key={stableKey}>
-                  {renderBlock(
-                    b,
-                    approvals,
-                    expandedThinking,
-                    toggleThinkingId,
-                    undefined,
-                    fontScale,
-                    selectionResetKey,
-                    isPastTurn,
-                    interactiveDisabled,
-                    onOpenNativePlanReview,
-                    onApproveNativePlan,
-                    onToggleThinking,
-                    turn.id,
-                    undefined,
-                    !initialBlockIdsRef.current?.has(b.id),
-                  )}
-                </React.Fragment>
-              );
-            }),
+            ...(isSegmentedPlanTurn
+              ? completedLayout.segments.map((seg) =>
+                  seg.kind === 'process' ? (
+                    <ProcessSegmentRow
+                      key={seg.key}
+                      segment={seg}
+                      defaultOpen={expandProcess === true}
+                      approvals={approvals}
+                      expandedThinking={expandedThinking}
+                      toggleThinkingId={toggleThinkingId}
+                      fontScale={fontScale}
+                      selectionResetKey={selectionResetKey}
+                      isPastTurn={isPastTurn}
+                      interactiveDisabled={interactiveDisabled}
+                      onToggleThinking={onToggleThinking}
+                    />
+                  ) : (
+                    <React.Fragment key={seg.key}>
+                      {renderBlock(
+                        seg.block,
+                        approvals,
+                        expandedThinking,
+                        toggleThinkingId,
+                        undefined,
+                        fontScale,
+                        selectionResetKey,
+                        isPastTurn,
+                        interactiveDisabled,
+                        onOpenNativePlanReview,
+                        onApproveNativePlan,
+                        onToggleThinking,
+                        turn.id,
+                        undefined,
+                        false,
+                      )}
+                    </React.Fragment>
+                  ),
+                )
+              : noticeBlocks.map((b) => {
+                  const stableKey =
+                    b.kind === 'approval' && b.snapshot?.intent?.kind === 'plan-review'
+                      ? `plan-slot-${b.snapshot.intent.callId || b.snapshot.callId || b.approvalId || b.id}`
+                      : b.id;
+                  return (
+                    <React.Fragment key={stableKey}>
+                      {renderBlock(
+                        b,
+                        approvals,
+                        expandedThinking,
+                        toggleThinkingId,
+                        undefined,
+                        fontScale,
+                        selectionResetKey,
+                        isPastTurn,
+                        interactiveDisabled,
+                        onOpenNativePlanReview,
+                        onApproveNativePlan,
+                        onToggleThinking,
+                        turn.id,
+                        undefined,
+                        false,
+                      )}
+                    </React.Fragment>
+                  );
+                })),
             ...(showPlanCard
               ? [
                   <PlanCard
@@ -1406,7 +1581,7 @@ const AssistantTurn = React.memo(function AssistantTurn({
                     approved={planApproved}
                     status={planStatus}
                     fontScale={fontScale}
-                    animateEntrance={!hadPlanCardInitiallyRef.current}
+                    animateEntrance={false}
                     onMorphStart={onToggleThinking}
                     onOpenReview={handleOpenPlanReview}
                     onApprove={handleApprovePlan}
@@ -1455,6 +1630,7 @@ const AssistantTurn = React.memo(function AssistantTurn({
           ]
         : [
             ...streamingBlocks.map((b, i) => {
+              const isNewInStream = !initialBlockIdsRef.current?.has(b.id);
               const rendered = renderBlock(
                 b,
                 approvals,
@@ -1473,19 +1649,33 @@ const AssistantTurn = React.memo(function AssistantTurn({
                 onToggleThinking,
                 turn.id,
                 undefined,
-                !initialBlockIdsRef.current?.has(b.id),
+                isNewInStream,
               );
               if (!rendered) return null;
-              const isLiveStep =
-                (b.kind === 'thinking' || b.kind === 'tool') &&
-                !initialBlockIdsRef.current?.has(b.id);
-              if (isLiveStep) {
+              const isStepKind = b.kind === 'thinking' || b.kind === 'tool';
+              const nextBlock = i + 1 < streamingBlocks.length ? streamingBlocks[i + 1] : undefined;
+              const showStepRail =
+                isStepKind && (nextBlock?.kind === 'thinking' || nextBlock?.kind === 'tool');
+              const stepContent = showStepRail ? (
+                <View>
+                  {rendered}
+                  <View style={styles.stepRailLine} />
+                </View>
+              ) : (
+                rendered
+              );
+              if (isStepKind && isNewInStream) {
                 const prevBlock = i > 0 ? streamingBlocks[i - 1] : undefined;
-                const relayDelay =
-                  b.kind === 'tool' && prevBlock?.kind === 'thinking' ? 30 : 0;
+                const relay = computeStepRelayTiming(prevBlock?.kind, b.kind);
                 return (
-                  <StreamStepEntrance key={b.id} animate delayMs={relayDelay}>
-                    {rendered}
+                  <StreamStepEntrance
+                    key={b.id}
+                    animate
+                    delayMs={relay.delayMs}
+                    durationMs={relay.durationMs}
+                    translateY={relay.translateY}
+                  >
+                    {stepContent}
                   </StreamStepEntrance>
                 );
               }
@@ -1493,7 +1683,7 @@ const AssistantTurn = React.memo(function AssistantTurn({
                 b.kind === 'approval' && b.snapshot?.intent?.kind === 'plan-review'
                   ? `plan-slot-${b.snapshot.intent.callId || b.snapshot.callId || b.approvalId || b.id}`
                   : b.id;
-              return <React.Fragment key={stableKey}>{rendered}</React.Fragment>;
+              return <React.Fragment key={stableKey}>{stepContent}</React.Fragment>;
             }),
             ...(showPlanCard
               ? [
@@ -2368,6 +2558,39 @@ const createStyles = ({ palette: c }: Theme) =>
   summaryTitle: { color: c.text, fontSize: 13, fontWeight: '600' },
   summaryDuration: { color: c.textDim, fontSize: 12 },
   summarySub: { color: c.textFaint, fontSize: 11.5, lineHeight: 16 },
+  processSegmentWrap: {
+    gap: 2,
+  },
+  processSegmentHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    borderRadius: radius.md,
+    backgroundColor: c.glass,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: c.border,
+  },
+  processSegmentLabel: {
+    color: c.text,
+    fontSize: 12.5,
+    fontWeight: '600',
+  },
+  processSegmentSub: {
+    flex: 1,
+    color: c.textFaint,
+    fontSize: 11.5,
+  },
+  stepRailLine: {
+    width: 1.5,
+    height: 10,
+    marginLeft: 10,
+    marginTop: 2,
+    borderRadius: 1,
+    backgroundColor: c.border,
+    opacity: 0.72,
+  },
   heartbeat: {
     flexDirection: 'row',
     alignItems: 'center',

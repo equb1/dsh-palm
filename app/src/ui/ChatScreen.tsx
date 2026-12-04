@@ -1053,7 +1053,8 @@ function ChatScreenInner({
   }, []);
 
   const handleToggleThinking = React.useCallback((): void => {
-    suppressAutoScrollUntilRef.current = nextSuppressAutoScrollUntil(Date.now());
+    // 展开长思考/过程段时适当拉长抑滚窗口（560ms），覆盖完整展开与嵌套重排，避免被强拉回列表底部
+    suppressAutoScrollUntilRef.current = nextSuppressAutoScrollUntil(Date.now(), 560);
   }, []);
 
   const pendingRewind = React.useRef<{ turnId: string } | null>(null);

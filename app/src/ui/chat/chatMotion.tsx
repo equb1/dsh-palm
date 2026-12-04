@@ -10,7 +10,7 @@ import {
 } from 'react-native';
 
 import { motion, useTheme } from '../theme';
-import { CHAT_MOTION_DURATION, computeCardEntranceDurationMs } from './chatMotionLogic';
+import { CHAT_MOTION_DURATION } from './chatMotionLogic';
 
 export const CHAT_EASING = {
   enter: motion.easing.fluid,
@@ -259,21 +259,27 @@ export const ThinkingCadenceLabel = React.memo(function ThinkingCadenceLabel({
 });
 
 /**
- * 流式步骤行轻柔入场（ThinkingRow / ToolRow 共用）：
- * 仅对实时流式新追加的步骤行播放 180ms GPU 淡入 + 5px 轻柔上浮，支持 30ms 错峰接棒；
- * 历史记录与进入会话时已存在的步骤零动画直出，彻底消除思考→工具之间的生硬跳切。
+ * 流式步骤行从容入场（ThinkingRow / ToolRow 共用，对标 dsh-Go 呼吸感接棒）：
+ * 仅对实时流式新追加的步骤行播放纯 GPU 柔和上浮淡入，支持按前驱/当前步骤类型分拍错峰；
+ * 历史记录与重开会话时已存在的步骤零动画直出，彻底消除思考↔工具之间的急促硬切。
  */
 export const StreamStepEntrance = React.memo(function StreamStepEntrance({
   animate,
   delayMs = 0,
+  durationMs = 240,
+  translateY: startOffsetY = 7,
   children,
 }: {
   animate: boolean;
   delayMs?: number;
+  durationMs?: number;
+  translateY?: number;
   children: React.ReactElement;
 }): React.ReactElement {
   const shouldPlay = React.useRef(Boolean(animate)).current;
   const delayRef = React.useRef(Math.max(0, delayMs)).current;
+  const durationRef = React.useRef(Math.max(140, durationMs)).current;
+  const offsetRef = React.useRef(Math.max(0, startOffsetY)).current;
   const progress = React.useRef(new Animated.Value(shouldPlay ? 0 : 1)).current;
 
   React.useEffect(() => {
@@ -281,19 +287,19 @@ export const StreamStepEntrance = React.memo(function StreamStepEntrance({
     const anim = Animated.timing(progress, {
       toValue: 1,
       delay: delayRef,
-      duration: CHAT_MOTION_DURATION.ticker,
+      duration: durationRef,
       easing: CHAT_EASING.enter,
       useNativeDriver: true,
     });
     anim.start();
     return () => anim.stop();
-  }, [delayRef, progress, shouldPlay]);
+  }, [delayRef, durationRef, progress, shouldPlay]);
 
   if (!shouldPlay) return children;
 
   const translateY = progress.interpolate({
     inputRange: [0, 1],
-    outputRange: [5, 0],
+    outputRange: [offsetRef, 0],
   });
 
   return (
@@ -305,116 +311,51 @@ export const StreamStepEntrance = React.memo(function StreamStepEntrance({
 
 /**
  * 动作卡统一平滑入场（ApprovalCardSlot / PlanCard / CapabilityCard 共用）：
- * 参考 dsh-Go StreamFadeIn：实时新卡先离流测量真实高度，再将外层高度从 0 平滑撑开到全高，
- * 同时错峰 35ms 叠加 GPU 淡入 + 10px 轻柔上浮 + 微缩放（0.988 -> 1），
- * 让贴底跟随时上方内容自然上移而不是第 0 帧整列硬跳；历史记录零动画直出。
- * 保持外层/内层节点拓扑稳定，收尾切回自然流时不卸载子树（不丢失表单/审批状态）。
+ * 彻底移除离流 position:absolute 测高与 JS height:0->h 裁剪（避免 Markdown/审批卡首帧测高偏小后硬弹，
+ * 以及每帧改高度触发 FlatList 滚底抢位造成的抽搐）；卡片第 0 帧即按真实自然流占位，
+ * 仅在原生 GPU 线程上播放一次柔和克制的淡入轻浮（240ms，useNativeDriver: true）；历史记录零动画直出。
  */
 export const CardEntrance = React.memo(function CardEntrance({
   animate,
+  delayMs = CHAT_MOTION_DURATION.cardDelay,
   onEntranceStart,
   children,
 }: {
   animate: boolean;
+  delayMs?: number;
   onEntranceStart?: () => void;
   children: React.ReactElement;
 }): React.ReactElement {
   const shouldPlay = React.useRef(Boolean(animate)).current;
-  const [phase, setPhase] = React.useState<'measuring' | 'entering' | 'idle'>(
-    shouldPlay ? 'measuring' : 'idle',
-  );
-  const heightAnim = React.useRef(new Animated.Value(0)).current;
-  const revealAnim = React.useRef(new Animated.Value(shouldPlay ? 0 : 1)).current;
-  const startedRef = React.useRef(!shouldPlay);
-  const activeAnimRef = React.useRef<Animated.CompositeAnimation | null>(null);
+  const delayRef = React.useRef(Math.max(0, delayMs)).current;
+  const progress = React.useRef(new Animated.Value(shouldPlay ? 0 : 1)).current;
   const onEntranceStartRef = React.useRef(onEntranceStart);
   onEntranceStartRef.current = onEntranceStart;
 
   React.useEffect(() => {
     if (!shouldPlay) return;
-    const guard = setTimeout(() => {
-      if (startedRef.current) return;
-      startedRef.current = true;
-      revealAnim.setValue(1);
-      setPhase('idle');
-    }, 420);
-    return () => {
-      clearTimeout(guard);
-      activeAnimRef.current?.stop();
-    };
-  }, [revealAnim, shouldPlay]);
-
-  const handleMeasureLayout = React.useCallback(
-    (e: LayoutChangeEvent): void => {
-      const h = e.nativeEvent.layout.height;
-      if (startedRef.current || h <= 0) return;
-      startedRef.current = true;
-      const duration = computeCardEntranceDurationMs(h);
-      onEntranceStartRef.current?.();
-      setPhase('entering');
-
-      const anim = Animated.parallel([
-        Animated.timing(heightAnim, {
-          toValue: h,
-          duration,
-          easing: CHAT_EASING.enter,
-          useNativeDriver: false,
-        }),
-        Animated.sequence([
-          Animated.delay(35),
-          Animated.timing(revealAnim, {
-            toValue: 1,
-            duration: Math.max(180, duration - 35),
-            easing: CHAT_EASING.enter,
-            useNativeDriver: true,
-          }),
-        ]),
-      ]);
-      activeAnimRef.current = anim;
-      anim.start(({ finished }) => {
-        if (activeAnimRef.current === anim) activeAnimRef.current = null;
-        if (finished) {
-          revealAnim.setValue(1);
-          setPhase('idle');
-        }
-      });
-    },
-    [heightAnim, revealAnim],
-  );
+    onEntranceStartRef.current?.();
+    const anim = Animated.timing(progress, {
+      toValue: 1,
+      delay: delayRef,
+      duration: CHAT_MOTION_DURATION.card,
+      easing: CHAT_EASING.enter,
+      useNativeDriver: true,
+    });
+    anim.start();
+    return () => anim.stop();
+  }, [delayRef, progress, shouldPlay]);
 
   if (!shouldPlay) return children;
 
-  const translateY = revealAnim.interpolate({
+  const translateY = progress.interpolate({
     inputRange: [0, 1],
-    outputRange: [10, 0],
-  });
-  const scale = revealAnim.interpolate({
-    inputRange: [0, 1],
-    outputRange: [0.988, 1],
+    outputRange: [8, 0],
   });
 
-  const isClipped = phase !== 'idle';
   return (
-    <Animated.View
-      style={
-        isClipped
-          ? { height: heightAnim, overflow: 'hidden' }
-          : undefined
-      }
-    >
-      <Animated.View
-        onLayout={phase === 'measuring' ? handleMeasureLayout : undefined}
-        style={[
-          isClipped && styles.animatingInner,
-          phase === 'measuring' && styles.measuringHidden,
-          phase === 'entering' && {
-            opacity: revealAnim,
-            transform: [{ translateY }, { scale }],
-          },
-        ]}
-      >
-        {children}
-      </Animated.View>
+    <Animated.View style={{ opacity: progress, transform: [{ translateY }] }}>
+      {children}
     </Animated.View>
   );
 });
