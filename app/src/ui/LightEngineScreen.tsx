@@ -113,7 +113,7 @@ export function LightEngineScreen({ onClose }: { onClose: () => void }): React.R
     const snapshot = store.getSnapshot();
     if (snapshot.conn === 'connected' && snapshot.engineKind === 'light') {
       await saveLightConfig(setup);
-      setNote('已连上快速模式，回到主界面开始聊。');
+      setNote('已保存并连接模型渠道，回到主界面开始聊。');
       onClose();
     } else {
       setNote(snapshot.error ?? '连接失败');
@@ -142,7 +142,7 @@ export function LightEngineScreen({ onClose }: { onClose: () => void }): React.R
         providerName: 'DeepSeek 账号',
         authMode: 'account',
       });
-      setNote('已用 DeepSeek 账号连上快速模式。');
+      setNote('已使用 DeepSeek 账号连接成功。');
       onClose();
     } else {
       setNote(snapshot.error ?? '连接失败');
@@ -160,7 +160,7 @@ export function LightEngineScreen({ onClose }: { onClose: () => void }): React.R
     <View style={styles.root}>
       <View style={styles.header}>
         <IconButton glyph="‹" label="返回" onPress={onClose} />
-        <Text style={styles.title}>快速模式渠道</Text>
+        <Text style={styles.title}>模型与直连渠道</Text>
         <Pill style={{ marginLeft: 'auto' }}>
           <Text style={[styles.status, connected && { color: palette.ok }]}>
             {connected ? '已连接' : state.conn === 'connecting' ? '连接中' : '未连接'}
@@ -192,8 +192,8 @@ export function LightEngineScreen({ onClose }: { onClose: () => void }): React.R
               </View>
               <Text style={styles.hint}>
                 {accountToken
-                  ? '检测到 dsh 账号已登录，快速模式可以直接复用账号 token，不需要再填 API Key。'
-                  : '快速模式不依赖 dsh 账号，需要一个 OpenAI 兼容渠道：Base URL、模型、API Key。没有 Key 也可以先用完整模式。'}
+                  ? '检测到 DeepSeek 账号已登录，可直接复用账号凭证，不需要再填 API Key。'
+                  : '支持配置任意 OpenAI 兼容渠道：Base URL、模型、API Key；也可直接使用 DeepSeek 账号登录。'}
               </Text>
               <View style={styles.actions}>
                 {accountToken ? (
@@ -212,7 +212,7 @@ export function LightEngineScreen({ onClose }: { onClose: () => void }): React.R
                   />
                 )}
                 <Btn
-                  label="先用完整模式"
+                  label="使用本地运行环境"
                   kind="ghost"
                   onPress={() => void store.skipLightSetup()}
                   style={{ flex: 1 }}
@@ -271,8 +271,7 @@ export function LightEngineScreen({ onClose }: { onClose: () => void }): React.R
               </Pill>
             </View>
             <Text style={styles.hint}>
-              快速模式自带 agent loop：会话 / 流式 / 审批 / 提问，工具是 bash + 读写文件 + 提问。
-              Key 只存本机 SecureStore，不经过宿主。
+              内置直连对话内核支持流式回复、审批与提问；Key 只存本机安全存储。
             </Text>
 
             <Text style={styles.label}>Base URL</Text>
@@ -413,7 +412,7 @@ export function LightEngineScreen({ onClose }: { onClose: () => void }): React.R
           <View style={styles.actions}>
             <Btn label="填入 DeepSeek 默认" kind="ghost" onPress={fillDefault} style={{ flex: 1 }} />
             <Btn
-              label={connecting ? '连接中…' : '连接快速模式'}
+              label={connecting ? '连接中…' : '保存并连接'}
               onPress={() => void connect()}
               disabled={connecting || Platform.OS === 'web'}
               style={{ flex: 1.2 }}

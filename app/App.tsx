@@ -20,6 +20,7 @@ import {
   WebViewSearchBridge,
   PopoverOverlayProvider,
 } from './src/ui/components';
+import { GlobalUpdateModalHost } from './src/ui/components/GlobalUpdateModalHost';
 import { store, useStoreSelector } from './src/ui/useStore';
 import { ThemeProvider, useTheme, useThemedStyles, type Theme } from './src/ui/theme';
 import { hostAvailable, onScreenshotCaptured, setFloatingPetVisible } from './src/lib/host';
@@ -267,6 +268,7 @@ function AppShell(): React.ReactElement {
         <TopNoticeBanner />
         <InAppBrowserModal />
         <AccountAuthModal />
+        <GlobalUpdateModalHost />
         <WebViewSearchBridge />
         {hostAvailable ? (
           <LaunchOverlay active={shell.startingProot && !shell.hasDetail} />

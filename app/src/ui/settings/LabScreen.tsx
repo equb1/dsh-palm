@@ -76,12 +76,12 @@ export function LabScreen({ onClose }: { onClose: () => void }): React.ReactElem
       </View>
 
       <SmoothKeyboardAvoid style={styles.body}>
-        <ScrollView contentContainerStyle={styles.scroll}>
+        <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
           <View style={styles.card}>
             <Text style={styles.cardTitle}>开发与进阶调试工具</Text>
             <Text style={styles.hint}>
-              • 官方 Web 界面（WebView）：直接加载完整模式 / 电脑宿主的官方网页前端，可使用官方 L0 网页插件；在里面点选会话可切回 App。{'\n'}
-              • just-bash 自检：检测快速模式内置 JS 沙盒命令环境是否正常。
+              • 官方 Web 界面（WebView）：直接加载本地运行环境 / 电脑宿主的官方网页前端，可使用官方 L0 网页插件；在里面点选会话可切回 App。{'\n'}
+              • just-bash 自检：检测内置轻量 JS 沙盒命令环境是否正常。
             </Text>
             {Platform.OS === 'web' ? (
               <Text style={styles.hint}>Web 端不支持 WebView 与 just-bash 自检，请在 Android 设备上使用。</Text>

@@ -17,6 +17,12 @@ import {
   CHAT_MOTION_DURATION,
   computeStepRelayTiming,
 } from '../app/src/ui/chat/chatMotionLogic';
+import {
+  computeDisclosureTransition,
+  DISCLOSURE_KEEP_ALIVE_MS,
+  DISCLOSURE_MIN_REVERSAL_DURATION_MS,
+  shouldCommitDisclosureCallback,
+} from '../app/src/ui/chat/disclosureMotionLogic';
 import { segmentCompletedTurnBlocks } from '../app/src/ui/chat/turnSegments';
 
 function makePlanApproval(id: string, approved: boolean, kept = false): Approval {
@@ -162,5 +168,177 @@ describe('dsh-Go 从容步骤接棒节拍 & CardEntrance 防抽搐守卫', () =>
     assert.equal(cardEntranceSrc.includes('heightAnim'), false);
     assert.equal(cardEntranceSrc.includes('measuringHidden'), false);
     assert.equal(cardEntranceSrc.includes('useNativeDriver: true'), true);
+  });
+
+  it('思考/正文交错输出时不重放旧正文，且思考/工具展开使用纯 GPU 动画（防 Android Fabric 卡顿）', () => {
+    const smoothSrc = readFileSync(
+      resolve(process.cwd(), 'app/src/ui/streaming/useSmoothedText.ts'),
+      'utf8',
+    );
+    assert.ok(
+      smoothSrc.includes('recordRevealedText(turnId, streamKey, curTarget.slice(0, nextLen))'),
+      'useSmoothedText 必须在 RAF 推进与追平时持久化已展示文本长度，防止续思考后旧正文重播',
+    );
+
+    const mdSrc = readFileSync(
+      resolve(process.cwd(), 'app/src/ui/MarkdownView.tsx'),
+      'utf8',
+    );
+    assert.ok(
+      mdSrc.includes('seenSectionCountRef'),
+      'MarkdownSectionList 必须记录已渲染段落数，防止新段落或后续思考导致旧段落重播浮入动画',
+    );
+
+    const turnSrc = readFileSync(
+      resolve(process.cwd(), 'app/src/ui/chat/TurnView.tsx'),
+      'utf8',
+    );
+    assert.ok(
+      turnSrc.includes('function useSmoothDisclosure(') &&
+        turnSrc.includes('function SmoothDisclosurePanel('),
+      'TurnView 应使用单树无克隆 useSmoothDisclosure 同步平滑收放高度与透明度，避免空洞瞬移',
+    );
+    assert.ok(
+      turnSrc.includes('justCompletedFromStreamRef') && turnSrc.includes('skipNextEnter'),
+      '流式回合完成切入折叠态必须带 skipNextEnter 防首帧闪黑',
+    );
+    assert.ok(
+      turnSrc.includes('epochRef') &&
+        turnSrc.includes('keepAliveTimerRef') &&
+        turnSrc.includes('autoCollapseTimerRef') &&
+        turnSrc.includes('userToggledProcessRef'),
+      'TurnView 必须具备单调 epoch 守卫、热保活定时器及手动点击取消自动收起保护',
+    );
+    assert.ok(
+      turnSrc.includes('DISCLOSURE_PINNED_STYLE') &&
+        turnSrc.includes('innerAnimStyle') &&
+        turnSrc.includes('outerClipStyle') &&
+        turnSrc.includes("position: 'absolute'"),
+      '动画与关闭保活期间必须采用固定引用的 Animated 样式与纯 View 绝对定位，避免 Fabric 动画节点反复断连及子节点重排',
+    );
+    const turnCodeLines = turnSrc
+      .split(/\r?\n/)
+      .filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line))
+      .join('\n');
+    assert.equal(
+      turnCodeLines.includes('useCollapsibleMotion') || turnCodeLines.includes('measuringHidden'),
+      false,
+      'TurnView 不得包含会触发双树重复渲染的 useCollapsibleMotion / measuringHidden',
+    );
+    assert.ok(
+      turnSrc.includes('streamingOrderedBlocks'),
+      '流式渲染应保持真实时间线交错（Text1 → Thinking2 → Text2），避免每段正文合并错位重播',
+    );
+  });
+
+  it('设置页首击必响应守卫：全部设置 ScrollView 带 keyboardShouldPersistTaps="handled" 且 ScreenStack 不误设 accessible', () => {
+    const settingsScrollFiles = [
+      'app/src/ui/SettingsScreen.tsx',
+      'app/src/ui/settings/AccountScreen.tsx',
+      'app/src/ui/settings/HostScreen.tsx',
+      'app/src/ui/settings/LabScreen.tsx',
+      'app/src/ui/settings/ThemeScreen.tsx',
+      'app/src/ui/settings/UpdateScreen.tsx',
+      'app/src/ui/settings/VaultScreen.tsx',
+    ];
+    for (const rel of settingsScrollFiles) {
+      const src = readFileSync(resolve(process.cwd(), rel), 'utf8');
+      assert.ok(
+        src.includes('keyboardShouldPersistTaps="handled"'),
+        `${rel} 的 ScrollView 必须设置 keyboardShouldPersistTaps="handled"，防止第一次点击被焦点吞掉`,
+      );
+    }
+    const stackSrc = readFileSync(
+      resolve(process.cwd(), 'app/src/ui/components/ScreenStack.tsx'),
+      'utf8',
+    );
+    assert.equal(
+      stackSrc.includes('accessible={isActive}'),
+      false,
+      'ScreenStack 外层容器不应设置 accessible={isActive}',
+    );
+  });
+
+  it('可打断折叠动效压力测试：20 次快速连点平滑折返，旧代次回调严格丢弃绝不误关新展开面板', () => {
+    assert.ok(DISCLOSURE_KEEP_ALIVE_MS >= 4000, '收起后需保留足够热保活窗口避免连点重建子树');
+
+    const halfClose = computeDisclosureTransition({
+      open: false,
+      currentProgress: 0.45,
+      measuredHeight: 300,
+      maxAnimatedHeight: 640,
+      expandDurationMs: 205,
+      collapseDurationMs: 205,
+    });
+    assert.equal(halfClose.alreadyAtTarget, false);
+    assert.equal(halfClose.startHeight, 135);
+    assert.equal(halfClose.targetHeight, 0);
+    assert.ok(
+      halfClose.durationMs >= DISCLOSURE_MIN_REVERSAL_DURATION_MS && halfClose.durationMs < 130,
+      `半途收起应等比缩短时长，实际 ${halfClose.durationMs}ms`,
+    );
+
+    let epoch = 0;
+    let progress = 0;
+    for (let i = 0; i < 20; i += 1) {
+      const prevEpoch = epoch;
+      epoch += 1;
+      const targetOpen = i % 2 === 0;
+      const plan = computeDisclosureTransition({
+        open: targetOpen,
+        currentProgress: progress,
+        measuredHeight: 320,
+        maxAnimatedHeight: 640,
+        expandDurationMs: 200,
+        collapseDurationMs: 200,
+      });
+      assert.equal(plan.targetProgress, targetOpen ? 1 : 0);
+      assert.equal(
+        shouldCommitDisclosureCallback({ callbackEpoch: prevEpoch, currentEpoch: epoch, finished: true }),
+        false,
+        '旧代次动画回调必须被丢弃，绝不能把新展开的卡片突然收起',
+      );
+      assert.equal(
+        shouldCommitDisclosureCallback({ callbackEpoch: epoch, currentEpoch: epoch, finished: false }),
+        false,
+        '被打断(finished=false)的动画回调不得提交终态',
+      );
+      progress = targetOpen
+        ? Math.min(1, progress + (1 - progress) * 0.35)
+        : Math.max(0, progress - progress * 0.35);
+    }
+    assert.equal(
+      shouldCommitDisclosureCallback({ callbackEpoch: epoch, currentEpoch: epoch, finished: true }),
+      true,
+    );
+  });
+
+  it('单一统一模式 UI 守卫：核心主界面与设置页全面使用「本地运行环境」，不暴露双模式切换文案', () => {
+    const checkedFiles = [
+      'app/src/ui/HomeScreen.tsx',
+      'app/src/ui/ChatScreen.tsx',
+      'app/src/ui/SessionDrawer.tsx',
+      'app/src/ui/SettingsScreen.tsx',
+      'app/src/ui/EngineScreen.tsx',
+      'app/src/ui/chat/CapabilityCard.tsx',
+      'app/src/ui/settings/UpdateScreen.tsx',
+    ];
+    for (const rel of checkedFiles) {
+      const src = readFileSync(resolve(process.cwd(), rel), 'utf8');
+      const codeLines = src
+        .split(/\r?\n/)
+        .filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line))
+        .join('\n');
+      assert.equal(
+        /快速模式|完整模式|轻引擎/.test(codeLines),
+        false,
+        `${rel} 不应包含旧双模式用户文案（快速模式/完整模式/轻引擎）`,
+      );
+    }
+
+    const settingsSrc = readFileSync(resolve(process.cwd(), 'app/src/ui/SettingsScreen.tsx'), 'utf8');
+    const engineSrc = readFileSync(resolve(process.cwd(), 'app/src/ui/EngineScreen.tsx'), 'utf8');
+    assert.ok(settingsSrc.includes("title: '本地运行环境'"));
+    assert.ok(engineSrc.includes('<Text style={styles.title}>本地运行环境</Text>'));
   });
 });

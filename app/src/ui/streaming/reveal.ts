@@ -61,7 +61,11 @@ export interface VelocityRevealOptions {
   jumpBacklog?: number;
   /** 跳跃后保留的尾部字符数 */
   jumpTail?: number;
+  /** 可选：原文用于句末标点轻呼吸微缓节拍（仅小积压生效，大积压自动取消避免拖沓） */
+  sourceText?: string;
 }
+
+const CADENCE_PAUSE_RE = /[。！？.!?\n]/;
 
 export function stepVelocityReveal(
   state: VelocityRevealState,
@@ -77,10 +81,10 @@ export function stepVelocityReveal(
   const backlog = targetLength - current;
   const jumpBacklog = options.jumpBacklog ?? 4000;
   const jumpTail = options.jumpTail ?? 220;
-  const minRate = Math.max(12, options.minRate ?? 34);
-  const maxRate = Math.max(minRate, options.maxRate ?? 320);
-  const lagSec = Math.max(0.15, options.lagSec ?? 0.56);
-  const smoothingSec = Math.max(0.05, options.smoothingSec ?? 0.16);
+  const minRate = Math.max(12, options.minRate ?? 48);
+  const maxRate = Math.max(minRate, options.maxRate ?? 460);
+  const lagSec = Math.max(0.12, options.lagSec ?? 0.30);
+  const smoothingSec = Math.max(0.05, options.smoothingSec ?? 0.14);
 
   if (backlog > jumpBacklog) {
     const jumped = Math.max(current, targetLength - jumpTail);
@@ -88,13 +92,20 @@ export function stepVelocityReveal(
   }
 
   const dtSec = Math.max(0.004, Math.min(0.05, elapsedMs / 1000));
-  const desiredRate = Math.max(minRate, Math.min(maxRate, backlog / lagSec));
+  let desiredRate = Math.max(minRate, Math.min(maxRate, backlog / lagSec));
+  if (options.sourceText && backlog < 160) {
+    const charIdx = Math.max(0, Math.floor(current) - 1);
+    const prevCh = options.sourceText[charIdx];
+    if (prevCh && CADENCE_PAUSE_RE.test(prevCh)) {
+      desiredRate = Math.max(minRate * 0.78, desiredRate * 0.8);
+    }
+  }
   const blend = Math.min(1, dtSec / smoothingSec);
-  // 首帧从柔和巡航速度起步，避免首包突发 80~150 字时瞬间猛冲
+  // 首帧从柔和巡航速度起步，避免首包突发 80~300 字时瞬间猛冲
   const nextVelocity =
     state.velocity > 0
       ? state.velocity + (desiredRate - state.velocity) * blend
-      : Math.min(desiredRate, minRate * 1.25);
+      : Math.min(desiredRate, minRate * 1.2);
 
   const rawCursor = current + nextVelocity * dtSec;
   const nextCursor = targetLength - rawCursor <= 0.05 ? targetLength : Math.min(targetLength, rawCursor);

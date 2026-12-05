@@ -15,7 +15,7 @@ export interface EngineBadgeProps {
   onPress?: () => void;
 }
 
-const DEFAULT_LABEL: Record<EngineKind, string> = { light: '快速模式', remote: '完整模式' };
+const DEFAULT_LABEL: Record<EngineKind, string> = { light: '本机', remote: '本地运行环境' };
 
 /**
  * 引擎角标：顶栏显示当前跑在哪套引擎上。
@@ -120,7 +120,7 @@ export function EngineBadge({
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={`引擎：${text}`}
+      accessibilityLabel={`运行环境：${text}`}
       onPress={onPress}
       onPressIn={handlePressIn}
       onPressOut={handlePressOut}

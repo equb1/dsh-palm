@@ -259,6 +259,48 @@ export function resolveUnifiedUpdateOffer(params: {
   return null;
 }
 
+export const AUTO_UPDATE_COOLDOWN_MS = 2 * 60_000;
+export const AUTO_UPDATE_SNOOZE_MS = 24 * 60 * 60_000;
+
+export interface UpdatePromptSnooze {
+  fingerprint: string;
+  dismissedAt: number;
+}
+
+/** 为一次更新弹窗生成唯一指纹：新版 APK 按 version，新 OTA 按 updateId */
+export function updateOfferFingerprint(offer: UnifiedUpdateOffer): string {
+  if (offer.kind === 'apk') return `apk:${offer.version}`;
+  const key = offer.updateId?.trim() || `${offer.version}:${offer.publishedAt ?? ''}:${offer.title}`;
+  return `ota:${key}`;
+}
+
+/**
+ * 自动更新弹窗决策（纯函数，Node 可测）：
+ * - 用户已对同一指纹点过「稍后再说」且在 24h 内 → `snoozed`（新版本/新 updateId 立刻打破静默）；
+ * - 当前对话正在生成或等待审批 → `defer-busy`（延后到空闲再弹，不打断干活）；
+ * - 其余情况 → `prompt` 立即主动弹出统一更新弹窗。
+ */
+export function shouldAutoPromptUpdate(params: {
+  offer: UnifiedUpdateOffer;
+  snooze?: UpdatePromptSnooze | null;
+  now?: number;
+  conversationBusy?: boolean;
+}): 'prompt' | 'defer-busy' | 'snoozed' {
+  const now = params.now ?? Date.now();
+  const fp = updateOfferFingerprint(params.offer);
+  if (
+    params.snooze &&
+    params.snooze.fingerprint === fp &&
+    now - params.snooze.dismissedAt < AUTO_UPDATE_SNOOZE_MS
+  ) {
+    return 'snoozed';
+  }
+  if (params.conversationBusy) {
+    return 'defer-busy';
+  }
+  return 'prompt';
+}
+
 export async function fetchLatestAppRelease(options?: {
   urls?: readonly string[];
   fetchImpl?: typeof fetch;
@@ -266,26 +308,55 @@ export async function fetchLatestAppRelease(options?: {
 }): Promise<AppReleaseManifest | null> {
   const urls = options?.urls ?? APP_RELEASE_MANIFEST_URLS;
   const fetchImpl = options?.fetchImpl ?? fetch;
-  const timeoutMs = options?.timeoutMs ?? 8_000;
+  const timeoutMs = options?.timeoutMs ?? 3_500;
+  if (urls.length === 0) return null;
 
-  for (const baseUrl of urls) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    try {
+  // 并行竞速所有镜像源：任一源返回合法清单立即 resolve 并中止其余请求，最坏耗时从 16s 压到 3.5s
+  return await new Promise<AppReleaseManifest | null>((resolve) => {
+    let settled = false;
+    let remaining = urls.length;
+    const controllers: AbortController[] = [];
+
+    const finish = (value: AppReleaseManifest | null): void => {
+      if (settled) return;
+      settled = true;
+      for (const c of controllers) {
+        try {
+          c.abort();
+        } catch {
+          /* ignore */
+        }
+      }
+      resolve(value);
+    };
+
+    for (const baseUrl of urls) {
+      const controller = new AbortController();
+      controllers.push(controller);
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
       const sep = baseUrl.includes('?') ? '&' : '?';
-      const res = await fetchImpl(`${baseUrl}${sep}t=${Date.now()}`, {
-        signal: controller.signal as unknown as RequestInit['signal'],
-        headers: { Accept: 'application/json' },
-      });
-      if (!res.ok) continue;
-      const json = await res.json();
-      const parsed = parseAppReleaseManifest(json);
-      if (parsed) return parsed;
-    } catch {
-      // 尝试下一个镜像源
-    } finally {
-      clearTimeout(timer);
+      void (async () => {
+        try {
+          const res = await fetchImpl(`${baseUrl}${sep}t=${Date.now()}`, {
+            signal: controller.signal as unknown as RequestInit['signal'],
+            headers: { Accept: 'application/json' },
+          });
+          if (!res.ok) return;
+          const json = await res.json();
+          const parsed = parseAppReleaseManifest(json);
+          if (parsed) {
+            finish(parsed);
+          }
+        } catch {
+          // 忽略单源失败，等其余镜像源
+        } finally {
+          clearTimeout(timer);
+          remaining -= 1;
+          if (remaining <= 0 && !settled) {
+            finish(null);
+          }
+        }
+      })();
     }
-  }
-  return null;
+  });
 }

@@ -496,6 +496,18 @@ export async function streamChat(
     }
   }
 
+  // 兼容不支持 reasoning_effort 参数的第三方 OpenAI 兼容网关：若返回 400 且明确提及该字段则自动剥离重试一次
+  if (
+    http.status === 400 &&
+    body.reasoning_effort !== undefined &&
+    /reasoning_effort/i.test(http.errorText ?? '') &&
+    !options.signal?.aborted
+  ) {
+    delete body.reasoning_effort;
+    buffer = '';
+    http = await runSse();
+  }
+
   if (http.status < 200 || http.status >= 300) {
     if (http.status === 0 && options.signal?.aborted) {
       throw new LightRequestError('canceled', LIGHT_ERROR_HINTS.canceled);

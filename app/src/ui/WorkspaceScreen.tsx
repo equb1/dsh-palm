@@ -363,7 +363,7 @@ export function WorkspaceScreen(): React.ReactElement {
         )}
 
         <Text style={styles.footnote}>
-          快速模式使用固定工作区 `/workspace`；完整模式与电脑宿主支持多工作区创建、重命名、移除及置顶/分组/排序。
+          默认使用 `/workspace`；启用本地运行环境或连接电脑宿主后，支持多工作区创建、重命名、移除及置顶/分组/排序。
         </Text>
       </ScrollView>
     </View>

@@ -1,7 +1,9 @@
 import React from 'react';
 import {
   Alert,
+  Animated,
   Clipboard,
+  Easing,
   findNodeHandle,
   Image,
   Linking,
@@ -1733,23 +1735,70 @@ const MarkdownBlock = React.memo(function MarkdownBlock({
 const EMPTY_TAIL_SPANS: TailFadeSpan[] = [];
 const EMPTY_BLOCKS: BlockItem[] = [];
 
+const StreamBlockFloatIn = React.memo(function StreamBlockFloatIn({
+  animate,
+  children,
+}: {
+  animate: boolean;
+  children: React.ReactElement;
+}): React.ReactElement {
+  const shouldPlay = React.useRef(Boolean(animate)).current;
+  const progress = React.useRef(new Animated.Value(shouldPlay ? 0 : 1)).current;
+
+  React.useEffect(() => {
+    if (!shouldPlay) return;
+    const anim = Animated.timing(progress, {
+      toValue: 1,
+      duration: 210,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    });
+    anim.start();
+    return () => anim.stop();
+  }, [progress, shouldPlay]);
+
+  if (!shouldPlay) return children;
+  const translateY = progress.interpolate({
+    inputRange: [0, 1],
+    outputRange: [6, 0],
+  });
+  return (
+    <Animated.View style={{ opacity: progress, transform: [{ translateY }] }}>
+      {children}
+    </Animated.View>
+  );
+});
+
 const MarkdownSectionList = React.memo(function MarkdownSectionList({
   blocks,
   selectable,
   tailSpans = EMPTY_TAIL_SPANS,
   fontScale,
   selectionResetKey,
+  animateNewBlocks = false,
 }: {
   blocks: BlockItem[];
   selectable: boolean;
   tailSpans?: TailFadeSpan[];
   fontScale: number;
   selectionResetKey?: number;
+  animateNewBlocks?: boolean;
 }): React.ReactElement | null {
   const sections = React.useMemo(
     () => groupBlocksForContinuousSelection(blocks, tailSpans),
     [blocks, tailSpans],
   );
+  // 记录此前已挂载的最大 section 索引：只让真正新追加在末尾的块播放一次浮现动画，
+  // 杜绝思考穿插或 splitStableMarkdown 边界迁移导致上方旧正文/代码块重复播放入场动画。
+  const seenSectionCountRef = React.useRef(sections.length);
+  const prevSeenCount = seenSectionCountRef.current;
+  React.useEffect(() => {
+    if (sections.length > seenSectionCountRef.current) {
+      seenSectionCountRef.current = sections.length;
+    } else if (sections.length === 0) {
+      seenSectionCountRef.current = 0;
+    }
+  }, [sections.length]);
   if (sections.length === 0) return null;
   return (
     <>
@@ -1761,12 +1810,16 @@ const MarkdownSectionList = React.memo(function MarkdownSectionList({
             selectable={selectable}
           />
         ) : (
-          <MarkdownBlock
+          <StreamBlockFloatIn
             key={`block-${idx}-${section.block.type}`}
-            block={section.block}
-            tailSpans={section.tailSpans}
-            fontScale={fontScale}
-          />
+            animate={animateNewBlocks && idx >= prevSeenCount}
+          >
+            <MarkdownBlock
+              block={section.block}
+              tailSpans={section.tailSpans}
+              fontScale={fontScale}
+            />
+          </StreamBlockFloatIn>
         ),
       )}
     </>
@@ -1803,7 +1856,7 @@ function MarkdownViewImpl({
     () => (turnId || streamKey || onSettled ? { turnId, streamKey, onSettled } : undefined),
     [onSettled, streamKey, turnId],
   );
-  const { text: visibleText, tailSpans } = useFlowingText(
+  const { text: visibleText, flowing, tailSpans } = useFlowingText(
     text,
     activeStreaming,
     streamMeta,
@@ -1850,6 +1903,7 @@ function MarkdownViewImpl({
           tailSpans={tailSpans}
           fontScale={fontScale}
           selectionResetKey={selectionResetKey}
+          animateNewBlocks={flowing}
         />
       </View>
     </MarkdownStylesContext.Provider>

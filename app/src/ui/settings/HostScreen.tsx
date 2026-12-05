@@ -49,17 +49,19 @@ export function HostScreen({ onClose }: { onClose: () => void }): React.ReactEle
       </View>
 
       <SmoothKeyboardAvoid style={styles.body}>
-        <ScrollView contentContainerStyle={styles.scroll}>
+        <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
           <View style={styles.card}>
             <Text style={styles.cardTitle}>宿主</Text>
             <View style={styles.kv}>
-              <Text style={styles.k}>引擎</Text>
+              <Text style={styles.k}>运行环境</Text>
               <Text style={styles.v}>
                 {state.engineKind === 'light'
-                  ? '快速模式（本机）'
-                  : state.engineKind === 'remote'
-                    ? '远程宿主'
-                    : '—'}
+                  ? '本机常规对话'
+                  : state.engineKind === 'proot'
+                    ? '本地运行环境'
+                    : state.engineKind === 'remote'
+                      ? '远程电脑宿主'
+                      : '—'}
               </Text>
             </View>
             <View style={styles.kv}>

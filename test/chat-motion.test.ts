@@ -14,7 +14,16 @@ import {
   computeSendScrollPlan,
   shouldUpdateJumpIndicator,
 } from '../app/src/ui/chat/sendMotion';
-import { CHUNK_FADE_DURATION_MS } from '../app/src/ui/streaming/reveal';
+import {
+  fluidTickerText,
+  THINKING_FLUID_CUT_STEP,
+  THINKING_LIVE_SOFT_MAX_CHARS,
+} from '../app/src/ui/chat/thinkingTickerLogic';
+import {
+  CHUNK_FADE_DURATION_MS,
+  safeMarkdownRevealIndex,
+  stepVelocityReveal,
+} from '../app/src/ui/streaming/reveal';
 
 describe('会话详情页统一交互动效（Antigravity / Codex 对齐）', () => {
   it('shouldTransitionTickerLine：同行增量追加不触发切行动画，换句或切换思路行才触发垂直滑移', () => {
@@ -166,5 +175,37 @@ describe('会话详情页统一交互动效（Antigravity / Codex 对齐）', ()
     });
     assert.equal(patchCount, 1, '重复的 approval.resolved 回执不应触发额外重渲染');
     unsub();
+  });
+
+  it('stepVelocityReveal 对突发大块正文平稳节拍释放，绝不 1 帧砸出全文，并支持 Markdown 边界防闪', () => {
+    const burst = '这是一段突发到达的较长正文回复。'.repeat(25); // ~400 字
+    let state = { cursor: 0, velocity: 0 };
+    const cursors: number[] = [];
+    for (let i = 0; i < 6; i += 1) {
+      state = stepVelocityReveal(state, burst.length, 16, {
+        lagSec: 0.30,
+        minRate: 48,
+        maxRate: 460,
+        sourceText: burst,
+      });
+      cursors.push(state.cursor);
+    }
+    // 首帧亚字符平滑起步且远未在 1 帧内全吐，6 帧内持续柔和递增
+    assert.ok(cursors[0]! > 0 && cursors[0]! < 20, `首帧释放异常: ${cursors[0]}`);
+    assert.ok(Math.floor(cursors[5]!) > 0 && cursors[5]! > cursors[0]! && cursors[5]! < burst.length);
+    // 避开孤立半截 Markdown 标记
+    const mdText = 'hello **world**';
+    assert.equal(safeMarkdownRevealIndex(mdText, 7, 0), 6);
+  });
+
+  it('长思考 fluidTickerText 保持 O(1) 有界窗口，20000 字长思考不膨胀重排', () => {
+    const longThinking = Array.from({ length: 800 }, (_, i) => `第 ${i + 1} 步分析模块依赖与边界条件`).join('\n');
+    assert.ok(longThinking.length > 14000);
+    const windowed = fluidTickerText(longThinking, THINKING_LIVE_SOFT_MAX_CHARS);
+    assert.ok(
+      windowed.length <= THINKING_LIVE_SOFT_MAX_CHARS + THINKING_FLUID_CUT_STEP,
+      `窗口超限: ${windowed.length}`,
+    );
+    assert.ok(windowed.includes('第 800 步'));
   });
 });

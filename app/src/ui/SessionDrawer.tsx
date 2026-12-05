@@ -59,50 +59,31 @@ function maskPhone(raw: string): string {
   return raw;
 }
 
-/** 统一会话来源与引擎徽标：电脑 / 完整 / 轻（单一高质感胶囊，无 Emoji 冲突） */
+/** 会话来源徽标：单模式体验下普通本机会话不额外打标，仅区分远程「电脑」与「待同步」异常态 */
 function SessionEngineBadge({
   source,
   link,
 }: {
   source: SessionSource;
   link?: ConversationLink;
-}): React.ReactElement {
+}): React.ReactElement | null {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
   const isComputer = source === 'computer';
-  // 轻出身临时跑完整 → 「完整·临时」；自动回轻失败 → 「完整·待回轻」；回轻后恢复「轻」。
   const tag = isComputer ? null : engineTagForLink(link);
-  const isFull = isComputer
-    ? false
-    : tag
-      ? tag.side === 'full'
-      : link?.activeSide === 'full' || source === 'phone-proot';
   const pendingReturn = tag?.pendingReturn === true;
 
-  const bg = isComputer
-    ? palette.blueSoft
-    : pendingReturn
-      ? palette.warnSoft
-      : isFull
-        ? palette.violetSoft
-        : palette.glassStrong;
-  const fg = isComputer
-    ? palette.blue
-    : pendingReturn
-      ? palette.warn
-      : isFull
-        ? palette.violet
-        : palette.textDim;
-  const hasLinkedPair = Boolean(link && link.lightSessionId && link.fullSessionId);
-  const icon: BrandIconName = isComputer ? 'laptop' : isFull ? 'box' : 'zap';
-  const label = isComputer
-    ? '电脑'
-    : (tag?.label ?? (isFull ? (hasLinkedPair ? '完整·互通' : '完整') : hasLinkedPair ? '快速·互通' : '快速'));
+  if (!isComputer && !pendingReturn) return null;
+
+  const bg = isComputer ? palette.blueSoft : palette.warnSoft;
+  const fg = isComputer ? palette.blue : palette.warn;
+  const icon: BrandIconName = isComputer ? 'laptop' : 'box';
+  const label = isComputer ? '电脑' : '待同步';
 
   return (
     <View style={[styles.tag, { backgroundColor: bg, flexDirection: 'row', alignItems: 'center', gap: 3 }]}>
       <BrandIcon name={icon} size={10} color={fg} />
-      <Text style={[styles.tagText, { color: fg, fontWeight: isComputer || isFull ? '600' : '400' }]}>
+      <Text style={[styles.tagText, { color: fg, fontWeight: '600' }]}>
         {label}
       </Text>
     </View>
@@ -475,7 +456,7 @@ export function SessionDrawer({
                 }
               }}
             >
-              <Text style={styles.menuItem}>在快速模式继续（摘要交接）</Text>
+              <Text style={styles.menuItem}>复制上下文以常规对话继续</Text>
             </Pressable>
           ) : null}
           {currentSource === 'computer' ? (
@@ -485,7 +466,7 @@ export function SessionDrawer({
                 onClose();
                 Alert.alert(
                   '在手机继续',
-                  '把电脑会话的历史摘要复制到手机快速模式，之后两边各自独立；电脑侧不再回写。',
+                  '把电脑会话的历史摘要复制到手机继续，之后两边各自独立；电脑侧不再回写。',
                   [
                     { text: '取消', style: 'cancel' },
                     {
@@ -605,7 +586,7 @@ export function SessionDrawer({
             onPress={() => {
               Alert.alert(
                 '断开电脑连接',
-                `当前已连接至电脑 (${state.remoteHost?.name || '电脑主机'})\n是否断开并切回手机快速模式？`,
+                `当前已连接至电脑 (${state.remoteHost?.name || '电脑主机'})\n是否断开并切回手机本地对话？`,
                 [
                   { text: '取消', style: 'cancel' },
                   {
@@ -631,7 +612,7 @@ export function SessionDrawer({
                 <View style={styles.onlineDot} />
               </View>
               <Text style={styles.hostBannerSubConnected} numberOfLines={1}>
-                点击断开电脑 · 切回手机快速模式
+                点击断开电脑 · 切回手机本地对话
               </Text>
             </View>
             <BrandIcon name="close" size={14} color={palette.textFaint} />
@@ -1048,27 +1029,6 @@ export function SessionDrawer({
             ) : null}
           </ScrollView>
         ) : null}
-
-        <Pressable
-          accessibilityRole="switch"
-          accessibilityLabel="自动选择引擎"
-          accessibilityState={{ checked: state.autoRoute }}
-          onPress={() => {
-            setMenuFor(null);
-            store.setAutoRoute(!state.autoRoute);
-          }}
-          style={({ pressed }) => [styles.autoRouteRow, pressed && styles.accountPressed]}
-        >
-          <View style={{ flex: 1 }}>
-            <Text style={styles.autoRouteLabel}>自动选择引擎</Text>
-            <Text style={styles.autoRouteHint}>代码 / 后台 / pptx 自动走完整模式</Text>
-          </View>
-          <View style={[styles.autoRoutePill, state.autoRoute && styles.autoRoutePillOn]}>
-            <Text style={[styles.autoRouteValue, state.autoRoute && styles.autoRouteValueOn]}>
-              {state.autoRoute ? '开' : '关'}
-            </Text>
-          </View>
-        </Pressable>
 
         <ScrollView
           style={styles.listScroll}

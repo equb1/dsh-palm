@@ -17,9 +17,9 @@ export const CHAT_MOTION_DURATION = {
   /** 动作卡入场微停顿，让前一步思考/工具先落定 */
   cardDelay: 70,
   /** 思考结束后的从容留白停顿（让流体窗滚完尾字再收起） */
-  thinkingDwell: 260,
+  thinkingDwell: 240,
   /** 思考 3 行窗结束后的从容收起时长 */
-  thinkingCollapse: 280,
+  thinkingCollapse: 260,
   /** 工具运行完成（✓ / ×）温和定格时长 */
   toolSettle: 260,
   /** 顶栏横幅（引擎切换/只读/计划/报错）滑展收起 */
@@ -55,23 +55,23 @@ export function computeStepRelayTiming(
 ): StepRelayTiming {
   if (nextKind === 'tool') {
     if (prevKind === 'thinking') {
-      return { delayMs: 120, durationMs: 280, translateY: 8 };
+      return { delayMs: 110, durationMs: 270, translateY: 7 };
     }
     if (prevKind === 'tool') {
-      return { delayMs: 60, durationMs: 240, translateY: 6 };
+      return { delayMs: 55, durationMs: 230, translateY: 5 };
     }
-    return { delayMs: 40, durationMs: 240, translateY: 6 };
+    return { delayMs: 40, durationMs: 230, translateY: 5 };
   }
   if (nextKind === 'thinking') {
     if (prevKind === 'tool') {
-      return { delayMs: 100, durationMs: 280, translateY: 8 };
+      return { delayMs: 95, durationMs: 265, translateY: 7 };
     }
     if (prevKind === 'thinking') {
-      return { delayMs: 110, durationMs: 280, translateY: 8 };
+      return { delayMs: 100, durationMs: 265, translateY: 7 };
     }
-    return { delayMs: 0, durationMs: 250, translateY: 6 };
+    return { delayMs: 0, durationMs: 240, translateY: 5 };
   }
-  return { delayMs: 40, durationMs: 240, translateY: 6 };
+  return { delayMs: 40, durationMs: 230, translateY: 5 };
 }
 
 /**

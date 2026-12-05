@@ -13,7 +13,7 @@ import { EngineProtocolError } from '../../lib/client';
 import { computeSessionMetrics } from '../../lib/usageMetrics';
 import { loadAccountToken } from '../../lib/accountToken';
 import { AttachmentPathError, promptWithFiles } from '../../lib/attachments/prompt';
-import { listProviderModels } from './catalog';
+import { listProviderModels, resolveLightModelReasoning } from './catalog';
 import { isDeepSeekEndpoint } from './deepseekCaps';
 import {
   PROTOCOL_VERSION,
@@ -949,6 +949,26 @@ export class LightHost {
         const catalog = await this.modelCatalog();
         let currentId = this.options.model.model;
         let models: ModelOption[];
+        const decorate = (
+          id: string,
+          name: string,
+          description: string,
+          providerName?: string,
+        ): ModelOption => {
+          const reasoning = resolveLightModelReasoning({
+            modelId: id,
+            baseURL: this.options.model.baseURL,
+          });
+          return {
+            provider: this.providerId(),
+            providerName: providerName ?? this.options.model.providerName ?? 'DeepSeek',
+            id,
+            name,
+            description,
+            ...(reasoning.efforts ? { efforts: reasoning.efforts } : {}),
+            ...(reasoning.defaultEffort ? { defaultEffort: reasoning.defaultEffort } : {}),
+          };
+        };
         if (catalog.length > 0) {
           models = catalog.slice();
           // 如果当前是占位符 deepseek-chat 且不在目录里，自动对齐到目录第一项
@@ -956,33 +976,28 @@ export class LightHost {
             currentId = models[0]!.id;
             this.options.model.model = currentId;
           } else if (!models.some((item) => item.id === currentId)) {
-            models.push({
-              provider: this.providerId(),
-              providerName: this.options.model.providerName ?? '快速模式',
-              id: currentId,
-              name: currentId,
-              description: '当前自定义模型',
-            });
+            models.push(decorate(currentId, currentId, '当前自定义模型'));
           }
         } else {
-          models = [
-            {
-              provider: this.providerId(),
-              providerName: this.options.model.providerName ?? '快速模式',
-              id: currentId,
-              name: currentId,
-              description: '快速模式当前使用的模型',
-            },
-          ];
+          models = [decorate(currentId, currentId, '当前使用的模型')];
+        }
+        const activeOption = models.find((item) => item.id === currentId) ?? models[0];
+        const activeEfforts = activeOption?.efforts ?? [];
+        const currentEffort = this.options.model.reasoningEffort;
+        const resolvedEffort =
+          currentEffort &&
+          (activeEfforts.length === 0 || activeEfforts.some((entry) => entry.id === currentEffort))
+            ? currentEffort
+            : activeOption?.defaultEffort;
+        if (resolvedEffort && !this.options.model.reasoningEffort) {
+          this.options.model.reasoningEffort = resolvedEffort;
         }
         return {
           models,
           default: {
             provider: this.providerId(),
             model: currentId,
-            ...(this.options.model.reasoningEffort
-              ? { reasoningEffort: this.options.model.reasoningEffort }
-              : {}),
+            ...(resolvedEffort ? { reasoningEffort: resolvedEffort } : {}),
           },
         };
       },
@@ -1635,20 +1650,32 @@ export class LightHost {
    */
   private async modelCatalog(): Promise<ModelOption[]> {
     const config = this.options.model;
-    if (!config.authToken) return [];
+    const canFetchWithKey = Boolean(config.apiKey && isDeepSeekEndpoint(config.baseURL));
+    if (!config.authToken && !canFetchWithKey) return [];
     const now = this.now();
     if (this.catalogCache && now - this.catalogCache.at < 5 * 60_000) return this.catalogCache.models;
     const catalog = await listProviderModels({
       baseURL: config.baseURL,
-      authToken: config.authToken,
+      ...(config.authToken ? { authToken: config.authToken } : { apiKey: config.apiKey }),
     });
-    const models: ModelOption[] = catalog.map((item) => ({
-      provider: this.providerId(),
-      providerName: config.providerName ?? 'DeepSeek 账号',
-      id: item.id,
-      name: item.name ?? item.id,
-      description: 'DeepSeek 账号模型目录',
-    }));
+    const models: ModelOption[] = catalog.map((item) => {
+      const reasoning = resolveLightModelReasoning({
+        modelId: item.id,
+        modelName: item.name,
+        baseURL: config.baseURL,
+        ...(item.efforts ? { serverEfforts: item.efforts } : {}),
+        ...(item.defaultEffort ? { serverDefaultEffort: item.defaultEffort } : {}),
+      });
+      return {
+        provider: this.providerId(),
+        providerName: config.providerName ?? 'DeepSeek',
+        id: item.id,
+        name: item.name ?? item.id,
+        description: config.authToken ? 'DeepSeek 账号模型目录' : 'DeepSeek 模型目录',
+        ...(reasoning.efforts ? { efforts: reasoning.efforts } : {}),
+        ...(reasoning.defaultEffort ? { defaultEffort: reasoning.defaultEffort } : {}),
+      };
+    });
     this.catalogCache = { at: now, models };
     return models;
   }

@@ -16,7 +16,6 @@ import type { AttachmentKind } from '../lib/attachments/types';
 import { store, useStore } from './useStore';
 import { IconButton } from './parts';
 import {
-  BottomSheet,
   BrandIcon,
   BrandMark,
   EmptyState,
@@ -97,7 +96,6 @@ export function HomeScreen(): React.ReactElement {
   const [activeCapabilityId, setActiveCapabilityId] = React.useState<string | null>(null);
   const [localFocusNonce, setLocalFocusNonce] = React.useState(0);
   const [drawer, setDrawer] = React.useState(false);
-  const [modeSheetOpen, setModeSheetOpen] = React.useState(false);
   const lastVoiceSeqRef = React.useRef(state.voiceResult?.seq ?? 0);
 
   React.useEffect(() => {
@@ -216,37 +214,33 @@ export function HomeScreen(): React.ReactElement {
   const presets = state.caps?.presets ?? [];
   const preset = presets.find((p) => p.id === state.draftPresetId) ?? presets[0];
   const activeModel = state.defaultModel;
-  const activeModelOption = state.models.find(
-    (m) => m.provider === activeModel?.provider && m.id === activeModel?.model
-  );
-  const effortName = activeModelOption?.efforts?.find(
-    (e) => e.id === (activeModel?.reasoningEffort ?? activeModelOption?.defaultEffort)
-  )?.name;
+  const activeModelOption =
+    state.models.find((m) => m.provider === activeModel?.provider && m.id === activeModel?.model) ??
+    state.models.find((m) => activeModel?.model && m.id === activeModel.model);
+  const rawEffortId = activeModel?.reasoningEffort ?? activeModelOption?.defaultEffort;
+  const effortName =
+    activeModelOption?.efforts?.find((e) => e.id === rawEffortId)?.name ??
+    (rawEffortId ? rawEffortId.charAt(0).toUpperCase() + rawEffortId.slice(1) : undefined);
   const modelLabel = `${(activeModelOption?.name ?? activeModel?.model ?? '模型').replace(/^DeepSeek-?/i, '')}${
     effortName ? ' · ' + effortName : ''
   }`;
   const hasText = draft.trim().length > 0;
 
-  // 首装解压 + 完整引擎冷启动有 10 多秒，这段时间首页别只显示"未连接"
+  // 首装解压 + 本地运行环境按需启动期间展示顶部状态胶囊；常规待机完全无感，不暴露模式切换
   const engine = state.engine;
   const booting = engine.mode === 'starting-proot';
   const bootHost = engine.host ?? state.host;
   const bootPct = engine.progress > 0 ? engine.progress : (bootHost?.progress ?? 0);
-  const bootLabel = bootHost?.phase
-    ? bootHost.phase + (bootPct > 0 && bootPct < 100 ? ` ${bootPct}%` : '')
-    : '完整模式启动中';
-  // 连电脑宿主也走 mode=full（REMOTE_ATTACHED），顶栏要按 link 区分「电脑 / 完整」
   const remoteLink = engine.link === 'remote';
-  const modeLabel = booting
+  const runtimeActive = !remoteLink && engine.mode === 'full';
+  const showRuntimePill = booting || remoteLink || runtimeActive;
+  const runtimePillLabel = booting
     ? bootPct > 0 && bootPct < 100
-      ? `启动中 ${bootPct}%`
-      : '启动中'
+      ? `本地运行环境 ${bootPct}%`
+      : '加载本地运行环境'
     : remoteLink
       ? '电脑'
-      : engine.mode === 'full'
-        ? '完整'
-        : '快速';
-  const modeIsFull = !remoteLink && engine.mode === 'full';
+      : '本地运行环境';
   const readiness = modelReadiness({
     accountStatus: state.account?.status,
     credentials: state.credentials,
@@ -275,18 +269,6 @@ export function HomeScreen(): React.ReactElement {
       : state.conn === 'reconnecting' || booting
         ? palette.warn
         : palette.danger;
-  const connLabel =
-    booting
-      ? bootLabel
-      : state.conn === 'connected'
-        ? connectedWithoutModel
-          ? `${state.caps?.host.name ?? '已连接'} · 未配置模型`
-          : (state.caps?.host.name ?? '已连接')
-        : state.conn === 'reconnecting'
-          ? '重连中'
-          : state.conn === 'connecting'
-            ? '连接中'
-            : '未连接';
 
   const executeHomeCommand = (command: CommandDef): void => {
     if (command.disabled) {
@@ -407,23 +389,39 @@ export function HomeScreen(): React.ReactElement {
           </Pressable>
         </View>
         <View style={styles.rightActions}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={`运行模式：${modeLabel}`}
-            onPress={() => setModeSheetOpen(true)}
-            style={({ pressed }) => [styles.modePill, pressed && { opacity: 0.75 }]}
-          >
-            <View style={[styles.modeDot, { backgroundColor: connColor }]} />
-            <BrandIcon
-              name={booting ? 'loader' : remoteLink ? 'laptop' : modeIsFull ? 'box' : 'zap'}
-              size={14}
-              color={modeIsFull || remoteLink ? palette.text : palette.blue}
-            />
-            <Text style={[styles.modeText, (modeIsFull || remoteLink) && { color: palette.text }]}>
-              {booting ? modeLabel : `${modeLabel}模式`}
-            </Text>
-          </Pressable>
-          <IconButton icon="settings" label="设置" onPress={() => void store.openSettings()} />
+          {showRuntimePill ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`当前环境：${runtimePillLabel}`}
+              onPress={() => {
+                Keyboard.dismiss();
+                if (remoteLink) {
+                  store.openConnectModal();
+                } else {
+                  store.openSettingsPage('engine');
+                }
+              }}
+              style={({ pressed }) => [styles.modePill, pressed && { opacity: 0.75 }]}
+            >
+              <View style={[styles.modeDot, { backgroundColor: connColor }]} />
+              <BrandIcon
+                name={booting ? 'loader' : remoteLink ? 'laptop' : 'box'}
+                size={13}
+                color={booting ? palette.blue : palette.text}
+              />
+              <Text style={[styles.modeText, !booting && { color: palette.text }]}>
+                {runtimePillLabel}
+              </Text>
+            </Pressable>
+          ) : null}
+          <IconButton
+            icon="settings"
+            label="设置"
+            onPress={() => {
+              Keyboard.dismiss();
+              void store.openSettings();
+            }}
+          />
         </View>
       </View>
 
@@ -431,7 +429,10 @@ export function HomeScreen(): React.ReactElement {
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="配置账号或模型"
-          onPress={() => store.openSettingsPage(readiness.providerName ? 'providers' : 'account')}
+          onPress={() => {
+            Keyboard.dismiss();
+            store.openSettingsPage(readiness.providerName ? 'providers' : 'account');
+          }}
           style={styles.lightSetup}
         >
           <Text style={styles.lightSetupText}>{modelSetupText}</Text>
@@ -580,90 +581,6 @@ export function HomeScreen(): React.ReactElement {
         />
       </SmoothKeyboardAvoid>
       </Animated.View>
-
-      <BottomSheet
-        visible={modeSheetOpen}
-        onClose={() => setModeSheetOpen(false)}
-        sheetStyle={styles.modeSheet}
-      >
-        <View style={styles.modeSheetHead}>
-          <View>
-            <Text style={styles.modeSheetTitle}>运行模式</Text>
-            <Text style={styles.modeSheetSub}>{connLabel}</Text>
-          </View>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="关闭运行模式"
-            onPress={() => setModeSheetOpen(false)}
-            style={styles.modeClose}
-          >
-            <BrandIcon name="close" size={16} color={palette.textDim} />
-          </Pressable>
-        </View>
-
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="快速模式"
-          accessibilityState={{ selected: engine.mode === 'light' }}
-          onPress={() => {
-            setModeSheetOpen(false);
-            if (engine.mode !== 'light') void store.switchEngine('light');
-          }}
-          style={[styles.modeRow, engine.mode === 'light' && styles.modeRowActive]}
-        >
-          <View style={[styles.modeIcon, { backgroundColor: palette.blueSoft }]}>
-            <BrandIcon name="zap" size={18} color={palette.blue} />
-          </View>
-          <View style={{ flex: 1, gap: 2 }}>
-            <Text style={styles.modeName}>快速模式</Text>
-            <Text style={styles.modeHint}>秒开、省电；问答、轻文档和附件引用</Text>
-          </View>
-          {engine.mode === 'light' ? <BrandIcon name="check" size={16} color={palette.blue} /> : null}
-        </Pressable>
-
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="完整模式"
-          accessibilityState={{ selected: modeIsFull }}
-          onPress={() => {
-            setModeSheetOpen(false);
-            if (!modeIsFull) void store.switchEngine('full');
-          }}
-          style={[styles.modeRow, modeIsFull && styles.modeRowActive]}
-        >
-          <View style={[styles.modeIcon, { backgroundColor: palette.glassStrong }]}>
-            <BrandIcon name="box" size={18} color={palette.textDim} />
-          </View>
-          <View style={{ flex: 1, gap: 2 }}>
-            <Text style={styles.modeName}>完整模式</Text>
-            <Text style={styles.modeHint}>Python / Linux / Office 编辑；首次启动稍慢</Text>
-          </View>
-          {modeIsFull ? <BrandIcon name="check" size={16} color={palette.blue} /> : null}
-        </Pressable>
-
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={remoteLink ? '已连接电脑宿主' : '连接电脑宿主'}
-          onPress={() => {
-            setModeSheetOpen(false);
-            store.openConnectModal();
-          }}
-          style={[styles.modeRow, remoteLink && styles.modeRowActive]}
-        >
-          <View style={[styles.modeIcon, { backgroundColor: palette.glassStrong }]}>
-            <BrandIcon name="laptop" size={18} color={palette.textDim} />
-          </View>
-          <View style={{ flex: 1, gap: 2 }}>
-            <Text style={styles.modeName}>{remoteLink ? '电脑宿主（已连接）' : '连接电脑宿主'}</Text>
-            <Text style={styles.modeHint} numberOfLines={2}>
-              {remoteLink
-                ? `${state.remoteHost?.name ?? '电脑'} · ${state.remoteHost?.url ?? ''}`
-                : '同一 Wi-Fi 扫描或手填地址，用电脑上的 dsh'}
-            </Text>
-          </View>
-          {remoteLink ? <BrandIcon name="check" size={16} color={palette.blue} /> : null}
-        </Pressable>
-      </BottomSheet>
 
       <SessionDrawer
         visible={drawer}

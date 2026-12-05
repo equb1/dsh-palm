@@ -37,7 +37,7 @@ export function TtsSetupModal({ visible }: { visible: boolean }): React.ReactEle
             <BrandIcon name="key" size={14} color={c.blue} />
             <Text style={styles.bulletText}>
               <Text style={styles.bulletBold}>无需单独买语音 Key：</Text>
-              朗读直接复用你的标准 DeepSeek API Key（sk-...），配置一次后快速模式与完整模式自动同步。
+              朗读直接复用你的标准 DeepSeek API Key（sk-...），配置一次后全应用自动同步。
             </Text>
           </View>
           <View style={styles.bulletRow}>

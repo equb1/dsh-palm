@@ -2,6 +2,7 @@ import React from 'react';
 import { Alert, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { store, useStore } from './useStore';
+import { fullModuleLeaseCount } from '../state/fullRuntimeModule';
 import { Btn, IconButton } from './parts';
 import { SmoothKeyboardAvoid, useKeyboardScrollAssist } from './SmoothKeyboardAvoid';
 import { font, radius, space, topInset, useTheme, useThemedStyles, type Theme } from './theme';
@@ -21,9 +22,9 @@ import {
  */
 
 const PREWARM_TIERS = [
-  { id: 'trigger' as const, label: '触发式' },
-  { id: 'smart' as const, label: '智能预热' },
-  { id: 'always' as const, label: '常备' },
+  { id: 'trigger' as const, label: '按需自动' },
+  { id: 'smart' as const, label: '智能预加载' },
+  { id: 'always' as const, label: '保持常驻' },
 ];
 
 export function EngineScreen({ onClose }: { onClose: () => void }): React.ReactElement {
@@ -39,15 +40,20 @@ export function EngineScreen({ onClose }: { onClose: () => void }): React.ReactE
   const hostStarting = host?.engine === 'starting';
   const hostFailed = host?.engine === 'failed' || host?.bridge === 'failed';
   const progress = host?.progress ?? 0;
+  const leaseCount = fullModuleLeaseCount(state.fullModule);
 
   const engineLabel =
     engine.mode === 'starting-proot'
-      ? `完整模式启动中 ${progress > 0 ? progress + '%' : ''}`.trim()
-      : engine.mode === 'full'
-        ? engine.link === 'proot'
-          ? '完整模式（本机）'
-          : '远程宿主'
-        : '快速模式（默认）';
+      ? `正在加载本地运行环境 ${progress > 0 ? progress + '%' : ''}`.trim()
+      : engine.link === 'remote'
+        ? '已连接远程电脑'
+        : hostReady
+          ? leaseCount > 0
+            ? `运行中（${leaseCount} 个活跃任务）`
+            : state.prewarmTier === 'always'
+              ? '常驻就绪'
+              : '空闲冷却（2 分钟后自动卸载）'
+          : '未加载（按需自动唤醒）';
 
   React.useEffect(() => {
     if (!hostAvailable) return;
@@ -59,14 +65,20 @@ export function EngineScreen({ onClose }: { onClose: () => void }): React.ReactE
   }, [hostStarting]);
 
   const primary = (() => {
-    if (engine.mode === 'full') {
-      return { label: '切回快速模式', action: () => void store.switchEngine('light') };
-    }
     if (hostReady || engine.prootWarm) {
-      return { label: '切到完整模式', action: () => void store.switchEngine('full') };
+      return {
+        label: '立即释放内存（卸载本地运行环境）',
+        action: () => void store.reclaimProot('manual'),
+      };
+    }
+    if (hostStarting || engine.mode === 'starting-proot') {
+      return {
+        label: `正在加载${progress > 0 ? ` ${progress}%` : ''}…`,
+        action: () => void store.refreshHost(),
+      };
     }
     return {
-      label: hostStarting ? `启动中${progress > 0 ? ` ${progress}%` : ''}…` : '预热完整模式',
+      label: '预加载本地运行环境',
       action: () => void store.warmLocalHost(),
     };
   })();
@@ -107,15 +119,24 @@ export function EngineScreen({ onClose }: { onClose: () => void }): React.ReactE
     : hostFailed
       ? '出错'
       : hostStarting || engine.mode === 'starting-proot'
-        ? '启动中'
-        : '已停止';
-  const ringSub = hostStarting && progress > 0 ? `${progress}%` : engine.mode === 'full' ? '完整模式' : '快速模式';
+        ? '加载中'
+        : '未加载';
+  const ringSub =
+    hostStarting && progress > 0
+      ? `${progress}%`
+      : hostReady
+        ? leaseCount > 0
+          ? `${leaseCount} 个活跃任务`
+          : state.prewarmTier === 'always'
+            ? '常驻待命'
+            : '冷却待释放'
+        : '零内存占用';
 
   return (
     <View style={styles.root}>
       <View style={styles.header}>
         <IconButton glyph="‹" label="返回设置" onPress={onClose} />
-        <Text style={styles.title}>本机引擎</Text>
+        <Text style={styles.title}>本地运行环境</Text>
         <View style={{ width: 36 }} />
       </View>
 
@@ -162,7 +183,7 @@ export function EngineScreen({ onClose }: { onClose: () => void }): React.ReactE
 
           {hostFailed ? (
             <View style={styles.failCard}>
-              <Text style={styles.failTitle}>完整模式没起来</Text>
+              <Text style={styles.failTitle}>本地运行环境启动失败</Text>
               <Text style={styles.failBody}>
                 {host?.error ?? host?.phase ?? '看日志确认是 rootfs、桥端口还是启动命令的问题。'}
               </Text>
@@ -180,17 +201,16 @@ export function EngineScreen({ onClose }: { onClose: () => void }): React.ReactE
           ) : null}
 
           <View style={styles.card}>
-            <Text style={styles.cardTitle}>操作</Text>
+            <Text style={styles.cardTitle}>模块生命周期</Text>
             <Text style={styles.hint}>
-              默认快速模式；完整模式只在手动切换或预热档位允许时启动。预热只 startHost，不会连接。
+              日常对话零开销直连；执行代码、终端、复杂文档编辑或深度计划时按需自动加载本地运行环境，任务结束空闲 2 分钟自动卸载释放内存。
             </Text>
             <Btn label={primary.label} onPress={primary.action} disabled={!hostAvailable} />
             <View style={styles.actions}>
               <Btn
-                label="停止 proot"
+                label={state.autoRoute ? '按需自动加载：开' : '按需自动加载：关'}
                 kind="ghost"
-                onPress={() => void store.reclaimProot('manual')}
-                disabled={!engine.prootWarm}
+                onPress={() => store.setAutoRoute(!state.autoRoute)}
                 style={{ flex: 1 }}
               />
               <Btn
@@ -203,7 +223,7 @@ export function EngineScreen({ onClose }: { onClose: () => void }): React.ReactE
             </View>
             <Btn label="安全模式重启（重置 profiles）" kind="ghost" onPress={safeRestart} />
 
-            <Text style={styles.label}>预热档位</Text>
+            <Text style={styles.label}>加载策略</Text>
             <View style={styles.actions}>
               {PREWARM_TIERS.map((tier) => (
                 <Btn
@@ -216,8 +236,8 @@ export function EngineScreen({ onClose }: { onClose: () => void }): React.ReactE
               ))}
             </View>
             <Text style={styles.hint}>
-              触发式（默认）= 只在点顶栏「完整」时启动；智能 = 充电且 WiFi 时后台预热；
-              常备 = 开机就预热（更耗电）。
+              按需自动（推荐）= 需要时自动加载、空闲 2 分钟自动释放内存；智能预加载 = 充电且 Wi-Fi 时提前准备；
+              保持常驻 = 始终驻留内存（更耗电）。
             </Text>
           </View>
 

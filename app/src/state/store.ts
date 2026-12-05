@@ -66,6 +66,17 @@ import {
   type EngineTarget,
   type PrewarmTier,
 } from './engineManager';
+import {
+  acquireFullModuleLease,
+  canUnmountFullModule,
+  clearAllFullModuleLeases,
+  createFullModuleState,
+  FULL_MODULE_UNMOUNT_COOLDOWN_MS,
+  fullModuleLeaseCount,
+  releaseFullModuleLease,
+  type FullModuleLeaseKind,
+  type FullModuleSnapshot,
+} from './fullRuntimeModule';
 import { routeNeedsFullPermission, routeTurn, type RouteTurnResult } from './router';
 import { isResolvedPlanTurn } from '../lib/planMode';
 import {
@@ -85,7 +96,7 @@ import {
   normalizeSetup,
   withFreshAccountToken,
 } from '../engine/light/config';
-import { listProviderModels } from '../engine/light/catalog';
+import { listProviderModels, resolveLightModelReasoning } from '../engine/light/catalog';
 import { ensureNotificationPermission, notifyEvent } from '../lib/notify';
 import { isAppActive } from '../lib/platform';
 import {
@@ -482,12 +493,14 @@ export interface AppState {
   engineKind: 'remote' | 'proot' | 'light' | null;
   /** EngineManager 快照：默认轻引擎，完整引擎按需切换 */
   engine: EngineSnapshot;
+  /** 本地执行能力模块租约与按需卸载状态（迈向单一统一模式） */
+  fullModule: FullModuleSnapshot;
   /** 预热档位：触发式（默认）/ 智能 / 常备，持久化在 ui-cache */
   prewarmTier: PrewarmTier;
   /** 轻引擎配置页是否打开（HomeScreen 的「配置轻引擎」入口） */
   lightSetupOpen: boolean;
-  /** 设置页直接落到的二级页（账号 / 模型与 API Key / 语音与朗读 / 轻引擎 / 保管库）；null = 设置首页 */
-  settingsRoute: 'account' | 'credentials' | 'providers' | 'voice' | 'light' | 'vault' | null;
+  /** 设置页直接落到的二级页（账号 / 模型与 API Key / 语音与朗读 / 本地运行环境 / 轻引擎 / 保管库）；null = 设置首页 */
+  settingsRoute: 'account' | 'credentials' | 'providers' | 'voice' | 'engine' | 'light' | 'vault' | null;
   /** 是否从首页/抽屉直达二级设置页；为 true 时返回直接退回首页而非设置主页 */
   settingsDirectEntry: boolean;
   /** 当前详情是另一个引擎的只读副本；null = 可发送 */
@@ -789,6 +802,7 @@ export class Store {
     modelSheetOpen: false,
     engineKind: null,
     engine: initialEngineState,
+    fullModule: createFullModuleState(),
     prewarmTier: initialEngineState.tier,
     lightSetupOpen: false,
     settingsRoute: null,
@@ -970,6 +984,8 @@ export class Store {
   private connectingLocal: Promise<boolean> | null = null;
   private statusTimer: ReturnType<typeof setInterval> | null = null;
   private idleTimer: ReturnType<typeof setInterval> | null = null;
+  /** 本地执行能力模块租约归零后的短冷却卸载定时器（120s 无新需求自动卸载 proot） */
+  private fullModuleUnmountTimer: ReturnType<typeof setTimeout> | null = null;
   private statusPolling = false;
   private hostDeadTicks = 0;
   /** attach 时不要自动打开旧会话（切换引擎后旧会话只读） */
@@ -1687,9 +1703,13 @@ export class Store {
       if (physicalId) this.planModeExplicitlyExited.delete(physicalId);
       this.planModeSessions.add(sessionId);
       if (physicalId) this.planModeSessions.add(physicalId);
+      if (this.state.engineKind === 'proot') {
+        this.acquireFullModuleLease(`plan:${sessionId}`, 'plan', '原生计划模式');
+      }
     } else {
       this.planModeSessions.delete(sessionId);
       if (physicalId) this.planModeSessions.delete(physicalId);
+      this.releaseFullModuleLease(`plan:${sessionId}`);
       this.planModeExplicitlyExited.add(sessionId);
       if (physicalId) this.planModeExplicitlyExited.add(physicalId);
       this.releaseBufferedPlanApprovalsAsInteractive(sessionId);
@@ -3790,11 +3810,73 @@ export class Store {
   }
 
   /** U8 只读终端 */
+  /** 为本地执行能力模块登记一份按需租约（持有期间绝不自动卸载 proot） */
+  acquireFullModuleLease(leaseId: string, kind: FullModuleLeaseKind, reason?: string): void {
+    if (this.fullModuleUnmountTimer) {
+      clearTimeout(this.fullModuleUnmountTimer);
+      this.fullModuleUnmountTimer = null;
+    }
+    const next = acquireFullModuleLease(this.state.fullModule, {
+      id: leaseId,
+      kind,
+      ...(reason ? { reason } : {}),
+      now: this.now(),
+    });
+    if (next !== this.state.fullModule) {
+      this.patch({ fullModule: next });
+    }
+  }
+
+  /** 释放一份本地执行能力模块租约；全部租约归零后开启 120s 短冷却自动卸载 */
+  releaseFullModuleLease(leaseId: string): void {
+    const next = releaseFullModuleLease(this.state.fullModule, leaseId, this.now());
+    if (next !== this.state.fullModule) {
+      this.patch({ fullModule: next });
+    }
+    if (fullModuleLeaseCount(next) === 0 && next.releasedAt !== null) {
+      this.scheduleFullModuleUnmountCheck();
+    }
+  }
+
+  private scheduleFullModuleUnmountCheck(): void {
+    if (this.fullModuleUnmountTimer) {
+      clearTimeout(this.fullModuleUnmountTimer);
+      this.fullModuleUnmountTimer = null;
+    }
+    if (this.state.engine.tier === 'always') return;
+    if (this.state.engine.link === 'remote') return;
+    this.fullModuleUnmountTimer = setTimeout(() => {
+      this.fullModuleUnmountTimer = null;
+      this.maybeUnmountIdleFullModule();
+    }, FULL_MODULE_UNMOUNT_COOLDOWN_MS + 250);
+    (this.fullModuleUnmountTimer as unknown as { unref?: () => void })?.unref?.();
+  }
+
+  private maybeUnmountIdleFullModule(): void {
+    const engine = this.state.engine;
+    const due = canUnmountFullModule(this.state.fullModule, {
+      now: this.now(),
+      engineMode: engine.mode,
+      prootWarm: engine.prootWarm,
+      tier: engine.tier,
+      busy: engine.busy,
+      pendingApprovals: engine.pendingApprovals,
+      isRemote: engine.link === 'remote',
+    });
+    if (!due) return;
+    if (this.state.links.some((l) => l.activeSide === 'full' && l.status === 'active')) {
+      return;
+    }
+    void this.reclaimProot('module-unmount');
+  }
+
   openTerminal(fromSettings = false): void {
+    this.acquireFullModuleLease('view:terminal', 'terminal', '打开终端');
     this.openSubView('terminal', fromSettings);
   }
 
   closeTerminal(): void {
+    this.releaseFullModuleLease('view:terminal');
     this.closeSubView();
   }
 
@@ -6002,6 +6084,7 @@ export class Store {
     };
     this.rememberBaseDetail(link.id, { ...lightDetail, id: link.id, turns });
     this.rememberDetail(link.id, detail);
+    this.releaseFullModuleLease(`turn:${link.id}`);
     if (this.state.currentId === link.id) {
       this.patch({ detail, busy: false, detailReadOnlyEngine: null, error: null });
     }
@@ -6118,6 +6201,7 @@ export class Store {
       this.setError('交接失败：当前会话不在快速模式里');
       return false;
     }
+    this.acquireFullModuleLease(`turn:${logicalId}`, 'turn', input.reason);
     // 切到完整引擎后 refreshModels 可能把 defaultModel 回退成 chat；
     // 先记下用户最近一次完整侧选择，交接时用它，别被轻引擎占位模型覆盖。
     const rememberedModel = this.state.fullModelPreference ?? this.state.defaultModel;
@@ -7391,7 +7475,26 @@ export class Store {
   async refreshModels(): Promise<void> {
     if (!this.client) return;
     try {
-      const { models, default: fallback } = await this.client.request('models.list', {});
+      const { models: rawModels, default: fallback } = await this.client.request('models.list', {});
+      // APK 内置 light-daemon（独立守护进程）的 models.list 不带 efforts 时，在热更新前端层统一补齐与完整模式一致的推理档位
+      const models: ModelOption[] =
+        this.state.engineKind === 'light'
+          ? rawModels.map((item) => {
+              if ((item.efforts?.length ?? 0) > 0) return item;
+              const reasoning = resolveLightModelReasoning({
+                modelId: item.id,
+                modelName: item.name,
+                baseURL: this.lightSetup?.baseURL,
+                ...(item.defaultEffort ? { serverDefaultEffort: item.defaultEffort } : {}),
+              });
+              if (!reasoning.efforts || reasoning.efforts.length === 0) return item;
+              return {
+                ...item,
+                efforts: reasoning.efforts,
+                ...(reasoning.defaultEffort ? { defaultEffort: reasoning.defaultEffort } : {}),
+              };
+            })
+          : rawModels;
       // 缓存里可能是旧宿主的模型 id（例如 flash）；不在列表里就回退到宿主默认。
       // provider/model/effort 是一个整体：回退时尽量保留用户设过的 effort。
       // 完整引擎优先看 fullModelPreference；轻引擎以宿主自己报告的 default 为准，
@@ -7710,10 +7813,23 @@ export class Store {
         ? this.state.fullModelPreference.reasoningEffort
         : undefined);
     if (!currentId) {
+      const nextChoice = {
+        provider,
+        model,
+        ...(effectiveEffort ? { reasoningEffort: effectiveEffort } : {}),
+      };
+      if (this.state.engineKind === 'light') {
+        await this.persistLightModel(provider, model, effectiveEffort);
+        if (this.lightDaemonWsUrl && this.lightSetup) {
+          void configureNativeLightDaemon(JSON.stringify(this.lightSetup)).catch(() => undefined);
+        }
+      }
       this.patch({
-        defaultModel: { provider, model, ...(effectiveEffort ? { reasoningEffort: effectiveEffort } : {}) },
+        defaultModel: nextChoice,
+        ...(this.state.engineKind === 'proot' ? { fullModelPreference: nextChoice } : {}),
         modelSheetOpen: false,
       });
+      this.persistUiCache();
       return;
     }
     try {
@@ -8072,10 +8188,8 @@ export class Store {
     this.startIdleSweeper();
     await this.runEngineEffects(effects);
     if (this.state.engine.mode !== 'light') return;
-    // trigger 档冷启动绝不预热/解压 proot；只有常备档或用户以前用过完整引擎时
-    // 才在后台热备（后者不再解压新 runtime，只是把已有 proot 拉起来）。
+    // trigger 档冷启动绝不自动拉起 proot（严格按需挂载、用完即卸）；仅常备档自动预热
     if (this.state.engine.tier === 'always') void this.warmLocalHost();
-    else if (this.keepFullWarm && this.state.engine.lightReady) void this.warmLocalHost();
     else void this.maybeSmartPrewarm();
   }
 
@@ -8097,7 +8211,7 @@ export class Store {
    * 首页/抽屉的“去配置”入口：打开设置并直接落在账号 / 模型提供商页。
    * 标记 settingsDirectEntry 为 true，返回时直接退回首页。
    */
-  openSettingsPage(route: 'account' | 'providers' | 'light' | 'vault'): void {
+  openSettingsPage(route: 'account' | 'providers' | 'engine' | 'light' | 'vault'): void {
     this.patch({
       view: 'settings',
       viewReturn: null,
@@ -8514,6 +8628,10 @@ export class Store {
     const status = await this.engineDeps.hostStatus().catch(() => null);
     if (status) this.emitEngine({ type: 'HOST_STATUS', host: status });
     this.emitEngine({ type: 'RECLAIMED' });
+    const cleared = clearAllFullModuleLeases(this.state.fullModule, this.now());
+    if (cleared !== this.state.fullModule) {
+      this.patch({ fullModule: cleared });
+    }
     this.ensureStatusWatcher();
   }
 
@@ -8677,10 +8795,11 @@ export class Store {
     }
   }
 
-  /** 空闲 10 分钟回收 proot；没有活跃回合才停（RECLAIM 里还有一层校验） */
+  /** 空闲巡检：支持 120s 能力模块租约归零卸载 + 10 分钟兜底空闲回收 */
   private startIdleSweeper(): void {
     if (this.idleTimer) return;
     this.idleTimer = setInterval(() => {
+      this.maybeUnmountIdleFullModule();
       const engine = this.state.engine;
       if (!engine.prootWarm || engine.mode !== 'light' || !engine.idleSince) return;
       if (this.now() - engine.idleSince < IDLE_RECLAIM_MS) return;

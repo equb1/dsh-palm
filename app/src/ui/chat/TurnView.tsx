@@ -2,12 +2,16 @@ import React from 'react';
 import {
   Animated,
   Clipboard,
+  Easing,
   Pressable,
   ScrollView,
   Share,
   StyleSheet,
   Text,
   View,
+  type LayoutChangeEvent,
+  type StyleProp,
+  type ViewStyle,
 } from 'react-native';
 
 import type { Approval, Block, Turn } from '../../protocol';
@@ -47,11 +51,12 @@ import {
   turnTokensPerSec,
 } from '../../lib/usageMetrics';
 
+import { computeRevealDurationMs } from './collapsibleMotion';
 import {
-  computeRevealDurationMs,
-  shouldSyncLiveContent,
-} from './collapsibleMotion';
-import { CollapsibleReveal, useCollapsibleMotion } from './useCollapsibleMotion';
+  computeDisclosureTransition,
+  DISCLOSURE_KEEP_ALIVE_MS,
+  shouldCommitDisclosureCallback,
+} from './disclosureMotionLogic';
 import {
   CHAT_EASING,
   LivePulseDot,
@@ -309,6 +314,380 @@ const ThinkingFluidWindow = React.memo(function ThinkingFluidWindow({
   );
 });
 
+interface SmoothDisclosureState {
+  mounted: boolean;
+  isOpenSettled: boolean;
+  interactive: boolean;
+  chevronRotate: Animated.AnimatedInterpolation<string | number>;
+  outerClipStyle: Animated.WithAnimatedValue<ViewStyle>;
+  innerAnimStyle: Animated.WithAnimatedValue<ViewStyle>;
+  onInnerLayout: (e: LayoutChangeEvent) => void;
+}
+
+/**
+ * O(1) 零节点重连、单调代次保护、任意时刻可平滑反向打断的折叠引擎：
+ * - 固定动画样式对象（outerClipStyle / innerAnimStyle 创建后永不换引用），杜绝连点十几次后
+ *   Android Fabric NativeAnimatedNodesManager 反复断开/重连导致的渐进卡顿；
+ * - 移除逐帧 heightAnim.addListener，反向打断瞬间按耗时解析当前高度，零逐帧 JS 回调开销；
+ * - 动画期与关闭保活期内，纯 View 子容器绝对定位锚定真实高度，子节点执行 0 次 Yoga 重排；
+ * - 6 秒热保活（Warm Keep-Alive）：反复连点零视图销毁/重建，持续关闭满 6 秒静默回收内存。
+ */
+function useSmoothDisclosure(
+  open: boolean,
+  options?: {
+    maxAnimatedHeight?: number;
+    collapseDurationMs?: number;
+    expandDurationMs?: number;
+    skipNextEnter?: boolean;
+  },
+): SmoothDisclosureState {
+  const maxAnimatedHeight = options?.maxAnimatedHeight ?? 360;
+  const expandDurationMs = options?.expandDurationMs ?? 200;
+  const collapseDurationMs = options?.collapseDurationMs ?? 190;
+  const skipNextEnter = options?.skipNextEnter === true;
+
+  const [mounted, setMounted] = React.useState(open);
+  const [settledOpen, setSettledOpen] = React.useState(open);
+
+  const settledOpenRef = React.useRef(settledOpen);
+  settledOpenRef.current = settledOpen;
+  const prevOpenRef = React.useRef(open);
+  const epochRef = React.useRef(0);
+  const measuredHeightRef = React.useRef(0);
+  const waitingMeasureRef = React.useRef(false);
+  const keepAliveTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // 解析法追踪当前实时高度，彻底省去每帧触发 JS 的 heightAnim.addListener
+  const animTrackRef = React.useRef<{
+    fromH: number;
+    toH: number;
+    startMs: number;
+    durationMs: number;
+    running: boolean;
+  }>({
+    fromH: 0,
+    toH: 0,
+    startMs: 0,
+    durationMs: 0,
+    running: false,
+  });
+
+  const chevronAnim = React.useRef(new Animated.Value(open ? 1 : 0)).current;
+  const heightAnim = React.useRef(new Animated.Value(0)).current;
+  const opacityAnim = React.useRef(new Animated.Value(open ? 1 : 0)).current;
+  const activeHeightJobRef = React.useRef<Animated.CompositeAnimation | null>(null);
+  const activeOpacityJobRef = React.useRef<Animated.CompositeAnimation | null>(null);
+  const activeChevronJobRef = React.useRef<Animated.CompositeAnimation | null>(null);
+
+  const sampleCurrentHeight = React.useCallback((): number => {
+    const t = animTrackRef.current;
+    if (!t.running || t.durationMs <= 0) return t.toH;
+    const ratio = Math.max(0, Math.min(1, (Date.now() - t.startMs) / t.durationMs));
+    // 三次缓出近似，用于反向打断瞬间估算当前高度
+    const eased = 1 - Math.pow(1 - ratio, 3);
+    return t.fromH + (t.toH - t.fromH) * eased;
+  }, []);
+
+  const clearKeepAliveTimer = React.useCallback((): void => {
+    if (keepAliveTimerRef.current !== null) {
+      clearTimeout(keepAliveTimerRef.current);
+      keepAliveTimerRef.current = null;
+    }
+  }, []);
+
+  const stopActiveJobs = React.useCallback((): void => {
+    const cur = sampleCurrentHeight();
+    animTrackRef.current.fromH = cur;
+    animTrackRef.current.toH = cur;
+    animTrackRef.current.running = false;
+
+    activeHeightJobRef.current?.stop();
+    activeHeightJobRef.current = null;
+    activeOpacityJobRef.current?.stop();
+    activeOpacityJobRef.current = null;
+    activeChevronJobRef.current?.stop();
+    activeChevronJobRef.current = null;
+  }, [sampleCurrentHeight]);
+
+  const runTransition = React.useCallback(
+    (targetOpen: boolean, myEpoch: number, rawHeight: number): void => {
+      stopActiveJobs();
+      waitingMeasureRef.current = false;
+
+      const clampedH = Math.max(1, Math.min(Math.round(rawHeight), maxAnimatedHeight));
+      let currentH = animTrackRef.current.toH;
+      // 若此前处于完全落定展开态（外层 height: undefined），先将 heightAnim 同步到真实高度再平滑收拢
+      if (!targetOpen && settledOpenRef.current) {
+        currentH = clampedH;
+        animTrackRef.current = { fromH: clampedH, toH: clampedH, startMs: 0, durationMs: 0, running: false };
+        heightAnim.setValue(clampedH);
+      }
+
+      const currentProgress = settledOpenRef.current
+        ? 1
+        : clampedH > 0
+          ? currentH / clampedH
+          : 0;
+
+      const plan = computeDisclosureTransition({
+        open: targetOpen,
+        currentProgress,
+        measuredHeight: rawHeight,
+        maxAnimatedHeight,
+        expandDurationMs,
+        collapseDurationMs,
+      });
+
+      if (settledOpenRef.current) {
+        setSettledOpen(false);
+        settledOpenRef.current = false;
+      }
+
+      if (plan.alreadyAtTarget) {
+        heightAnim.setValue(plan.targetHeight);
+        opacityAnim.setValue(plan.targetProgress);
+        animTrackRef.current = {
+          fromH: plan.targetHeight,
+          toH: plan.targetHeight,
+          startMs: 0,
+          durationMs: 0,
+          running: false,
+        };
+        if (targetOpen) {
+          setSettledOpen(true);
+          settledOpenRef.current = true;
+        } else {
+          clearKeepAliveTimer();
+          keepAliveTimerRef.current = setTimeout(() => {
+            keepAliveTimerRef.current = null;
+            if (epochRef.current === myEpoch && !prevOpenRef.current) {
+              setMounted(false);
+            }
+          }, DISCLOSURE_KEEP_ALIVE_MS);
+        }
+        return;
+      }
+
+      animTrackRef.current = {
+        fromH: currentH,
+        toH: plan.targetHeight,
+        startMs: Date.now(),
+        durationMs: plan.durationMs,
+        running: true,
+      };
+
+      const hJob = Animated.timing(heightAnim, {
+        toValue: plan.targetHeight,
+        duration: plan.durationMs,
+        easing: targetOpen
+          ? Easing.bezier(0.22, 1, 0.36, 1)
+          : Easing.bezier(0.32, 0, 0.2, 1),
+        useNativeDriver: false,
+      });
+      const oJob = Animated.timing(opacityAnim, {
+        toValue: plan.targetProgress,
+        duration: plan.opacityDurationMs,
+        easing: targetOpen ? CHAT_EASING.enter : CHAT_EASING.exit,
+        useNativeDriver: true,
+      });
+      activeHeightJobRef.current = hJob;
+      activeOpacityJobRef.current = oJob;
+      oJob.start(() => {
+        if (activeOpacityJobRef.current === oJob) activeOpacityJobRef.current = null;
+      });
+      hJob.start(({ finished }) => {
+        if (activeHeightJobRef.current === hJob) activeHeightJobRef.current = null;
+        if (!shouldCommitDisclosureCallback({ callbackEpoch: myEpoch, currentEpoch: epochRef.current, finished })) {
+          return;
+        }
+        animTrackRef.current = {
+          fromH: plan.targetHeight,
+          toH: plan.targetHeight,
+          startMs: 0,
+          durationMs: 0,
+          running: false,
+        };
+        if (targetOpen) {
+          setSettledOpen(true);
+          settledOpenRef.current = true;
+        } else {
+          clearKeepAliveTimer();
+          keepAliveTimerRef.current = setTimeout(() => {
+            keepAliveTimerRef.current = null;
+            if (epochRef.current === myEpoch && !prevOpenRef.current) {
+              setMounted(false);
+            }
+          }, DISCLOSURE_KEEP_ALIVE_MS);
+        }
+      });
+    },
+    [
+      clearKeepAliveTimer,
+      collapseDurationMs,
+      expandDurationMs,
+      heightAnim,
+      maxAnimatedHeight,
+      opacityAnim,
+      stopActiveJobs,
+    ],
+  );
+
+  React.useEffect(() => {
+    if (prevOpenRef.current === open) return;
+    prevOpenRef.current = open;
+    const myEpoch = ++epochRef.current;
+    clearKeepAliveTimer();
+    stopActiveJobs();
+
+    const cJob = Animated.timing(chevronAnim, {
+      toValue: open ? 1 : 0,
+      duration: CHAT_MOTION_DURATION.ticker,
+      easing: CHAT_EASING.enter,
+      useNativeDriver: true,
+    });
+    activeChevronJobRef.current = cJob;
+    cJob.start(() => {
+      if (activeChevronJobRef.current === cJob) activeChevronJobRef.current = null;
+    });
+
+    if (open) {
+      setMounted(true);
+      if (skipNextEnter) {
+        opacityAnim.setValue(1);
+        setSettledOpen(true);
+        settledOpenRef.current = true;
+        waitingMeasureRef.current = false;
+        return;
+      }
+      if (measuredHeightRef.current > 0) {
+        runTransition(true, myEpoch, measuredHeightRef.current);
+      } else {
+        animTrackRef.current = { fromH: 0, toH: 0, startMs: 0, durationMs: 0, running: false };
+        heightAnim.setValue(0);
+        opacityAnim.setValue(0);
+        if (settledOpenRef.current) {
+          setSettledOpen(false);
+          settledOpenRef.current = false;
+        }
+        waitingMeasureRef.current = true;
+      }
+      return;
+    }
+
+    waitingMeasureRef.current = false;
+    const fallbackH =
+      measuredHeightRef.current > 0
+        ? measuredHeightRef.current
+        : Math.max(32, animTrackRef.current.toH);
+    runTransition(false, myEpoch, fallbackH);
+  }, [
+    chevronAnim,
+    clearKeepAliveTimer,
+    heightAnim,
+    opacityAnim,
+    open,
+    runTransition,
+    skipNextEnter,
+    stopActiveJobs,
+  ]);
+
+  React.useEffect(
+    () => () => {
+      epochRef.current += 1;
+      clearKeepAliveTimer();
+      stopActiveJobs();
+    },
+    [clearKeepAliveTimer, stopActiveJobs],
+  );
+
+  const onInnerLayout = React.useCallback(
+    (e: LayoutChangeEvent): void => {
+      const h = Math.round(e.nativeEvent.layout.height);
+      if (h <= 0) return;
+      measuredHeightRef.current = h;
+      if (waitingMeasureRef.current && prevOpenRef.current) {
+        waitingMeasureRef.current = false;
+        runTransition(true, epochRef.current, h);
+      }
+    },
+    [runTransition],
+  );
+
+  const chevronRotate = React.useMemo(
+    () =>
+      chevronAnim.interpolate({
+        inputRange: [0, 1],
+        outputRange: ['-90deg', '90deg'],
+      }),
+    [chevronAnim],
+  );
+  const translateY = React.useMemo(
+    () =>
+      opacityAnim.interpolate({
+        inputRange: [0, 1],
+        outputRange: [-5, 0],
+      }),
+    [opacityAnim],
+  );
+
+  // 永久稳定的 Animated 样式对象：永不因状态切换产生新引用，杜绝 NativeAnimatedNodesManager 反复断连
+  const outerClipStyle = React.useMemo<Animated.WithAnimatedValue<ViewStyle>>(
+    () => ({ height: heightAnim, overflow: 'hidden' }),
+    [heightAnim],
+  );
+  const innerAnimStyle = React.useMemo<Animated.WithAnimatedValue<ViewStyle>>(
+    () => ({ opacity: opacityAnim, transform: [{ translateY }] }),
+    [opacityAnim, translateY],
+  );
+
+  return {
+    mounted,
+    isOpenSettled: settledOpen,
+    interactive: open,
+    chevronRotate,
+    outerClipStyle,
+    innerAnimStyle,
+    onInnerLayout,
+  };
+}
+
+const DISCLOSURE_PINNED_STYLE: ViewStyle = {
+  position: 'absolute',
+  left: 0,
+  right: 0,
+  top: 0,
+};
+const COMPLETED_PROCESS_STYLE: ViewStyle = { gap: 8 };
+const PROCESS_SEGMENT_STYLE: ViewStyle = { gap: 8, paddingTop: 4 };
+
+function SmoothDisclosurePanel({
+  disclosure,
+  style,
+  children,
+}: {
+  disclosure: SmoothDisclosureState;
+  style?: StyleProp<ViewStyle>;
+  children: React.ReactNode;
+}): React.ReactElement | null {
+  if (!disclosure.mounted) return null;
+  // 内层 Animated.View 的 style 引用永久固定，position:absolute 切换只发生在普通 View 上
+  return (
+    <Animated.View
+      style={disclosure.isOpenSettled ? undefined : disclosure.outerClipStyle}
+      pointerEvents={disclosure.interactive ? 'auto' : 'none'}
+    >
+      <Animated.View style={disclosure.innerAnimStyle}>
+        <View
+          onLayout={disclosure.onInnerLayout}
+          style={disclosure.isOpenSettled ? style : [style, DISCLOSURE_PINNED_STYLE]}
+        >
+          {children}
+        </View>
+      </Animated.View>
+    </Animated.View>
+  );
+}
+
 const PLAIN_THINKING_MD_RE = /(?:^|\n)\s*(?:#{1,6}\s|```|[-*+]\s|\d+\.\s|\|.+\||>\s)/;
 
 const ThinkingRow = React.memo(function ThinkingRow({
@@ -334,6 +713,22 @@ const ThinkingRow = React.memo(function ThinkingRow({
   const [copied, setCopied] = React.useState(false);
   const scrollRef = React.useRef<React.ElementRef<typeof ScrollView>>(null);
   const isLive = live === true;
+  // 长思考实时耗时锚点（对齐 Claude / Codex 思考计时器，>=2s 温和浮现）
+  const liveStartRef = React.useRef<number>(isLive ? Date.now() : 0);
+  const [liveSec, setLiveSec] = React.useState(0);
+  React.useEffect(() => {
+    if (!isLive) {
+      liveStartRef.current = 0;
+      setLiveSec(0);
+      return;
+    }
+    if (liveStartRef.current === 0) liveStartRef.current = Date.now();
+    const timer = setInterval(() => {
+      const sec = Math.floor((Date.now() - liveStartRef.current) / 1000);
+      setLiveSec(sec);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [isLive]);
 
   const metricBadge = React.useMemo(() => {
     if (isLive) return '';
@@ -403,20 +798,28 @@ const ThinkingRow = React.memo(function ThinkingRow({
     return () => clearTimeout(timer);
   }, [isLive, open, text]);
 
-  const tickerMotion = useCollapsibleMotion(tickerLive && !open, THINKING_FLUID_HEIGHT + 8);
-  const fullMotion = useCollapsibleMotion(open, 240);
-  const canSyncLive = shouldSyncLiveContent(open, fullMotion.phase);
+  const tickerDisclosure = useSmoothDisclosure(tickerLive && !open, {
+    maxAnimatedHeight: THINKING_FLUID_HEIGHT + 12,
+    expandDurationMs: 180,
+    collapseDurationMs: 200,
+  });
+  const fullDisclosure = useSmoothDisclosure(open, {
+    maxAnimatedHeight: 340,
+    expandDurationMs: 220,
+    collapseDurationMs: 210,
+  });
+  const canSyncLive = open && fullDisclosure.isOpenSettled;
   const displaySource = canSyncLive && isLive ? throttledLiveText : text;
   const liveTruncated = isLive && displaySource.length > 2400;
   const visibleThinking = liveTruncated ? `……\n${displaySource.slice(-2400)}` : displaySource;
   const needsMarkdown = React.useMemo(() => {
-    if (!open && !fullMotion.renderBody) return false;
+    if (!open && !fullDisclosure.mounted) return false;
     return (
       visibleThinking.includes('**') ||
       visibleThinking.includes('`') ||
       PLAIN_THINKING_MD_RE.test(visibleThinking)
     );
-  }, [fullMotion.renderBody, open, visibleThinking]);
+  }, [fullDisclosure.mounted, open, visibleThinking]);
 
   // 思考流式展开态 180ms 节流平滑跟滚，避免生硬瞬跳
   const lastAutoScrollRef = React.useRef(0);
@@ -464,7 +867,7 @@ const ThinkingRow = React.memo(function ThinkingRow({
           <ThinkingGlyph live={isLive} />
           {isLive ? (
             <ThinkingCadenceLabel active style={[styles.thinkingLabel, styles.thinkingActive]}>
-              思考中
+              {liveSec >= 2 ? `思考中 · ${liveSec}s` : '思考中'}
             </ThinkingCadenceLabel>
           ) : (
             <Text style={styles.thinkingLabel}>思考</Text>
@@ -483,7 +886,7 @@ const ThinkingRow = React.memo(function ThinkingRow({
           {metricBadge ? <Text style={styles.stepMetricText}>{metricBadge}</Text> : null}
           <Animated.View
             style={{
-              transform: [{ rotate: fullMotion.chevronRotate }],
+              transform: [{ rotate: fullDisclosure.chevronRotate }],
               marginLeft: 2,
             }}
           >
@@ -509,49 +912,49 @@ const ThinkingRow = React.memo(function ThinkingRow({
         ) : null}
       </View>
 
-      <CollapsibleReveal motion={tickerMotion} innerStyle={styles.thinkingBodyInner}>
+      <SmoothDisclosurePanel disclosure={tickerDisclosure} style={styles.thinkingBodyInner}>
         <ThinkingFluidWindow text={text} onPress={handleTogglePress} />
-      </CollapsibleReveal>
+      </SmoothDisclosurePanel>
 
-      <CollapsibleReveal motion={fullMotion} innerStyle={styles.thinkingBodyInner}>
-        <ScrollView
-          ref={scrollRef}
-          style={styles.thinkingScroll}
-          nestedScrollEnabled
-          showsVerticalScrollIndicator
-          onContentSizeChange={isLive ? handleThinkingContentSizeChange : undefined}
-        >
-          {needsMarkdown ? (
-            <MarkdownView
-              text={visibleThinking}
-              variant="secondary"
-              fontScale={fontScale}
-              streaming={false}
-              selectable={!isLive && fullMotion.phase === 'open'}
-            />
-          ) : (
-            <Text
-              selectable={!isLive && fullMotion.phase === 'open'}
-              style={[
-                styles.thinkingBody,
-                fontScale !== 1 && {
-                  fontSize: 12.5 * fontScale,
-                  lineHeight: 19 * fontScale,
-                },
-              ]}
-            >
-              {visibleThinking}
-            </Text>
-          )}
-          {isLive ? (
-            <ShimmerLabel active style={styles.thinkingMore}>
-              {liveTruncated
-                ? '思考实时预览最近片段，完成后可展开全文 / 复制'
-                : '思考仍在输出…'}
-            </ShimmerLabel>
-          ) : null}
-        </ScrollView>
-      </CollapsibleReveal>
+      <SmoothDisclosurePanel disclosure={fullDisclosure} style={styles.thinkingBodyInner}>
+          <ScrollView
+            ref={scrollRef}
+            style={styles.thinkingScroll}
+            nestedScrollEnabled
+            showsVerticalScrollIndicator
+            onContentSizeChange={isLive ? handleThinkingContentSizeChange : undefined}
+          >
+            {needsMarkdown ? (
+              <MarkdownView
+                text={visibleThinking}
+                variant="secondary"
+                fontScale={fontScale}
+                streaming={false}
+                selectable={!isLive && fullDisclosure.isOpenSettled}
+              />
+            ) : (
+              <Text
+                selectable={!isLive && fullDisclosure.isOpenSettled}
+                style={[
+                  styles.thinkingBody,
+                  fontScale !== 1 && {
+                    fontSize: 12.5 * fontScale,
+                    lineHeight: 19 * fontScale,
+                  },
+                ]}
+              >
+                {visibleThinking}
+              </Text>
+            )}
+            {isLive ? (
+              <ShimmerLabel active style={styles.thinkingMore}>
+                {liveTruncated
+                  ? '思考实时预览最近片段，完成后可展开全文 / 复制'
+                  : '思考仍在输出…'}
+              </ShimmerLabel>
+            ) : null}
+          </ScrollView>
+      </SmoothDisclosurePanel>
     </View>
   );
 });
@@ -569,11 +972,15 @@ const ToolRow = React.memo(function ToolRow({
   const styles = useThemedStyles(createStyles);
   const [open, setOpen] = React.useState(false);
   const canExpand = React.useMemo(() => hasToolExpandableContent(block), [block]);
-  const motion = useCollapsibleMotion(open && canExpand, 260);
+  const disclosure = useSmoothDisclosure(open && canExpand, {
+    maxAnimatedHeight: 340,
+    expandDurationMs: 210,
+    collapseDurationMs: 200,
+  });
   // 懒解析：未展开详情时绝不运行 JSON 美化 / ANSI 解析 / 行级 LCS diff，消除长工具列表展开卡顿
   const detailModel = React.useMemo(
-    () => (canExpand && (open || motion.renderBody) ? buildToolDetailModel(block) : null),
-    [block, canExpand, motion.renderBody, open],
+    () => (canExpand && (open || disclosure.mounted) ? buildToolDetailModel(block) : null),
+    [block, canExpand, disclosure.mounted, open],
   );
   const color =
     block.state === 'running' ? palette.blue : block.state === 'error' ? palette.danger : palette.textFaint;
@@ -657,7 +1064,7 @@ const ToolRow = React.memo(function ToolRow({
           </Animated.Text>
         ) : null}
         {canExpand ? (
-          <Animated.View style={{ transform: [{ rotate: motion.chevronRotate }] }}>
+          <Animated.View style={{ transform: [{ rotate: disclosure.chevronRotate }] }}>
             <BrandIcon name="back" size={14} color={palette.textFaint} />
           </Animated.View>
         ) : null}
@@ -679,13 +1086,13 @@ const ToolRow = React.memo(function ToolRow({
         )}
       </Pressable>
       {canExpand && detailModel && detailModel.hasExpandableContent ? (
-        <CollapsibleReveal motion={motion} innerStyle={styles.toolDetailSlot}>
+        <SmoothDisclosurePanel disclosure={disclosure} style={styles.toolDetailSlot}>
           <ToolDetailView
             model={detailModel}
             fontScale={fontScale}
-            selectable={motion.phase === 'open'}
+            selectable={disclosure.isOpenSettled}
           />
-        </CollapsibleReveal>
+        </SmoothDisclosurePanel>
       ) : null}
     </View>
   );
@@ -707,7 +1114,11 @@ const ToolGroupRow = React.memo(function ToolGroupRow({
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
   const [open, setOpen] = React.useState(false);
-  const motion = useCollapsibleMotion(open, Math.max(160, tools.length * 42 + 24));
+  const disclosure = useSmoothDisclosure(open, {
+    maxAnimatedHeight: 360,
+    expandDurationMs: 210,
+    collapseDurationMs: 200,
+  });
   const names = Array.from(new Set(tools.map((tool) => tool.name)));
   const errors = tools.filter((tool) => tool.state === 'error').length;
   return (
@@ -727,11 +1138,11 @@ const ToolGroupRow = React.memo(function ToolGroupRow({
           {names.join(' · ')}
         </Text>
         {errors > 0 ? <Text style={[styles.rowState, { color: palette.danger }]}>×{errors}</Text> : null}
-        <Animated.View style={{ transform: [{ rotate: motion.chevronRotate }] }}>
+        <Animated.View style={{ transform: [{ rotate: disclosure.chevronRotate }] }}>
           <BrandIcon name="back" size={14} color={palette.textFaint} />
         </Animated.View>
       </Pressable>
-      <CollapsibleReveal motion={motion}>
+      <SmoothDisclosurePanel disclosure={disclosure}>
         {tools.map((tool) => (
           <ToolRow
             key={tool.id}
@@ -740,7 +1151,7 @@ const ToolGroupRow = React.memo(function ToolGroupRow({
             onToggleExpand={onToggleExpand}
           />
         ))}
-      </CollapsibleReveal>
+      </SmoothDisclosurePanel>
     </View>
   );
 });
@@ -886,27 +1297,11 @@ const ProcessSegmentRow = React.memo(function ProcessSegmentRow({
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
   const [open, setOpen] = React.useState(defaultOpen);
-  const isLargeList = segment.entries.length > PROCESS_INITIAL_BATCH;
-  const motion = useCollapsibleMotion(
-    !isLargeList && open,
-    Math.max(180, segment.entries.length * 46 + 24),
-  );
-  const chevronAnim = React.useRef(new Animated.Value(open ? 1 : 0)).current;
-  const prevOpenRef = React.useRef(open);
-  React.useEffect(() => {
-    if (!isLargeList || prevOpenRef.current === open) return;
-    prevOpenRef.current = open;
-    Animated.timing(chevronAnim, {
-      toValue: open ? 1 : 0,
-      duration: CHAT_MOTION_DURATION.ticker,
-      easing: CHAT_EASING.enter,
-      useNativeDriver: true,
-    }).start();
-  }, [chevronAnim, isLargeList, open]);
-  const largeChevronRotate = React.useMemo(
-    () => chevronAnim.interpolate({ inputRange: [0, 1], outputRange: ['-90deg', '90deg'] }),
-    [chevronAnim],
-  );
+  const disclosure = useSmoothDisclosure(open, {
+    maxAnimatedHeight: 420,
+    expandDurationMs: 220,
+    collapseDurationMs: 230,
+  });
 
   const listNode = (
     <ProcessEntryList
@@ -944,20 +1339,14 @@ const ProcessSegmentRow = React.memo(function ProcessSegmentRow({
           </Text>
         ) : null}
         <Animated.View
-          style={{ transform: [{ rotate: isLargeList ? largeChevronRotate : motion.chevronRotate }] }}
+          style={{ transform: [{ rotate: disclosure.chevronRotate }] }}
         >
           <BrandIcon name="back" size={13} color={palette.textFaint} />
         </Animated.View>
       </Pressable>
-      {isLargeList ? (
-        <View style={{ paddingTop: open ? 4 : 0 }}>
-          <LargeProcessFadeContainer open={open}>{listNode}</LargeProcessFadeContainer>
-        </View>
-      ) : (
-        <CollapsibleReveal motion={motion} innerStyle={{ gap: 8, paddingTop: 4 }}>
-          {listNode}
-        </CollapsibleReveal>
-      )}
+      <SmoothDisclosurePanel disclosure={disclosure} style={PROCESS_SEGMENT_STYLE}>
+        {listNode}
+      </SmoothDisclosurePanel>
     </View>
   );
 });
@@ -968,6 +1357,38 @@ function trimOuterBlankLines(text: string): string {
     .replace(/^(?:[ \t]*\n)+/, '')
     .replace(/(?:\n[ \t]*)+$/, '');
 }
+
+const StepRailConnector = React.memo(function StepRailConnector({
+  animate,
+}: {
+  animate: boolean;
+}): React.ReactElement {
+  const styles = useThemedStyles(createStyles);
+  const shouldPlay = React.useRef(Boolean(animate)).current;
+  const anim = React.useRef(new Animated.Value(shouldPlay ? 0 : 1)).current;
+  React.useEffect(() => {
+    if (!shouldPlay) return;
+    const job = Animated.timing(anim, {
+      toValue: 1,
+      duration: 180,
+      easing: CHAT_EASING.enter,
+      useNativeDriver: true,
+    });
+    job.start();
+    return () => job.stop();
+  }, [anim, shouldPlay]);
+  return (
+    <Animated.View
+      style={[
+        styles.stepRailLine,
+        shouldPlay && {
+          opacity: anim.interpolate({ inputRange: [0, 1], outputRange: [0, 0.72] }),
+          transform: [{ scaleY: anim }],
+        },
+      ]}
+    />
+  );
+});
 
 const PlanRevisionFeedbackBubble = React.memo(function PlanRevisionFeedbackBubble({
   text,
@@ -1501,15 +1922,35 @@ const AssistantTurn = React.memo(function AssistantTurn({
     () => answerBlocks.map((b) => trimOuterBlankLines(b.text)).join('\n\n'),
     [answerBlocks],
   );
-  const streamingBlocks = React.useMemo(
-    () =>
-      visibleBlocks.filter((b) => {
-        if (isPlanTurn && b.kind === 'text') return false;
-        if (b.kind === 'text' && b.done && b.text.trim().length === 0) return false;
-        return true;
-      }),
-    [isPlanTurn, visibleBlocks],
+  const liveAnswerText = React.useMemo(() => {
+    if (answerBlocks.length === 0) return '';
+    if (completed) return answerText;
+    return answerBlocks
+      .map((b, idx) =>
+        idx === answerBlocks.length - 1 && !b.done
+          ? b.text.replace(/\r\n?/g, '\n').replace(/^(?:[ \t]*\n)+/, '')
+          : trimOuterBlankLines(b.text),
+      )
+      .join('\n\n');
+  }, [answerBlocks, answerText, completed]);
+  const [answerSettled, setAnswerSettled] = React.useState(
+    () => completed || answerBlocks.length === 0,
   );
+  const handleAnswerSettled = React.useCallback(() => {
+    setAnswerSettled(true);
+  }, []);
+  React.useEffect(() => {
+    if (!completed && answerBlocks.length > 0) {
+      setAnswerSettled(false);
+      return;
+    }
+    if (completed && !answerSettled) {
+      // 安全兜底：即便正文节拍器在极端情况未触发回调，<=480ms 后必然放出底栏操作按钮
+      const guard = setTimeout(() => setAnswerSettled(true), 480);
+      return () => clearTimeout(guard);
+    }
+    return undefined;
+  }, [answerBlocks.length, answerSettled, completed]);
   const duration = formatDuration(turn.meta?.durationMs ?? fallbackDurationMs);
   const summary = React.useMemo(
     () => (completed ? summarizeProcessBlocks(turn.blocks) : ''),
@@ -1517,13 +1958,48 @@ const AssistantTurn = React.memo(function AssistantTurn({
   );
 
   const prevCompletedRef = React.useRef(completed);
+  const justCompletedFromStreamRef = React.useRef(false);
+  const userToggledProcessRef = React.useRef(false);
+  const autoCollapseTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  if (!prevCompletedRef.current && completed && wasStreamingRef.current) {
+    justCompletedFromStreamRef.current = true;
+  }
   React.useEffect(() => {
     const wasCompleted = prevCompletedRef.current;
     prevCompletedRef.current = completed;
-    if (!wasCompleted && completed && !expandProcess) {
-      setOpen(false);
+    if (!wasCompleted && completed && !expandProcess && !userToggledProcessRef.current) {
+      // 流式刚完成：先让顶部「已完成」栏平稳浮现且过程区沿用流式已可见态（不闪黑），
+      // 静置 200ms 后再从真实高度平滑收缩至 0；若期间用户手动点击则立即取消自动收起
+      autoCollapseTimerRef.current = setTimeout(() => {
+        autoCollapseTimerRef.current = null;
+        justCompletedFromStreamRef.current = false;
+        if (!userToggledProcessRef.current) {
+          setOpen(false);
+        }
+      }, 200);
+      return () => {
+        if (autoCollapseTimerRef.current !== null) {
+          clearTimeout(autoCollapseTimerRef.current);
+          autoCollapseTimerRef.current = null;
+        }
+      };
     }
+    if (completed) {
+      justCompletedFromStreamRef.current = false;
+    }
+    return undefined;
   }, [completed, expandProcess]);
+
+  const handleToggleCompletedProcess = React.useCallback((): void => {
+    if (autoCollapseTimerRef.current !== null) {
+      clearTimeout(autoCollapseTimerRef.current);
+      autoCollapseTimerRef.current = null;
+    }
+    userToggledProcessRef.current = true;
+    justCompletedFromStreamRef.current = false;
+    onToggleThinking?.();
+    setOpen((v) => !v);
+  }, [onToggleThinking]);
 
   // 结构性守卫：存在原生 plan-review 方案卡时永不叠加第二张 PlanCard；
   // 轻引擎/旧宿主也需等到方案正文开始输出后再呈现，避免思考下方悬空一张空「正在起草方案」卡片。
@@ -1561,30 +2037,23 @@ const AssistantTurn = React.memo(function AssistantTurn({
     [answerText, onToggleSpeak, turn.id],
   );
   const isSegmentedPlanTurn = completed && completedLayout.segmented;
-  const isLargeProcessList = !isSegmentedPlanTurn && processEntries.length > PROCESS_INITIAL_BATCH;
-  const processMotion = useCollapsibleMotion(
-    completed && !isSegmentedPlanTurn && !isLargeProcessList && open && processEntries.length > 0,
-    320,
+  // 已完成回合的过程区统一走单树无克隆平滑折叠：高度与透明度同步收放，消除空洞与瞬移
+  const completedProcessDisclosure = useSmoothDisclosure(
+    completed && !isSegmentedPlanTurn && open && processEntries.length > 0,
+    {
+      maxAnimatedHeight: 640,
+      expandDurationMs: 205,
+      collapseDurationMs: 205,
+      skipNextEnter: justCompletedFromStreamRef.current,
+    },
   );
-  const largeProcessChevronAnim = React.useRef(new Animated.Value(open ? 1 : 0)).current;
-  const prevLargeOpenRef = React.useRef(open);
-  React.useEffect(() => {
-    if (!isLargeProcessList || prevLargeOpenRef.current === open) return;
-    prevLargeOpenRef.current = open;
-    Animated.timing(largeProcessChevronAnim, {
-      toValue: open ? 1 : 0,
-      duration: CHAT_MOTION_DURATION.ticker,
-      easing: CHAT_EASING.enter,
-      useNativeDriver: true,
-    }).start();
-  }, [isLargeProcessList, largeProcessChevronAnim, open]);
-  const largeProcessChevronRotate = React.useMemo(
-    () => largeProcessChevronAnim.interpolate({ inputRange: [0, 1], outputRange: ['-90deg', '90deg'] }),
-    [largeProcessChevronAnim],
-  );
-  // 实时直出回复（无思考/工具过程块）完成时，顶部「已完成」摘要栏平滑展开而非单帧硬挤正文
-  const animateSummaryReveal = wasStreamingRef.current && processEntries.length === 0;
-  const summaryMotion = useCollapsibleMotion(completed, 36);
+  // 所有实时流式回合完成时，顶部「已完成」摘要栏均平滑展入而非单帧硬挤正文
+  const animateSummaryReveal = wasStreamingRef.current;
+  const summaryDisclosure = useSmoothDisclosure(completed, {
+    maxAnimatedHeight: 72,
+    expandDurationMs: 200,
+    collapseDurationMs: 180,
+  });
 
   const summaryHeaderNode = isSegmentedPlanTurn ? (
     <View style={styles.summary}>
@@ -1606,10 +2075,7 @@ const AssistantTurn = React.memo(function AssistantTurn({
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={open ? '收起过程' : '展开过程'}
-      onPress={() => {
-        onToggleThinking?.();
-        setOpen((v) => !v);
-      }}
+      onPress={handleToggleCompletedProcess}
       style={styles.summary}
     >
       <View style={styles.summaryHead}>
@@ -1626,9 +2092,7 @@ const AssistantTurn = React.memo(function AssistantTurn({
         <View style={{ flex: 1 }} />
         <Animated.View
           style={{
-            transform: [
-              { rotate: isLargeProcessList ? largeProcessChevronRotate : processMotion.chevronRotate },
-            ],
+            transform: [{ rotate: completedProcessDisclosure.chevronRotate }],
           }}
         >
           <BrandIcon name="back" size={14} color={palette.textFaint} />
@@ -1638,221 +2102,255 @@ const AssistantTurn = React.memo(function AssistantTurn({
     </Pressable>
   );
 
-  const unsegmentedProcessNode = (
-    <ProcessEntryList
-      entries={processEntries}
-      approvals={approvals}
-      onToggleThinking={onToggleThinking}
-      fontScale={fontScale}
-      selectionResetKey={selectionResetKey}
-      isPastTurn={isPastTurn}
-      interactiveDisabled={interactiveDisabled}
-    />
+  const unsegmentedProcessNode = React.useMemo(
+    () => (
+      <ProcessEntryList
+        entries={processEntries}
+        approvals={approvals}
+        onToggleThinking={onToggleThinking}
+        fontScale={fontScale}
+        selectionResetKey={selectionResetKey}
+        isPastTurn={isPastTurn}
+        interactiveDisabled={interactiveDisabled}
+      />
+    ),
+    [
+      approvals,
+      fontScale,
+      interactiveDisabled,
+      isPastTurn,
+      onToggleThinking,
+      processEntries,
+      selectionResetKey,
+    ],
   );
+
+  // 流式期间按原始时间顺序保留「正文1 → 思考2 → 工具2 → 正文2」的真实交错结构，
+  // 每个正文块独立持有稳定 key 与回合显影台账，后续思考绝不触发上方旧正文重播动画！
+  const streamingOrderedBlocks = React.useMemo(
+    () =>
+      visibleBlocks.filter((b) => {
+        if (isPlanTurn && b.kind === 'text') return false;
+        if (b.kind === 'text' && b.done && b.text.trim().length === 0) return false;
+        return true;
+      }),
+    [isPlanTurn, visibleBlocks],
+  );
+  const footerCompleted =
+    completed &&
+    (answerSettled || showPlanCard || answerBlocks.length === 0 || !wasStreamingRef.current);
 
   return (
     <View style={styles.assistant}>
       {animateSummaryReveal ? (
-        <CollapsibleReveal motion={summaryMotion}>{summaryHeaderNode}</CollapsibleReveal>
+        <SmoothDisclosurePanel disclosure={summaryDisclosure}>{summaryHeaderNode}</SmoothDisclosurePanel>
       ) : completed ? (
         summaryHeaderNode
       ) : null}
 
-      {completed && !isSegmentedPlanTurn && processEntries.length > 0 ? (
-        isLargeProcessList ? (
-          <LargeProcessFadeContainer open={open}>{unsegmentedProcessNode}</LargeProcessFadeContainer>
-        ) : (
-          <CollapsibleReveal motion={processMotion} innerStyle={{ gap: 8 }}>
-            {unsegmentedProcessNode}
-          </CollapsibleReveal>
-        )
+      {completed && !isSegmentedPlanTurn ? (
+        <SmoothDisclosurePanel disclosure={completedProcessDisclosure} style={COMPLETED_PROCESS_STYLE}>
+          {unsegmentedProcessNode}
+        </SmoothDisclosurePanel>
       ) : null}
 
-      {completed
-        ? [
-            ...(isSegmentedPlanTurn
-              ? completedLayout.segments.map((seg) =>
-                  seg.kind === 'process' ? (
-                    <ProcessSegmentRow
-                      key={seg.key}
-                      segment={seg}
-                      defaultOpen={expandProcess === true}
-                      approvals={approvals}
-                      fontScale={fontScale}
-                      selectionResetKey={selectionResetKey}
-                      isPastTurn={isPastTurn}
-                      interactiveDisabled={interactiveDisabled}
-                      onToggleThinking={onToggleThinking}
-                    />
-                  ) : (
-                    <React.Fragment key={seg.key}>
-                      {renderBlock(
-                        seg.block,
-                        approvals,
-                        fontScale,
-                        selectionResetKey,
-                        isPastTurn,
-                        interactiveDisabled,
-                        onOpenNativePlanReview,
-                        onApproveNativePlan,
-                        onToggleThinking,
-                        turn.id,
-                        undefined,
-                        false,
-                      )}
-                    </React.Fragment>
-                  ),
-                )
-              : noticeBlocks.map((b) => {
-                  const stableKey =
-                    b.kind === 'approval' && b.snapshot?.intent?.kind === 'plan-review'
-                      ? `plan-slot-${b.snapshot.intent.callId || b.snapshot.callId || b.approvalId || b.id}`
-                      : b.id;
-                  return (
-                    <React.Fragment key={stableKey}>
-                      {renderBlock(
-                        b,
-                        approvals,
-                        fontScale,
-                        selectionResetKey,
-                        isPastTurn,
-                        interactiveDisabled,
-                        onOpenNativePlanReview,
-                        onApproveNativePlan,
-                        onToggleThinking,
-                        turn.id,
-                        undefined,
-                        false,
-                      )}
-                    </React.Fragment>
-                  );
-                })),
-            ...(showPlanCard
-              ? [
-                  <PlanCard
-                    key={`plan-${turn.id}`}
-                    text={answerText}
-                    approved={planApproved}
-                    status={planStatus}
-                    fontScale={fontScale}
-                    animateEntrance={false}
-                    onMorphStart={onToggleThinking}
-                    onOpenReview={handleOpenPlanReview}
-                    onApprove={handleApprovePlan}
-                  />,
-                ]
-              : answerBlocks.length > 1
-                ? [
-                    <MarkdownView
-                      key={answerBlocks[0]!.id}
-                      text={answerText}
-                      streaming={false}
-                      turnId={turn.id}
-                      streamKey={answerBlocks[0]!.id}
-                      fontScale={fontScale}
-                      selectionResetKey={selectionResetKey}
-                    />,
-                  ]
-                : answerBlocks.map((b) => (
-                    <React.Fragment key={b.id}>
-                      {renderBlock(
-                        b,
-                        approvals,
-                        fontScale,
-                        selectionResetKey,
-                        undefined,
-                        undefined,
-                        undefined,
-                        undefined,
-                        undefined,
-                        turn.id,
-                      )}
-                    </React.Fragment>
-                  ))),
-            ...(walkthroughSummary && onOpenWalkthrough
-              ? [
-                  <WalkthroughCard
-                    key={`walkthrough-${turn.id}`}
-                    summary={walkthroughSummary}
-                    onOpenReport={handleOpenWalkthrough}
-                  />,
-                ]
-              : []),
-          ]
-        : [
-            ...streamingBlocks.map((b, i) => {
-              const isNewInStream = !initialBlockIdsRef.current?.has(b.id);
-              const rendered = renderBlock(
-                b,
-                approvals,
-                fontScale,
-                selectionResetKey,
-                isPastTurn,
-                interactiveDisabled,
-                onOpenNativePlanReview,
-                onApproveNativePlan,
-                onToggleThinking,
-                turn.id,
-                undefined,
-                isNewInStream,
-                turn.status === 'streaming' &&
-                  !('done' in b && b.done) &&
-                  i === streamingBlocks.length - 1 &&
-                  !(isPlanTurn && answerBlocks.length > 0),
-              );
-              if (!rendered) return null;
-              const isStepKind = b.kind === 'thinking' || b.kind === 'tool';
-              const nextBlock = i + 1 < streamingBlocks.length ? streamingBlocks[i + 1] : undefined;
-              const showStepRail =
-                isStepKind && (nextBlock?.kind === 'thinking' || nextBlock?.kind === 'tool');
-              const stepContent = showStepRail ? (
-                <View>
-                  {rendered}
-                  <View style={styles.stepRailLine} />
-                </View>
+      {completed ? (
+        <>
+          {isSegmentedPlanTurn ? (
+            completedLayout.segments.map((seg) =>
+              seg.kind === 'process' ? (
+                <ProcessSegmentRow
+                  key={seg.key}
+                  segment={seg}
+                  defaultOpen={expandProcess === true}
+                  approvals={approvals}
+                  fontScale={fontScale}
+                  selectionResetKey={selectionResetKey}
+                  isPastTurn={isPastTurn}
+                  interactiveDisabled={interactiveDisabled}
+                  onToggleThinking={onToggleThinking}
+                />
               ) : (
-                rendered
-              );
-              if (isStepKind && isNewInStream) {
-                const prevBlock = i > 0 ? streamingBlocks[i - 1] : undefined;
-                const relay = computeStepRelayTiming(prevBlock?.kind, b.kind);
-                return (
-                  <StreamStepEntrance
-                    key={b.id}
-                    animate
-                    delayMs={relay.delayMs}
-                    durationMs={relay.durationMs}
-                    translateY={relay.translateY}
-                  >
-                    {stepContent}
-                  </StreamStepEntrance>
-                );
-              }
+                <React.Fragment key={seg.key}>
+                  {renderBlock(
+                    seg.block,
+                    approvals,
+                    fontScale,
+                    selectionResetKey,
+                    isPastTurn,
+                    interactiveDisabled,
+                    onOpenNativePlanReview,
+                    onApproveNativePlan,
+                    onToggleThinking,
+                    turn.id,
+                    undefined,
+                    false,
+                  )}
+                </React.Fragment>
+              ),
+            )
+          ) : (
+            noticeBlocks.map((b) => {
               const stableKey =
                 b.kind === 'approval' && b.snapshot?.intent?.kind === 'plan-review'
                   ? `plan-slot-${b.snapshot.intent.callId || b.snapshot.callId || b.approvalId || b.id}`
                   : b.id;
-              return <React.Fragment key={stableKey}>{stepContent}</React.Fragment>;
-            }),
-            ...(showPlanCard
-              ? [
-                  <PlanCard
-                    key={`plan-${turn.id}`}
-                    text={answerText}
-                    streaming
-                    approved={planApproved}
-                    status={planStatus}
-                    fontScale={fontScale}
-                    animateEntrance={!hadPlanCardInitiallyRef.current}
-                    onMorphStart={onToggleThinking}
-                    onOpenReview={handleOpenPlanReview}
-                  />,
-                ]
-              : []),
-          ]}
+              return (
+                <React.Fragment key={stableKey}>
+                  {renderBlock(
+                    b,
+                    approvals,
+                    fontScale,
+                    selectionResetKey,
+                    isPastTurn,
+                    interactiveDisabled,
+                    onOpenNativePlanReview,
+                    onApproveNativePlan,
+                    onToggleThinking,
+                    turn.id,
+                    undefined,
+                    false,
+                    false,
+                  )}
+                </React.Fragment>
+              );
+            })
+          )}
+
+          {showPlanCard ? (
+            <PlanCard
+              key={`plan-${turn.id}`}
+              text={answerText}
+              approved={planApproved}
+              status={planStatus}
+              fontScale={fontScale}
+              animateEntrance={!hadPlanCardInitiallyRef.current}
+              onMorphStart={onToggleThinking}
+              onOpenReview={handleOpenPlanReview}
+              onApprove={handleApprovePlan}
+            />
+          ) : (
+            answerBlocks.map((b, idx) => (
+              <MarkdownView
+                key={b.id}
+                text={trimOuterBlankLines(b.text)}
+                streaming={false}
+                turnId={turn.id}
+                streamKey={b.id}
+                onSettled={idx === answerBlocks.length - 1 ? handleAnswerSettled : undefined}
+                fontScale={fontScale}
+                selectionResetKey={selectionResetKey}
+              />
+            ))
+          )}
+        </>
+      ) : (
+        <>
+          {streamingOrderedBlocks.map((b, i) => {
+            const isNewInStream = !initialBlockIdsRef.current?.has(b.id);
+            const isLastStreamingBlock = i === streamingOrderedBlocks.length - 1;
+            if (b.kind === 'text') {
+              const isStreamingThisText =
+                turn.status === 'streaming' && !b.done && isLastStreamingBlock;
+              const cleanText = isStreamingThisText
+                ? b.text.replace(/\r\n?/g, '\n').replace(/^(?:[ \t]*\n)+/, '')
+                : trimOuterBlankLines(b.text);
+              if (!isStreamingThisText && !cleanText) return null;
+              return (
+                <MarkdownView
+                  key={b.id}
+                  text={cleanText}
+                  streaming={isStreamingThisText}
+                  turnId={turn.id}
+                  streamKey={b.id}
+                  onSettled={isLastStreamingBlock ? handleAnswerSettled : undefined}
+                  fontScale={fontScale}
+                  selectionResetKey={selectionResetKey}
+                />
+              );
+            }
+            const blockIsLive =
+              turn.status === 'streaming' &&
+              !('done' in b && b.done) &&
+              isLastStreamingBlock &&
+              !(isPlanTurn && answerBlocks.length > 0);
+            const rendered = renderBlock(
+              b,
+              approvals,
+              fontScale,
+              selectionResetKey,
+              isPastTurn,
+              interactiveDisabled,
+              onOpenNativePlanReview,
+              onApproveNativePlan,
+              onToggleThinking,
+              turn.id,
+              undefined,
+              isNewInStream,
+              blockIsLive,
+            );
+            if (!rendered) return null;
+            const isStepKind = b.kind === 'thinking' || b.kind === 'tool';
+            const nextBlock =
+              i + 1 < streamingOrderedBlocks.length ? streamingOrderedBlocks[i + 1] : undefined;
+            const showStepRail =
+              isStepKind && (nextBlock?.kind === 'thinking' || nextBlock?.kind === 'tool');
+            const stepContent = showStepRail ? (
+              <View>
+                {rendered}
+                <StepRailConnector animate={isNewInStream} />
+              </View>
+            ) : (
+              rendered
+            );
+            if (isStepKind && isNewInStream) {
+              const prevBlock = i > 0 ? streamingOrderedBlocks[i - 1] : undefined;
+              const relay = computeStepRelayTiming(prevBlock?.kind, b.kind);
+              return (
+                <StreamStepEntrance
+                  key={b.id}
+                  animate
+                  delayMs={relay.delayMs}
+                  durationMs={relay.durationMs}
+                  translateY={relay.translateY}
+                >
+                  {stepContent}
+                </StreamStepEntrance>
+              );
+            }
+            const stableKey =
+              b.kind === 'approval' && b.snapshot?.intent?.kind === 'plan-review'
+                ? `plan-slot-${b.snapshot.intent.callId || b.snapshot.callId || b.approvalId || b.id}`
+                : b.id;
+            return <React.Fragment key={stableKey}>{stepContent}</React.Fragment>;
+          })}
+          {showPlanCard ? (
+            <PlanCard
+              key={`plan-${turn.id}`}
+              text={answerText}
+              streaming
+              approved={planApproved}
+              status={planStatus}
+              fontScale={fontScale}
+              animateEntrance={!hadPlanCardInitiallyRef.current}
+              onMorphStart={onToggleThinking}
+              onOpenReview={handleOpenPlanReview}
+            />
+          ) : null}
+        </>
+      )}
+
+      {walkthroughSummary && onOpenWalkthrough ? (
+        <WalkthroughCard
+          key={`walkthrough-${turn.id}`}
+          summary={walkthroughSummary}
+          animateEntrance={wasStreamingRef.current}
+          onOpenReport={handleOpenWalkthrough}
+        />
+      ) : null}
 
       <TurnFooterMorph
-        completed={completed}
+        completed={footerCompleted}
         wasStreaming={wasStreamingRef.current}
         heartbeat={
           <StreamingHeartbeat
@@ -2136,7 +2634,11 @@ const TurnMetricsFooter = React.memo(function TurnMetricsFooter({
 }): React.ReactElement | null {
   const styles = useThemedStyles(createStyles);
   const [expanded, setExpanded] = React.useState(false);
-  const detailMotion = useCollapsibleMotion(expanded, 96);
+  const detailDisclosure = useSmoothDisclosure(expanded, {
+    maxAnimatedHeight: 160,
+    expandDurationMs: 190,
+    collapseDurationMs: 180,
+  });
 
   const u = turn.usage;
   const meta = turn.meta;
@@ -2183,8 +2685,7 @@ const TurnMetricsFooter = React.memo(function TurnMetricsFooter({
           {summaryParts.join(' · ')}
         </Text>
       </Pressable>
-      <CollapsibleReveal motion={detailMotion}>
-        <View style={styles.turnMetricsCard}>
+      <SmoothDisclosurePanel disclosure={detailDisclosure} style={styles.turnMetricsCard}>
           {totalTime ? <Text style={styles.turnMetricsDetail}>总耗时 {totalTime}</Text> : null}
           {llmTime ? <Text style={styles.turnMetricsDetail}>LLM {llmTime}</Text> : null}
           {toolTime ? <Text style={styles.turnMetricsDetail}>工具 {toolTime}</Text> : null}
@@ -2203,8 +2704,7 @@ const TurnMetricsFooter = React.memo(function TurnMetricsFooter({
           {u?.outputTokens !== undefined ? (
             <Text style={styles.turnMetricsDetail}>输出 {formatCompactNumber(u.outputTokens)}</Text>
           ) : null}
-        </View>
-      </CollapsibleReveal>
+      </SmoothDisclosurePanel>
     </View>
   );
 });

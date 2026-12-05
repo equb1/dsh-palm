@@ -20,7 +20,6 @@ import type { AppState as StoreAppState } from '../state/store';
 import { store, useStoreSelector } from './useStore';
 import { IconButton, Pill } from './parts';
 import { EngineBadge } from './EngineBadge';
-import { badgeFor, canSwitch } from '../state/engineManager';
 import { isConversationReadOnly, stripEngineNoticeTurns } from '../lib/handoff';
 import { engineTagForLink } from '../state/sessionList';
 import { Composer } from './Composer';
@@ -354,8 +353,6 @@ function ChatScreenInner({
   const programmaticUntil = React.useRef(0);
   const preset = state.caps?.presets.find((p) => p.id === session.presetId);
   const running = session.status === 'running' || session.status === 'waiting_approval';
-  const engineBadge = badgeFor(state.engine);
-  const engineSwitch = canSwitch(state.engine);
   const workspaceRoot = workspaceRootLabel(
     state.engineKind === 'proot' || state.engineKind === 'remote' || state.engine.mode === 'full'
       ? 'full'
@@ -384,16 +381,16 @@ function ChatScreenInner({
   const linkTag = engineTagForLink(link);
   const pendingReturn = link?.pendingReturn;
   const readOnlyText = pendingReturn
-    ? '自动切回快速没有完成，这一轮还留在完整会话里；点这里切到完整模式继续或重试切回 ›'
+    ? '本地运行环境结果同步未完成，点这里重试同步或继续当前会话 ›'
     : link?.activeSide === 'full' && state.engine.mode !== 'full'
-      ? '完整模式已停止，这个会话只读；点这里切到完整模式继续 ›'
+      ? '该会话依赖本地运行环境，当前为只读预览；点这里唤醒本地运行环境继续 ›'
       : foreignEngine === 'light'
-        ? '这个会话在快速模式里，完整模式只能只读查看；点这里切回快速模式，或点下方「用完整模式继续」 ›'
+        ? '当前为常规对话记录，点这里无缝恢复继续，或点下方使用本地运行环境继续 ›'
         : foreignEngine === 'full'
           ? state.engine.target === 'full'
-            ? '完整模式正在启动恢复，就绪后会自动接管当前会话…'
-            : '这个会话属于完整模式，当前快速模式只能只读查看；点这里切到完整模式继续 ›'
-          : '已切换模式，这个会话只读；点这里切回原模式继续 ›';
+            ? '本地运行环境正在加载，就绪后会自动接管当前会话…'
+            : '该会话历史来自本地运行环境，点这里唤醒本地运行环境继续 ›'
+          : '当前会话暂时只读，点这里恢复继续 ›';
   // M2.6：只读横幅一键回到会话所在的引擎并重开（完整侧会先起 proot）
   const resumeOnActiveSide = React.useCallback((): void => {
     if (!link) {
@@ -599,14 +596,21 @@ function ChatScreenInner({
   const activeModel = session.model ?? state.defaultModel;
   const shortModelName = React.useMemo(() => {
     if (!activeModel) return null;
-    const found = state.models.find((m) => m.provider === activeModel.provider && m.id === activeModel.model);
+    const found =
+      state.models.find((m) => m.provider === activeModel.provider && m.id === activeModel.model) ??
+      state.models.find((m) => m.id === activeModel.model);
     return (found?.name ?? activeModel.model).replace(/^DeepSeek-?/i, '') || activeModel.model;
   }, [activeModel, state.models]);
   const effortName = React.useMemo(() => {
     if (!activeModel) return null;
-    const found = state.models.find((m) => m.provider === activeModel.provider && m.id === activeModel.model);
+    const found =
+      state.models.find((m) => m.provider === activeModel.provider && m.id === activeModel.model) ??
+      state.models.find((m) => m.id === activeModel.model);
     const id = activeModel.reasoningEffort ?? found?.defaultEffort;
-    return found?.efforts?.find((e) => e.id === id)?.name ?? null;
+    return (
+      found?.efforts?.find((e) => e.id === id)?.name ??
+      (id ? id.charAt(0).toUpperCase() + id.slice(1) : null)
+    );
   }, [activeModel, state.models]);
 
   const lastAutoScrollAt = React.useRef(0);
@@ -1750,15 +1754,15 @@ function ChatScreenInner({
       return (
         <View style={styles.emptyChat}>
           <Text style={styles.emptyChatTitle}>
-            {foreignEngine === 'full' ? '该会话保存在完整模式中' : '该会话保存在快速模式中'}
+            {foreignEngine === 'full' ? '该会话历史位于本地运行环境' : '该会话历史正在同步'}
           </Text>
           <Text style={styles.emptyChatText}>
-            当前暂无本地历史快照，切换到对应模式即可拉取全部上下文并继续对话
+            当前暂无本地预览快照，点击下方即可载入全部上下文并继续对话
           </Text>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={
-              foreignEngine === 'full' ? '切换到完整模式并查看' : '切换回快速模式并查看'
+              foreignEngine === 'full' ? '加载本地运行环境并查看' : '载入全部上下文'
             }
             onPress={resumeOnActiveSide}
             style={({ pressed }) => [
@@ -1768,7 +1772,7 @@ function ChatScreenInner({
             ]}
           >
             <Text style={styles.readOnlyActionText}>
-              {foreignEngine === 'full' ? '切换到完整模式并加载 ›' : '切换回快速模式并加载 ›'}
+              {foreignEngine === 'full' ? '唤醒本地运行环境并加载 ›' : '载入全部上下文 ›'}
             </Text>
           </Pressable>
         </View>
@@ -1854,81 +1858,50 @@ function ChatScreenInner({
           </View>
         </View>
         <View style={styles.headerRight}>
-          <EngineBadge
-            kind={engineBadge.kind}
-            label={linkTag?.temporary ? linkTag.label : engineBadge.label}
-            switching={state.engine.mode === 'starting-proot'}
-            onPress={
-              engineSwitch.ok
-                ? () => {
-                    // 完整 → 轻：只有轻出身、临时租用完整引擎的会话才给"回轻"选项；
-                    // 完整出身（含「在轻引擎继续」复制出来的）永远不提供切轻。
-                    if (state.engine.mode === 'full') {
-                      // 逻辑会话其实在轻侧（完整引擎里只读查看）：直接切回轻引擎即可。
-                      if (link && link.activeSide === 'light') {
-                        void store.switchEngine('light').then((ok) => {
-                          if (ok) void store.openSession(link.id);
-                        });
-                        return;
-                      }
-                      if (link && linkTag && !linkTag.temporary) {
-                        Alert.alert(
-                          '完整会话',
-                          '这个会话一开始就是完整模式，按规则不允许切到快速模式。需要快速会话请先返回列表新建；完整会话会继续留在完整模式。',
-                          [{ text: '知道了' }],
-                        );
-                        return;
-                      }
-                      if (!link || !linkTag) {
-                        Alert.alert(
-                          '完整会话',
-                          '这个会话一开始就是完整模式，按规则不允许切到快速模式。需要快速会话请先返回列表新建；完整会话会继续留在完整模式。',
-                          [{ text: '知道了' }],
-                        );
-                        return;
-                      }
-                      const fullId = link.fullSessionId ?? session.id;
-                      Alert.alert(
-                        '切回快速模式',
-                        link.pendingReturn
-                          ? '当前是快速会话临时使用完整模式，上次自动切回没有完成。现在重试切回（幂等，不会重复追加），或只切回快速模式。'
-                          : '当前是快速会话临时使用完整模式。跑完这一轮会自动切回；也可以现在只切回快速模式（这条会话之后只读），或把上下文复制到快速模式继续。',
-                        [
-                          ...(link.pendingReturn
-                            ? [
-                                {
-                                  text: '重试切回',
-                                  onPress: () => void store.retryPendingReturn(link.id),
-                                },
-                              ]
-                            : []),
-                          {
-                            text: '在快速模式继续（复制上下文）',
-                            onPress: () => void store.continueFullInLight(fullId),
-                          },
-                          {
-                            text: '仅切回快速模式',
-                            onPress: () => void store.switchEngine('light'),
-                          },
-                          { text: '取消', style: 'cancel' as const },
-                        ],
-                      );
-                      return;
-                    }
-                    // 轻 → 完整：切引擎并在完整侧自动加载当前完整会话（若已是当前链路会话）
-                    // 轻出身会话则保持只读，等待用户点「用完整模式继续」。
-                    if (state.engine.mode === 'light') {
-                      const targetId = link?.id ?? (foreignEngine === 'full' ? session.id : null);
-                      void store.switchEngine('full').then((ok) => {
-                        if (ok && targetId && (store.getSnapshot().detail?.turns.length ?? 0) === 0) {
-                          void store.openSession(targetId);
-                        }
-                      });
-                    }
-                  }
-                : undefined
-            }
-          />
+          {state.engine.mode === 'starting-proot' ||
+          state.engine.link === 'remote' ||
+          state.engine.mode === 'full' ? (
+            <EngineBadge
+              kind="remote"
+              label={
+                state.engine.mode === 'starting-proot'
+                  ? state.engine.progress > 0 && state.engine.progress < 100
+                    ? `本地运行环境 ${Math.round(state.engine.progress)}%`
+                    : '本地运行环境'
+                  : state.engine.link === 'remote'
+                    ? '电脑'
+                    : linkTag?.pendingReturn
+                      ? '待同步'
+                      : '本地运行环境'
+              }
+              switching={state.engine.mode === 'starting-proot'}
+              onPress={() => {
+                if (state.engine.link === 'remote') {
+                  store.openConnectModal();
+                  return;
+                }
+                if (link?.pendingReturn) {
+                  Alert.alert(
+                    '本地运行环境同步',
+                    '上一轮在本地运行环境完成后未能自动同步回本机会话，可立即重试同步（不会重复追加）。',
+                    [
+                      {
+                        text: '重试同步',
+                        onPress: () => void store.retryPendingReturn(link.id),
+                      },
+                      {
+                        text: '管理本地运行环境',
+                        onPress: () => store.openSettingsPage('engine'),
+                      },
+                      { text: '取消', style: 'cancel' as const },
+                    ],
+                  );
+                  return;
+                }
+                store.openSettingsPage('engine');
+              }}
+            />
+          ) : null}
           <IconButton icon="folderOpen" label="生成文件" onPress={openGeneratedFiles} />
         </View>
       </View>
@@ -1947,31 +1920,31 @@ function ChatScreenInner({
             {!link && foreignEngine === 'light' ? (
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="用完整模式继续这个会话"
+                accessibilityLabel="使用本地运行环境继续"
                 onPress={continueInFull}
                 style={({ pressed }) => [styles.readOnlyAction, pressed && { opacity: 0.7 }]}
               >
-                <Text style={styles.readOnlyActionText}>用完整模式继续这个会话 ›</Text>
+                <Text style={styles.readOnlyActionText}>使用本地运行环境继续 ›</Text>
               </Pressable>
             ) : null}
             {link?.activeSide === 'full' && state.engine.mode === 'light' ? (
               link.pendingReturn ? (
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel="重试自动切回快速"
+                  accessibilityLabel="重试同步本地运行环境结果"
                   onPress={() => void store.retryPendingReturn(link.id)}
                   style={({ pressed }) => [styles.readOnlyAction, pressed && { opacity: 0.7 }]}
                 >
-                  <Text style={styles.readOnlyActionText}>重试切回快速（不会重复追加）›</Text>
+                  <Text style={styles.readOnlyActionText}>重试同步本地运行环境结果 ›</Text>
                 </Pressable>
               ) : (
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel="用快速模式继续这个会话"
+                  accessibilityLabel="复制上下文以常规对话继续"
                   onPress={() => void store.continueFullInLightFromLight(link.fullSessionId ?? link.id)}
                   style={({ pressed }) => [styles.readOnlyAction, pressed && { opacity: 0.7 }]}
                 >
-                  <Text style={styles.readOnlyActionText}>用快速模式继续这个会话（复制上下文）›</Text>
+                  <Text style={styles.readOnlyActionText}>复制上下文以常规对话继续 ›</Text>
                 </Pressable>
               )
             ) : null}
@@ -1980,15 +1953,15 @@ function ChatScreenInner({
         <AnimatedBannerSlot visible={!readOnly && Boolean(pendingReturn)}>
           <View style={styles.readOnlyWrap}>
             <Text style={styles.readOnly}>
-              自动切回快速未完成：{pendingReturn?.error ?? '未知原因'}。这一轮正文仍在完整会话里，重试不会重复追加。
+              本地运行环境结果同步未完成：{pendingReturn?.error ?? '未知原因'}。这一轮内容已安全保留，重试不会重复追加。
             </Text>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="重试自动切回快速"
+              accessibilityLabel="重试同步本地运行环境结果"
               onPress={() => void store.retryPendingReturn(link?.id)}
               style={({ pressed }) => [styles.readOnlyAction, pressed && { opacity: 0.7 }]}
             >
-              <Text style={styles.readOnlyActionText}>重试切回快速 ›</Text>
+              <Text style={styles.readOnlyActionText}>重试同步 ›</Text>
             </Pressable>
           </View>
         </AnimatedBannerSlot>
@@ -2415,10 +2388,10 @@ const EngineSwitchBanner = React.memo(function EngineSwitchBanner({
               style={[styles.engineSwitchText, isDone && { color: palette.ok }]}
             >
               {isDone
-                ? '已切换至完整模式'
+                ? '本地运行环境已就绪'
                 : phaseText && phaseText.includes('解压')
                   ? `${phaseText}…`
-                  : '正在平滑切换至完整模式…'}
+                  : '正在按需加载本地运行环境…'}
             </ShimmerLabel>
           </View>
           {!isDone && progress > 0 && progress < 100 ? (

@@ -119,7 +119,7 @@ export function ThemeScreen({ onClose }: { onClose: () => void }): React.ReactEl
       </View>
 
       <SmoothKeyboardAvoid style={styles.body}>
-        <ScrollView contentContainerStyle={styles.scroll}>
+        <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
           <Text style={styles.sectionLabel}>精选色盘与动态氛围</Text>
           <View style={styles.listCard}>
             {OPTIONS.map((option, index) => {

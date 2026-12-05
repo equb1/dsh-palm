@@ -9,11 +9,11 @@ export const THINKING_TICKER_ROWS = 3;
 /** 尾部最多参与排版的字符数（默认截断阈值） */
 export const THINKING_TICKER_MAX_CHARS = 2000;
 
-/** 实时 top-anchored 窗口的宽松软上限：绝大多数思考回合全程不触发头部裁切，避免 top 锚点位移 */
-export const THINKING_LIVE_SOFT_MAX_CHARS = 12000;
+/** 实时 top-anchored 窗口的 O(1) 滑动软上限：即便 20000 字长思考也只排版最近一段，保证 Android 60fps 零掉帧 */
+export const THINKING_LIVE_SOFT_MAX_CHARS = 720;
 
-/** 超过上限后的粘性截断步长：每累计 600 字并在换行处对齐截断，避免长思考每字重折行 */
-export const THINKING_FLUID_CUT_STEP = 600;
+/** 超过上限后的粘性截断步长：每累计 240 字并在换行处对齐截断，避免长思考每字重折行 */
+export const THINKING_FLUID_CUT_STEP = 240;
 
 const BLANK_LINE_RUN = /\n[ \t]*(\n[ \t]*)+/g;
 

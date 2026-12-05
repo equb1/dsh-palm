@@ -56,37 +56,37 @@ export function CapabilityCard({
   };
 
   const primaryLabel = (() => {
-    if (settled === 'handed' || block.status === 'handed_off') return '已交接';
-    if (pending) return '交接中…';
+    if (settled === 'handed' || block.status === 'handed_off') return '已接入';
+    if (pending) return '加载中…';
     if (needsConfirm && !confirmed) return '继续（需完全权限）';
-    if (needsConfirm) return '确认并交接';
-    return '用完整模式继续';
+    if (needsConfirm) return '确认并启用';
+    return '启用本地运行环境继续';
   })();
 
   const hint = (() => {
-    if (settled === 'stay') return '已留在快速模式；需要时重新点「用完整模式继续」。';
+    if (settled === 'stay') return '已暂不启用；需要时重新点「启用本地运行环境继续」。';
     if (settled === 'handed' || block.status === 'handed_off') {
-      return '已交接，接下来由完整模式继续；已完成的步骤不会重做。';
+      return '已接入本地运行环境，接下来自动继续执行；已完成的步骤不会重做。';
     }
     if (!disabled) return undefined;
-    if (!hostAvailable) return '这台设备不支持完整模式（需要原生构建）';
+    if (!hostAvailable) return '当前设备暂不支持本地运行环境（需要原生构建）';
     if (busy) return '正在执行回合，等这一轮结束再试';
     if (approvals > 0) return '还有审批/提问等着处理，处理完再试';
-    if (starting) return '完整模式正在启动，请稍候';
-    return '交接进行中…';
+    if (starting) return '本地运行环境正在加载，请稍候';
+    return '正在接入本地运行环境…';
   })();
 
   return (
     <CardEntrance animate={animateEntrance}>
       <ChatCard
-      title="这个操作需要完整模式"
+      title="这个操作需要本地运行环境"
       tone="warn"
-      badge={{ label: '缺能力', tone: 'warn' }}
+      badge={{ label: '需本地环境', tone: 'warn' }}
       actions={
         settled === 'idle' ? (
           <>
             <Btn
-              label="留在快速模式"
+              label="暂不启用"
               kind="ghost"
               disabled={pending}
               onPress={() => {
@@ -123,7 +123,7 @@ export function CapabilityCard({
 
       {isBash ? (
         <View style={styles.warning}>
-          <Text style={styles.warningTitle}>完整模式执行命令需要完全权限（danger-full-access）</Text>
+          <Text style={styles.warningTitle}>本地运行环境执行命令需要完全权限（danger-full-access）</Text>
           <Text style={styles.warningBody}>
             确认后会把这条会话切到 danger-full-access；命令只会在 proot 的 /root/work 里执行。
           </Text>

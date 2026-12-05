@@ -3,6 +3,7 @@ import {
   Alert,
   AppState,
   BackHandler,
+  Keyboard,
   Pressable,
   ScrollView,
   Share,
@@ -13,6 +14,7 @@ import {
 } from 'react-native';
 
 import { store, useStore } from './useStore';
+import { fullModuleLeaseCount } from '../state/fullRuntimeModule';
 import { IconButton } from './parts';
 import { BottomSheet, BrandIcon } from './components';
 import { SmoothKeyboardAvoid } from './SmoothKeyboardAvoid';
@@ -128,6 +130,7 @@ export function SettingsScreen(): React.ReactElement {
   }, []);
 
   React.useEffect(() => {
+    Keyboard.dismiss();
     void refreshSystemEntries();
     const sub = AppState.addEventListener('change', (next) => {
       if (next === 'active') void refreshSystemEntries();
@@ -135,21 +138,26 @@ export function SettingsScreen(): React.ReactElement {
     return () => sub.remove();
   }, [refreshSystemEntries]);
 
-  // 本机引擎状态：进设置页就每 2 秒拉一次（首页 tile 的右值要准）
+  // 本地运行环境状态：进设置页就每 2 秒拉一次（首页 tile 的右值要准）
   const host = state.host;
   const hostReady = host?.engine === 'ready' && host?.bridge === 'ready';
   const hostStarting = host?.engine === 'starting';
+  const leaseCount = fullModuleLeaseCount(state.fullModule);
   const hostLabel = !hostAvailable
     ? '不支持'
     : hostReady
-      ? '运行中'
+      ? leaseCount > 0
+        ? '运行中'
+        : state.prewarmTier === 'always'
+          ? '常驻就绪'
+          : '冷却待释放'
       : host?.engine === 'failed' || host?.bridge === 'failed'
         ? '出错'
         : hostStarting
           ? host && (host.progress ?? 0) > 0
-            ? `启动中 ${host.progress}%`
-            : '启动中'
-          : '已停止';
+            ? `加载中 ${host.progress}%`
+            : '加载中'
+          : '未加载（按需）';
 
   React.useEffect(() => {
     if (!hostAvailable) return;
@@ -348,7 +356,7 @@ export function SettingsScreen(): React.ReactElement {
           tone: 'blue',
           hint:
             lightModel !== '未配置'
-              ? `当前 ${lightModel} · DeepSeek Key 与第三方模型双引擎同步`
+              ? `当前 ${lightModel} · DeepSeek Key 与第三方模型全应用自动同步`
               : 'DeepSeek API Key 与第三方/自定义模型渠道',
           onPress: () => setRoute('providers'),
         },
@@ -361,28 +369,20 @@ export function SettingsScreen(): React.ReactElement {
           hint: '朗读音色（女声/男声）、离线 SenseVoice 与语音转文字',
           onPress: () => setRoute('voice'),
         },
-        {
-          id: 'light-engine',
-          title: '快速模式渠道',
-          value: lightModel,
-          icon: '快',
-          tone: 'green',
-          onPress: () => setRoute('light'),
-        },
       ],
     },
     {
       key: 'engine-desktop',
-      title: '引擎与后台体验',
+      title: '运行环境与后台体验',
       rows: [
         {
           id: 'full-engine',
-          title: '完整模式（本机沙盒）',
+          title: '本地运行环境',
           value: hostAvailable ? hostLabel : '不支持',
-          icon: '全',
+          icon: '环',
           tone: 'green',
           warn: host?.engine === 'failed' || host?.bridge === 'failed',
-          hint: '内置 Linux + Node + DSH 内核管理、预热档位与日志',
+          hint: '内置 Linux + Node + DSH 按需运行环境、自动卸载与日志',
           onPress: () => setRoute('engine'),
         },
         {
@@ -472,7 +472,7 @@ export function SettingsScreen(): React.ReactElement {
           value: state.autoApproveCommands ? '开' : '关',
           icon: '盾',
           tone: 'amber',
-          hint: '默认关；仅影响本机完整模式',
+          hint: '默认关；仅影响本地运行环境命令执行',
           onPress: () => store.setAutoApproveCommands(!state.autoApproveCommands),
         },
       ],
@@ -630,6 +630,9 @@ export function SettingsScreen(): React.ReactElement {
 
   // 二级页也走页面栈：设置首页保留挂载/滚动位置，二级页从右侧推入。
   const subKey = state.lightSetupOpen ? 'light-setup' : (state.settingsRoute ?? route);
+  React.useEffect(() => {
+    Keyboard.dismiss();
+  }, [subKey]);
   const closeSub = (): void => {
     setRoute(null);
     store.closeSettingsPage();
@@ -666,7 +669,11 @@ export function SettingsScreen(): React.ReactElement {
       </View>
 
       <SmoothKeyboardAvoid style={styles.bodyWrap}>
-        <ScrollView contentContainerStyle={styles.scroll}>
+        <ScrollView
+          contentContainerStyle={styles.scroll}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+        >
           <View style={styles.searchBox}>
             <Text style={styles.searchGlyph}>⌕</Text>
             <TextInput
@@ -796,7 +803,7 @@ export function SettingsScreen(): React.ReactElement {
           <Text style={styles.widgetMockTitle}>已接入 3 类原生系统通知</Text>
           <Text style={styles.widgetGuideText}>
             • 任务完成提醒：后台生成结束或出错时推送结果摘要{'\n'}
-            • 待确认与提问提醒：完整模式需要批准命令或回答问题时立即通知{'\n'}
+            • 待确认与提问提醒：本地运行环境需要批准命令或回答问题时立即通知{'\n'}
             • 后台保活进度条：开启后台持续运行后显示实时生成进度
           </Text>
         </View>

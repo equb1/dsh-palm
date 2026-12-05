@@ -26,17 +26,26 @@ export function ModelSheet(): React.ReactElement {
   const [selected, setSelected] = React.useState<ModelChoice | null>(current ?? null);
 
   React.useEffect(() => {
-    if (state.modelSheetOpen) setSelected(current ?? null);
-    // 打开面板时同步当前选择，面板内切换不改外部状态直到点确定
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state.modelSheetOpen]);
+    if (!state.modelSheetOpen) return;
+    setSelected((prev) => {
+      if (
+        prev &&
+        state.models.some((m) => m.provider === prev.provider && m.id === prev.model)
+      ) {
+        return prev;
+      }
+      return current ?? prev ?? null;
+    });
+  }, [state.modelSheetOpen, current?.provider, current?.model, current?.reasoningEffort, state.models]);
 
   const key = (m: { provider: string; id?: string; model?: string }): string =>
     m.provider + '/' + (m.id ?? m.model ?? '');
 
-  const selectedModel = state.models.find(
-    (m) => m.provider === selected?.provider && m.id === selected?.model
-  );
+  const selectedModel =
+    state.models.find((m) => m.provider === selected?.provider && m.id === selected?.model) ??
+    state.models.find((m) => selected?.model && m.id === selected.model) ??
+    state.models.find((m) => m.provider === current?.provider && m.id === current?.model) ??
+    state.models[0];
   const efforts = selectedModel?.efforts ?? [];
 
   const pickModel = (model: ModelOption): void => {
@@ -47,13 +56,19 @@ export function ModelSheet(): React.ReactElement {
     setSelected({
       provider: model.provider,
       model: model.id,
-      reasoningEffort: model.defaultEffort,
+      reasoningEffort:
+        selected?.provider === model.provider && selected?.model === model.id
+          ? (selected.reasoningEffort ?? model.defaultEffort)
+          : model.defaultEffort,
     });
   };
 
   const pickEffort = (effortId: string): void => {
-    if (!selected) return;
-    void store.setModel(selected.provider, selected.model, effortId);
+    const targetProvider = selectedModel?.provider ?? selected?.provider;
+    const targetModelId = selectedModel?.id ?? selected?.model;
+    if (!targetProvider || !targetModelId) return;
+    setSelected({ provider: targetProvider, model: targetModelId, reasoningEffort: effortId });
+    void store.setModel(targetProvider, targetModelId, effortId);
   };
 
   const groups = React.useMemo<ModelGroup[]>(() => {
@@ -69,7 +84,7 @@ export function ModelSheet(): React.ReactElement {
   }, [state.models, query]);
 
   const isSelected = (model: ModelOption): boolean =>
-    selected?.provider === model.provider && selected?.model === model.id;
+    selectedModel?.provider === model.provider && selectedModel?.id === model.id;
 
   return (
     <BottomSheet

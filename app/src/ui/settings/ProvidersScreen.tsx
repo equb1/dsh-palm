@@ -97,7 +97,7 @@ function DeepSeekKeyCard(): React.ReactElement {
       {showKey ? (
         <>
           <Text style={styles.hint}>
-            只需配置一次 DeepSeek sk-... Key：自动同步至快速模式、完整模式与官方朗读，切换引擎不丢失。
+            只需配置一次 DeepSeek sk-... Key：自动同步至对话、本地运行环境与官方朗读，无需重复配置。
           </Text>
           <TextInput
             style={styles.input}
@@ -131,8 +131,8 @@ function DeepSeekKeyCard(): React.ReactElement {
           <Text style={styles.hint}>
             {configured
               ? state.hasDeepSeekKey
-                ? '已配置且全模式同步（快速模式 / 完整模式 / 官方朗读共用同一把 Key）。'
-                : '当前仅宿主侧存有旧版 Key；点下方「更换 API Key」重新保存一次即可在快速模式与朗读中复用。'
+                ? '已配置且全应用自动同步（对话 / 本地运行环境 / 官方朗读共用同一把 Key）。'
+                : '当前仅宿主侧存有旧版 Key；点下方「更换 API Key」重新保存一次即可在对话与朗读中自动复用。'
               : '未登录官方账号时，可直接填标准 DeepSeek API Key 用于对话与朗读。'}
           </Text>
           <View style={styles.actions}>

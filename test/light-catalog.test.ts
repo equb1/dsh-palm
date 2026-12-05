@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { listProviderModels, modelsUrl } from '../app/src/engine/light/catalog';
+import { listProviderModels, modelsUrl, resolveLightModelReasoning } from '../app/src/engine/light/catalog';
 
 function fakeFetch(body: unknown, status = 200): typeof fetch {
   return (async () =>
@@ -105,5 +105,84 @@ describe('light · 账号模型目录', () => {
       { id: 'b', name: 'b', contextWindow: 131072 },
       { id: 'c', name: 'c' },
     ]);
+  });
+
+  it('解析服务端 reasoning.efforts，并为 DeepSeek 模型补齐与完整模式一致的推理强度档位', async () => {
+    const fetchImpl = fakeFetch({
+      data: [
+        {
+          id: 'deepseek-v4.1-flash',
+          name: 'DeepSeek-V4.1-Flash',
+          reasoning: {
+            defaultEffort: 'high',
+            efforts: [
+              { id: 'off', name: 'Off' },
+              { id: 'low', name: 'Low' },
+              { id: 'high', name: 'High' },
+              { id: 'max', name: 'Max' },
+            ],
+          },
+        },
+      ],
+    });
+    const models = await listProviderModels(
+      { baseURL: 'https://api.deepseek.com/v1', authToken: 't' },
+      { fetchImpl, timeoutMs: 1000 },
+    );
+    assert.equal(models[0]?.efforts?.length, 4);
+    assert.equal(models[0]?.defaultEffort, 'high');
+
+    // 对齐完整模式：有 low 时默认落到 low
+    const fromServer = resolveLightModelReasoning({
+      modelId: 'deepseek-v4.1-flash',
+      baseURL: 'https://api.deepseek.com/v1',
+      serverEfforts: models[0]?.efforts,
+      serverDefaultEffort: models[0]?.defaultEffort,
+    });
+    assert.equal(fromServer.defaultEffort, 'low');
+    assert.deepEqual(
+      fromServer.efforts?.map((e) => e.id),
+      ['off', 'low', 'high', 'max'],
+    );
+
+    // 服务端未下发 efforts 时，DeepSeek Flash / V4-Pro 自动补齐标准档位
+    const flashFallback = resolveLightModelReasoning({
+      modelId: 'deepseek-flash',
+      baseURL: 'https://api.deepseek.com/v1',
+    });
+    assert.equal(flashFallback.defaultEffort, 'low');
+    assert.deepEqual(
+      flashFallback.efforts?.map((e) => e.id),
+      ['off', 'low', 'high', 'max'],
+    );
+
+    const proFallback = resolveLightModelReasoning({
+      modelId: 'deepseek-v4-pro',
+      baseURL: 'https://api.deepseek.com/v1',
+    });
+    assert.equal(proFallback.defaultEffort, 'high');
+    assert.deepEqual(
+      proFallback.efforts?.map((e) => e.id),
+      ['off', 'high'],
+    );
+
+    // APK 内置 light-daemon 可能只返回简短 id（如 flash / v4.1flash），也能准确补齐推理强度
+    const shortFlash = resolveLightModelReasoning({
+      modelId: 'v4.1flash',
+      modelName: 'V4.1-Flash',
+    });
+    assert.equal(shortFlash.defaultEffort, 'low');
+    assert.deepEqual(
+      shortFlash.efforts?.map((e) => e.id),
+      ['off', 'low', 'high', 'max'],
+    );
+
+    // 非 DeepSeek 未知第三方模型不臆造档位
+    const unknown = resolveLightModelReasoning({
+      modelId: 'custom-llama-8b',
+      baseURL: 'https://example.test/v1',
+    });
+    assert.equal(unknown.efforts, undefined);
+    assert.equal(unknown.defaultEffort, undefined);
   });
 });

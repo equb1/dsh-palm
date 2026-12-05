@@ -180,24 +180,24 @@ export function LaunchOverlay({ state: propState, active: propActive }: Props): 
   if (!mounted) return null;
 
   // 状态主文案与副文案
-  let stageTitle = '正在唤醒本机引擎…';
-  let stageSub = '正在拉起沙箱环境与 DeepSeek Harness 服务';
+  let stageTitle = '正在加载本地运行环境…';
+  let stageSub = '正在按需加载内置 Linux 与 DeepSeek Harness 服务';
   if (isConnected) {
-    stageTitle = '引擎已就绪';
+    stageTitle = '本地运行环境已就绪';
     stageSub = '正在进入工作台…';
   } else if (isFailed) {
-    stageTitle = '本机引擎启动遇到问题';
+    stageTitle = '本地运行环境启动遇到问题';
     stageSub = host?.error || '请尝试重新启动或使用安全模式';
   } else if (isUnpacking) {
     const pct = typeof host?.progress === 'number' && host.progress >= 0 ? `${host.progress}%` : '';
-    stageTitle = `${host?.phase || '正在解压运行环境'} ${pct}`.trim();
-    stageSub = '首次启动需要解压内置 Linux 与 Node 运行时，后续启动无需重复解压';
+    stageTitle = `${host?.phase || '正在解压本地运行环境'} ${pct}`.trim();
+    stageSub = '首次使用需要解压内置 Linux 与 Node 运行时，后续启动无需重复解压';
   } else if (host?.bridge === 'ready') {
     stageTitle = '正在同步会话…';
-    stageSub = '桥接服务已就绪，正在建立本机安全连接';
+    stageSub = '本地服务已就绪，正在建立安全连接';
   } else if (host?.engine === 'ready') {
-    stageTitle = '正在启动本机桥接…';
-    stageSub = '引擎核心已就绪，正在绑定本地通信端口';
+    stageTitle = '正在建立本地运行环境连接…';
+    stageSub = '核心服务已就绪，正在绑定本地通信端口';
   } else if (host?.phase && host.phase.length > 0 && host.phase !== '准备运行时') {
     stageTitle = `${host.phase}…`;
   }
@@ -321,9 +321,9 @@ export function LaunchOverlay({ state: propState, active: propActive }: Props): 
               style={styles.skipBtn}
               onPress={() => dismissWithFade(true, true)}
               accessibilityRole="button"
-              accessibilityLabel="先看历史对话"
+              accessibilityLabel="后台加载，先看对话"
             >
-              <Text style={styles.skipBtnText}>先看历史对话 ›</Text>
+              <Text style={styles.skipBtnText}>后台加载，先看对话 ›</Text>
             </Pressable>
             <View style={styles.footerDivider} />
             <Pressable

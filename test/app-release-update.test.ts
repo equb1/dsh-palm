@@ -4,11 +4,16 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 
 import {
+  AUTO_UPDATE_SNOOZE_MS,
   extractReleaseNotesFromManifest,
+  fetchLatestAppRelease,
   parseAppReleaseManifest,
   resolveUnifiedUpdateOffer,
   sanitizeReleaseLine,
   sanitizeReleaseNotes,
+  shouldAutoPromptUpdate,
+  updateOfferFingerprint,
+  type UnifiedUpdateOffer,
 } from '../app/src/lib/appRelease';
 
 describe('应用更新弹窗 · 热更新与完整安装包双通道及隐私脱敏', () => {
@@ -115,7 +120,122 @@ describe('应用更新弹窗 · 热更新与完整安装包双通道及隐私脱
       path.resolve(process.cwd(), 'app/src/ui/components/AppUpdateModal.tsx'),
       'utf8',
     );
+    const globalHost = fs.readFileSync(
+      path.resolve(process.cwd(), 'app/src/ui/components/GlobalUpdateModalHost.tsx'),
+      'utf8',
+    );
     assert.equal(/npcdyc/i.test(updateScreen), false);
     assert.equal(/npcdyc/i.test(updateModal), false);
+    assert.equal(/npcdyc/i.test(globalHost), false);
+  });
+
+  it('自动更新弹窗决策：新更新主动弹、活跃对话延后、稍后再说 24h 静默且新版本立刻打破静默', () => {
+    const ota1: UnifiedUpdateOffer = {
+      kind: 'ota',
+      version: '0.2.33',
+      title: '动效重构与自动更新',
+      notes: ['优化流式正文节拍'],
+      updateId: 'upd-aaa',
+    };
+    const ota2: UnifiedUpdateOffer = {
+      ...ota1,
+      updateId: 'upd-bbb',
+    };
+    const t0 = 1_700_000_000_000;
+
+    // 1. 新更新 + 空闲 -> 立即弹出
+    assert.equal(
+      shouldAutoPromptUpdate({ offer: ota1, snooze: null, now: t0, conversationBusy: false }),
+      'prompt',
+    );
+
+    // 2. 对话活跃/审批中 -> 延后到空闲再弹
+    assert.equal(
+      shouldAutoPromptUpdate({ offer: ota1, snooze: null, now: t0, conversationBusy: true }),
+      'defer-busy',
+    );
+
+    // 3. 点「稍后再说」后 24h 内同 updateId 静默
+    const snooze = { fingerprint: updateOfferFingerprint(ota1), dismissedAt: t0 };
+    assert.equal(
+      shouldAutoPromptUpdate({
+        offer: ota1,
+        snooze,
+        now: t0 + AUTO_UPDATE_SNOOZE_MS - 1000,
+        conversationBusy: false,
+      }),
+      'snoozed',
+    );
+
+    // 4. 24h 到期或发布了更新的 updateId -> 立刻再次主动弹出
+    assert.equal(
+      shouldAutoPromptUpdate({
+        offer: ota1,
+        snooze,
+        now: t0 + AUTO_UPDATE_SNOOZE_MS + 1000,
+        conversationBusy: false,
+      }),
+      'prompt',
+    );
+    assert.equal(
+      shouldAutoPromptUpdate({
+        offer: ota2,
+        snooze,
+        now: t0 + 5000,
+        conversationBusy: false,
+      }),
+      'prompt',
+    );
+  });
+
+  it('fetchLatestAppRelease 并行竞速镜像源：慢源阻塞不拖慢快源返回', async () => {
+    const start = Date.now();
+    const manifest = await fetchLatestAppRelease({
+      urls: ['https://slow.example/latest.json', 'https://fast.example/latest.json'],
+      timeoutMs: 1500,
+      fetchImpl: (async (url: string | URL | Request, init?: RequestInit) => {
+        const href = String(url);
+        if (href.includes('slow.example')) {
+          return await new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+          });
+        }
+        return {
+          ok: true,
+          json: async () => ({
+            version: '0.2.34',
+            apkUrl: 'https://expo.dev/artifacts/eas/fast.apk',
+            notes: ['并行竞速成功'],
+          }),
+        } as unknown as Response;
+      }) as typeof fetch,
+    });
+    const elapsed = Date.now() - start;
+    assert.ok(manifest);
+    assert.equal(manifest.version, '0.2.34');
+    assert.ok(elapsed < 800, `快源应立刻返回，实际耗时 ${elapsed}ms`);
+  });
+
+  it('防点击检查更新无反应与原生待安装感知守卫', () => {
+    const ctrlSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'app/src/state/updateController.ts'),
+      'utf8',
+    );
+    const hostSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'app/src/ui/components/GlobalUpdateModalHost.tsx'),
+      'utf8',
+    );
+    assert.ok(
+      ctrlSrc.includes('this.inFlightManual = true') && ctrlSrc.includes('this.inFlightPromise'),
+      '自动检查在途时，手动点击必须立即升级为手动模式并给出反馈，绝不能静默 return null',
+    );
+    assert.ok(
+      ctrlSrc.includes('async notifyNativeOta('),
+      'updateController 必须支持接入 expo-updates 原生 isUpdatePending / isUpdateAvailable',
+    );
+    assert.ok(
+      hostSrc.includes('NativeUpdatesObserver'),
+      'GlobalUpdateModalHost 必须挂载 NativeUpdatesObserver 监听启动自动拉取的待安装热更新',
+    );
   });
 });

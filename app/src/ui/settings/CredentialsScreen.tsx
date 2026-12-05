@@ -79,8 +79,8 @@ export function CredentialsScreen({ onClose }: { onClose: () => void }): React.R
               <>
                 <Text style={styles.hint}>
                   {isLight
-                    ? '只需配置一次 DeepSeek sk-... Key：自动加密保存在本机，并在快速模式、完整模式与 DeepSeek 语音朗读/输入间全模式同步。'
-                    : '只需配置一次 DeepSeek sk-... Key：写入当前宿主并同步至本机安全存储，切换快速模式与使用语音朗读时无需重复填写。'}
+                    ? '只需配置一次 DeepSeek sk-... Key：自动加密保存在本机，并在常规对话、本地运行环境与 DeepSeek 语音朗读/输入间自动同步。'
+                    : '只需配置一次 DeepSeek sk-... Key：写入当前宿主并同步至本机安全存储，无需重复填写。'}
                 </Text>
                 <TextInput
                   style={styles.input}
@@ -114,8 +114,8 @@ export function CredentialsScreen({ onClose }: { onClose: () => void }): React.R
                 <Text style={styles.hint}>
                   {configured
                     ? state.hasDeepSeekKey
-                      ? '已配置且已全模式同步（快速模式 / 完整模式 / 语音朗读共用同一把 Key）。'
-                      : '当前仅宿主侧已存旧版 Key；如需在快速模式与语音朗读中自动复用，点下方「更换 API Key」重新粘贴保存一次即可。'
+                      ? '已配置且全应用自动同步（对话、本地运行环境与语音朗读共用同一把 Key）。'
+                      : '当前仅宿主侧已存旧版 Key；如需在语音朗读等场景自动复用，点下方「更换 API Key」重新粘贴保存一次即可。'
                     : '配置标准 DeepSeek API Key 后，可用于对话模型以及官方语音朗读。'}
                 </Text>
                 <View style={styles.actions}>

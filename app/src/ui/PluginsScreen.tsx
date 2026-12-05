@@ -191,7 +191,7 @@ export function PluginsScreen(): React.ReactElement {
         <Pressable
           accessibilityRole="button"
           onPress={() => {
-            setImportNotice('已就绪：支持通过快速模式预设或 Proot npm 目录自动发现扩展。');
+            setImportNotice('已就绪：支持通过内置扩展预设或本地运行环境目录自动发现扩展。');
             setTimeout(() => setImportNotice(null), 3000);
           }}
           style={styles.importBtn}
@@ -255,7 +255,7 @@ export function PluginsScreen(): React.ReactElement {
           {catalogSynced
             ? `已同步热更新 DSH ${catalogDshVersion} 运行时清单（${catalogEntries.length} 个包）。`
             : `基于内置 DSH ${catalogDshVersion} 运行时扫描生成（在「版本与更新」热更新 DSH 内核后自动同步）。`}
-          等级按「含依赖」算：L0 WebView / L1 快速模式 / L2 Node / L3 完整模式 / L4 电脑端。点任意包看详情。
+          等级按「含依赖」算：L0 WebView / L1 轻量直连 / L2 Node / L3 本地运行环境 / L4 电脑端。点任意包看详情。
         </Text>
 
         <ScrollView

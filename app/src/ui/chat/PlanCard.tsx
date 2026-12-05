@@ -229,9 +229,11 @@ export const PlanCard = React.memo(function PlanCard({
  */
 export const WalkthroughCard = React.memo(function WalkthroughCard({
   summary,
+  animateEntrance = false,
   onOpenReport,
 }: {
   summary: ExecutionWalkthroughSummary;
+  animateEntrance?: boolean;
   onOpenReport: () => void;
 }): React.ReactElement {
   const { palette } = useTheme();
@@ -244,12 +246,13 @@ export const WalkthroughCard = React.memo(function WalkthroughCard({
   metaParts.push(`总结 ${summary.lineCount} 行`);
 
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel="查看完整执行完成报告"
-      onPress={onOpenReport}
-      style={({ pressed }) => [styles.walkthroughCard, pressed && { opacity: 0.84 }]}
-    >
+    <CardEntrance animate={animateEntrance}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="查看完整执行完成报告"
+        onPress={onOpenReport}
+        style={({ pressed }) => [styles.walkthroughCard, pressed && { opacity: 0.84 }]}
+      >
       <View style={styles.header}>
         <View style={styles.titleRow}>
           <View style={[styles.iconBox, styles.iconBoxApproved]}>
@@ -284,7 +287,8 @@ export const WalkthroughCard = React.memo(function WalkthroughCard({
         <BrandIcon name="fileText" size={13} color={palette.blue} />
         <Text style={styles.walkthroughLink}>打开独立窗口查看完整报告 ›</Text>
       </View>
-    </Pressable>
+      </Pressable>
+    </CardEntrance>
   );
 });
 

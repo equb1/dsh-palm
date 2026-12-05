@@ -99,14 +99,63 @@ function manifestMeta(manifest: unknown): {
   };
 }
 
-/** 有没有新版本（只查询，不下载） */
-export async function checkForUpdate(): Promise<UpdateCheckSummary> {
+/** 将 expo-updates 原生状态机回报的 availableUpdate / downloadedUpdate 规整为 UpdateCheckSummary */
+export function summarizeNativeExpoUpdate(
+  info:
+    | {
+        updateId?: string;
+        createdAt?: Date | string;
+        manifest?: Record<string, unknown>;
+      }
+    | null
+    | undefined,
+): UpdateCheckSummary | null {
+  if (!info) return null;
+  const meta = manifestMeta(info.manifest);
+  const updateId = (typeof info.updateId === 'string' && info.updateId.trim()) || meta.updateId;
+  const createdAt =
+    info.createdAt instanceof Date && !Number.isNaN(info.createdAt.getTime())
+      ? info.createdAt.toISOString()
+      : typeof info.createdAt === 'string' && info.createdAt.trim()
+        ? info.createdAt.trim()
+        : meta.createdAt;
+  return {
+    available: true,
+    ...(updateId ? { updateId } : {}),
+    ...(createdAt ? { createdAt } : {}),
+    ...(meta.title ? { title: meta.title } : {}),
+    ...(meta.notes ? { notes: meta.notes } : {}),
+  };
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(message)), ms);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
+/** 有没有新版本（只查询，不下载；带 10 秒超时防原生网络挂起锁死按钮） */
+export async function checkForUpdate(timeoutMs = 10_000): Promise<UpdateCheckSummary> {
   const info = updateRuntimeInfo();
   if (!info.supported) throw new Error('web 上没有 OTA 热更新');
   if (!info.enabled) {
     throw new Error('当前安装包没有启用热更新（开发构建 / Expo Go 不支持，请安装 release 包）');
   }
-  const result = await Updates.checkForUpdateAsync();
+  const result = await withTimeout(
+    Updates.checkForUpdateAsync(),
+    timeoutMs,
+    '更新检查超时（network timeout）',
+  );
   if (!result.isAvailable) return { available: false };
   return {
     available: true,
@@ -136,10 +185,72 @@ export async function reloadWithUpdate(): Promise<void> {
   await Updates.reloadAsync();
 }
 
+export const nativeUpdatesHookAvailable = typeof Updates.useUpdates === 'function';
+
 /**
- * 订阅 expo-updates 原生下载进度（0..1）。
- * 仅在原生已启用热更新且处于 OTA 下载中时挂载，确保 Web / 测试 / 开发构建安全降级。
+ * 订阅 expo-updates 原生状态机：
+ * - 启动自动拉取（checkAutomatically: ON_LOAD）下载完新热更新后立刻感知 `isUpdatePending` / `isUpdateAvailable`；
+ * - 下载期间实时回传原生 `downloadProgress`（0..1）；
+ * - 仅在原生已启用热更新时挂载，确保 Web / 测试 / 开发构建安全降级。
  */
+export function NativeUpdatesObserver({
+  onProgress,
+  onNativeUpdate,
+}: {
+  onProgress: (progress: number | null) => void;
+  onNativeUpdate: (event: {
+    pending: boolean;
+    summary: UpdateCheckSummary;
+  }) => void;
+}): null {
+  const {
+    currentlyRunning,
+    isDownloading,
+    downloadProgress,
+    isUpdatePending,
+    isUpdateAvailable,
+    downloadedUpdate,
+    availableUpdate,
+  } = Updates.useUpdates();
+
+  React.useEffect(() => {
+    if (!isDownloading) return;
+    if (typeof downloadProgress === 'number' && Number.isFinite(downloadProgress)) {
+      onProgress(Math.max(0, Math.min(1, downloadProgress)));
+    }
+  }, [isDownloading, downloadProgress, onProgress]);
+
+  React.useEffect(() => {
+    if (isUpdatePending && downloadedUpdate) {
+      const runningId = currentlyRunning?.updateId ?? updateRuntimeInfo().updateId;
+      if (downloadedUpdate.updateId && runningId && downloadedUpdate.updateId === runningId) {
+        return;
+      }
+      const summary = summarizeNativeExpoUpdate(downloadedUpdate);
+      if (summary) onNativeUpdate({ pending: true, summary });
+      return;
+    }
+    if (isUpdateAvailable && availableUpdate) {
+      const runningId = currentlyRunning?.updateId ?? updateRuntimeInfo().updateId;
+      if (availableUpdate.updateId && runningId && availableUpdate.updateId === runningId) {
+        return;
+      }
+      const summary = summarizeNativeExpoUpdate(availableUpdate);
+      if (summary) onNativeUpdate({ pending: false, summary });
+    }
+  }, [
+    availableUpdate,
+    currentlyRunning?.updateId,
+    downloadedUpdate,
+    isUpdateAvailable,
+    isUpdatePending,
+    onNativeUpdate,
+  ]);
+
+  return null;
+}
+
+/** 兼容旧名称 */
 export function OtaDownloadProgressObserver({
   onProgress,
 }: {

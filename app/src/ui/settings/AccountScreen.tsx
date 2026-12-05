@@ -87,7 +87,7 @@ export function AccountScreen({ onClose }: { onClose: () => void }): React.React
       </View>
 
       <SmoothKeyboardAvoid style={styles.body}>
-        <ScrollView contentContainerStyle={styles.scroll}>
+        <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
           <View style={styles.card}>
             <View style={styles.rowTop}>
               <View>
@@ -103,7 +103,7 @@ export function AccountScreen({ onClose }: { onClose: () => void }): React.React
 
             <Text style={styles.hint}>
               使用 DeepSeek 账号登录，无需手动申请或配置 API Key。授权由内置安全环境完成，
-              轻引擎与完整模式自动共享凭据与配额。
+              常规对话与本地运行环境自动共享凭据与配额。
             </Text>
 
             {accountNote ? (

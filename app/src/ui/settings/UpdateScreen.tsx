@@ -1,35 +1,17 @@
 import React from 'react';
-import { Alert, Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { Btn, IconButton, Pill } from '../parts';
-import { AppUpdateModal, type UpdateModalStage } from '../components/AppUpdateModal';
 import { SmoothKeyboardAvoid } from '../SmoothKeyboardAvoid';
 import { radius, space, topInset, useTheme, useThemedStyles, type Theme } from '../theme';
+import { updateRuntimeInfo } from '../../lib/updates';
+import { updateController } from '../../state/updateController';
 import {
-  fetchLatestAppRelease,
-  resolveUnifiedUpdateOffer,
-  type UnifiedUpdateOffer,
-} from '../../lib/appRelease';
-import {
-  checkForUpdate,
-  downloadUpdate,
-  OtaDownloadProgressObserver,
-  reloadWithUpdate,
-  updateFailureMessage,
-  updateRuntimeInfo,
-} from '../../lib/updates';
-import {
-  apkUpdaterAvailable,
-  cancelApkDownload,
-  downloadAndInstallApk,
   getDshRuntimeInfo,
   hostAvailable,
-  installDownloadedApk,
   installDshRuntimeOverride,
-  onApkDownloadProgress,
   onDshUpdateProgress,
   rollbackDshRuntimeOverride,
-  type ApkDownloadProgress,
   type DshRuntimeInfo,
   type DshUpdateProgress,
 } from '../../lib/host';
@@ -51,17 +33,13 @@ export function UpdateScreen({ onClose }: { onClose: () => void }): React.ReactE
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
   const [info, setInfo] = React.useState(() => updateRuntimeInfo());
-  const [checking, setChecking] = React.useState(false);
-  const [note, setNote] = React.useState<string | null>(null);
-
-  // 统一更新弹窗状态（热更新 / 完整安装包共用）
-  const [offer, setOffer] = React.useState<UnifiedUpdateOffer | null>(null);
-  const [modalOpen, setModalOpen] = React.useState(false);
-  const [modalStage, setModalStage] = React.useState<UpdateModalStage>('ready');
-  const [modalError, setModalError] = React.useState<string | null>(null);
-  const [apkProgress, setApkProgress] = React.useState<ApkDownloadProgress | null>(null);
-  const [otaProgress, setOtaProgress] = React.useState<number | null>(null);
-  const [downloadedApkPath, setDownloadedApkPath] = React.useState<string | null>(null);
+  const globalUpdate = React.useSyncExternalStore(
+    updateController.subscribe,
+    updateController.getSnapshot,
+    updateController.getSnapshot,
+  );
+  const checking = globalUpdate.checking;
+  const note = globalUpdate.note;
 
   // 完整模式 DSH 内核热更新状态
   const [dshInfo, setDshInfo] = React.useState<DshRuntimeInfo | null>(null);
@@ -79,10 +57,8 @@ export function UpdateScreen({ onClose }: { onClose: () => void }): React.ReactE
     if (!hostAvailable) return;
     void refreshDshInfo();
     const unsubDsh = onDshUpdateProgress((evt) => setDshProgress(evt));
-    const unsubApk = onApkDownloadProgress((evt) => setApkProgress(evt));
     return () => {
       unsubDsh();
-      unsubApk();
     };
   }, [refreshDshInfo]);
 
@@ -91,7 +67,7 @@ export function UpdateScreen({ onClose }: { onClose: () => void }): React.ReactE
   const handleCheckDsh = async (): Promise<void> => {
     if (dshBusy) return;
     setDshBusy('check');
-    setDshNote('正在检查完整模式内核更新…');
+    setDshNote('正在检查本地运行环境内核更新…');
     try {
       const res = await checkDshRuntimeUpdate(activeDshVersion);
       if (res.error) {
@@ -135,16 +111,16 @@ export function UpdateScreen({ onClose }: { onClose: () => void }): React.ReactE
       }
       setDshManifest(null);
       await refreshDshInfo();
-      setDshNote(`DSH ${dshManifest.version} 已热更新就绪并同步插件库；下次启动完整模式立即生效。`);
+      setDshNote(`DSH ${dshManifest.version} 已热更新就绪并同步插件库；下次加载本地运行环境立即生效。`);
       Alert.alert(
         'DSH 内核更新完成',
-        `已切换至 DSH ${dshManifest.version}（若新版本启动异常会自动回滚到内置版）。现在重启完整模式吗？`,
+        `已切换至 DSH ${dshManifest.version}（若新版本启动异常会自动回滚到内置版）。现在重启本地运行环境吗？`,
         [
           { text: '稍后', style: 'cancel' },
           {
-            text: '立即重启完整模式',
+            text: '立即重启本地运行环境',
             onPress: () => {
-              void store.reclaimProot('manual').then(() => store.switchEngine('full'));
+              void store.reclaimProot('manual').then(() => store.warmLocalHost());
             },
           },
         ],
@@ -174,147 +150,10 @@ export function UpdateScreen({ onClose }: { onClose: () => void }): React.ReactE
 
   const refresh = (): void => setInfo(updateRuntimeInfo());
 
-  const handleRestartOta = async (): Promise<void> => {
-    try {
-      await reloadWithUpdate();
-    } catch (error) {
-      setModalError(updateFailureMessage(error));
-      setModalStage('error');
-    }
-  };
-
-  /** 仅检查更新（不自动下载）：查到热更新或新版完整安装包后，先弹窗展示更新内容 */
+  /** 手动检查更新：复用全局统一更新弹窗，忽略自动检查冷却与「稍后再说」静默 */
   const handleCheckUpdate = async (): Promise<void> => {
-    if (checking) return;
-    setChecking(true);
-    setNote('正在检查更新…');
-    try {
-      const current = updateRuntimeInfo();
-      setInfo(current);
-
-      const [releaseRes, otaRes] = await Promise.allSettled([
-        fetchLatestAppRelease(),
-        current.enabled ? checkForUpdate() : Promise.resolve({ available: false as const }),
-      ]);
-
-      const releaseManifest = releaseRes.status === 'fulfilled' ? releaseRes.value : null;
-      const otaCheck = otaRes.status === 'fulfilled' ? otaRes.value : null;
-
-      const found = resolveUnifiedUpdateOffer({
-        currentVersion: current.appVersion,
-        currentRuntimeVersion: current.runtimeVersion,
-        releaseManifest,
-        otaCheck,
-      });
-
-      if (found) {
-        setOffer(found);
-        setModalStage('ready');
-        setModalError(null);
-        setApkProgress(null);
-        setDownloadedApkPath(null);
-        setModalOpen(true);
-        setNote(null);
-        return;
-      }
-
-      if (otaRes.status === 'rejected' && !releaseManifest) {
-        setNote(updateFailureMessage(otaRes.reason));
-        return;
-      }
-      setNote(`当前已是最新版本（v${current.appVersion ?? '—'}）。`);
-    } catch (error) {
-      setNote(updateFailureMessage(error));
-    } finally {
-      setChecking(false);
-      refresh();
-    }
-  };
-
-  /** 用户在弹窗中查看更新内容并点击确认后，再执行下载/安装 */
-  const handleStartDownload = async (): Promise<void> => {
-    if (!offer || modalStage === 'downloading') return;
-    setModalError(null);
-
-    if (offer.kind === 'ota') {
-      setOtaProgress(null);
-      setModalStage('downloading');
-      try {
-        const fetched = await downloadUpdate();
-        if (fetched.rolledBack) {
-          await handleRestartOta();
-          return;
-        }
-        if (!fetched.downloaded) {
-          setModalOpen(false);
-          setNote('当前已是最新版本，无需下载。');
-          return;
-        }
-        setOtaProgress(1);
-        setModalStage('ota-ready');
-        refresh();
-      } catch (error) {
-        setModalError(updateFailureMessage(error));
-        setModalStage('error');
-      }
-      return;
-    }
-
-    // 完整安装包 APK：新版原生支持应用内进度条直装；老版本自动降级调起系统浏览器下载
-    if (!apkUpdaterAvailable) {
-      try {
-        await Linking.openURL(offer.apkUrl);
-        setModalStage('apk-launched');
-      } catch {
-        setModalError('无法打开下载链接，请稍后重试。');
-        setModalStage('error');
-      }
-      return;
-    }
-
-    setModalStage('downloading');
-    setApkProgress({
-      phase: '正在连接下载服务…',
-      progress: 1,
-      bytesDownloaded: 0,
-      totalBytes: offer.sizeBytes ?? 0,
-      version: offer.version,
-    });
-    const res = await downloadAndInstallApk(offer.apkUrl, offer.version, offer.sha256 ?? null);
-    if (!res.ok) {
-      if (res.cancelled) {
-        setModalStage('ready');
-        setApkProgress(null);
-        return;
-      }
-      setModalError(res.error || '安装包下载失败，请稍后重试。');
-      setModalStage('error');
-      return;
-    }
-    if (res.apkPath) setDownloadedApkPath(res.apkPath);
-    if (res.needsPermission) {
-      setModalStage('apk-needs-permission');
-    } else {
-      setModalStage('apk-launched');
-    }
-  };
-
-  const handleCancelDownload = (): void => {
-    void cancelApkDownload();
-  };
-
-  const handleInstallLocalApk = async (): Promise<void> => {
-    if (!downloadedApkPath) {
-      void handleStartDownload();
-      return;
-    }
-    const res = await installDownloadedApk(downloadedApkPath);
-    if (!res.ok) {
-      setModalError(res.error || '无法拉起系统安装界面，请改用浏览器下载。');
-      setModalStage('error');
-      return;
-    }
-    setModalStage(res.needsPermission ? 'apk-needs-permission' : 'apk-launched');
+    await updateController.checkForUpdates({ manual: true });
+    refresh();
   };
 
   const statusText = !info.supported
@@ -336,7 +175,7 @@ export function UpdateScreen({ onClose }: { onClose: () => void }): React.ReactE
       </View>
 
       <SmoothKeyboardAvoid style={styles.body}>
-        <ScrollView contentContainerStyle={styles.scroll}>
+        <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
           <View style={styles.card}>
             <Text style={styles.cardTitle}>当前版本</Text>
             <Row label="应用版本" value={info.appVersion ? `v${info.appVersion}` : '—'} />
@@ -363,14 +202,14 @@ export function UpdateScreen({ onClose }: { onClose: () => void }): React.ReactE
               />
             </View>
             {note ? (
-              <Pressable onPress={() => setNote(null)}>
+              <Pressable onPress={() => updateController.clearNote()}>
                 <Text style={[styles.note, { color: palette.text }]}>{note}</Text>
               </Pressable>
             ) : null}
           </View>
 
           <View style={styles.card}>
-            <Text style={styles.cardTitle}>完整模式内核更新（免重装 APK）</Text>
+            <Text style={styles.cardTitle}>本地运行环境内核更新（免重装 APK）</Text>
             <Row label="当前运行内核" value={`DSH ${activeDshVersion}`} mono />
             <Row
               label="来源"
@@ -388,7 +227,7 @@ export function UpdateScreen({ onClose }: { onClose: () => void }): React.ReactE
               />
             ) : null}
             <Text style={styles.hint}>
-              完整模式内核更新独立于界面热更新；一键下载校验生效，若新内核异常会自动回滚到内置版本。
+              本地运行环境内核更新独立于界面热更新；一键下载校验生效，若新内核异常会自动回滚到内置版本。
             </Text>
             {dshProgress ? (
               <View style={styles.dshProgressWrap}>
@@ -439,25 +278,6 @@ export function UpdateScreen({ onClose }: { onClose: () => void }): React.ReactE
           </View>
         </ScrollView>
       </SmoothKeyboardAvoid>
-
-      {modalOpen && modalStage === 'downloading' && offer?.kind === 'ota' && info.enabled ? (
-        <OtaDownloadProgressObserver onProgress={setOtaProgress} />
-      ) : null}
-
-      <AppUpdateModal
-        visible={modalOpen}
-        offer={offer}
-        stage={modalStage}
-        apkProgress={apkProgress}
-        otaProgress={otaProgress}
-        errorMessage={modalError}
-        nativeApkSupported={apkUpdaterAvailable}
-        onClose={() => setModalOpen(false)}
-        onStartDownload={() => void handleStartDownload()}
-        onCancelDownload={handleCancelDownload}
-        onRestartOta={() => void handleRestartOta()}
-        onInstallApk={() => void handleInstallLocalApk()}
-      />
     </View>
   );
 }

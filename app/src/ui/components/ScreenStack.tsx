@@ -150,7 +150,6 @@ export function ScreenStack({
                 pointerEvents={isActive ? 'auto' : 'none'}
                 accessibilityElementsHidden={!isActive}
                 importantForAccessibility={isActive ? 'auto' : 'no-hide-descendants'}
-                accessible={isActive}
               >
                 {node}
               </View>

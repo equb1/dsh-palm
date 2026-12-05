@@ -47,7 +47,7 @@ export function SearchScreen(): React.ReactElement {
           if (seq.current !== current) return;
           setResults([]);
           setError(
-            `搜索失败：${err instanceof Error ? err.message : String(err)}。请确认完整模式已启动或电脑宿主已连接后重试。`,
+            `搜索失败：${err instanceof Error ? err.message : String(err)}。请确认本地运行环境已就绪或电脑宿主已连接后重试。`,
           );
         })
         .finally(() => {

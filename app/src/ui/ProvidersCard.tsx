@@ -189,7 +189,7 @@ export function ProvidersCard(): React.ReactElement {
         </Pill>
       </View>
       <Text style={styles.hint}>
-        除 DeepSeek 外的第三方与自定义模型都从这里添加：配置一次后，快速模式与本机完整模式自动同步、列表与数量保持一致。
+        除 DeepSeek 外的第三方与自定义模型都从这里添加：配置一次后，对话与本地运行环境自动同步、列表与数量保持一致。
       </Text>
 
       {state.providers.map((p) => (
