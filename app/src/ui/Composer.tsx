@@ -22,6 +22,7 @@ import { isVoiceCancelZone } from '../lib/voiceHold';
 import { AttachmentChips } from './AttachmentChips';
 import { CommandPalette } from './CommandPalette';
 import { ComposerPlusPanel } from './ComposerPlusPanel';
+import { resolveComposerFocusTransition } from './composerFocusLogic';
 import { useKeyboardAvoid } from './SmoothKeyboardAvoid';
 import {
   AnchoredPopover,
@@ -169,6 +170,7 @@ export function Composer({
   petMode,
   petAvoidBottom = 0,
   focusSignal,
+  focusActive = true,
   voiceTriggerSignal,
   speechSupported = false,
   recordingVoice = false,
@@ -217,6 +219,8 @@ export function Composer({
   petMode?: 'home' | 'chat';
   petAvoidBottom?: number;
   focusSignal?: number;
+  /** 仅当前宿主页面处于激活态时才允许响应 focusSignal 自动聚焦，默认 true */
+  focusActive?: boolean;
   voiceTriggerSignal?: number;
   speechSupported?: boolean;
   recordingVoice?: boolean;
@@ -240,13 +244,20 @@ export function Composer({
   const presetBtnRef = React.useRef<React.ElementRef<typeof View>>(null);
   const [permissionAnchor, setPermissionAnchor] = React.useState<PopoverAnchorRect | null>(null);
   const [presetAnchor, setPresetAnchor] = React.useState<PopoverAnchorRect | null>(null);
+  const lastFocusSignalRef = React.useRef(focusSignal ?? 0);
   React.useEffect(() => {
-    if (!focusSignal) return;
+    const transition = resolveComposerFocusTransition(
+      lastFocusSignalRef.current,
+      focusSignal,
+      focusActive,
+    );
+    lastFocusSignalRef.current = transition.nextLastSignal;
+    if (!transition.shouldFocus) return;
     const timer = setTimeout(() => {
       inputRef.current?.focus();
     }, 150);
     return () => clearTimeout(timer);
-  }, [focusSignal]);
+  }, [focusSignal, focusActive]);
   const lastVoiceTriggerRef = React.useRef(voiceTriggerSignal ?? 0);
   React.useEffect(() => {
     if (!voiceTriggerSignal || voiceTriggerSignal === lastVoiceTriggerRef.current) return;

@@ -10,6 +10,8 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { BottomSheet } from './components/BottomSheet';
 
 import { openWorkspaceFile, shareWorkspaceFile } from '../lib/fileActions';
+import { isHtmlFilePath } from '../lib/htmlPreview';
+import { store } from './useStore';
 import {
   generatedFileLabel,
   type GeneratedFile,
@@ -54,6 +56,16 @@ export function GeneratedFilesSheet({
     if (busy) return;
     setOpening(file.relPath);
     setNotice(null);
+    if (file.kind === 'html' || isHtmlFilePath(file.relPath)) {
+      const htmlRes = await store.openWorkspaceHtml(file.relPath);
+      setOpening(null);
+      if (!htmlRes.ok) {
+        setNotice(htmlRes.message ?? '无法应用内预览该 HTML 文件。');
+        return;
+      }
+      onClose();
+      return;
+    }
     const result = await openWorkspaceFile(file.relPath, file.mime);
     setOpening(null);
     if (!result.ok) {
@@ -131,7 +143,13 @@ export function GeneratedFilesSheet({
                       </View>
                       <View style={styles.actions}>
                         <Btn
-                          label={openingThis ? '打开中…' : '打开'}
+                          label={
+                            openingThis
+                              ? '打开中…'
+                              : file.kind === 'html' || isHtmlFilePath(file.relPath)
+                                ? '预览'
+                                : '打开'
+                          }
                           kind="ghost"
                           disabled={busy || isDeleted}
                           onPress={() => void open(file)}

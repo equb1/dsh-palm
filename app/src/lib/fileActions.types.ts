@@ -7,3 +7,17 @@ export interface OpenFileResult {
   /** 给用户看的中文提示 */
   message?: string;
 }
+
+export type ReadWorkspaceTextResult =
+  | {
+      ok: true;
+      text: string;
+      name: string;
+      relPath: string;
+      baseUrl?: string;
+    }
+  | {
+      ok: false;
+      reason: OpenFileFailure;
+      message: string;
+    };

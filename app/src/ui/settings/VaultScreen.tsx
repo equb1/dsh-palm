@@ -90,8 +90,7 @@ export function VaultScreen({ onClose }: { onClose: () => void }): React.ReactEl
       if (res.error) {
         setMsg(`还原失败: ${res.error}`);
       } else {
-        if (res.meta) await store.applyRestoredVaultMeta(res.meta);
-        else await store.refreshSessions();
+        await store.finishVaultRestore(res.meta);
         await reloadStats();
         setMsg(`✅ 成功还原 ${res.count} 个历史条目！`);
       }
@@ -123,8 +122,7 @@ export function VaultScreen({ onClose }: { onClose: () => void }): React.ReactEl
       } else if (res.error) {
         setMsg(`导入失败: ${res.error}`);
       } else {
-        if (res.meta) await store.applyRestoredVaultMeta(res.meta);
-        else await store.refreshSessions();
+        await store.finishVaultRestore(res.meta);
         await reloadStats();
         setMsg(`✅ 成功从 .zip 备份包还原 ${res.count} 个历史条目！`);
       }

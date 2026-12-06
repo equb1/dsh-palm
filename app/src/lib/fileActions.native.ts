@@ -9,9 +9,11 @@
 import { Directory, File, Paths } from 'expo-file-system';
 
 import { shareWorkspaceFileNative } from './host';
-import type { OpenFileResult } from './fileActions.types';
+import type { OpenFileResult, ReadWorkspaceTextResult } from './fileActions.types';
 
-export type { OpenFileResult } from './fileActions.types';
+export type { OpenFileResult, ReadWorkspaceTextResult } from './fileActions.types';
+
+const MAX_INAPP_TEXT_BYTES = 4 * 1024 * 1024;
 
 const COMMON_WORKSPACE_SUBDIRS = ['docs', 'output', 'outputs', 'images', 'uploads'] as const;
 const SKIP_SCAN_DIRS = new Set(['.git', 'node_modules', '.cache', '__pycache__', '.venv']);
@@ -111,6 +113,86 @@ export async function workspaceFileExists(relPath: string): Promise<boolean> {
     return resolveWorkspaceFile(segments) !== null;
   } catch {
     return false;
+  }
+}
+
+/** 读取工作区 UTF-8 文本文件（用于 App 内 HTML 预览等场景） */
+export async function readWorkspaceTextFile(relPath: string): Promise<ReadWorkspaceTextResult> {
+  const segments = workspaceSegments(relPath);
+  if (segments.length === 0) {
+    return {
+      ok: false,
+      reason: 'invalid-path',
+      message: '文件路径不合法：只能查看工作区里的文件。',
+    };
+  }
+  try {
+    const file = resolveWorkspaceFile(segments);
+    if (!file) {
+      return {
+        ok: false,
+        reason: 'missing',
+        message: '文件不在了：可能被清理、改名，或还没生成完。',
+      };
+    }
+    const size = typeof file.size === 'number' ? file.size : 0;
+    if (size > MAX_INAPP_TEXT_BYTES) {
+      return {
+        ok: false,
+        reason: 'error',
+        message: '文件超过 4 MB，暂不支持应用内直接预览，请用系统应用打开或分享。',
+      };
+    }
+    const text = await file.text();
+    const name = file.name || segments[segments.length - 1] || 'preview.html';
+    const uri = typeof file.uri === 'string' ? file.uri : '';
+    const lastSlash = uri.lastIndexOf('/');
+    const baseUrl = lastSlash > 0 ? uri.slice(0, lastSlash + 1) : undefined;
+    return {
+      ok: true,
+      text,
+      name,
+      relPath: segments.join('/'),
+      ...(baseUrl ? { baseUrl } : {}),
+    };
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    return {
+      ok: false,
+      reason: 'error',
+      message: `读取文件失败：${detail.slice(0, 160)}`,
+    };
+  }
+}
+
+/** 将 UTF-8 文本写入 `<document>/workspace/<relPath>`（如把对话 HTML 代码块保存到工作区） */
+export async function writeWorkspaceTextFile(
+  relPath: string,
+  content: string,
+): Promise<OpenFileResult> {
+  const segments = workspaceSegments(relPath);
+  if (segments.length === 0) return invalidPath();
+  try {
+    const root = new Directory(Paths.document, 'workspace');
+    if (!root.exists) {
+      root.create({ intermediates: true, idempotent: true });
+    }
+    if (segments.length > 1) {
+      const parent = new Directory(root, ...segments.slice(0, -1));
+      if (!parent.exists) {
+        parent.create({ intermediates: true, idempotent: true });
+      }
+    }
+    const target = new File(root, ...segments);
+    target.write(content);
+    return { ok: true };
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    return {
+      ok: false,
+      reason: 'error',
+      message: `保存文件失败：${detail.slice(0, 160)}`,
+    };
   }
 }
 

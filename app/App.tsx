@@ -16,6 +16,7 @@ import {
   TopNoticeBanner,
   ThemeBackdrop,
   InAppBrowserModal,
+  InAppHtmlModal,
   AccountAuthModal,
   WebViewSearchBridge,
   PopoverOverlayProvider,
@@ -34,6 +35,7 @@ interface AppShellSlice {
   hasDetail: boolean;
   hasCaps: boolean;
   inAppBrowserOpen: boolean;
+  htmlPreviewOpen: boolean;
   startingProot: boolean;
 }
 
@@ -44,6 +46,7 @@ function selectAppShellSlice(state: DshAppState): AppShellSlice {
     hasDetail: state.detail !== null,
     hasCaps: state.caps !== null,
     inAppBrowserOpen: Boolean(state.inAppBrowserUrl),
+    htmlPreviewOpen: state.htmlPreview !== null,
     startingProot: state.engine.mode === 'starting-proot',
   };
 }
@@ -55,6 +58,7 @@ function appShellSliceEqual(a: AppShellSlice, b: AppShellSlice): boolean {
     a.hasDetail === b.hasDetail &&
     a.hasCaps === b.hasCaps &&
     a.inAppBrowserOpen === b.inAppBrowserOpen &&
+    a.htmlPreviewOpen === b.htmlPreviewOpen &&
     a.startingProot === b.startingProot
   );
 }
@@ -151,9 +155,13 @@ function AppShell(): React.ReactElement {
 
   React.useEffect(() => {
     const onBackPress = (): boolean => {
-      // 0. 内置应用网页浏览器：优先关闭浏览器
+      // 0. 内置网页 / HTML 预览：优先关闭
       if (shell.inAppBrowserOpen) {
         store.closeInAppBrowser();
+        return true;
+      }
+      if (shell.htmlPreviewOpen) {
+        store.closeHtmlPreview();
         return true;
       }
       // 1. 如果在设置页，返回首页
@@ -202,7 +210,13 @@ function AppShell(): React.ReactElement {
 
     const sub = BackHandler.addEventListener('hardwareBackPress', onBackPress);
     return () => sub.remove();
-  }, [shell.view, shell.connectModalOpen, shell.hasDetail, shell.inAppBrowserOpen]);
+  }, [
+    shell.view,
+    shell.connectModalOpen,
+    shell.hasDetail,
+    shell.inAppBrowserOpen,
+    shell.htmlPreviewOpen,
+  ]);
 
   const screen =
     shell.view === 'plugins' ? (
@@ -267,6 +281,7 @@ function AppShell(): React.ReactElement {
         {shown}
         <TopNoticeBanner />
         <InAppBrowserModal />
+        <InAppHtmlModal />
         <AccountAuthModal />
         <GlobalUpdateModalHost />
         <WebViewSearchBridge />

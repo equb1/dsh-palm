@@ -35,6 +35,11 @@ import { highlight, highlightLines, type SyntaxKind } from './syntax';
 import { TableModal } from './chat/TableModal';
 import { BrandIcon } from './components';
 import { openWorkspaceFile } from '../lib/fileActions';
+import {
+  extractHtmlTitle,
+  isHtmlFilePath,
+  looksLikeHtmlCodeBlock,
+} from '../lib/htmlPreview';
 import { looksLikeWorkspaceFileRef, normalizeWorkspaceRelPath } from '../lib/generatedFiles';
 import { captureAndShareView, captureAndSaveView } from '../lib/host';
 import { store } from './useStore';
@@ -273,6 +278,20 @@ function parseInlineTokens(text: string): InlineToken[] {
 }
 
 function openGeneratedPath(relPath: string, fallbackRelPath?: string | null): void {
+  if (isHtmlFilePath(relPath)) {
+    void store.openWorkspaceHtml(relPath).then(async (res) => {
+      if (res.ok) return;
+      if (fallbackRelPath && fallbackRelPath !== relPath && isHtmlFilePath(fallbackRelPath)) {
+        const retry = await store.openWorkspaceHtml(fallbackRelPath);
+        if (retry.ok) return;
+      }
+      Alert.alert(
+        '无法预览 HTML 文件',
+        res.message ?? '文件可能已被删除或尚未生成完成。',
+      );
+    });
+    return;
+  }
   void openWorkspaceFile(relPath).then(async (res) => {
     if (res.ok) return;
     if (res.reason === 'missing' && fallbackRelPath && fallbackRelPath !== relPath) {
@@ -770,6 +789,11 @@ function CodeBlockView({ lang, code }: { lang: string; code: string }): React.Re
   const timerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const lineTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  const canPreviewHtml = React.useMemo(
+    () => !forShareCard && looksLikeHtmlCodeBlock(lang, code),
+    [forShareCard, lang, code],
+  );
+
   const handleCopy = React.useCallback(async () => {
     const ok = await copyToClipboard(code);
     if (ok) {
@@ -902,6 +926,26 @@ function CodeBlockView({ lang, code }: { lang: string; code: string }): React.Re
         </View>
         {!forShareCard ? (
           <View style={styles.codeHeaderActions}>
+            {canPreviewHtml ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="在应用内预览 HTML 页面"
+                onPress={() =>
+                  store.openHtmlPreview({
+                    title: extractHtmlTitle(code, 'HTML 预览'),
+                    html: code,
+                  })
+                }
+                hitSlop={4}
+                style={({ pressed }) => [
+                  styles.codeMiniBtn,
+                  styles.codeMiniBtnActive,
+                  pressed && styles.codeCopyBtnPressed,
+                ]}
+              >
+                <Text style={[styles.codeMiniText, styles.codeMiniTextActive]}>预览</Text>
+              </Pressable>
+            ) : null}
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={wrap ? '切换横向滚动' : '切换自动换行'}

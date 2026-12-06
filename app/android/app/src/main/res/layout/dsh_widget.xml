@@ -24,7 +24,7 @@
             android:id="@+id/widget_logo"
             android:layout_width="32dp"
             android:layout_height="32dp"
-            android:src="@mipmap/ic_launcher"
+            android:src="@mipmap/ic_launcher_round"
             android:contentDescription="@string/app_name" />
 
         <LinearLayout
@@ -61,8 +61,9 @@
     <!-- 右侧快捷新建会话按钮 (+) -->
     <LinearLayout
         android:id="@+id/widget_btn_new"
-        android:layout_width="36dp"
-        android:layout_height="36dp"
+        android:layout_width="34dp"
+        android:layout_height="34dp"
+        android:background="@drawable/dsh_widget_add_bg"
         android:clickable="true"
         android:focusable="true"
         android:gravity="center">

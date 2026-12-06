@@ -45,8 +45,8 @@ class DshWidgetProvider : AppWidgetProvider() {
 
         fun buildPreviewViews(context: Context): RemoteViews =
             RemoteViews(context.packageName, R.layout.dsh_widget).apply {
-                setTextViewText(R.id.widget_title, "问问 Crabstack…")
-                setTextViewText(R.id.widget_status, "4×1 桌面搜索栏 · 点击直接提问")
+                setTextViewText(R.id.widget_title, "问问 Crabstack… 搜索或输入问题")
+                setTextViewText(R.id.widget_status, "4×1 · 点击直接提问")
             }
 
         fun refresh(context: Context, text: String? = null) {
@@ -61,7 +61,7 @@ class DshWidgetProvider : AppWidgetProvider() {
             status.engine == "failed" || status.bridge == "failed" -> status.error ?: "引擎出错"
             status.engine == "ready" && status.bridge == "ready" -> "已就绪 · 点一下打开"
             status.phase.isNotBlank() -> status.phase
-            else -> "快速模式"
+            else -> "已就绪 · 点击直接提问"
         }
 
         private fun views(context: Context, text: String): RemoteViews =

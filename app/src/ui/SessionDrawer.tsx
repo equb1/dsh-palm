@@ -2,6 +2,7 @@ import React from 'react';
 import {
   Alert,
   Animated,
+  Keyboard,
   PanResponder,
   Pressable,
   ScrollView,
@@ -386,6 +387,7 @@ export function SessionDrawer({
         accessibilityRole="button"
         accessibilityLabel={`会话：${s.title}`}
         onPress={() => {
+          Keyboard.dismiss();
           onClose();
           void store.openSessionRow(s.id, s.source, s);
         }}

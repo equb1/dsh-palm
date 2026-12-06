@@ -15,7 +15,7 @@
 import type { Block, Turn, WorkspaceEntry } from '../protocol';
 import { mimeForKey } from './filenames';
 
-export type GeneratedFileKind = 'docx' | 'xlsx' | 'pptx' | 'image' | 'file';
+export type GeneratedFileKind = 'docx' | 'xlsx' | 'pptx' | 'image' | 'html' | 'file';
 
 export interface GeneratedFile {
   /** 工作区相对路径，例如 `docs/会议 纪要 _1 100_.docx` */
@@ -158,6 +158,7 @@ function kindFor(ext: string): GeneratedFileKind {
   if (ext === 'docx') return 'docx';
   if (ext === 'xlsx') return 'xlsx';
   if (ext === 'pptx') return 'pptx';
+  if (ext === 'html' || ext === 'htm' || ext === 'xhtml') return 'html';
   if (['png', 'jpg', 'jpeg', 'webp', 'gif', 'heic', 'bmp', 'avif'].includes(ext)) return 'image';
   return 'file';
 }
@@ -170,6 +171,8 @@ function fallbackMimeFor(kind: GeneratedFileKind): string {
       return XLSX_MIME;
     case 'pptx':
       return PPTX_MIME;
+    case 'html':
+      return 'text/html';
     case 'image':
       return 'image/png';
     default:
@@ -286,6 +289,8 @@ export function generatedFileLabel(kind: GeneratedFileKind): string {
       return 'Excel';
     case 'pptx':
       return 'PPT';
+    case 'html':
+      return 'HTML';
     case 'image':
       return '图片';
     case 'file':

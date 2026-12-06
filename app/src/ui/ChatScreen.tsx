@@ -106,6 +106,7 @@ const EMPTY_PRESETS: Preset[] = [];
 
 function selectChatScreenState(state: StoreAppState) {
   return {
+    view: state.view,
     detail: state.detail,
     caps: state.caps,
     engine: state.engine,
@@ -143,6 +144,7 @@ type ChatScreenSlice = ReturnType<typeof selectChatScreenState>;
 
 function chatScreenStateEqual(a: ChatScreenSlice, b: ChatScreenSlice): boolean {
   return (
+    a.view === b.view &&
     a.detail === b.detail &&
     a.caps === b.caps &&
     a.engine === b.engine &&
@@ -298,6 +300,10 @@ function ChatScreenInner({
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
   const composerRef = React.useRef<ChatComposerHandle>(null);
+  // 进入或切换会话时默认保持清爽阅读态，主动收起首页/抽屉残留软键盘，避免无故进入输入模式
+  React.useEffect(() => {
+    Keyboard.dismiss();
+  }, [session.id]);
   const [showJump, setShowJump] = React.useState(false);
   const [filesOpen, setFilesOpen] = React.useState(false);
   const [sheetFiles, setSheetFiles] = React.useState<GeneratedFile[]>([]);
@@ -2239,6 +2245,7 @@ function ChatScreenInner({
           onExitPlanMode={exitPlanMode}
           petAvoidBottom={showJump ? 54 : 0}
           focusSignal={state.composerFocusNonce}
+          focusActive={state.view === 'main'}
           voiceTriggerSignal={state.composerVoiceNonce}
           placeholder={
             pendingNativePlanApproval

@@ -4,12 +4,31 @@
  * 手机实现见 `fileActions.native.ts`；web 上没有 expo 的文件预览/原生分享，
  * 明确告诉用户去真机，而不是静默失败。
  */
-import type { OpenFileResult } from './fileActions.types';
+import type { OpenFileResult, ReadWorkspaceTextResult } from './fileActions.types';
 
-export type { OpenFileResult } from './fileActions.types';
+export type { OpenFileResult, ReadWorkspaceTextResult } from './fileActions.types';
 
 export async function workspaceFileExists(_relPath: string): Promise<boolean> {
   return false;
+}
+
+export async function readWorkspaceTextFile(_relPath: string): Promise<ReadWorkspaceTextResult> {
+  return {
+    ok: false,
+    reason: 'unsupported',
+    message: 'web 预览里没有手机工作区；请在 Android 真机上查看本地文件。',
+  };
+}
+
+export async function writeWorkspaceTextFile(
+  _relPath: string,
+  _content: string,
+): Promise<OpenFileResult> {
+  return {
+    ok: false,
+    reason: 'unsupported',
+    message: 'web 预览里不支持写入手机工作区。',
+  };
 }
 
 export async function openWorkspaceFile(_relPath: string, _mime?: string): Promise<OpenFileResult> {

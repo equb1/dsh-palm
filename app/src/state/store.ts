@@ -39,6 +39,7 @@ import { isAppBackgrounded, setAppForeground } from '../lib/backgroundRecovery';
 import { modelReadiness } from '../lib/readiness';
 import {
   applyRemoteVaultEntries,
+  collectLocalSessions,
   collectLocalVaultPayloads,
   getVaultSafUri,
   syncBackupToSaf,
@@ -88,6 +89,8 @@ import {
   type WorkspaceSortMode,
 } from '../lib/workspaceList';
 import type { WebFrontendTarget } from '../lib/webFrontend';
+import { readWorkspaceTextFile } from '../lib/fileActions';
+import { extractHtmlTitle, type HtmlPreviewPayload } from '../lib/htmlPreview';
 import { LocalEngineClient } from '../engine/light/localClient';
 import type { LightHost } from '../engine/light/host';
 import {
@@ -461,6 +464,8 @@ export interface AppState {
   connectModalOpen: boolean;
   /** 内置浏览器打开的 URL，为 null 时关闭 */
   inAppBrowserUrl: string | null;
+  /** 应用内 HTML 实时预览载荷，为 null 时关闭 */
+  htmlPreview: HtmlPreviewPayload | null;
   /** DeepSeek 账号（未登录 / 已存凭据，含正在进行的登录尝试） */
   account: AccountState | null;
   /** 轻引擎自己发起的 DeepSeek 登录（内置 WebView 授权） */
@@ -788,6 +793,7 @@ export class Store {
     recentScreenshot: null,
     connectModalOpen: false,
     inAppBrowserUrl: null,
+    htmlPreview: null,
     account: null,
     accountAuth: null,
     providers: [],
@@ -1393,6 +1399,36 @@ export class Store {
   closeInAppBrowser(): void {
     this.authBrowserOpened = false;
     this.patch({ inAppBrowserUrl: null });
+  }
+
+  openHtmlPreview(payload: HtmlPreviewPayload): void {
+    if (!payload.html.trim()) return;
+    this.patch({
+      htmlPreview: {
+        ...payload,
+        title: extractHtmlTitle(payload.html, payload.title || 'HTML 预览'),
+      },
+    });
+  }
+
+  async openWorkspaceHtml(relPath: string): Promise<{ ok: boolean; message?: string }> {
+    const res = await readWorkspaceTextFile(relPath);
+    if (!res.ok) {
+      return { ok: false, message: res.message };
+    }
+    this.openHtmlPreview({
+      title: extractHtmlTitle(res.text, res.name),
+      html: res.text,
+      relPath: res.relPath,
+      baseUrl: res.baseUrl,
+    });
+    return { ok: true };
+  }
+
+  closeHtmlPreview(): void {
+    if (this.state.htmlPreview !== null) {
+      this.patch({ htmlPreview: null });
+    }
   }
 
   /**
@@ -6594,41 +6630,141 @@ export class Store {
     };
   }
 
-  async applyRestoredVaultMeta(meta?: VaultUiMeta): Promise<void> {
-    if (!meta) return;
-    const nextPatch: Partial<AppState> = {};
-    if (meta.sessionPins && typeof meta.sessionPins === 'object') {
-      nextPatch.sessionPins = { ...meta.sessionPins, ...this.state.sessionPins };
+  /** 让当前运行中的轻引擎（独立守护进程或进程内实例）立即重扫磁盘上的会话文件 */
+  private async syncLightSessionsFromDisk(): Promise<void> {
+    if (this.lightHost) {
+      await this.lightHost.syncDiskSessions().catch(() => undefined);
     }
-    if (meta.sessionFolders && typeof meta.sessionFolders === 'object') {
-      nextPatch.sessionFolders = { ...meta.sessionFolders, ...this.state.sessionFolders };
+    if (this.lightDaemonWsUrl) {
+      const setup =
+        this.lightSetup ?? (await this.engineDeps.loadLightConfig().catch(() => null));
+      if (setup) {
+        await configureNativeLightDaemon(JSON.stringify(setup)).catch(() => false);
+      }
     }
-    if (meta.workspaceMeta && typeof meta.workspaceMeta === 'object') {
-      nextPatch.workspaceMeta = mergeWorkspaceMeta(
-        normalizeWorkspaceMeta(meta.workspaceMeta),
-        this.state.workspaceMeta,
-      );
-    }
-    if (Array.isArray(meta.links) && meta.links.length > 0) {
-      const merged = [...this.state.links];
-      for (const raw of meta.links) {
-        if (
-          raw &&
-          typeof raw === 'object' &&
-          typeof (raw as ConversationLink).id === 'string' &&
-          typeof (raw as ConversationLink).lightSessionId === 'string'
-        ) {
-          const norm = normalizeConversationLink(raw as ConversationLink);
-          if (!merged.some((item) => item.id === norm.id)) merged.push(norm);
+  }
+
+  /** 非轻引擎在线时（如连着电脑宿主或本地运行环境），把刚还原到本机磁盘的轻会话同步进缓存列表 */
+  private async hydrateRestoredLightCacheFromDisk(): Promise<void> {
+    try {
+      const rawMap = await collectLocalSessions();
+      const restored: SessionSummary[] = [];
+      for (const [key, content] of Object.entries(rawMap)) {
+        if (!key.startsWith('light_') || !key.endsWith('.json')) continue;
+        try {
+          const parsed = JSON.parse(content) as {
+            id?: unknown;
+            title?: unknown;
+            presetId?: unknown;
+            workspaceId?: unknown;
+            updatedAt?: unknown;
+            archived?: unknown;
+            pinned?: unknown;
+            turns?: Array<{ role?: string; text?: string }>;
+          };
+          if (!parsed || typeof parsed.id !== 'string' || parsed.archived === true) continue;
+          const updatedAt =
+            typeof parsed.updatedAt === 'number' && Number.isFinite(parsed.updatedAt)
+              ? parsed.updatedAt
+              : Date.now();
+          let preview = '';
+          if (Array.isArray(parsed.turns)) {
+            for (let i = parsed.turns.length - 1; i >= 0; i--) {
+              const txt = parsed.turns[i]?.text;
+              if (typeof txt === 'string' && txt.trim()) {
+                preview = txt.trim().slice(0, 120);
+                break;
+              }
+            }
+          }
+          restored.push({
+            id: parsed.id,
+            title: typeof parsed.title === 'string' && parsed.title.trim() ? parsed.title : '新会话',
+            presetId: typeof parsed.presetId === 'string' && parsed.presetId ? parsed.presetId : 'standard',
+            workspaceId:
+              typeof parsed.workspaceId === 'string' && parsed.workspaceId
+                ? parsed.workspaceId
+                : 'ws_light',
+            hostId: 'light',
+            status: 'idle',
+            updatedAt,
+            unread: 0,
+            preview,
+            ...(parsed.pinned === true ? { pinned: true } : {}),
+          });
+        } catch {
+          // 跳过单个损坏 JSON
         }
       }
-      nextPatch.links = merged.slice(0, 40);
-    }
-    if (Object.keys(nextPatch).length > 0) {
-      this.patch(nextPatch);
+      if (restored.length === 0) return;
+      const mergedMap = new Map<string, SessionSummary>();
+      for (const item of this.state.sessionCache['phone-light'] ?? []) {
+        mergedMap.set(item.id, item);
+      }
+      for (const item of restored) {
+        const existing = mergedMap.get(item.id);
+        if (!existing || item.updatedAt >= existing.updatedAt) {
+          mergedMap.set(item.id, item);
+        }
+      }
+      const nextLightCache = [...mergedMap.values()].sort((a, b) => b.updatedAt - a.updatedAt);
+      this.patch({
+        sessionCache: {
+          ...this.state.sessionCache,
+          'phone-light': nextLightCache,
+        },
+      });
       this.persistUiCache();
+    } catch {
+      // 忽略缓存补全失败
     }
+  }
+
+  /** 导入/还原会话完成后的统一收尾：合并元数据 → 重载磁盘会话 → 立即刷新列表与缓存 */
+  async finishVaultRestore(meta?: VaultUiMeta): Promise<void> {
+    if (meta) {
+      const nextPatch: Partial<AppState> = {};
+      if (meta.sessionPins && typeof meta.sessionPins === 'object') {
+        nextPatch.sessionPins = { ...meta.sessionPins, ...this.state.sessionPins };
+      }
+      if (meta.sessionFolders && typeof meta.sessionFolders === 'object') {
+        nextPatch.sessionFolders = { ...meta.sessionFolders, ...this.state.sessionFolders };
+      }
+      if (meta.workspaceMeta && typeof meta.workspaceMeta === 'object') {
+        nextPatch.workspaceMeta = mergeWorkspaceMeta(
+          normalizeWorkspaceMeta(meta.workspaceMeta),
+          this.state.workspaceMeta,
+        );
+      }
+      if (Array.isArray(meta.links) && meta.links.length > 0) {
+        const merged = [...this.state.links];
+        for (const raw of meta.links) {
+          if (
+            raw &&
+            typeof raw === 'object' &&
+            typeof (raw as ConversationLink).id === 'string' &&
+            typeof (raw as ConversationLink).lightSessionId === 'string'
+          ) {
+            const norm = normalizeConversationLink(raw as ConversationLink);
+            if (!merged.some((item) => item.id === norm.id)) merged.push(norm);
+          }
+        }
+        nextPatch.links = merged.slice(0, 40);
+      }
+      if (Object.keys(nextPatch).length > 0) {
+        this.patch(nextPatch);
+        this.persistUiCache();
+      }
+    }
+    await this.syncLightSessionsFromDisk();
     await this.refreshSessions();
+    if (this.state.engineKind !== 'light') {
+      await this.hydrateRestoredLightCacheFromDisk();
+    }
+  }
+
+  async applyRestoredVaultMeta(meta?: VaultUiMeta): Promise<void> {
+    await this.finishVaultRestore(meta);
   }
 
   /** 若用户已绑定 SAF 持久化目录，则防抖 2.5s 在后台自动增量镜像（卸载防丢） */
@@ -6685,7 +6821,7 @@ export class Store {
     try {
       const { entries } = await this.client.request('vault.pull', { deviceId: 'phone-primary' });
       const res = await applyRemoteVaultEntries(entries);
-      if (res.meta) await this.applyRestoredVaultMeta(res.meta);
+      await this.finishVaultRestore(res.meta);
       return { count: res.count, ...(res.error ? { error: res.error } : {}) };
     } catch (err) {
       return { count: 0, error: humanizeError(err) };

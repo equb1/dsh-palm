@@ -565,6 +565,7 @@ export function HomeScreen(): React.ReactElement {
           onPickAttachment={handlePickAttachment}
           onRemoveAttachment={(id) => store.removeAttachment(id)}
           focusSignal={(state.composerFocusNonce ?? 0) + localFocusNonce}
+          focusActive={!state.currentId && state.view === 'main' && !drawer}
           voiceTriggerSignal={state.composerVoiceNonce}
           activeCapability={findHomeCapability(activeCapabilityId) ?? null}
           onClearCapability={() => setActiveCapabilityId(null)}

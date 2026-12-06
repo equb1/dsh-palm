@@ -34,6 +34,7 @@ export { ScreenshotPromptBanner } from './ScreenshotPromptBanner';
 export { ThemeBackdrop } from './ThemeBackdrop';
 export { CompanionPet } from './CompanionPet';
 export { InAppBrowserModal } from './InAppBrowserModal';
+export { InAppHtmlModal } from './InAppHtmlModal';
 export { ImageLightboxModal } from './ImageLightboxModal';
 export { AccountAuthModal } from './AccountAuthModal';
 export { WebViewSearchBridge } from './WebViewSearchBridge';
