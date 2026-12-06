@@ -2,6 +2,7 @@ import React from 'react';
 import { Pressable, StyleSheet, Text } from 'react-native';
 
 import { BrandIcon, type BrandIconName } from './BrandIcon';
+import { useStackPressRetentionOffset } from './ScreenStack';
 import { useTheme, useThemedStyles, type Theme } from '../theme';
 
 export interface IconButtonProps {
@@ -27,6 +28,7 @@ export function IconButton({
 }: IconButtonProps): React.ReactElement {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
+  const pressRetentionOffset = useStackPressRetentionOffset();
   const color = tone === 'accent' ? palette.blue : palette.textDim;
   return (
     <Pressable
@@ -34,6 +36,8 @@ export function IconButton({
       accessibilityLabel={label}
       accessibilityState={{ disabled }}
       disabled={disabled}
+      hitSlop={4}
+      pressRetentionOffset={pressRetentionOffset}
       onPress={onPress}
       style={({ pressed }) => [
         styles.button,

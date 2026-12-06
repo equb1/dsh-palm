@@ -8,6 +8,7 @@ import {
 import { radius, space, useTheme, useThemedStyles, type Theme } from '../theme';
 import { store } from '../useStore';
 import { BrandIcon } from './BrandIcon';
+import { useStackPressRetentionOffset } from './ScreenStack';
 
 /**
  * DeepSeek 官方朗读音色二级选项（配置好 DeepSeek API Key 后自动浮现）：
@@ -24,6 +25,7 @@ export function DeepSeekVoicePicker({
 }): React.ReactElement {
   const { palette: c } = useTheme();
   const styles = useThemedStyles(createStyles);
+  const pressRetentionOffset = useStackPressRetentionOffset();
 
   const onSelect = (id: DeepSeekVoiceId): void => {
     if (id === value) return;
@@ -51,6 +53,7 @@ export function DeepSeekVoicePicker({
               accessibilityRole="radio"
               accessibilityState={{ selected: active }}
               accessibilityLabel={voice.label}
+              pressRetentionOffset={pressRetentionOffset}
               onPress={() => onSelect(voice.id)}
               style={({ pressed }) => [
                 styles.option,

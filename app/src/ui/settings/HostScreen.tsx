@@ -3,6 +3,7 @@ import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from
 
 import { store, useStore } from '../useStore';
 import { Btn, IconButton } from '../parts';
+import { useStackPressRetentionOffset } from '../components/ScreenStack';
 import { SmoothKeyboardAvoid } from '../SmoothKeyboardAvoid';
 import { radius, space, topInset, useTheme, useThemedStyles, type Theme } from '../theme';
 import { discoverLanHosts, requestLanPermission, type DiscoveredHost } from '../../lib/host';
@@ -16,6 +17,7 @@ export function HostScreen({ onClose }: { onClose: () => void }): React.ReactEle
   const state = useStore();
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
+  const pressRetentionOffset = useStackPressRetentionOffset();
   const preset = state.caps?.presets.find((p) => p.id === state.draftPresetId) ?? state.caps?.presets[0];
   const [scanning, setScanning] = React.useState(false);
   const [lanHosts, setLanHosts] = React.useState<DiscoveredHost[]>([]);
@@ -102,6 +104,7 @@ export function HostScreen({ onClose }: { onClose: () => void }): React.ReactEle
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="扫描局域网"
+                pressRetentionOffset={pressRetentionOffset}
                 onPress={() => void scan()}
                 style={({ pressed }) => [styles.scanBtn, pressed && styles.scanBtnPressed]}
               >
@@ -117,6 +120,7 @@ export function HostScreen({ onClose }: { onClose: () => void }): React.ReactEle
                 key={`${host.id}:${host.host}:${host.port}`}
                 accessibilityRole="button"
                 accessibilityLabel={`使用宿主 ${host.name}`}
+                pressRetentionOffset={pressRetentionOffset}
                 onPress={() => useHost(host)}
                 style={({ pressed }) => [styles.lanRow, pressed && styles.lanRowPressed]}
               >

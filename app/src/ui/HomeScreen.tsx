@@ -24,6 +24,7 @@ import {
   TypewriterText,
 } from './components';
 import { VoiceFeedbackCard } from './components/VoiceFeedbackCard';
+import { useStackPressRetentionOffset } from './components/ScreenStack';
 import { SessionDrawer } from './SessionDrawer';
 import { ModelSheet } from './ModelSheet';
 import { Composer } from './Composer';
@@ -77,6 +78,7 @@ function statusTones(c: Palette): Record<string, { label: string; color: string;
 function StatusTag({ s }: { s: SessionSummary }): React.ReactElement | null {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
+  const pressRetentionOffset = useStackPressRetentionOffset();
   const tone = statusTones(palette)[s.status];
   if (!tone) return null;
   return (
@@ -90,6 +92,7 @@ export function HomeScreen(): React.ReactElement {
   const state = useStore();
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
+  const pressRetentionOffset = useStackPressRetentionOffset();
   const [draft, setDraft] = React.useState('');
   const [planMode, setPlanMode] = React.useState(false);
   const [capabilityPage, setCapabilityPage] = React.useState(0);
@@ -377,6 +380,7 @@ export function HomeScreen(): React.ReactElement {
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={`模型：${modelLabel}`}
+            pressRetentionOffset={pressRetentionOffset}
             onPress={() => store.openModelSheet()}
             style={({ pressed }) => [styles.modelChip, pressed && { opacity: 0.65 }]}
           >
@@ -393,6 +397,7 @@ export function HomeScreen(): React.ReactElement {
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={`当前环境：${runtimePillLabel}`}
+              pressRetentionOffset={pressRetentionOffset}
               onPress={() => {
                 Keyboard.dismiss();
                 if (remoteLink) {
@@ -429,6 +434,7 @@ export function HomeScreen(): React.ReactElement {
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="配置账号或模型"
+          pressRetentionOffset={pressRetentionOffset}
           onPress={() => {
             Keyboard.dismiss();
             store.openSettingsPage(readiness.providerName ? 'providers' : 'account');
@@ -491,6 +497,7 @@ export function HomeScreen(): React.ReactElement {
                         key={cap.id}
                         accessibilityRole="button"
                         accessibilityLabel={`选择能力 ${cap.label}`}
+                        pressRetentionOffset={pressRetentionOffset}
                         onPress={() => {
                           setActiveCapabilityId(cap.id);
                           setLocalFocusNonce((n) => n + 1);
@@ -505,6 +512,7 @@ export function HomeScreen(): React.ReactElement {
                       <Pressable
                         accessibilityRole="button"
                         accessibilityLabel="换一换"
+                        pressRetentionOffset={pressRetentionOffset}
                         onPress={() => setCapabilityPage((p) => p + 1)}
                         style={({ pressed }) => [styles.swapPill, pressed && styles.pressed]}
                       >

@@ -2,6 +2,7 @@ import React from 'react';
 import { Pressable, StyleSheet, Text, View, type TextStyle, type ViewStyle } from 'react-native';
 
 import { font, radius, space, useTheme, useThemedStyles, type Theme } from './theme';
+import { useStackPressRetentionOffset } from './components/ScreenStack';
 
 export { Card, Chip, IconButton } from './components';
 
@@ -21,6 +22,7 @@ export function Pill({
   tone?: 'glass' | 'plain';
 }): React.ReactElement {
   const styles = useThemedStyles(createStyles);
+  const pressRetentionOffset = useStackPressRetentionOffset();
   const body = (
     <View style={[styles.pill, tone === 'glass' && styles.pillGlass, style]}>{children}</View>
   );
@@ -28,6 +30,7 @@ export function Pill({
   return (
     <Pressable
       accessibilityRole="button"
+      pressRetentionOffset={pressRetentionOffset}
       onPress={onPress}
       style={({ pressed }) => [pressed && { opacity: 0.75 }]}
     >
@@ -59,6 +62,7 @@ export function Btn({
 }): React.ReactElement {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
+  const pressRetentionOffset = useStackPressRetentionOffset();
   const bg =
     kind === 'primary' ? palette.blue : kind === 'danger' ? palette.dangerSoft : 'transparent';
   const fg =
@@ -68,6 +72,7 @@ export function Btn({
       accessibilityRole="button"
       accessibilityLabel={label}
       disabled={disabled}
+      pressRetentionOffset={pressRetentionOffset}
       onPress={onPress}
       style={({ pressed }) => [
         styles.btn,

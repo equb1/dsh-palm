@@ -3,6 +3,7 @@ import { Animated, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { motion, radius, space, useTheme, useThemedStyles, type Palette, type Theme } from '../theme';
 import { BrandIcon, type BrandIconName } from '../components/BrandIcon';
+import { useStackPressRetentionOffset } from '../components/ScreenStack';
 
 const SETTING_ICONS: Record<string, BrandIconName> = {
   files: 'folderOpen',
@@ -89,6 +90,7 @@ export function SettingsGroup({
 export function SettingsTile({ row }: { row: SettingsRow }): React.ReactElement {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
+  const pressRetentionOffset = useStackPressRetentionOffset();
   const tone = tones(palette)[row.tone ?? 'slate'];
   const scale = React.useRef(new Animated.Value(1)).current;
   const animate = (to: number): void => {
@@ -104,6 +106,7 @@ export function SettingsTile({ row }: { row: SettingsRow }): React.ReactElement 
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={`${row.title}${row.value ? `，${row.value}` : ''}`}
+        pressRetentionOffset={pressRetentionOffset}
         onPress={row.onPress}
         onPressIn={() => animate(0.98)}
         onPressOut={() => animate(1)}

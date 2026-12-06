@@ -3,7 +3,46 @@ import { Animated, StyleSheet, View, useWindowDimensions } from 'react-native';
 
 import { motion } from '../theme';
 import { ScreenActiveContext } from '../useStore';
-import { resolveStackSlideRange } from './screenStackGeometry';
+import {
+  computeStackPressRetentionOffset,
+  resolveStackSlideRange,
+  type PressRetentionInsets,
+  type ResolvedPressRetentionInsets,
+} from './screenStackGeometry';
+
+/**
+ * 页面栈横向转场期间向下传递的 Fabric ShadowNode 偏移补偿量（支持外层 App 栈 + 设置内层栈嵌套累加）。
+ * 为 0 表示所有祖先页面栈均已静止落稳。
+ */
+export const ScreenTransitionOffsetContext = React.createContext(0);
+
+/**
+ * 在页面栈弹簧过渡期间为 Pressable 提供横向 pressRetentionOffset 补偿，
+ * 抵消 Android Fabric 新架构下 `useNativeDriver: true` 动画期间 `dom::measure` 仍读到起始 `±width` 导致的 `LEAVE_PRESS_RECT` 首击取消。
+ */
+export function useStackPressRetentionOffset(
+  base?: PressRetentionInsets,
+): ResolvedPressRetentionInsets | undefined {
+  const offset = React.useContext(ScreenTransitionOffsetContext);
+  const top = base?.top;
+  const bottom = base?.bottom;
+  const left = base?.left;
+  const right = base?.right;
+  const hasBase = base !== undefined;
+  return React.useMemo(
+    () =>
+      computeStackPressRetentionOffset(
+        offset,
+        hasBase ? { top, bottom, left, right } : undefined,
+      ),
+    [offset, hasBase, top, bottom, left, right],
+  );
+}
+
+/** 仅收束原弹簧 ~480ms 之后肉眼不可见的亚像素长尾，完全保留 stiffness: 260 / damping: 32 的 120Hz 舒展曲线 */
+const PAGE_SPRING_REST_DISPLACEMENT = 0.0035;
+const PAGE_SPRING_REST_SPEED = 0.045;
+const PAGE_SPRING_WATCHDOG_MS = 620;
 
 /**
  * 轻量页面栈（U7 动效重做）。
@@ -41,6 +80,7 @@ export function ScreenStack({
   children: React.ReactNode;
 }): React.ReactElement {
   const { width } = useWindowDimensions();
+  const parentTransitionOffset = React.useContext(ScreenTransitionOffsetContext);
   const [prevKey, setPrevKey] = React.useState(screenKey);
   const [stack, setStack] = React.useState<PageEntry[]>([
     { key: screenKey, depth, node: children },
@@ -82,82 +122,121 @@ export function ScreenStack({
     if (!transition) return;
     animationRef.current?.stop();
     let cancelled = false;
-    // 延后 1 帧启动原生位移弹簧，让新页面首帧挂载完成后再起滑，避免前两帧被 JS 布局吃掉产生跳帧感
+    let settled = false;
+    const settle = (): void => {
+      if (cancelled || settled) return;
+      settled = true;
+      animationRef.current = null;
+      progress.setValue(1);
+      if (transition.direction === 'back') {
+        setStack((current) => current.slice(0, transition.targetIndex + 1));
+      }
+      setTransition(null);
+    };
+
+    // 完整保留原版 motion.spring.page（stiffness: 260, damping: 32）120Hz 舒展弹簧推拉手感，
+    // 仅放宽亚像素静止阈值以裁掉 ~480ms 后肉眼不可见的 400ms 长尾，并加 620ms 兜底防原生回调丢失。
     const frame = requestAnimationFrame(() => {
       if (cancelled) return;
       const animation = Animated.spring(progress, {
         toValue: 1,
         ...motion.spring.page,
+        restDisplacementThreshold: PAGE_SPRING_REST_DISPLACEMENT,
+        restSpeedThreshold: PAGE_SPRING_REST_SPEED,
         useNativeDriver: true,
       });
       animationRef.current = animation;
       animation.start(({ finished }) => {
         if (!finished) return;
-        animationRef.current = null;
-        if (transition.direction === 'back') {
-          setStack((current) => current.slice(0, transition.targetIndex + 1));
-        }
-        setTransition(null);
+        settle();
       });
     });
+    const watchdog = setTimeout(settle, PAGE_SPRING_WATCHDOG_MS);
     return () => {
       cancelled = true;
+      clearTimeout(watchdog);
       cancelAnimationFrame(frame);
       animationRef.current?.stop();
     };
   }, [transition, progress]);
 
+  // 固定四方向插值节点引用，避免设置页异步状态刷新导致转场中途重建原生插值节点
+  const slideInterpolations = React.useMemo(() => {
+    const w = Math.max(1, width);
+    return {
+      forwardEnter: progress.interpolate({ inputRange: [0, 1], outputRange: [w, 0] }),
+      forwardExit: progress.interpolate({ inputRange: [0, 1], outputRange: [0, -w] }),
+      backEnter: progress.interpolate({ inputRange: [0, 1], outputRange: [-w, 0] }),
+      backExit: progress.interpolate({ inputRange: [0, 1], outputRange: [0, w] }),
+    };
+  }, [progress, width]);
+
   const activeIndex = transition ? transition.targetIndex : stack.length - 1;
+  const selfTransitionOffset = transition ? Math.ceil(Math.max(width, 400)) + 48 : 0;
+  const totalTransitionOffset = parentTransitionOffset + selfTransitionOffset;
 
   return (
-    <View style={styles.fill}>
-      {stack.map((page, index) => {
-        const isActive = index === activeIndex;
-        const isTarget = transition ? index === transition.targetIndex : index === stack.length - 1;
-        const isOutgoing = transition ? index === transition.fromIndex : false;
-        const visiblePage = isActive || (transition !== null && (isTarget || isOutgoing));
-        // 关键修复：只有当前槽位 key 与传入的 screenKey 一致时才渲染最新的 children，旧槽位严格保留原节点，避免跨槽位双重挂载
-        const isCurrentScreen = page.key === screenKey;
-        if (isCurrentScreen) page.node = children;
-        const node = isCurrentScreen ? children : page.node;
+    <ScreenTransitionOffsetContext.Provider value={totalTransitionOffset}>
+      <View style={styles.fill}>
+        {stack.map((page, index) => {
+          const isActive = index === activeIndex;
+          const isTarget = transition ? index === transition.targetIndex : index === stack.length - 1;
+          const isOutgoing = transition ? index === transition.fromIndex : false;
+          const visiblePage = isActive || (transition !== null && (isTarget || isOutgoing));
+          // 关键修复：只有当前槽位 key 与传入的 screenKey 一致时才渲染最新的 children，旧槽位严格保留原节点，避免跨槽位双重挂载
+          const isCurrentScreen = page.key === screenKey;
+          if (isCurrentScreen) page.node = children;
+          const node = isCurrentScreen ? children : page.node;
 
-        const range = resolveStackSlideRange({
-          width: widthRef.current,
-          index,
-          stackLength: stack.length,
-          transition,
-        });
-        const translateX: Animated.AnimatedInterpolation<number> | number =
-          transition && range.from !== range.to
-            ? progress.interpolate({
+          const range = resolveStackSlideRange({
+            width: widthRef.current,
+            index,
+            stackLength: stack.length,
+            transition,
+          });
+          let translateX: Animated.AnimatedInterpolation<number> | number = range.to;
+          if (transition && range.from !== range.to) {
+            if (transition.direction === 'forward' && isTarget) {
+              translateX = slideInterpolations.forwardEnter;
+            } else if (transition.direction === 'forward' && isOutgoing) {
+              translateX = slideInterpolations.forwardExit;
+            } else if (transition.direction === 'back' && isTarget) {
+              translateX = slideInterpolations.backEnter;
+            } else if (transition.direction === 'back' && isOutgoing) {
+              translateX = slideInterpolations.backExit;
+            } else {
+              translateX = progress.interpolate({
                 inputRange: [0, 1],
                 outputRange: [range.from, range.to],
-              })
-            : range.to;
+              });
+            }
+          }
 
-        return (
-          <ScreenActiveContext.Provider key={page.key} value={isActive}>
-            <Animated.View
-              style={[
-                StyleSheet.absoluteFill,
-                styles.page,
-                !visiblePage && styles.hidden,
-                { transform: [{ translateX }], zIndex: index + 1 },
-              ]}
-            >
-              <View
-                style={styles.fill}
+          return (
+            <ScreenActiveContext.Provider key={page.key} value={isActive}>
+              <Animated.View
                 pointerEvents={isActive ? 'auto' : 'none'}
-                accessibilityElementsHidden={!isActive}
-                importantForAccessibility={isActive ? 'auto' : 'no-hide-descendants'}
+                style={[
+                  StyleSheet.absoluteFill,
+                  styles.page,
+                  !visiblePage && styles.hidden,
+                  { transform: [{ translateX }], zIndex: isActive ? stack.length + 2 : index + 1 },
+                ]}
               >
-                {node}
-              </View>
-            </Animated.View>
-          </ScreenActiveContext.Provider>
-        );
-      })}
-    </View>
+                <View
+                  style={styles.fill}
+                  pointerEvents={isActive ? 'auto' : 'none'}
+                  accessibilityElementsHidden={!isActive}
+                  importantForAccessibility={isActive ? 'auto' : 'no-hide-descendants'}
+                >
+                  {node}
+                </View>
+              </Animated.View>
+            </ScreenActiveContext.Provider>
+          );
+        })}
+      </View>
+    </ScreenTransitionOffsetContext.Provider>
   );
 }
 

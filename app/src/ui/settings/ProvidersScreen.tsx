@@ -4,6 +4,7 @@ import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-
 import { deepSeekVoiceLabel } from '../../engine/light/speech';
 import { store, useStore } from '../useStore';
 import { Btn, IconButton, Pill } from '../parts';
+import { useStackPressRetentionOffset } from '../components/ScreenStack';
 import { ProvidersCard } from '../ProvidersCard';
 import { SmoothKeyboardAvoid, useKeyboardScrollAssist } from '../SmoothKeyboardAvoid';
 import { radius, space, topInset, useTheme, useThemedStyles, type Theme } from '../theme';
@@ -65,6 +66,7 @@ function DeepSeekKeyCard(): React.ReactElement {
   const status = state.credentials[DEEPSEEK_KEY_REF];
   const configured = status?.configured === true || state.hasDeepSeekKey;
   const [showKey, setShowKey] = React.useState(!configured);
+  const pressRetentionOffset = useStackPressRetentionOffset();
 
   const save = async (value: string): Promise<void> => {
     const ok = await store.saveCredential(DEEPSEEK_KEY_REF, value);
@@ -81,6 +83,7 @@ function DeepSeekKeyCard(): React.ReactElement {
         style={styles.rowTop}
         accessibilityRole="button"
         accessibilityLabel="展开或收起 DeepSeek API Key"
+        pressRetentionOffset={pressRetentionOffset}
         onPress={() => setShowKey((v) => !v)}
       >
         <Text style={styles.cardTitle}>DeepSeek API Key</Text>
@@ -148,6 +151,7 @@ function DeepSeekKeyCard(): React.ReactElement {
       {state.hasDeepSeekKey ? (
         <Pressable
           accessibilityRole="button"
+          pressRetentionOffset={pressRetentionOffset}
           onPress={() => store.openVoiceApiSettings()}
           style={({ pressed }) => [styles.voiceJumpRow, pressed && { opacity: 0.7 }]}
         >

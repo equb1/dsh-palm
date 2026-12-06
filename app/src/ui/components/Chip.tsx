@@ -2,6 +2,7 @@ import React from 'react';
 import { Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 
 import { radius, typography, useTheme, useThemedStyles, type Theme } from '../theme';
+import { useStackPressRetentionOffset } from './ScreenStack';
 
 export interface ChipProps {
   label: string;
@@ -26,6 +27,7 @@ export function Chip({
 }: ChipProps): React.ReactElement {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
+  const pressRetentionOffset = useStackPressRetentionOffset();
   const fg = color ?? (active ? palette.blue : palette.textDim);
   const background = bg ?? (active ? palette.blueSoft : palette.glass);
   const body = (
@@ -38,6 +40,7 @@ export function Chip({
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={label}
+      pressRetentionOffset={pressRetentionOffset}
       onPress={onPress}
       style={({ pressed }) => [pressed && styles.pressed]}
     >

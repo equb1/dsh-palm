@@ -12,6 +12,7 @@ import {
 import { store, useStore } from '../useStore';
 import { IconButton } from '../parts';
 import { BrandIcon, type BrandIconName } from '../components';
+import { useStackPressRetentionOffset } from '../components/ScreenStack';
 import { SmoothKeyboardAvoid } from '../SmoothKeyboardAvoid';
 import { radius, space, topInset, useTheme, useThemedStyles, type Theme } from '../theme';
 import {
@@ -86,6 +87,7 @@ export function ThemeScreen({ onClose }: { onClose: () => void }): React.ReactEl
   const state = useStore();
   const theme = useTheme();
   const styles = useThemedStyles(createStyles);
+  const pressRetentionOffset = useStackPressRetentionOffset();
   const [copied, setCopied] = React.useState(false);
 
   const resolvedPreviewBg =
@@ -130,6 +132,7 @@ export function ThemeScreen({ onClose }: { onClose: () => void }): React.ReactEl
                   accessibilityRole="button"
                   accessibilityState={{ selected }}
                   accessibilityLabel={option.title}
+                  pressRetentionOffset={pressRetentionOffset}
                   onPress={() => store.setThemeMode(option.id)}
                   style={({ pressed }) => [
                     styles.optionRow,
@@ -176,7 +179,11 @@ export function ThemeScreen({ onClose }: { onClose: () => void }): React.ReactEl
           <View style={styles.card}>
             <View style={styles.cardHeader}>
               <Text style={styles.cardTitle}>当前主题 Token</Text>
-              <Pressable onPress={handleCopyJson} style={styles.copyBtn}>
+              <Pressable
+                pressRetentionOffset={pressRetentionOffset}
+                onPress={handleCopyJson}
+                style={styles.copyBtn}
+              >
                 <Text style={styles.copyBtnText}>{copied ? '已复制' : '复制配置'}</Text>
               </Pressable>
             </View>

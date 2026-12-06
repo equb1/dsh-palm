@@ -20,6 +20,7 @@ import {
 import { store, useStore } from '../useStore';
 import { Btn, IconButton, Pill } from '../parts';
 import { BrandIcon } from '../components/BrandIcon';
+import { useStackPressRetentionOffset } from '../components/ScreenStack';
 import { DeepSeekVoicePicker } from '../components/DeepSeekVoicePicker';
 import { VoiceFeedbackCard } from '../components/VoiceFeedbackCard';
 import { SmoothKeyboardAvoid, useKeyboardScrollAssist } from '../SmoothKeyboardAvoid';
@@ -93,6 +94,7 @@ function VoiceOverviewCard({
 }): React.ReactElement {
   const { palette: c } = useTheme();
   const styles = useThemedStyles(createStyles);
+  const pressRetentionOffset = useStackPressRetentionOffset();
 
   return (
     <View style={styles.voiceCard}>
@@ -150,6 +152,7 @@ function VoiceOverviewCard({
             {!readiness.tts.ready ? (
               <Pressable
                 accessibilityRole="button"
+                pressRetentionOffset={pressRetentionOffset}
                 onPress={() => store.openTtsKeySettings()}
                 style={({ pressed }) => [styles.overviewLinkBtn, pressed && { opacity: 0.7 }]}
               >
@@ -309,6 +312,7 @@ function VoiceAsrCard({
 }): React.ReactElement {
   const { palette: c } = useTheme();
   const styles = useThemedStyles(createStyles);
+  const pressRetentionOffset = useStackPressRetentionOffset();
   const [baseURL, setBaseURL] = React.useState(
     current?.baseURL ?? THIRD_PARTY_STT_PRESETS[0]!.baseURL,
   );
@@ -367,6 +371,7 @@ function VoiceAsrCard({
       <Pressable
         style={styles.voiceHead}
         accessibilityRole="button"
+        pressRetentionOffset={pressRetentionOffset}
         onPress={() => setExpanded((v) => !v)}
       >
         <Text style={styles.voiceTitle}>第三方云端语音转文字（可选）</Text>
@@ -392,6 +397,7 @@ function VoiceAsrCard({
                 <Pressable
                   key={preset.id}
                   accessibilityRole="button"
+                  pressRetentionOffset={pressRetentionOffset}
                   onPress={() => {
                     setBaseURL(preset.baseURL);
                     setModel(preset.model);

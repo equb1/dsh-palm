@@ -24,6 +24,7 @@ import {
   shouldCommitDisclosureCallback,
 } from '../app/src/ui/chat/disclosureMotionLogic';
 import { segmentCompletedTurnBlocks } from '../app/src/ui/chat/turnSegments';
+import { computeStackPressRetentionOffset } from '../app/src/ui/components/screenStackGeometry';
 
 function makePlanApproval(id: string, approved: boolean, kept = false): Approval {
   return {
@@ -257,6 +258,54 @@ describe('dsh-Go 从容步骤接棒节拍 & CardEntrance 防抽搐守卫', () =>
       false,
       'ScreenStack 外层容器不应设置 accessible={isActive}',
     );
+    assert.ok(
+      stackSrc.includes('Animated.spring(progress,') && stackSrc.includes('...motion.spring.page'),
+      'ScreenStack 必须完整保留原版 motion.spring.page 120Hz 物理弹簧曲线，不得降级为生硬 timing',
+    );
+    assert.match(
+      stackSrc,
+      /<Animated\.View[\s\S]{0,80}pointerEvents=\{isActive \? 'auto' : 'none'\}/,
+      'ScreenStack 退场页外层 Animated.View 必须具备 pointerEvents 穿透，防止返回后吞掉首击',
+    );
+    assert.ok(
+      stackSrc.includes('zIndex: isActive ? stack.length + 2 : index + 1') &&
+        stackSrc.includes('ScreenTransitionOffsetContext') &&
+        stackSrc.includes('useStackPressRetentionOffset'),
+      'ScreenStack 必须保证激活页 zIndex 置顶，并向下提供过渡期横向 pressRetentionOffset 补偿',
+    );
+
+    for (const rel of [
+      'app/src/ui/components/IconButton.tsx',
+      'app/src/ui/settings/SettingsTile.tsx',
+      'app/src/ui/parts.tsx',
+      'app/src/ui/HomeScreen.tsx',
+    ]) {
+      const src = readFileSync(resolve(process.cwd(), rel), 'utf8');
+      assert.ok(
+        src.includes('useStackPressRetentionOffset') && src.includes('pressRetentionOffset'),
+        `${rel} 必须接入 useStackPressRetentionOffset，防止 Fabric 切页期间 dom::measure 屏幕外误判取消首击`,
+      );
+    }
+
+    assert.equal(computeStackPressRetentionOffset(0), undefined);
+    assert.deepEqual(computeStackPressRetentionOffset(0, { top: 10 }), {
+      top: 10,
+      bottom: 30,
+      left: 20,
+      right: 20,
+    });
+    assert.deepEqual(computeStackPressRetentionOffset(448), {
+      top: 20,
+      bottom: 30,
+      left: 468,
+      right: 468,
+    });
+    assert.deepEqual(computeStackPressRetentionOffset(896, { left: 16, right: 16 }), {
+      top: 20,
+      bottom: 30,
+      left: 912,
+      right: 912,
+    });
   });
 
   it('可打断折叠动效压力测试：20 次快速连点平滑折返，旧代次回调严格丢弃绝不误关新展开面板', () => {
