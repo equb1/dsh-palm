@@ -24,9 +24,21 @@ function invalidPath(): OpenFileResult {
   return { ok: false, reason: 'invalid-path', message: '文件路径不合法：只能打开工作区里的文件。' };
 }
 
-/** 拆路径并拒绝 . / .. / 反斜杠 / NUL；空数组表示非法 */
+/** 拆路径并拒绝 . / .. / 反斜杠 / NUL；自动兼容 /workspace/、/root/work/ 前缀与 URL 编码中文 */
 function workspaceSegments(relPath: string): string[] {
-  const segments = String(relPath ?? '')
+  let normalized = String(relPath ?? '').trim();
+  try {
+    if (/%[0-9a-fA-F]{2}/.test(normalized)) {
+      normalized = decodeURIComponent(normalized);
+    }
+  } catch {
+    // keep raw path if malformed encoding
+  }
+  normalized = normalized
+    .replace(/^file:\/\//i, '')
+    .replace(/^\/?(?:workspace|root\/work)\//i, '')
+    .replace(/^\/+/, '');
+  const segments = normalized
     .split('/')
     .filter((segment) => segment.length > 0);
   if (

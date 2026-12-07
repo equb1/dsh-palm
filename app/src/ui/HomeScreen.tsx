@@ -313,8 +313,15 @@ export function HomeScreen(): React.ReactElement {
   const send = (overrideText?: string): void => {
     const rawDraft = typeof overrideText === 'string' ? overrideText : draft;
     const text = rawDraft.trim();
-    if (!text && state.pendingAttachments.length === 0) return;
+    const pendingSkill = state.activeSkill;
+    if (!text && state.pendingAttachments.length === 0 && !pendingSkill) return;
     Keyboard.dismiss();
+    if (pendingSkill && !looksLikeCommand(text)) {
+      if (typeof overrideText !== 'string') setDraft('');
+      store.setActiveSkill(null);
+      void store.runSkill(pendingSkill, text);
+      return;
+    }
     const parsed = parseSlashCommand(text);
     if (parsed) {
       if (parsed.command.id === 'skill') {
@@ -628,9 +635,14 @@ export function HomeScreen(): React.ReactElement {
                               accessibilityRole="button"
                               accessibilityLabel={`运行技能 ${sk.title}`}
                               onPress={() => {
-                                Keyboard.dismiss();
-                                store.runSkill(sk, draft.trim());
-                                setDraft('');
+                                if (draft.trim()) {
+                                  Keyboard.dismiss();
+                                  void store.runSkill(sk, draft.trim());
+                                  setDraft('');
+                                } else {
+                                  store.setActiveSkill(sk);
+                                  setLocalFocusNonce((n) => n + 1);
+                                }
                               }}
                               style={({ pressed }) => [
                                 styles.pinnedSkillChip,

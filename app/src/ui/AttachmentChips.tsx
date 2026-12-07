@@ -92,7 +92,7 @@ export function AttachmentChips({
     }
     void openWorkspaceFile(item.relPath, item.mime).then((result) => {
       if (!result.ok) {
-        showToast(result.message, { title: '无法预览文件', tone: 'warn' });
+        showToast(result.message ?? '无法预览该文件', { title: '无法预览文件', tone: 'warn' });
       }
     });
   };

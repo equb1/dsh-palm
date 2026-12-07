@@ -565,6 +565,8 @@ export interface AppState {
   memory: MemoryState;
   /** Stage 1：个人技能库（workspace/skills/<slug>/SKILL.md） */
   skills: PersonalSkill[];
+  /** WorkBuddy 风格：输入框当前挂载的待发技能胶囊 */
+  activeSkill: PersonalSkill | null;
   /** Stage 2：移动端 MCP Server 列表 */
   mcpServers: McpServerConfig[];
   /** 是否从首页/抽屉直达二级设置页；为 true 时返回直接退回首页而非设置主页 */
@@ -882,6 +884,7 @@ export class Store {
     settingsRoute: null,
     memory: { enabled: true, entries: [] },
     skills: [...BUILTIN_STARTER_SKILLS],
+    activeSkill: null,
     mcpServers: [],
     settingsDirectEntry: false,
     detailReadOnlyEngine: null,
@@ -3989,6 +3992,7 @@ export class Store {
       settingsRoute: null,
     memory: { enabled: true, entries: [] },
     skills: [...BUILTIN_STARTER_SKILLS],
+    activeSkill: null,
     mcpServers: [],
       settingsDirectEntry: false,
       error: null,
@@ -4355,6 +4359,7 @@ export class Store {
       settingsRoute: null,
     memory: { enabled: true, entries: [] },
     skills: [...BUILTIN_STARTER_SKILLS],
+    activeSkill: null,
     mcpServers: [],
       lightSetupOpen: false,
       connectModalOpen: false,
@@ -8755,6 +8760,21 @@ export class Store {
   }
 
   /** 在当前会话或首页触发一个个人技能（带 Python 脚本的自动路由到本地运行环境） */
+  setActiveSkill(skill: PersonalSkill | null): void {
+    this.patch({ activeSkill: skill });
+  }
+
+  /** WorkBuddy 风格：选中技能挂载到输入框胶囊并自动聚焦输入 */
+  selectSkillForComposer(skill: PersonalSkill): void {
+    this.patch({
+      activeSkill: skill,
+      view: 'main',
+      settingsRoute: null,
+      settingsDirectEntry: false,
+      composerFocusNonce: this.state.composerFocusNonce + 1,
+    });
+  }
+
   async runSkill(skill: PersonalSkill, userInput = ''): Promise<boolean> {
     const { wireText, requiresLocal, missingMcp } = buildSkillPrompt(
       skill,
@@ -8874,6 +8894,7 @@ export class Store {
         settingsRoute: null,
     memory: { enabled: true, entries: [] },
     skills: [...BUILTIN_STARTER_SKILLS],
+    activeSkill: null,
     mcpServers: [],
         settingsDirectEntry: false,
         lightSetupOpen: false,

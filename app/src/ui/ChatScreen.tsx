@@ -323,6 +323,7 @@ function ChatScreenInner({
   const [skillSheetOpen, setSkillSheetOpen] = React.useState(false);
   const [jumpSheetOpen, setJumpSheetOpen] = React.useState(false);
   const [quotedExcerpt, setQuotedExcerpt] = React.useState<string | null>(null);
+  const [localFocusNonce, setLocalFocusNonce] = React.useState(0);
   const { width: windowWidth } = useWindowDimensions();
   const isNarrowScreen = windowWidth < 390;
   const [sheetFiles, setSheetFiles] = React.useState<GeneratedFile[]>([]);
@@ -1609,11 +1610,25 @@ function ChatScreenInner({
         return;
       }
       const hasAttachments = state.pendingAttachments.length > 0;
-      if (composerRunning && !hasDraftText && !hasAttachments) {
+      const pendingSkill = store.getSnapshot().activeSkill;
+      if (composerRunning && !hasDraftText && !hasAttachments && !pendingSkill) {
         void store.stop();
         return;
       }
-      if (!hasDraftText && !hasAttachments) return;
+      if (!hasDraftText && !hasAttachments && !pendingSkill) return;
+      if (pendingSkill) {
+        const activeQuoteForSkill = quotedExcerpt;
+        const skillInput = activeQuoteForSkill
+          ? formatQuotedFollowUp(activeQuoteForSkill, raw)
+          : raw;
+        if (activeQuoteForSkill) setQuotedExcerpt(null);
+        store.setActiveSkill(null);
+        composerRef.current?.setDraft('');
+        Keyboard.dismiss();
+        snapToBottomAfterSend(keyboardVisibleRef.current);
+        void store.runSkill(pendingSkill, skillInput);
+        return;
+      }
       // 发送后立刻清空输入框并回到底部，再收键盘：避免异步落盘期间输入框带着旧字跟键盘一起卡顿，
       // 也确保用户在历史消息区发送/插话后自动回到最新对话。
       const activeQuote = quotedExcerpt;
@@ -1728,16 +1743,18 @@ function ChatScreenInner({
     if (!preview) return;
     hapticTap();
     setQuotedExcerpt(preview);
-    composerRef.current?.focus();
+    setLocalFocusNonce((n) => n + 1);
   }, []);
 
   const handleJumpToOutlineItem = React.useCallback(
     (item: SessionOutlineItem): void => {
       following.current = false;
       const targetIndex = item.turnIndex;
-      const nextStart = targetIndex < turnWindowStart ? Math.max(0, targetIndex - 4) : turnWindowStart;
-      if (nextStart !== turnWindowStart) {
-        setTurnWindowStart(nextStart);
+      let nextStart = turnWindowStart;
+      if (targetIndex < turnWindowStart) {
+        const needed = Math.max(visibleTurnLimit, turns.length - targetIndex + 4);
+        setVisibleTurnLimit(needed);
+        nextStart = Math.max(0, turns.length - needed);
       }
       setTimeout(() => {
         const localIdx = Math.max(0, targetIndex - nextStart);
@@ -1750,9 +1767,9 @@ function ChatScreenInner({
         } catch {
           listRef.current?.scrollToOffset({ offset: localIdx * 180, animated: true });
         }
-      }, 60);
+      }, 80);
     },
-    [turnWindowStart],
+    [turnWindowStart, turns.length, visibleTurnLimit],
   );
 
   const renderTurn = React.useCallback(
@@ -2451,7 +2468,7 @@ function ChatScreenInner({
           localRuntimeActive={localRuntimeActive}
           onExitLocalRuntime={exitLocalRuntime}
           petAvoidBottom={showJump ? 54 : 0}
-          focusSignal={state.composerFocusNonce}
+          focusSignal={state.composerFocusNonce + localFocusNonce}
           focusActive={state.view === 'main'}
           voiceTriggerSignal={state.composerVoiceNonce}
           placeholder={

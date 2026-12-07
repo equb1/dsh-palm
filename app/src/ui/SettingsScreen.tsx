@@ -728,7 +728,7 @@ export function SettingsScreen(): React.ReactElement {
           <Text style={styles.title}>开发者与诊断</Text>
           <View style={{ width: 36 }} />
         </View>
-        <ScrollView style={styles.body} contentContainerStyle={styles.content}>
+        <ScrollView style={styles.bodyWrap} contentContainerStyle={styles.scroll}>
           {diagnosticsGroups.map((group) => (
             <SettingsGroup key={group.key} title={group.title} rows={group.rows} />
           ))}

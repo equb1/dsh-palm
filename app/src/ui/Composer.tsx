@@ -33,6 +33,7 @@ import {
   type PopoverAnchorRect,
 } from './components';
 import { hapticConfirm, hapticTap, hapticWarn } from '../lib/haptics';
+import { store, useStoreSelector } from './useStore';
 import { motion, radius, space, useTheme, useThemedStyles, type Theme } from './theme';
 
 export interface ComposerAttachment {
@@ -243,6 +244,8 @@ export function Composer({
 }): React.ReactElement {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
+  const skills = useStoreSelector((s) => s.skills);
+  const activeSkill = useStoreSelector((s) => s.activeSkill);
   const { keyboardVisible, availableHeight } = useKeyboardAvoid();
   const inputRef = React.useRef<React.ElementRef<typeof TextInput>>(null);
   const permissionBtnRef = React.useRef<React.ElementRef<typeof View>>(null);
@@ -296,7 +299,10 @@ export function Composer({
   const hasAttachments = attachments.length > 0;
   const reading = attaching || attachments.some((a) => a.status === 'reading');
   const showStop = running && !hasText && !hasAttachments && canStop;
-  const canSend = (hasText || hasAttachments) && !reading && (!running || canSteer || delivery === 'queue');
+  const canSend =
+    (hasText || hasAttachments || Boolean(activeSkill)) &&
+    !reading &&
+    (!running || canSteer || delivery === 'queue');
   const [plusOpen, setPlusOpen] = React.useState(false);
   const [presetMenuOpen, setPresetMenuOpen] = React.useState(false);
   const [permissionMenuOpen, setPermissionMenuOpen] = React.useState(false);
@@ -624,10 +630,23 @@ export function Composer({
           localRuntimeActive={localRuntimeActive}
           canExecuteCommands={Boolean(onCommand)}
           maxHeight={maxPanelHeight}
+          skills={skills}
+          activeSkillSlug={activeSkill?.slug ?? null}
           onPickAttachment={(kind) => {
             setPlusOpen(false);
             onPickAttachment(kind);
           }}
+          onSelectSkill={(skill) => {
+            setPlusOpen(false);
+            store.setActiveSkill(skill);
+            setTimeout(() => inputRef.current?.focus(), 60);
+          }}
+          onManageSkills={() => {
+            setPlusOpen(false);
+            Keyboard.dismiss();
+            store.openSettingsPage('skills');
+          }}
+          onClose={() => setPlusOpen(false)}
           onSelectCommand={(command) => {
             setPlusOpen(false);
             if (command.id === 'permission' && scope === 'home' && permissions.length > 0 && onPickPermission) {
@@ -843,26 +862,48 @@ export function Composer({
             voiceHolding && (voiceCancelZone ? styles.boxVoiceCancel : styles.boxVoiceActive),
           ]}
         >
-          {activeCapability ? (
+          {activeCapability || activeSkill ? (
             <View
               style={[styles.capabilityRow, voiceHolding && styles.voiceHiddenBtn]}
               pointerEvents={voiceHolding ? 'none' : 'auto'}
             >
-              <View style={styles.capabilityChip}>
-                <BrandIcon name={activeCapability.icon} size={14} color={palette.text} strokeWidth={1.9} />
-                <Text style={styles.capabilityText}>{activeCapability.label}</Text>
-                {onClearCapability ? (
+              {activeCapability ? (
+                <View style={styles.capabilityChip}>
+                  <BrandIcon name={activeCapability.icon} size={14} color={palette.text} strokeWidth={1.9} />
+                  <Text style={styles.capabilityText}>{activeCapability.label}</Text>
+                  {onClearCapability ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={`清除能力 ${activeCapability.label}`}
+                      hitSlop={6}
+                      onPress={onClearCapability}
+                      style={({ pressed }) => [styles.capabilityClose, pressed && { opacity: 0.65 }]}
+                    >
+                      <BrandIcon name="close" size={11} color={palette.bg} strokeWidth={2.5} />
+                    </Pressable>
+                  ) : null}
+                </View>
+              ) : null}
+              {activeSkill ? (
+                <View style={styles.capabilityChip}>
+                  <BrandIcon name="sparkles" size={14} color={palette.text} strokeWidth={1.9} />
+                  <Text style={styles.capabilityText} numberOfLines={1}>
+                    {activeSkill.title}
+                  </Text>
                   <Pressable
                     accessibilityRole="button"
-                    accessibilityLabel={`清除能力 ${activeCapability.label}`}
+                    accessibilityLabel={`取消技能 ${activeSkill.title}`}
                     hitSlop={6}
-                    onPress={onClearCapability}
+                    onPress={() => {
+                      hapticTap();
+                      store.setActiveSkill(null);
+                    }}
                     style={({ pressed }) => [styles.capabilityClose, pressed && { opacity: 0.65 }]}
                   >
                     <BrandIcon name="close" size={11} color={palette.bg} strokeWidth={2.5} />
                   </Pressable>
-                ) : null}
-              </View>
+                </View>
+              ) : null}
             </View>
           ) : null}
 

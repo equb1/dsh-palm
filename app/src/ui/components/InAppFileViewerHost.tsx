@@ -158,15 +158,15 @@ export function InAppFileViewerHost(): React.ReactElement | null {
       let lastErr = '文件不存在或无法读取。';
       for (const p of tryPaths) {
         const res = await readWorkspaceTextFile(p);
-        if (res.ok && typeof res.content === 'string') {
+        if (res.ok && typeof res.text === 'string') {
           if (!cancelled) {
-            setResolvedPath(p);
-            setTextContent(res.content);
+            setResolvedPath(res.relPath || p);
+            setTextContent(res.text);
             setLoading(false);
           }
           return;
         }
-        if (res.message) lastErr = res.message;
+        if (!res.ok && res.message) lastErr = res.message;
       }
       if (!cancelled) {
         setError(lastErr);
