@@ -12,6 +12,15 @@ export async function workspaceFileExists(_relPath: string): Promise<boolean> {
   return false;
 }
 
+export async function resolveWorkspaceFileUri(
+  _relPath: string,
+): Promise<{ ok: boolean; uri?: string; name?: string; bytes?: number; message?: string }> {
+  return {
+    ok: false,
+    message: 'web 预览里没有手机工作区；请在 Android 真机上查看本地文件。',
+  };
+}
+
 export async function readWorkspaceTextFile(_relPath: string): Promise<ReadWorkspaceTextResult> {
   return {
     ok: false,

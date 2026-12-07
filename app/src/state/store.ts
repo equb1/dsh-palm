@@ -235,6 +235,7 @@ import {
   distillSkillFromSession,
   type PersonalSkill,
 } from '../lib/skillsCore';
+import { showToast } from '../lib/uiDialog';
 import {
   deletePersonalSkill,
   loadPersonalSkills,
@@ -8755,7 +8756,17 @@ export class Store {
 
   /** 在当前会话或首页触发一个个人技能（带 Python 脚本的自动路由到本地运行环境） */
   async runSkill(skill: PersonalSkill, userInput = ''): Promise<boolean> {
-    const { wireText, requiresLocal } = buildSkillPrompt(skill, userInput);
+    const { wireText, requiresLocal, missingMcp } = buildSkillPrompt(
+      skill,
+      userInput,
+      this.state.mcpServers,
+    );
+    if (missingMcp.length > 0) {
+      showToast(
+        `「${skill.title}」关联的 MCP（${missingMcp.join('、')}）未启用，可在设置 → 外部工具开启`,
+        { title: 'MCP 未启用', tone: 'warn', durationMs: 3600 },
+      );
+    }
     if (!this.state.currentId) {
       return this.startWith(wireText, { ...(requiresLocal ? { forceFull: true } : {}) });
     }

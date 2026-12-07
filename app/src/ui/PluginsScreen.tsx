@@ -255,7 +255,7 @@ export function PluginsScreen(): React.ReactElement {
           {catalogSynced
             ? `已同步热更新 DSH ${catalogDshVersion} 运行时清单（${catalogEntries.length} 个包）。`
             : `基于内置 DSH ${catalogDshVersion} 运行时扫描生成（在「版本与更新」热更新 DSH 内核后自动同步）。`}
-          等级按「含依赖」算：L0 WebView / L1 轻量直连 / L2 Node / L3 本地运行环境 / L4 电脑端。点任意包看详情。
+          按运行依赖自动分级：纯网页 / 轻量直连 / 脚本运行 / 本地运行环境 / 电脑端。点任意扩展看详情。
         </Text>
 
         <ScrollView

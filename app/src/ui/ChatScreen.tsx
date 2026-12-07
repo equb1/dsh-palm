@@ -1,6 +1,5 @@
 import React from 'react';
 import {
-  Alert,
   Animated,
   AppState,
   FlatList,
@@ -9,6 +8,7 @@ import {
   Share,
   StyleSheet,
   Text,
+  useWindowDimensions,
   View,
   type LayoutChangeEvent,
   type NativeScrollEvent,
@@ -17,6 +17,13 @@ import {
 
 import type { Approval, Preset, SessionDetail, Turn } from '../protocol';
 import type { AppState as StoreAppState } from '../state/store';
+import { showAppDialog, showToast } from '../lib/uiDialog';
+import {
+  buildQuotedExcerptPreview,
+  formatQuotedFollowUp,
+  type SessionOutlineItem,
+} from '../lib/chatJumpCore';
+import { hapticTap } from '../lib/haptics';
 import { store, useStoreSelector } from './useStore';
 import { IconButton, Pill } from './parts';
 import { EngineBadge } from './EngineBadge';
@@ -94,6 +101,7 @@ import {
 } from '../lib/generatedFiles';
 import { workspaceFileExists } from '../lib/fileActions';
 import { TurnView, JumpButton, PlanReviewSheet } from './chat';
+import { SessionJumpSheet } from './chat/SessionJumpSheet';
 import { ChatSkeleton } from './Skeletons';
 import type { AttachmentKind } from '../lib/attachments/types';
 import { BrandIcon } from './components';
@@ -313,6 +321,10 @@ function ChatScreenInner({
   const [showJump, setShowJump] = React.useState(false);
   const [filesOpen, setFilesOpen] = React.useState(false);
   const [skillSheetOpen, setSkillSheetOpen] = React.useState(false);
+  const [jumpSheetOpen, setJumpSheetOpen] = React.useState(false);
+  const [quotedExcerpt, setQuotedExcerpt] = React.useState<string | null>(null);
+  const { width: windowWidth } = useWindowDimensions();
+  const isNarrowScreen = windowWidth < 390;
   const [sheetFiles, setSheetFiles] = React.useState<GeneratedFile[]>([]);
   const [sheetFallback, setSheetFallback] = React.useState(false);
   const [planMode, setPlanMode] = React.useState(false);
@@ -1190,7 +1202,7 @@ function ChatScreenInner({
         : null;
       setPlanEnforced(plan.enforced);
       if (plan.apply) await store.setPermission(plan.apply).catch(() => undefined);
-      if (plan.notice) Alert.alert('计划模式', plan.notice);
+      if (plan.notice) showToast(plan.notice, { title: '计划模式', tone: 'info' });
       return { native: false };
     }
     // 快速模式的 planOnly 已经真正不暴露工具，不碰权限
@@ -1205,7 +1217,7 @@ function ChatScreenInner({
     setPlanMode(true);
     setPlanEnforced(plan.enforced);
     if (plan.apply) await store.setPermission(plan.apply).catch(() => undefined);
-    if (plan.notice) Alert.alert('计划模式', plan.notice);
+    if (plan.notice) showToast(plan.notice, { title: '计划模式', tone: 'info' });
     return { native: false };
   }, [
     session.id,
@@ -1423,21 +1435,26 @@ function ChatScreenInner({
             text: permission.name,
             onPress: () => void store.setPermission(permission.value),
           }));
-          Alert.alert(
-            '工作权限',
-            state.permissions.length > 0
-              ? '选择当前会话的工作权限'
-              : '宿主还没有报告可用权限。',
-            [...options, { text: '取消', style: 'cancel' as const }],
-          );
+          showAppDialog({
+            title: '工作权限',
+            message:
+              state.permissions.length > 0
+                ? '选择当前会话的工作权限'
+                : '当前引擎尚未报告可用权限。',
+            actions: [...options, { text: '取消', style: 'cancel' }],
+          });
           return;
         }
         case 'export':
-          Alert.alert('导出会话', '选择导出方式', [
-            { text: '分享 Markdown 文本', onPress: shareTranscriptText },
-            { text: '导出 ZIP 包（含会话 JSON 与生成文件）', onPress: exportTranscriptZipNow },
-            { text: '取消', style: 'cancel' as const },
-          ]);
+          showAppDialog({
+            title: '导出会话',
+            message: '选择导出方式',
+            actions: [
+              { text: '分享 Markdown 文本', style: 'primary', onPress: shareTranscriptText },
+              { text: '导出 ZIP 包（含会话记录与生成文件）', onPress: exportTranscriptZipNow },
+              { text: '取消', style: 'cancel' },
+            ],
+          });
           return;
         case 'skill':
           setSkillSheetOpen(true);
@@ -1599,7 +1616,9 @@ function ChatScreenInner({
       if (!hasDraftText && !hasAttachments) return;
       // 发送后立刻清空输入框并回到底部，再收键盘：避免异步落盘期间输入框带着旧字跟键盘一起卡顿，
       // 也确保用户在历史消息区发送/插话后自动回到最新对话。
-      const text = raw;
+      const activeQuote = quotedExcerpt;
+      const text = activeQuote ? formatQuotedFollowUp(activeQuote, raw) : raw;
+      if (activeQuote) setQuotedExcerpt(null);
       if (readOnly && !(!link && foreignEngine === 'light') && !link) {
         Keyboard.dismiss();
         store.setError('这个会话属于另一个引擎；点横幅切换后继续。');
@@ -1697,10 +1716,43 @@ function ChatScreenInner({
       snapToBottomAfterSend,
       state.engineKind,
       state.pendingAttachments.length,
+      quotedExcerpt,
       state.skills,
       timelineMeta.latestPendingPlanTurnId,
       waitingPlanReviewOnly,
     ],
+  );
+
+  const handleQuoteTurn = React.useCallback((assistantText: string): void => {
+    const preview = buildQuotedExcerptPreview(assistantText, 180);
+    if (!preview) return;
+    hapticTap();
+    setQuotedExcerpt(preview);
+    composerRef.current?.focus();
+  }, []);
+
+  const handleJumpToOutlineItem = React.useCallback(
+    (item: SessionOutlineItem): void => {
+      following.current = false;
+      const targetIndex = item.turnIndex;
+      const nextStart = targetIndex < turnWindowStart ? Math.max(0, targetIndex - 4) : turnWindowStart;
+      if (nextStart !== turnWindowStart) {
+        setTurnWindowStart(nextStart);
+      }
+      setTimeout(() => {
+        const localIdx = Math.max(0, targetIndex - nextStart);
+        try {
+          listRef.current?.scrollToIndex({
+            index: localIdx,
+            animated: true,
+            viewPosition: 0.2,
+          });
+        } catch {
+          listRef.current?.scrollToOffset({ offset: localIdx * 180, animated: true });
+        }
+      }, 60);
+    },
+    [turnWindowStart],
   );
 
   const renderTurn = React.useCallback(
@@ -1743,6 +1795,7 @@ function ChatScreenInner({
           isPastTurn={realIndex < turns.length - 1}
           interactiveDisabled={readOnly}
           lastStreamActivityAt={item.status === 'streaming' ? state.lastStreamActivityAt : undefined}
+          onQuote={item.status !== 'streaming' ? handleQuoteTurn : undefined}
           onRegenerate={
             previousUserTurnId && previousUserText && item.status !== 'streaming'
               ? handleRegenerateTurn
@@ -1761,6 +1814,7 @@ function ChatScreenInner({
       handleApproveNativePlan,
       handleOpenNativePlanReview,
       handlePressUserTurn,
+      handleQuoteTurn,
       handleRegenerateTurn,
       handleToggleSpeak,
       handleToggleThinking,
@@ -1892,9 +1946,21 @@ function ChatScreenInner({
       >
         <IconButton icon="back" label="返回会话列表" onPress={() => store.closeSession()} />
         <View style={styles.headerCenter}>
-          <Text style={styles.titleText} numberOfLines={1}>
-            {session.title}
-          </Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="打开会话内搜索与目录快跳"
+            onPress={() => {
+              if (turns.length > 0) {
+                hapticTap();
+                setJumpSheetOpen(true);
+              }
+            }}
+            style={({ pressed }) => [styles.titlePress, pressed && turns.length > 0 && { opacity: 0.72 }]}
+          >
+            <Text style={styles.titleText} numberOfLines={1}>
+              {session.title}
+            </Text>
+          </Pressable>
           <View style={styles.headerMetaRow}>
             <Pressable
               accessibilityRole="button"
@@ -1905,11 +1971,11 @@ function ChatScreenInner({
             >
               <Text style={styles.presetText} numberOfLines={1}>
                 {shortModelName ?? '模型'}
-                {effortName ? ` · ${effortName}` : ''}
+                {effortName && !isNarrowScreen ? ` · ${effortName}` : ''}
               </Text>
               <BrandIcon name="chevronDown" size={10} color={palette.textFaint} />
             </Pressable>
-            {headerMetricLabel ? (
+            {headerMetricLabel && (!isNarrowScreen || !localRuntimeActive) ? (
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="查看会话速度与 Token 统计"
@@ -1934,13 +2000,17 @@ function ChatScreenInner({
               label={
                 state.engine.mode === 'starting-proot'
                   ? state.engine.progress > 0 && state.engine.progress < 100
-                    ? `本地运行环境 ${Math.round(state.engine.progress)}%`
-                    : '本地运行环境'
+                    ? `${isNarrowScreen ? '本地' : '本地运行环境'} ${Math.round(state.engine.progress)}%`
+                    : isNarrowScreen
+                      ? '本地环境'
+                      : '本地运行环境'
                   : state.engine.link === 'remote'
                     ? '电脑'
                     : linkTag?.pendingReturn
                       ? '待同步'
-                      : '本地运行环境'
+                      : isNarrowScreen
+                        ? '本地环境'
+                        : '本地运行环境'
               }
               switching={state.engine.mode === 'starting-proot'}
               onPress={() => {
@@ -1949,42 +2019,57 @@ function ChatScreenInner({
                   return;
                 }
                 if (link?.pendingReturn) {
-                  Alert.alert(
-                    '本地运行环境同步',
-                    '上一轮在本地运行环境完成后未能自动同步回本机会话，可立即重试同步（不会重复追加）。',
-                    [
+                  showAppDialog({
+                    title: '本地运行环境同步',
+                    message: '上一轮在本地运行环境完成后未能自动同步回本机会话，可立即重试同步（不会重复追加）。',
+                    actions: [
                       {
                         text: '重试同步',
+                        style: 'primary',
                         onPress: () => void store.retryPendingReturn(link.id),
                       },
                       {
                         text: '运行环境诊断与日志',
                         onPress: () => store.openSettingsPage('engine'),
                       },
-                      { text: '取消', style: 'cancel' as const },
+                      { text: '取消', style: 'cancel' },
                     ],
-                  );
+                  });
                   return;
                 }
                 if (state.engine.mode === 'starting-proot') {
                   store.openSettingsPage('engine');
                   return;
                 }
-                Alert.alert(
-                  '本地运行环境',
-                  '当前会话正在使用本地 Linux / Python 运行环境。切回常规对话会自动保留本会话内容，空闲 2 分钟后自动卸载释放内存。',
-                  [
+                showAppDialog({
+                  title: '本地运行环境',
+                  message: '当前会话正在使用本地 Linux / Python 运行环境。切回常规对话会自动保留本会话内容，空闲 2 分钟后自动卸载释放内存。',
+                  actions: [
                     {
                       text: '切回常规对话',
-                      onPress: () => void store.exitLocalRuntimeForCurrent(),
+                      style: 'primary',
+                      onPress: () => {
+                        void store.exitLocalRuntimeForCurrent();
+                        showToast('已切回常规对话', { tone: 'success' });
+                      },
                     },
                     {
                       text: '运行环境诊断与日志',
                       onPress: () => store.openSettingsPage('engine'),
                     },
-                    { text: '取消', style: 'cancel' as const },
+                    { text: '取消', style: 'cancel' },
                   ],
-                );
+                });
+              }}
+            />
+          ) : null}
+          {turns.length >= 2 ? (
+            <IconButton
+              icon="search"
+              label="会话内搜索与目录"
+              onPress={() => {
+                hapticTap();
+                setJumpSheetOpen(true);
               }}
             />
           ) : null}
@@ -2206,6 +2291,12 @@ function ChatScreenInner({
           sessionTitle={session.title}
           modelLabel={[shortModelName, effortName].filter(Boolean).join(' · ') || null}
         />
+        <SessionJumpSheet
+          visible={jumpSheetOpen}
+          turns={turns}
+          onClose={() => setJumpSheetOpen(false)}
+          onJumpToTurn={handleJumpToOutlineItem}
+        />
         <GeneratedFilesSheet
           visible={filesOpen}
           files={sheetFiles}
@@ -2325,6 +2416,26 @@ function ChatScreenInner({
           }
         />
         <ScreenshotPromptBanner />
+        {quotedExcerpt ? (
+          <View style={styles.quoteBanner}>
+            <View style={styles.quoteAccent} />
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={styles.quoteLabel}>引用追问</Text>
+              <Text style={styles.quoteText} numberOfLines={2}>
+                {quotedExcerpt}
+              </Text>
+            </View>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="取消引用"
+              hitSlop={8}
+              onPress={() => setQuotedExcerpt(null)}
+              style={styles.quoteClose}
+            >
+              <Text style={styles.quoteCloseText}>×</Text>
+            </Pressable>
+          </View>
+        ) : null}
         <ChatComposerArea
           ref={composerRef}
           onSendDraft={send}
@@ -2647,9 +2758,34 @@ const createStyles = ({ palette: c, resolved }: Theme) =>
     flexDirection: 'row',
     alignItems: 'center',
     gap: space.xs,
+    flexShrink: 0,
   },
+  titlePress: { flexShrink: 1, alignSelf: 'flex-start' },
   titlePill: { flexShrink: 1, paddingVertical: 3 },
   titleText: { color: c.text, fontSize: 14.5, fontWeight: '600' },
+  quoteBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginHorizontal: space.md,
+    marginBottom: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: radius.md,
+    backgroundColor: c.bgElevated,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: c.border,
+  },
+  quoteAccent: {
+    width: 3,
+    alignSelf: 'stretch',
+    borderRadius: 2,
+    backgroundColor: c.blue,
+  },
+  quoteLabel: { color: c.blue, fontSize: 10.5, fontWeight: '700', marginBottom: 1 },
+  quoteText: { color: c.textDim, fontSize: 12, lineHeight: 16 },
+  quoteClose: { paddingHorizontal: 4, paddingVertical: 2 },
+  quoteCloseText: { color: c.textFaint, fontSize: 18, lineHeight: 18 },
   presetPill: { flexShrink: 1 },
   presetText: { color: c.textDim, fontSize: 11.5 },
   readOnlyWrap: {

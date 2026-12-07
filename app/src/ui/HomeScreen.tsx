@@ -1,6 +1,5 @@
 import React from 'react';
 import {
-  Alert,
   Animated,
   BackHandler,
   Keyboard,
@@ -14,6 +13,7 @@ import {
 
 import type { SessionSummary } from '../protocol';
 import type { AttachmentKind } from '../lib/attachments/types';
+import { showAppDialog, showToast } from '../lib/uiDialog';
 import { store, useStore } from './useStore';
 import { IconButton } from './parts';
 import {
@@ -458,24 +458,26 @@ export function HomeScreen(): React.ReactElement {
                 if (remoteLink) {
                   store.openConnectModal();
                 } else if (runtimeActive) {
-                  Alert.alert(
-                    '本地运行环境',
-                    '当前处于本地运行环境待命状态；未执行任务时会在 2 分钟后自动卸载释放内存。',
-                    [
+                  showAppDialog({
+                    title: '本地运行环境',
+                    message: '当前处于本地运行环境待命状态；未执行任务时会在 2 分钟后自动卸载释放内存。',
+                    actions: [
                       {
                         text: '切回常规对话',
+                        style: 'primary',
                         onPress: () => {
                           setLocalRuntimeMode(false);
                           void store.exitLocalRuntimeForCurrent();
+                          showToast('已切回常规对话', { tone: 'success' });
                         },
                       },
                       {
                         text: '运行环境诊断与日志',
                         onPress: () => store.openSettingsPage('engine'),
                       },
-                      { text: '取消', style: 'cancel' as const },
+                      { text: '取消', style: 'cancel' },
                     ],
-                  );
+                  });
                 } else {
                   store.openSettingsPage('engine');
                 }

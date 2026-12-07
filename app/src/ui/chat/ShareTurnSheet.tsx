@@ -1,6 +1,5 @@
 import React from 'react';
 import {
-  Alert,
   Clipboard,
   findNodeHandle,
   Pressable,
@@ -11,6 +10,7 @@ import {
   View,
 } from 'react-native';
 
+import { showToast } from '../../lib/uiDialog';
 import { BrandIcon, BrandMark } from '../components';
 import { BottomSheet } from '../components/BottomSheet';
 import { MarkdownView } from '../MarkdownView';
@@ -85,7 +85,7 @@ export function ShareTurnSheet({
     const ok = await captureAndShareView(node, sessionTitle || '对话分享');
     if (!ok) {
       handleCopy();
-      Alert.alert('提示', '已将对话文本复制到剪贴板');
+      showToast('已将对话文本复制到剪贴板', { tone: 'success' });
     }
   };
 

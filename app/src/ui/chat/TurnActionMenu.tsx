@@ -26,6 +26,7 @@ export function TurnActionMenu({
   onClose,
   onCopy,
   onExcerpt,
+  onQuote,
   onRegenerate,
   onShare,
 }: {
@@ -34,6 +35,7 @@ export function TurnActionMenu({
   onClose: () => void;
   onCopy: () => void;
   onExcerpt: () => void;
+  onQuote?: () => void;
   onRegenerate?: () => void;
   onShare?: () => void;
 }): React.ReactElement {
@@ -62,7 +64,7 @@ export function TurnActionMenu({
 
   const { width, height } = Dimensions.get('window');
   const menuW = 204;
-  const itemCount = 2 + (onRegenerate ? 1 : 0) + (onShare ? 1 : 0);
+  const itemCount = 2 + (onQuote ? 1 : 0) + (onRegenerate ? 1 : 0) + (onShare ? 1 : 0);
   const menuH = itemCount * 46 + 12;
   const openUpward = Boolean(anchor && anchor.y > height * 0.58);
   const rawX = anchor ? anchor.x - menuW * 0.5 : (width - menuW) * 0.5;
@@ -93,6 +95,19 @@ export function TurnActionMenu({
         onExcerpt();
       },
     },
+    ...(onQuote
+      ? [
+          {
+            key: 'quote',
+            icon: 'cornerDownLeft' as BrandIconName,
+            label: '引用此条追问',
+            onPress: () => {
+              onClose();
+              onQuote();
+            },
+          },
+        ]
+      : []),
     ...(onRegenerate
       ? [
           {

@@ -7,6 +7,7 @@
  * - 支持自然语言创建、一键将当前对话沉淀为技能、在 `/` 与首页一键触发。
  */
 import type { SessionDetail } from '../protocol';
+import { isReadOnlyMcpTool, mcpQualifiedToolName, type McpServerConfig } from './mcpCore';
 import { stripMemoryPrefixFromText } from './memoryCore';
 
 export const SKILLS_WORKSPACE_DIR = 'skills';
@@ -14,6 +15,15 @@ export const SKILL_CONTEXT_MARKER_PREFIX = '[dsh-skill:';
 export const SKILL_USER_DELIMITER = '\n\n---\n\n以下是本次触发技能的用户输入：\n';
 
 export type SkillRuntimeMode = 'auto' | 'local';
+export type SkillCategory = 'writing' | 'research' | 'data' | 'workflow' | 'life';
+
+export const SKILL_CATEGORY_LABELS: Record<SkillCategory, string> = {
+  writing: '写作汇报',
+  research: '调研分析',
+  data: '数据脚本',
+  workflow: '外部协作',
+  life: '生活出行',
+};
 
 export interface PersonalSkill {
   slug: string;
@@ -21,8 +31,11 @@ export interface PersonalSkill {
   description: string;
   instructions: string;
   mode: SkillRuntimeMode;
+  category?: SkillCategory;
   /** 可选：配套本地 Python 脚本（落盘为 skills/<slug>/run.py） */
   script?: string;
+  /** 可选：WorkBuddy 风格绑定的外部 MCP 服务（填服务 id 或名称） */
+  allowedMcpServers?: string[];
   keywords?: string[];
   pinnedHome?: boolean;
   builtin?: boolean;
@@ -36,6 +49,7 @@ export const BUILTIN_STARTER_SKILLS: readonly PersonalSkill[] = [
     title: '会议纪要与待办',
     description: '把零散记录整理成背景、核心结论、风险与行动项表格',
     mode: 'auto',
+    category: 'writing',
     keywords: ['会议', '纪要', '待办', '周报'],
     pinnedHome: true,
     builtin: true,
@@ -54,6 +68,7 @@ export const BUILTIN_STARTER_SKILLS: readonly PersonalSkill[] = [
     title: '深度调研对比',
     description: '多维度横向对比方案/产品/技术选型，输出结论与取舍矩阵',
     mode: 'auto',
+    category: 'research',
     keywords: ['调研', '对比', '选型', '竞品'],
     pinnedHome: false,
     builtin: true,
@@ -71,6 +86,7 @@ export const BUILTIN_STARTER_SKILLS: readonly PersonalSkill[] = [
     title: 'Python 表格数据清洗',
     description: '在本地运行环境运行 Python 脚本清洗分析 CSV/Excel 并输出汇总表',
     mode: 'local',
+    category: 'data',
     keywords: ['python', '表格', 'csv', 'excel', '数据', '清洗'],
     pinnedHome: false,
     builtin: true,
@@ -108,6 +124,64 @@ export const BUILTIN_STARTER_SKILLS: readonly PersonalSkill[] = [
   },
 ];
 
+/** WorkBuddy 风格场景模板库（用户可在「推荐模板」一键添加到个人技能库或直接使用） */
+export const SKILL_MARKETPLACE_TEMPLATES: readonly PersonalSkill[] = [
+  ...BUILTIN_STARTER_SKILLS,
+  {
+    slug: 'weekly-report-polish',
+    title: '周报与汇报润色',
+    description: '把流水账提炼成「核心成果 / 量化指标 / 风险与下周计划」',
+    mode: 'auto',
+    category: 'writing',
+    keywords: ['周报', '汇报', '总结', '复盘'],
+    pinnedHome: false,
+    builtin: true,
+    updatedAt: 1,
+    instructions: [
+      '请把用户提供的零散工作流水整理为专业、去水分的周报/汇报：',
+      '1. **本周核心进展**：按业务影响而非时间顺序归类，突出可量化结果；',
+      '2. **关键风险与需要协调**：点出阻塞原因与建议解法；',
+      '3. **下周优先事项**：控制在 3–5 条明确可验收目标；',
+      '4. 语言简洁干练，禁止堆砌空话套话；如用户指定受众（老板/客户/团队），自动匹配口径。',
+    ].join('\n'),
+  },
+  {
+    slug: 'travel-itinerary',
+    title: '旅行路线与攻略规划',
+    description: '按天排好交通顺路行程、避坑建议、预算清单与随行提醒',
+    mode: 'auto',
+    category: 'life',
+    keywords: ['旅行', '旅游', '攻略', '路线', '行程'],
+    pinnedHome: false,
+    builtin: true,
+    updatedAt: 1,
+    instructions: [
+      '请为用户规划可执行、不走回头路的旅行攻略：',
+      '1. 先确认或按常规推断出行天数、同行人群、节奏偏好与预算区间；',
+      '2. 必要时联网核实景点开放时间、预约要求与季节特色；',
+      '3. 按「Day 1 / Day 2 …」给出上午/中午/下午/晚上顺路安排，标注交通方式与预估耗时；',
+      '4. 附带「餐饮推荐 + 费用预算表 + 避坑/行前清单」。',
+    ].join('\n'),
+  },
+  {
+    slug: 'mcp-work-sync',
+    title: '外部 MCP 协作汇总',
+    description: '联动已接入的飞书 / Notion / GitHub 等 MCP 工具拉取信息并沉淀待办',
+    mode: 'auto',
+    category: 'workflow',
+    keywords: ['mcp', '飞书', 'notion', 'github', '协作', '日报'],
+    pinnedHome: false,
+    builtin: true,
+    updatedAt: 1,
+    instructions: [
+      '请优先利用当前已连接的外部 MCP 工具完成跨平台信息聚合与协作：',
+      '1. 先通过只读类 MCP 工具查询相关文档、日程、Issue 或任务进展；',
+      '2. 汇总核心变更、待办与卡点，生成清晰可读的摘要；',
+      '3. 如需创建文档、写入表格或提交更新，先说明将要写入的具体内容再发起 MCP 写调用（由用户审批放行）。',
+    ].join('\n'),
+  },
+];
+
 function fnvHash36(text: string): string {
   let hash = 2166136261;
   for (let i = 0; i < text.length; i += 1) {
@@ -139,8 +213,12 @@ export function serializeSkillMarkdown(skill: PersonalSkill): string {
     `title: "${esc(skill.title)}"`,
     `description: "${esc(skill.description)}"`,
     `mode: ${skill.mode === 'local' ? 'local' : 'auto'}`,
+    ...(skill.category ? [`category: ${skill.category}`] : []),
     `pinnedHome: ${skill.pinnedHome ? 'true' : 'false'}`,
     `keywords: [${(skill.keywords ?? []).map((k) => `"${esc(k)}"`).join(', ')}]`,
+    ...(skill.allowedMcpServers && skill.allowedMcpServers.length > 0
+      ? [`allowedMcpServers: [${skill.allowedMcpServers.map((s) => `"${esc(s)}"`).join(', ')}]`]
+      : []),
     `updatedAt: ${Number.isFinite(skill.updatedAt) ? skill.updatedAt : Date.now()}`,
     '---',
     '',
@@ -163,8 +241,10 @@ export function parseSkillMarkdown(
   let title = fallbackSlug;
   let description = '';
   let mode: SkillRuntimeMode = options.script?.trim() ? 'local' : 'auto';
+  let category: SkillCategory | undefined;
   let pinnedHome = false;
   let keywords: string[] = [];
+  let allowedMcpServers: string[] = [];
   let updatedAt = options.updatedAt ?? Date.now();
   let body = raw;
 
@@ -174,6 +254,15 @@ export function parseSkillMarkdown(
     body = (fmMatch[2] ?? '').trim();
     const unquote = (v: string): string =>
       v.trim().replace(/^["']|["']$/g, '').replace(/\\"/g, '"');
+    const parseArray = (val: string): string[] => {
+      const inner = val.replace(/^\[|\]$/g, '').trim();
+      return inner
+        ? inner
+            .split(',')
+            .map((item) => unquote(item))
+            .filter(Boolean)
+        : [];
+    };
     for (const line of fm.split(/\r?\n/)) {
       const colon = line.indexOf(':');
       if (colon <= 0) continue;
@@ -183,18 +272,17 @@ export function parseSkillMarkdown(
       else if (key === 'title' && val) title = unquote(val);
       else if (key === 'description') description = unquote(val);
       else if (key === 'mode') mode = unquote(val) === 'local' ? 'local' : 'auto';
-      else if (key === 'pinnedHome') pinnedHome = unquote(val) === 'true';
+      else if (key === 'category') {
+        const c = unquote(val) as SkillCategory;
+        if (c in SKILL_CATEGORY_LABELS) category = c;
+      } else if (key === 'pinnedHome') pinnedHome = unquote(val) === 'true';
       else if (key === 'updatedAt') {
         const n = Number(unquote(val));
         if (Number.isFinite(n) && n > 0) updatedAt = n;
       } else if (key === 'keywords') {
-        const inner = val.replace(/^\[|\]$/g, '').trim();
-        keywords = inner
-          ? inner
-              .split(',')
-              .map((item) => unquote(item))
-              .filter(Boolean)
-          : [];
+        keywords = parseArray(val);
+      } else if (key === 'allowedMcpServers' || key === 'allowed-tools') {
+        allowedMcpServers = parseArray(val);
       }
     }
   } else {
@@ -213,7 +301,9 @@ export function parseSkillMarkdown(
     description: description.trim(),
     instructions: body,
     mode: script ? 'local' : mode,
+    ...(category ? { category } : {}),
     ...(script ? { script } : {}),
+    ...(allowedMcpServers.length > 0 ? { allowedMcpServers } : {}),
     ...(keywords.length > 0 ? { keywords } : {}),
     pinnedHome,
     ...(options.builtin ? { builtin: true } : {}),
@@ -372,16 +462,81 @@ export function distillSkillFromSession(session: SessionDetail): PersonalSkill {
   };
 }
 
+/** 解析技能绑定的外部 MCP 服务（按 id 或名称匹配） */
+export function resolveBoundMcpServers(
+  skill: PersonalSkill,
+  allServers: McpServerConfig[],
+): { bound: McpServerConfig[]; missing: string[]; hasWriteTools: boolean } {
+  const refs = (skill.allowedMcpServers ?? []).map((s) => s.trim()).filter(Boolean);
+  if (refs.length === 0) return { bound: [], missing: [], hasWriteTools: false };
+  const bound: McpServerConfig[] = [];
+  const missing: string[] = [];
+  for (const ref of refs) {
+    const low = ref.toLowerCase();
+    const hit = allServers.find(
+      (srv) => srv.id.toLowerCase() === low || srv.name.toLowerCase() === low,
+    );
+    if (hit && hit.enabled) {
+      bound.push(hit);
+    } else {
+      missing.push(hit ? `${hit.name}（未启用）` : ref);
+    }
+  }
+  const hasWriteTools = bound.some((srv) =>
+    srv.tools.some((t) => !isReadOnlyMcpTool(t.name)),
+  );
+  return { bound, missing, hasWriteTools };
+}
+
+/** 构造 WorkBuddy 风格能力与安全边界徽章 */
+export function skillCapabilityBadges(
+  skill: PersonalSkill,
+  allServers: McpServerConfig[] = [],
+): Array<{ label: string; tone: 'neutral' | 'blue' | 'gold' }> {
+  const badges: Array<{ label: string; tone: 'neutral' | 'blue' | 'gold' }> = [];
+  if (skill.mode === 'local' || skill.script?.trim()) {
+    badges.push({ label: '本地 Python', tone: 'blue' });
+  }
+  const { bound, missing, hasWriteTools } = resolveBoundMcpServers(skill, allServers);
+  for (const srv of bound.slice(0, 2)) {
+    badges.push({ label: `MCP · ${srv.name}`, tone: 'blue' });
+  }
+  if (missing.length > 0) {
+    badges.push({ label: `待配置 MCP`, tone: 'gold' });
+  }
+  if (hasWriteTools) {
+    badges.push({ label: '写操作需审批', tone: 'gold' });
+  }
+  if (badges.length === 0) {
+    badges.push({ label: '纯提示词', tone: 'neutral' });
+  }
+  return badges;
+}
+
 /** 构造带技能上下文的发送文本（气泡层自动剥离前置指令，仅显示简洁触发内容） */
 export function buildSkillPrompt(
   skill: PersonalSkill,
   userInput: string,
-): { wireText: string; requiresLocal: boolean; displayText: string } {
+  allServers: McpServerConfig[] = [],
+): { wireText: string; requiresLocal: boolean; displayText: string; missingMcp: string[] } {
   const trimmedInput = userInput.trim();
   const marker = `${SKILL_CONTEXT_MARKER_PREFIX}${skill.slug}:${skill.title}]`;
   const scriptHint = skill.script?.trim()
     ? `\n配套本地脚本路径：/root/work/${SKILLS_WORKSPACE_DIR}/${skill.slug}/run.py（可直接运行或按需修改）。`
     : '';
+  const { bound, missing } = resolveBoundMcpServers(skill, allServers);
+  const mcpHint =
+    bound.length > 0
+      ? `\n优先调用关联的外部 MCP 工具：${bound
+          .map((srv) => {
+            const toolNames = srv.tools
+              .slice(0, 8)
+              .map((t) => mcpQualifiedToolName(srv, t.name))
+              .join(', ');
+            return `${srv.name}${toolNames ? `（${toolNames}）` : ''}`;
+          })
+          .join('；')}。`
+      : '';
   const body = [
     marker,
     `请严格启用个人技能「${skill.title}」处理本次请求。`,
@@ -389,8 +544,9 @@ export function buildSkillPrompt(
     '## 技能规范',
     skill.instructions.trim(),
     scriptHint,
+    mcpHint,
   ]
-    .filter((line) => line !== undefined)
+    .filter((line) => line !== undefined && line !== '')
     .join('\n')
     .trim();
 
@@ -399,6 +555,7 @@ export function buildSkillPrompt(
     wireText: `${body}${SKILL_USER_DELIMITER}${actualInput}`,
     requiresLocal: skill.mode === 'local' || Boolean(skill.script?.trim()),
     displayText: trimmedInput ? `[技能：${skill.title}] ${trimmedInput}` : `[技能：${skill.title}]`,
+    missingMcp: missing,
   };
 }
 

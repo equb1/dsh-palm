@@ -32,6 +32,7 @@ import {
   type BrandIconName,
   type PopoverAnchorRect,
 } from './components';
+import { hapticConfirm, hapticTap, hapticWarn } from '../lib/haptics';
 import { motion, radius, space, useTheme, useThemedStyles, type Theme } from './theme';
 
 export interface ComposerAttachment {
@@ -428,9 +429,12 @@ export function Composer({
           }
         },
         onPanResponderRelease: () => {
+          if (holdCancelRef.current) hapticWarn();
+          else hapticConfirm();
           concludeHold('release');
         },
         onPanResponderTerminate: () => {
+          hapticWarn();
           concludeHold('cancel');
         },
       }),
@@ -1013,7 +1017,15 @@ export function Composer({
               ) : null}
 
               <Pressable
-                onPress={showStop ? onStop : () => onSend(running ? delivery : undefined)}
+                onPress={() => {
+                  if (showStop) {
+                    hapticWarn();
+                    onStop?.();
+                  } else {
+                    hapticTap();
+                    onSend(running ? delivery : undefined);
+                  }
+                }}
                 disabled={!showStop && !canSend}
                 accessibilityRole="button"
                 accessibilityLabel={

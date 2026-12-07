@@ -1,7 +1,6 @@
 import React from 'react';
 import * as SecureStore from 'expo-secure-store';
 import {
-  Alert,
   Animated,
   AppState,
   Dimensions,
@@ -15,6 +14,7 @@ import {
   View,
 } from 'react-native';
 
+import { showAppDialog, showToast } from '../../lib/uiDialog';
 import { ScreenActiveContext, store, useStoreSelector } from '../useStore';
 import type { AppState as StoreAppState } from '../../state/store';
 import { BottomSheet } from './BottomSheet';
@@ -333,7 +333,10 @@ export function CompanionPet({
               }
             }
             setFloatingActive(false);
-            Alert.alert('仍未开启悬浮窗权限', '请确认已在系统设置中允许 Crabstack「在其他应用上层显示」。');
+            showToast('请确认已在系统设置中允许 Crabstack「在其他应用上层显示」', {
+              title: '仍未开启悬浮窗权限',
+              tone: 'warn',
+            });
             return;
           }
           setFloatingActive(Boolean(status.isShowing && status.allowed));
@@ -508,25 +511,29 @@ export function CompanionPet({
     if (val) {
       const granted = await isOverlayPermissionGranted();
       if (!granted) {
-        Alert.alert(
-          '需要开启「悬浮窗」权限',
-          '要在切出 Crabstack 后把桌宠悬浮在手机桌面或其他应用上方，请先在系统设置里允许「显示在其他应用上层 / 悬浮窗」。',
-          [
-            { text: '取消', style: 'cancel' },
+        showAppDialog({
+          title: '需要开启「悬浮窗」权限',
+          message: '要在切出 Crabstack 后把桌宠悬浮在手机桌面或其他应用上方，请先在系统设置里允许「显示在其他应用上层 / 悬浮窗」。',
+          actions: [
             {
               text: '去设置开启',
+              style: 'primary',
               onPress: () => {
                 pendingOverlayEnableRef.current = true;
                 void requestOverlayPermission().then((opened) => {
                   if (!opened) {
                     pendingOverlayEnableRef.current = false;
-                    Alert.alert('无法打开设置', '请手动前往 系统设置 → 应用 → Crabstack → 悬浮窗 开启权限。');
+                    showToast('请手动前往 系统设置 → 应用 → Crabstack → 悬浮窗 开启权限', {
+                      title: '无法打开设置',
+                      tone: 'warn',
+                    });
                   }
                 });
               },
             },
+            { text: '取消', style: 'cancel' },
           ],
-        );
+        });
         return;
       }
       // 原生服务根据 AppVisibility 自动决定前台隐藏、后台显示；
@@ -537,10 +544,10 @@ export function CompanionPet({
         void SecureStore.setItemAsync(KEY_FLOATING_ENABLED, '1').catch(() => undefined);
       } else {
         setFloatingActive(false);
-        Alert.alert(
-          '开启「App 外显示」失败',
-          '请到系统设置里允许「悬浮窗 / 在其他应用上层显示」，再试一次。',
-        );
+        showToast('请到系统设置里允许「悬浮窗 / 在其他应用上层显示」，再试一次', {
+          title: '开启「App 外显示」失败',
+          tone: 'warn',
+        });
       }
     } else {
       pendingOverlayEnableRef.current = false;

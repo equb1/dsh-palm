@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
-import { Alert, Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { showToast } from '../lib/uiDialog';
+import { classifyFileForViewer, openInAppFileViewer } from '../lib/fileViewerCore';
 
 import {
   attachmentBadgeColor,
@@ -76,12 +78,21 @@ export function AttachmentChips({
       return;
     }
     if (!item.relPath) {
-      Alert.alert('暂无法预览', '该附件仅记录了引用路径，请先发送或从工作区打开。');
+      showToast('该附件仅记录了引用路径，请先发送或从工作区打开', { title: '暂无法预览', tone: 'warn' });
+      return;
+    }
+    const kind = classifyFileForViewer(item.relPath, item.mime).kind;
+    if (kind !== 'external') {
+      openInAppFileViewer({
+        relPath: item.relPath,
+        mime: item.mime,
+        title: item.displayName ?? item.name,
+      });
       return;
     }
     void openWorkspaceFile(item.relPath, item.mime).then((result) => {
       if (!result.ok) {
-        Alert.alert('无法预览文件', result.message);
+        showToast(result.message, { title: '无法预览文件', tone: 'warn' });
       }
     });
   };

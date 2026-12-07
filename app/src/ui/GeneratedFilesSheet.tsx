@@ -10,6 +10,7 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { BottomSheet } from './components/BottomSheet';
 
 import { openWorkspaceFile, shareWorkspaceFile } from '../lib/fileActions';
+import { classifyFileForViewer, openInAppFileViewer } from '../lib/fileViewerCore';
 import { isHtmlFilePath } from '../lib/htmlPreview';
 import { store } from './useStore';
 import {
@@ -56,7 +57,8 @@ export function GeneratedFilesSheet({
     if (busy) return;
     setOpening(file.relPath);
     setNotice(null);
-    if (file.kind === 'html' || isHtmlFilePath(file.relPath)) {
+    const kind = classifyFileForViewer(file.relPath, file.mime).kind;
+    if (file.kind === 'html' || kind === 'html' || isHtmlFilePath(file.relPath)) {
       const htmlRes = await store.openWorkspaceHtml(file.relPath);
       setOpening(null);
       if (!htmlRes.ok) {
@@ -64,6 +66,16 @@ export function GeneratedFilesSheet({
         return;
       }
       onClose();
+      return;
+    }
+    if (kind !== 'external') {
+      setOpening(null);
+      onClose();
+      openInAppFileViewer({
+        relPath: file.relPath,
+        mime: file.mime,
+        title: file.name,
+      });
       return;
     }
     const result = await openWorkspaceFile(file.relPath, file.mime);

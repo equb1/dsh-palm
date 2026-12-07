@@ -1,7 +1,8 @@
 import React from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
-import type { PersonalSkill } from '../lib/skillsCore';
+import { skillCapabilityBadges, type PersonalSkill } from '../lib/skillsCore';
+import { useStore } from './useStore';
 import { BottomSheet } from './components/BottomSheet';
 import { Btn } from './parts';
 import { radius, space, typography, useTheme, useThemedStyles, type Theme } from './theme';
@@ -26,6 +27,7 @@ export function SkillPickerSheet({
   onDistillCurrent,
   onManageSkills,
 }: SkillPickerSheetProps): React.ReactElement {
+  const state = useStore();
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
   const [query, setQuery] = React.useState('');
@@ -93,14 +95,30 @@ export function SkillPickerSheet({
               }}
               style={({ pressed }) => [styles.row, pressed && { opacity: 0.72 }]}
             >
-              <View style={{ flex: 1, gap: 2 }}>
+              <View style={{ flex: 1, gap: 3 }}>
                 <View style={styles.rowTitleLine}>
                   <Text style={styles.rowTitle}>{skill.title}</Text>
-                  {skill.mode === 'local' ? (
-                    <View style={styles.tagLocal}>
-                      <Text style={styles.tagLocalText}>Python</Text>
-                    </View>
-                  ) : null}
+                  {skillCapabilityBadges(skill, state.mcpServers)
+                    .filter((b) => b.label !== '纯提示词')
+                    .slice(0, 2)
+                    .map((b, idx) => (
+                      <View
+                        key={`${skill.slug}-b-${idx}`}
+                        style={[
+                          styles.tagLocal,
+                          b.tone === 'gold' && { backgroundColor: palette.goldSoft },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.tagLocalText,
+                            b.tone === 'gold' && { color: palette.gold },
+                          ]}
+                        >
+                          {b.label}
+                        </Text>
+                      </View>
+                    ))}
                 </View>
                 <Text style={styles.rowDesc} numberOfLines={2}>
                   {skill.description}

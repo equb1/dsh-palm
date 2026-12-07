@@ -1,5 +1,6 @@
 import React from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { showAppDialog } from '../lib/uiDialog';
 
 import { store, useStore } from './useStore';
 import { Btn, IconButton } from './parts';
@@ -327,18 +328,18 @@ export function WorkspaceScreen(): React.ReactElement {
                         <Pressable
                           accessibilityRole="button"
                           onPress={() => {
-                            Alert.alert(
-                              '移除工作区记录？',
-                              `将从列表移除「${ws.name}」，不会删除磁盘目录与历史会话。`,
-                              [
-                                { text: '取消', style: 'cancel' },
+                            showAppDialog({
+                              title: '移除工作区记录？',
+                              message: `将从列表移除「${ws.name}」，不会删除磁盘目录与历史会话。`,
+                              actions: [
                                 {
                                   text: '移除',
                                   style: 'destructive',
                                   onPress: () => void store.deleteWorkspaceEntry(ws.id),
                                 },
+                                { text: '取消', style: 'cancel' },
                               ],
-                            );
+                            });
                           }}
                           style={({ pressed }) => [styles.miniBtn, pressed && styles.miniBtnPressed]}
                         >

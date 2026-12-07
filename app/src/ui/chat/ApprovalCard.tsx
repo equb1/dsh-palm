@@ -11,6 +11,7 @@ import {
 
 import type { Approval } from '../../protocol';
 import type { QaView } from '../../protocol/qa';
+import { hapticConfirm, hapticWarn } from '../../lib/haptics';
 import { store } from '../useStore';
 import { Btn } from '../parts';
 import { font, radius, riskTone, useTheme, useThemedStyles, type Theme } from '../theme';
@@ -289,6 +290,8 @@ export const ApprovalCardSlot = React.memo(function ApprovalCardSlot({
   const handleDecision = React.useCallback(
     (approvalId: string, decision: 'approve' | 'reject'): void => {
       if (disabled || submitting) return;
+      if (decision === 'approve') hapticConfirm();
+      else hapticWarn();
       setSubmitting(decision);
       void store.resolveApproval(approvalId, decision).finally(() => {
         setSubmitting((cur) => (cur === decision ? null : cur));

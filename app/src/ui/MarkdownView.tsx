@@ -1,6 +1,5 @@
 import React from 'react';
 import {
-  Alert,
   Animated,
   Clipboard,
   Easing,
@@ -34,6 +33,8 @@ import {
 import { highlight, highlightLines, type SyntaxKind } from './syntax';
 import { TableModal } from './chat/TableModal';
 import { BrandIcon } from './components';
+import { showToast } from '../lib/uiDialog';
+import { classifyFileForViewer, openInAppFileViewer } from '../lib/fileViewerCore';
 import { openWorkspaceFile } from '../lib/fileActions';
 import {
   extractHtmlTitle,
@@ -278,17 +279,25 @@ function parseInlineTokens(text: string): InlineToken[] {
 }
 
 function openGeneratedPath(relPath: string, fallbackRelPath?: string | null): void {
-  if (isHtmlFilePath(relPath)) {
+  const kind = classifyFileForViewer(relPath).kind;
+  if (kind === 'html' || isHtmlFilePath(relPath)) {
     void store.openWorkspaceHtml(relPath).then(async (res) => {
       if (res.ok) return;
       if (fallbackRelPath && fallbackRelPath !== relPath && isHtmlFilePath(fallbackRelPath)) {
         const retry = await store.openWorkspaceHtml(fallbackRelPath);
         if (retry.ok) return;
       }
-      Alert.alert(
-        '无法预览 HTML 文件',
-        res.message ?? '文件可能已被删除或尚未生成完成。',
-      );
+      showToast(res.message ?? '文件可能已被删除或尚未生成完成', {
+        title: '无法预览 HTML 文件',
+        tone: 'warn',
+      });
+    });
+    return;
+  }
+  if (kind !== 'external') {
+    openInAppFileViewer({
+      relPath,
+      fallbackRelPath: fallbackRelPath ?? undefined,
     });
     return;
   }
@@ -298,10 +307,10 @@ function openGeneratedPath(relPath: string, fallbackRelPath?: string | null): vo
       const retry = await openWorkspaceFile(fallbackRelPath);
       if (retry.ok) return;
     }
-    Alert.alert(
-      '无法打开文件',
-      res.message ?? '文件可能已被删除、移动，或手机上没有可用的查看器。',
-    );
+    showToast(res.message ?? '文件可能已被删除、移动，或手机上没有可用的查看器', {
+      title: '无法打开文件',
+      tone: 'warn',
+    });
   });
 }
 
@@ -333,12 +342,12 @@ function handleOpenUrl(url?: string, fallbackLabel?: string): void {
       if (supported) {
         return Linking.openURL(target);
       }
-      Alert.alert('无法打开链接', `不支持的链接地址：${target}`);
+      showToast(`不支持的链接地址：${target}`, { title: '无法打开链接', tone: 'warn' });
       return undefined;
     })
     .catch(() => {
       Linking.openURL(target).catch(() => {
-        Alert.alert('无法打开链接', `无法打开：${target}`);
+        showToast(`无法打开：${target}`, { title: '无法打开链接', tone: 'warn' });
       });
     });
 }

@@ -1,5 +1,6 @@
 import React from 'react';
-import { Alert, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
+import { showAppDialog } from '../lib/uiDialog';
 
 import { store, useStore } from './useStore';
 import { fullModuleLeaseCount } from '../state/fullRuntimeModule';
@@ -223,7 +224,7 @@ export function EngineScreen({ onClose }: { onClose: () => void }): React.ReactE
                 style={{ flex: 1 }}
               />
             </View>
-            <Btn label="安全模式重启（重置 profiles）" kind="ghost" onPress={safeRestart} />
+            <Btn label="安全模式重启（重置运行配置）" kind="ghost" onPress={safeRestart} />
 
             <Text style={styles.label}>加载策略</Text>
             <View style={styles.actions}>
@@ -263,20 +264,21 @@ export function EngineScreen({ onClose }: { onClose: () => void }): React.ReactE
               label={state.backgroundKeepalive ? '前往系统电池设置' : '开启并前往设置'}
               kind="ghost"
               onPress={() => {
-                Alert.alert(
-                  '后台持续运行说明',
-                  '将跳转到系统电池优化设置页，建议将 Crabstack 设为「不限制 / 允许后台高耗电」，以避免切后台后任务中断。',
-                  [
-                    { text: '取消', style: 'cancel' },
+                showAppDialog({
+                  title: '后台持续运行说明',
+                  message: '将跳转到系统电池优化设置页，建议将 Crabstack 设为「不限制 / 允许后台高耗电」，以避免切后台后任务中断。',
+                  actions: [
                     {
                       text: '去设置',
+                      style: 'primary',
                       onPress: () => {
                         store.setBackgroundKeepalive(true);
                         void openHostBatterySettings();
                       },
                     },
+                    { text: '取消', style: 'cancel' },
                   ],
-                );
+                });
               }}
             />
           </View>
@@ -327,7 +329,7 @@ export function EngineScreen({ onClose }: { onClose: () => void }): React.ReactE
             </Pressable>
             {advancedOpen ? (
               <>
-                <Text style={styles.hint}>启动命令（留空用默认：proot 里的 dsh + node 桥）</Text>
+                <Text style={styles.hint}>启动命令（留空将使用内置默认本地运行环境）</Text>
                 <TextInput
                   style={styles.input}
                   value={state.hostEngineCmd}

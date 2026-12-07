@@ -1,6 +1,5 @@
 import React from 'react';
 import {
-  Alert,
   Animated,
   Keyboard,
   PanResponder,
@@ -14,6 +13,9 @@ import {
 
 import type { SessionSummary, Workspace } from '../protocol';
 import { engineTagForLink, type SessionRow, type SessionSource } from '../state/sessionList';
+import { showAppDialog, showToast } from '../lib/uiDialog';
+import { sessionLikelyHasFiles } from '../lib/chatJumpCore';
+import { hapticTap } from '../lib/haptics';
 import { store, useStore } from './useStore';
 import { IconButton } from './parts';
 import { EmptyState, BrandIcon, type BrandIconName } from './components';
@@ -25,10 +27,11 @@ import { motion, radius, space, topInset, useTheme, useThemedStyles, type Theme 
 import { DRAWER_WIDTH, drawerProgress, shouldCloseDrawer } from './drawerGeometry';
 
 /** U6：抽屉筛选胶囊（文件夹/整页搜索还没做） */
-type SessionFilter = 'all' | 'running' | 'waiting' | 'unread';
+type SessionFilter = 'all' | 'files' | 'running' | 'waiting' | 'unread';
 
 const FILTERS: Array<{ id: SessionFilter; label: string }> = [
   { id: 'all', label: '全部' },
+  { id: 'files', label: '含文件' },
   { id: 'running', label: '运行中' },
   { id: 'waiting', label: '待确认' },
   { id: 'unread', label: '未读' },
@@ -176,6 +179,15 @@ export function SessionDrawer({
   const [workspaceCreating, setWorkspaceCreating] = React.useState(false);
   const [workspacePath, setWorkspacePath] = React.useState('');
   const [workspaceFilter, setWorkspaceFilter] = React.useState<string | null>(null);
+  const [batchMode, setBatchMode] = React.useState(false);
+  const [selectedIds, setSelectedIds] = React.useState<string[]>([]);
+
+  React.useEffect(() => {
+    if (!visible) {
+      setBatchMode(false);
+      setSelectedIds([]);
+    }
+  }, [visible]);
 
   /**
    * 抽屉内容提前 mount（Home 空闲 350ms 后）并保持挂载。
@@ -346,12 +358,16 @@ export function SessionDrawer({
       matched.filter((s) => {
         if (workspaceFilter && s.workspaceId !== workspaceFilter) return false;
         if (folderFilter && state.sessionFolders[s.id] !== folderFilter) return false;
+        if (filter === 'files') {
+          const cached = state.detail?.id === s.id ? state.detail : null;
+          return sessionLikelyHasFiles(s, cached);
+        }
         if (filter === 'running') return s.status === 'running' || s.status === 'waiting_approval';
         if (filter === 'waiting') return s.status === 'waiting_approval';
         if (filter === 'unread') return s.unread > 0;
         return true;
       }),
-    [matched, workspaceFilter, folderFilter, state.sessionFolders, filter],
+    [matched, workspaceFilter, folderFilter, state.sessionFolders, state.detail, filter],
   );
 
   const groups = React.useMemo(() => {
@@ -373,6 +389,37 @@ export function SessionDrawer({
 
   if (!mounted) return null;
 
+  const toggleBatchSelect = (id: string): void => {
+    hapticTap();
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const confirmBatchDelete = (): void => {
+    if (selectedIds.length === 0) return;
+    const targets = selectedIds.slice();
+    showAppDialog({
+      title: `批量删除 ${targets.length} 条会话`,
+      message: '将删除选中的会话记录（不影响工作区已生成的文件），确定继续吗？',
+      actions: [
+        {
+          text: `删除所选 (${targets.length})`,
+          style: 'destructive',
+          onPress: () => {
+            void (async () => {
+              for (const id of targets) {
+                await store.deleteSession(id);
+              }
+              setSelectedIds([]);
+              setBatchMode(false);
+              showToast(`已删除 ${targets.length} 条会话`, { tone: 'success' });
+            })();
+          },
+        },
+        { text: '取消', style: 'cancel' },
+      ],
+    });
+  };
+
   const renderRow = (s: SessionRow): React.ReactElement => {
     const preset = presets.find((p) => p.id === s.presetId);
     const link = state.links.find(
@@ -380,6 +427,7 @@ export function SessionDrawer({
         item.id === s.id || item.lightSessionId === s.id || item.fullSessionId === s.id,
     );
     const otherEngine = s.source !== currentSource;
+    const isChecked = selectedIds.includes(s.id);
     return (
       <React.Fragment key={s.id}>
       <Pressable
@@ -387,20 +435,29 @@ export function SessionDrawer({
         accessibilityRole="button"
         accessibilityLabel={`会话：${s.title}`}
         onPress={() => {
+          if (batchMode) {
+            if (!otherEngine) toggleBatchSelect(s.id);
+            return;
+          }
           Keyboard.dismiss();
           onClose();
           void store.openSessionRow(s.id, s.source, s);
         }}
         onLongPress={
-          otherEngine
+          otherEngine || batchMode
             ? undefined
             : () => {
                 setMenuFor(menuFor === s.id ? null : s.id);
                 setRenameText(s.title);
               }
         }
-        style={({ pressed }) => [styles.row, s.id === state.currentId && styles.rowActive, pressed && styles.rowPressed]}
+        style={({ pressed }) => [styles.row, s.id === state.currentId && !batchMode && styles.rowActive, isChecked && styles.rowActive, pressed && styles.rowPressed]}
       >
+        {batchMode && !otherEngine ? (
+          <View style={[styles.batchCheck, isChecked && styles.batchCheckActive]}>
+            {isChecked ? <Text style={styles.batchCheckMark}>✓</Text> : null}
+          </View>
+        ) : null}
         <View style={{ flex: 1, gap: 2 }}>
           <View style={styles.rowTop}>
             <Text style={styles.rowTitle} numberOfLines={1}>
@@ -430,17 +487,18 @@ export function SessionDrawer({
               onPress={() => {
                 setMenuFor(null);
                 onClose();
-                Alert.alert(
-                  '在电脑继续',
-                  '会在电脑 DSH 里新建一条会话，并把手机历史摘要带过去；两边之后各自独立。',
-                  [
-                    { text: '取消', style: 'cancel' },
+                showAppDialog({
+                  title: '在电脑继续',
+                  message: '会在电脑端新建一条会话，并把手机历史摘要带过去；两边之后各自独立。',
+                  actions: [
                     {
                       text: '继续',
+                      style: 'primary',
                       onPress: () => void store.pushSessionToComputer(s.id),
                     },
+                    { text: '取消', style: 'cancel' },
                   ],
-                );
+                });
               }}
             >
               <Text style={styles.menuItem}>在电脑继续（复制历史）</Text>
@@ -466,17 +524,18 @@ export function SessionDrawer({
               onPress={() => {
                 setMenuFor(null);
                 onClose();
-                Alert.alert(
-                  '在手机继续',
-                  '把电脑会话的历史摘要复制到手机继续，之后两边各自独立；电脑侧不再回写。',
-                  [
-                    { text: '取消', style: 'cancel' },
+                showAppDialog({
+                  title: '在手机继续',
+                  message: '把电脑会话的历史摘要复制到手机继续，之后两边各自独立；电脑侧不再回写。',
+                  actions: [
                     {
                       text: '继续',
+                      style: 'primary',
                       onPress: () => void store.continueComputerInPhone(s.id),
                     },
+                    { text: '取消', style: 'cancel' },
                   ],
-                );
+                });
               }}
             >
               <Text style={styles.menuItem}>在手机继续（摘要交接）</Text>
@@ -503,14 +562,21 @@ export function SessionDrawer({
           <Pressable
             onPress={() => {
               setMenuFor(null);
-              Alert.alert('删除会话', `删除「${s.title}」？只删会话记录，不影响工作区文件。`, [
-                { text: '取消', style: 'cancel' },
-                {
-                  text: '删除',
-                  style: 'destructive',
-                  onPress: () => void store.deleteSession(s.id),
-                },
-              ]);
+              showAppDialog({
+                title: '删除会话',
+                message: `删除「${s.title}」？只删会话记录，不影响工作区文件。`,
+                actions: [
+                  {
+                    text: '删除',
+                    style: 'destructive',
+                    onPress: () => {
+                      void store.deleteSession(s.id);
+                      showToast('已删除会话', { tone: 'info' });
+                    },
+                  },
+                  { text: '取消', style: 'cancel' },
+                ],
+              });
             }}
           >
             <Text style={[styles.menuItem, { color: palette.danger }]}>删除</Text>
@@ -566,8 +632,23 @@ export function SessionDrawer({
           style={{ flex: 1 }}
         >
         <View style={styles.panelHeader}>
-          <Text style={styles.panelTitle}>会话</Text>
+          <Text style={styles.panelTitle}>{batchMode ? `已选 ${selectedIds.length} 条` : '会话'}</Text>
           <View style={styles.panelHeaderActions}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={batchMode ? '退出批量管理' : '批量管理会话'}
+              onPress={() => {
+                hapticTap();
+                setMenuFor(null);
+                setBatchMode((v) => !v);
+                setSelectedIds([]);
+              }}
+              style={[styles.batchToggleBtn, batchMode && styles.batchToggleBtnActive]}
+            >
+              <Text style={[styles.batchToggleText, batchMode && styles.batchToggleTextActive]}>
+                {batchMode ? '完成' : '管理'}
+              </Text>
+            </Pressable>
             <IconButton
               icon="settings"
               label="设置"
@@ -586,20 +667,21 @@ export function SessionDrawer({
             accessibilityRole="button"
             accessibilityLabel="已连接电脑主机，点击断开"
             onPress={() => {
-              Alert.alert(
-                '断开电脑连接',
-                `当前已连接至电脑 (${state.remoteHost?.name || '电脑主机'})\n是否断开并切回手机本地对话？`,
-                [
-                  { text: '取消', style: 'cancel' },
+              showAppDialog({
+                title: '断开电脑连接',
+                message: `当前已连接至电脑 (${state.remoteHost?.name || '电脑主机'})\n是否断开并切回手机本地对话？`,
+                actions: [
                   {
                     text: '断开并切回手机',
                     style: 'destructive',
                     onPress: () => {
                       void store.disconnectAndSwitchToLight();
+                      showToast('已切回手机本地对话', { tone: 'success' });
                     },
                   },
+                  { text: '取消', style: 'cancel' },
                 ],
-              );
+              });
             }}
             style={({ pressed }) => [styles.hostBannerConnected, pressed && { opacity: 0.8 }]}
           >
@@ -1067,6 +1149,38 @@ export function SessionDrawer({
           )}
         </ScrollView>
 
+        {batchMode ? (
+          <View style={styles.batchBar}>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                hapticTap();
+                const selectable = filtered
+                  .filter((s) => s.source === currentSource)
+                  .map((s) => s.id);
+                setSelectedIds((prev) =>
+                  prev.length === selectable.length ? [] : selectable,
+                );
+              }}
+              style={styles.batchBarBtn}
+            >
+              <Text style={styles.batchBarBtnText}>全选 / 反选</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              disabled={selectedIds.length === 0}
+              onPress={confirmBatchDelete}
+              style={[
+                styles.batchDeleteBtn,
+                selectedIds.length === 0 && { opacity: 0.4 },
+              ]}
+            >
+              <Text style={styles.batchDeleteText}>
+                删除所选 ({selectedIds.length})
+              </Text>
+            </Pressable>
+          </View>
+        ) : (
         <Pressable
           onPress={() => {
             onClose();
@@ -1082,6 +1196,7 @@ export function SessionDrawer({
           </View>
           <Text style={styles.accountGear}>⚙</Text>
         </Pressable>
+        )}
         </Pressable>
       </Animated.View>
     </View>
@@ -1405,4 +1520,59 @@ const createStyles = ({ palette: c, semantic: s }: Theme) =>
     accountName: { color: c.text, fontSize: 13, lineHeight: 20, fontWeight: '500' },
     accountSub: { color: c.textFaint, fontSize: 11, lineHeight: 16 },
     accountGear: { color: c.textFaint, fontSize: 16 },
+    batchToggleBtn: {
+      paddingHorizontal: 10,
+      paddingVertical: 5,
+      borderRadius: radius.pill,
+      backgroundColor: c.glass,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: c.border,
+    },
+    batchToggleBtnActive: {
+      backgroundColor: c.blueSoft,
+      borderColor: c.blue,
+    },
+    batchToggleText: { color: c.textDim, fontSize: 12, fontWeight: '600' },
+    batchToggleTextActive: { color: c.blue },
+    batchCheck: {
+      width: 20,
+      height: 20,
+      borderRadius: 10,
+      borderWidth: 1.5,
+      borderColor: c.borderStrong,
+      alignItems: 'center',
+      justifyContent: 'center',
+      marginRight: 8,
+      alignSelf: 'center',
+    },
+    batchCheckActive: {
+      backgroundColor: c.blue,
+      borderColor: c.blue,
+    },
+    batchCheckMark: { color: '#FFFFFF', fontSize: 12, fontWeight: '700' },
+    batchBar: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 8,
+      paddingHorizontal: space.md,
+      paddingVertical: 12,
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: c.border,
+      backgroundColor: c.bgElevated,
+    },
+    batchBarBtn: {
+      paddingHorizontal: 12,
+      paddingVertical: 8,
+      borderRadius: radius.md,
+      backgroundColor: c.glass,
+    },
+    batchBarBtnText: { color: c.text, fontSize: 13, fontWeight: '600' },
+    batchDeleteBtn: {
+      paddingHorizontal: 14,
+      paddingVertical: 8,
+      borderRadius: radius.md,
+      backgroundColor: c.dangerSoft,
+    },
+    batchDeleteText: { color: c.danger, fontSize: 13, fontWeight: '700' },
   });

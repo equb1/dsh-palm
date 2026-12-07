@@ -238,6 +238,34 @@ export async function openWorkspaceFile(relPath: string, mime?: string): Promise
 }
 
 /** 分享工作区文件：contentUri 交给原生 ACTION_SEND，接收方拿临时读权限 */
+export async function resolveWorkspaceFileUri(
+  relPath: string,
+): Promise<{ ok: boolean; uri?: string; name?: string; bytes?: number; message?: string }> {
+  const segments = workspaceSegments(relPath);
+  if (segments.length === 0) return { ok: false, message: '文件路径不合法。' };
+  try {
+    const file = resolveWorkspaceFile(segments);
+    if (!file) {
+      return { ok: false, message: '文件不存在或已被清理。' };
+    }
+    const uri = String(file.uri ?? '');
+    if (!uri) {
+      return { ok: false, message: '无法获取文件地址。' };
+    }
+    return {
+      ok: true,
+      uri,
+      name: file.name || segments[segments.length - 1] || relPath,
+      bytes: typeof file.size === 'number' ? file.size : undefined,
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      message: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
 export async function shareWorkspaceFile(relPath: string, mime?: string): Promise<OpenFileResult> {
   const segments = workspaceSegments(relPath);
   if (segments.length === 0) return invalidPath();

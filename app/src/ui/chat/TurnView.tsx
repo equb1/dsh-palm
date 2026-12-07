@@ -1581,6 +1581,7 @@ function AssistantActions({
   text,
   userText,
   sessionTitle,
+  onQuote,
   onRegenerate,
   speechSupported,
   speakingPhase = 'idle',
@@ -1589,6 +1590,7 @@ function AssistantActions({
   text: string;
   userText?: string;
   sessionTitle?: string;
+  onQuote?: () => void;
   onRegenerate?: () => void;
   speechSupported?: boolean;
   speakingPhase?: 'idle' | 'loading' | 'playing';
@@ -1628,6 +1630,18 @@ function AssistantActions({
             {copied ? '已复制' : '复制'}
           </Text>
         </Pressable>
+        {onQuote && !running ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="引用此条追问"
+            onPress={onQuote}
+            hitSlop={6}
+            style={({ pressed }) => [styles.actionPill, pressed && { opacity: 0.7 }]}
+          >
+            <BrandIcon name="cornerDownLeft" size={13} color={palette.textDim} />
+            <Text style={styles.actionLabel}>引用</Text>
+          </Pressable>
+        ) : null}
         {onRegenerate && !running ? (
           <Pressable
             accessibilityRole="button"
@@ -1802,6 +1816,7 @@ const AssistantTurn = React.memo(function AssistantTurn({
   previousUserTurnId,
   previousUserText,
   sessionTitle,
+  onQuote,
   onRegenerate,
   isPlanTurn = false,
   planApproved = false,
@@ -1832,6 +1847,7 @@ const AssistantTurn = React.memo(function AssistantTurn({
   previousUserTurnId?: string;
   previousUserText?: string;
   sessionTitle?: string;
+  onQuote?: (text: string) => void;
   onRegenerate?: (userTurnId: string, userText: string) => void;
   isPlanTurn?: boolean;
   planApproved?: boolean;
@@ -2364,6 +2380,7 @@ const AssistantTurn = React.memo(function AssistantTurn({
             text={answerText}
             userText={previousUserText}
             sessionTitle={sessionTitle}
+            onQuote={onQuote && answerText.trim() ? () => onQuote(answerText) : undefined}
             onRegenerate={handleRegenerate}
             speechSupported={speechSupported}
             speakingPhase={
@@ -2721,6 +2738,7 @@ interface TurnViewProps {
   previousUserTurnId?: string;
   previousUserText?: string;
   sessionTitle?: string;
+  onQuote?: (text: string) => void;
   onRegenerate?: (userTurnId: string, userText: string) => void;
   isPlanTurn?: boolean;
   planApproved?: boolean;
@@ -3015,6 +3033,7 @@ function TurnViewImpl({
   previousUserTurnId,
   previousUserText,
   sessionTitle,
+  onQuote,
   onRegenerate,
   isPlanTurn,
   planApproved,
@@ -3073,6 +3092,7 @@ function TurnViewImpl({
         previousUserTurnId={previousUserTurnId}
         previousUserText={previousUserText}
         sessionTitle={sessionTitle}
+        onQuote={onQuote}
         onRegenerate={onRegenerate}
         isPlanTurn={isPlanTurn}
         planApproved={planApproved}
@@ -3137,6 +3157,7 @@ function areTurnViewPropsEqual(prev: TurnViewProps, next: TurnViewProps): boolea
     (prev.turn.status !== 'streaming' || prev.lastStreamActivityAt === next.lastStreamActivityAt) &&
     prev.onToggleThinking === next.onToggleThinking &&
     prev.onPressUserTurn === next.onPressUserTurn &&
+    prev.onQuote === next.onQuote &&
     prev.onRegenerate === next.onRegenerate &&
     prev.onApprovePlan === next.onApprovePlan &&
     prev.onOpenPlanReview === next.onOpenPlanReview &&

@@ -1,6 +1,5 @@
 import React from 'react';
 import {
-  Alert,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -17,6 +16,7 @@ import {
   type DeepSeekVoiceId,
   type VoiceReadinessSummary,
 } from '../../engine/light/speech';
+import { showAppDialog } from '../../lib/uiDialog';
 import { store, useStore } from '../useStore';
 import { Btn, IconButton, Pill } from '../parts';
 import { BrandIcon } from '../components/BrandIcon';
@@ -208,16 +208,20 @@ function OfflineAsrCard({ status }: { status: OfflineAsrStatus | null }): React.
       : c.textFaint;
 
   const confirmDelete = (): void => {
-    Alert.alert('删除离线语音模型', '确认删除本地 SenseVoice 模型文件以释放约 228 MB 空间？', [
-      { text: '取消', style: 'cancel' },
-      {
-        text: '删除',
-        style: 'destructive',
-        onPress: () => {
-          void store.deleteOfflineAsrModel();
+    showAppDialog({
+      title: '删除离线语音模型',
+      message: '确认删除本地 SenseVoice 模型文件以释放约 228 MB 空间？',
+      actions: [
+        {
+          text: '删除',
+          style: 'destructive',
+          onPress: () => {
+            void store.deleteOfflineAsrModel();
+          },
         },
-      },
-    ]);
+        { text: '取消', style: 'cancel' },
+      ],
+    });
   };
 
   return (

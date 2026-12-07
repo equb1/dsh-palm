@@ -1,7 +1,6 @@
 import React from 'react';
 import {
   ActivityIndicator,
-  Alert,
   Animated,
   BackHandler,
   Easing,
@@ -15,7 +14,9 @@ import {
 } from 'react-native';
 
 import type { WorkspaceEntry } from '../protocol';
+import { showAppDialog } from '../lib/uiDialog';
 import { openWorkspaceFile, shareWorkspaceFile } from '../lib/fileActions';
+import { classifyFileForViewer, openInAppFileViewer } from '../lib/fileViewerCore';
 import { isHtmlFilePath } from '../lib/htmlPreview';
 import {
   classifyWorkspaceEntry,
@@ -222,10 +223,15 @@ export function FilesScreen(): React.ReactElement {
 
   const openFile = (entry: WorkspaceEntry, forceExternal = false): void => {
     const rel = joinPath(path, entry.name).replace(/^\/+/, '');
-    if (!forceExternal && isHtmlFilePath(entry.name)) {
+    const kind = classifyFileForViewer(entry.name).kind;
+    if (!forceExternal && (kind === 'html' || isHtmlFilePath(entry.name))) {
       void store.openWorkspaceHtml(rel).then((res) => {
         if (!res.ok) setNotice(res.message ?? '无法在应用内预览该 HTML 文件。');
       });
+      return;
+    }
+    if (!forceExternal && kind !== 'external') {
+      openInAppFileViewer({ relPath: rel, title: entry.name });
       return;
     }
     void openWorkspaceFile(rel).then((result) => {
@@ -253,11 +259,10 @@ export function FilesScreen(): React.ReactElement {
 
   const confirmDelete = (entry: WorkspaceEntry): void => {
     setMenuFor(null);
-    Alert.alert(
-      '删除',
-      `删除「${entry.name}」？${entry.kind === 'dir' ? '目录会连同里面的内容一起删除。' : ''}不会进回收站。`,
-      [
-        { text: '取消', style: 'cancel' },
+    showAppDialog({
+      title: '删除文件',
+      message: `删除「${entry.name}」？${entry.kind === 'dir' ? '目录会连同里面的内容一起删除。' : ''}不会进回收站。`,
+      actions: [
         {
           text: '删除',
           style: 'destructive',
@@ -277,8 +282,9 @@ export function FilesScreen(): React.ReactElement {
             })();
           },
         },
+        { text: '取消', style: 'cancel' },
       ],
-    );
+    });
   };
 
   const shareFile = (entry: WorkspaceEntry): void => {

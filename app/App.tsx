@@ -22,6 +22,8 @@ import {
   PopoverOverlayProvider,
 } from './src/ui/components';
 import { GlobalUpdateModalHost } from './src/ui/components/GlobalUpdateModalHost';
+import { GlobalDialogHost } from './src/ui/components/GlobalDialogHost';
+import { InAppFileViewerHost } from './src/ui/components/InAppFileViewerHost';
 import { store, useStoreSelector } from './src/ui/useStore';
 import { ThemeProvider, useTheme, useThemedStyles, type Theme } from './src/ui/theme';
 import { hostAvailable, onScreenshotCaptured, setFloatingPetVisible } from './src/lib/host';
@@ -264,6 +266,8 @@ function AppShell(): React.ReactElement {
             <ThemeBackdrop />
             {shown}
             <TopNoticeBanner />
+            <GlobalDialogHost />
+            <InAppFileViewerHost />
             {hostAvailable ? (
               <LaunchOverlay active={shell.startingProot && !shell.hasDetail} />
             ) : null}
@@ -284,6 +288,8 @@ function AppShell(): React.ReactElement {
         <InAppHtmlModal />
         <AccountAuthModal />
         <GlobalUpdateModalHost />
+        <GlobalDialogHost />
+        <InAppFileViewerHost />
         <WebViewSearchBridge />
         {hostAvailable ? (
           <LaunchOverlay active={shell.startingProot && !shell.hasDetail} />

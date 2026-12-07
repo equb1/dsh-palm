@@ -1,5 +1,6 @@
 import React from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { showAppDialog } from '../../lib/uiDialog';
 
 import { Btn, IconButton, Pill } from '../parts';
 import { SmoothKeyboardAvoid } from '../SmoothKeyboardAvoid';
@@ -112,19 +113,20 @@ export function UpdateScreen({ onClose }: { onClose: () => void }): React.ReactE
       setDshManifest(null);
       await refreshDshInfo();
       setDshNote(`DSH ${dshManifest.version} 已热更新就绪并同步插件库；下次加载本地运行环境立即生效。`);
-      Alert.alert(
-        'DSH 内核更新完成',
-        `已切换至 DSH ${dshManifest.version}（若新版本启动异常会自动回滚到内置版）。现在重启本地运行环境吗？`,
-        [
-          { text: '稍后', style: 'cancel' },
+      showAppDialog({
+        title: '核心引擎更新完成',
+        message: `已切换至版本 ${dshManifest.version}（若启动异常会自动回滚到内置版）。现在重启本地运行环境吗？`,
+        actions: [
           {
             text: '立即重启本地运行环境',
+            style: 'primary',
             onPress: () => {
               void store.reclaimProot('manual').then(() => store.warmLocalHost());
             },
           },
+          { text: '稍后', style: 'cancel' },
         ],
-      );
+      });
     } finally {
       setDshBusy(null);
       setDshProgress(null);

@@ -1,6 +1,5 @@
 import React from 'react';
 import {
-  Alert,
   AppState,
   BackHandler,
   Keyboard,
@@ -31,7 +30,6 @@ import {
   openHostNotificationSettings,
   openHostOemBackgroundSettings,
   openShortcutPermissionSettings,
-  requestAddTile,
   requestOverlayPermission,
   requestPinWidget,
   setFloatingPetEnabled,
@@ -77,7 +75,8 @@ type SettingsRoute =
   | 'skills'
   | 'mcp'
   | 'theme'
-  | 'updates';
+  | 'updates'
+  | 'diagnostics';
 
 /**
  * 设置首页。
@@ -424,12 +423,52 @@ export function SettingsScreen(): React.ReactElement {
       ],
     },
     {
-      key: 'engine-desktop',
-      title: '后台与桌面体验',
+      key: 'workspace-data',
+      title: '工作区与数据',
       rows: [
         {
+          id: 'files',
+          title: '文件与工作区',
+          value: state.workspaces.length > 1 ? `${state.workspaces.length} 个工作区` : '浏览文件',
+          icon: '文',
+          tone: 'violet',
+          onPress: () => store.openFiles(true),
+        },
+        {
+          id: 'vault',
+          title: '会话备份与互通',
+          value: '本地备份 · 卸载防丢',
+          icon: '盒',
+          tone: 'green',
+          onPress: () => setRoute('vault'),
+        },
+        {
+          id: 'remote-pc-host',
+          title: '连接电脑主机',
+          value: '局域网配对',
+          icon: '脑',
+          tone: 'blue',
+          onPress: () => store.openConnectModal(),
+        },
+      ],
+    },
+    {
+      key: 'appearance',
+      title: '外观与系统',
+      rows: [
+        {
+          id: 'theme',
+          title: '主题与字号',
+          value: `${THEME_LABELS[state.themeMode] ?? '跟随系统'} · ${
+            state.chatFontScale >= 1.3 ? '特大' : state.chatFontScale >= 1.15 ? '大' : '标准'
+          }`,
+          icon: '◐',
+          tone: 'violet',
+          onPress: () => setRoute('theme'),
+        },
+        {
           id: 'battery',
-          title: '后台持续运行（不中断）',
+          title: '后台持续运行',
           value: !state.backgroundKeepalive
             ? '未开启'
             : bgHealth
@@ -446,11 +485,67 @@ export function SettingsScreen(): React.ReactElement {
           warn:
             state.backgroundKeepalive &&
             (bgHealth ? !(bgHealth.notificationsGranted && bgHealth.batteryWhitelisted) : batteryOk === false),
-          hint: '纯本机合规前台服务 + 切网续写 + 分厂商防冻结 3 步体检',
+          hint: '切后台不中断 · 通知提醒与电池白名单体检',
           onPress: () => {
             void refreshSystemEntries();
             setKeepaliveModalOpen(true);
           },
+        },
+      ],
+    },
+    {
+      key: 'advanced-about',
+      title: '高级与关于',
+      rows: [
+        {
+          id: 'version',
+          title: '版本与更新',
+          value: versionLabel,
+          icon: 'v',
+          tone: 'slate',
+          hint: '检查热更新与核心引擎版本',
+          onPress: () => setRoute('updates'),
+        },
+        {
+          id: 'diagnostics',
+          title: '开发者与诊断',
+          value: hostAvailable ? hostLabel : '排错与实验室',
+          icon: '诊',
+          tone: 'slate',
+          warn: host?.engine === 'failed' || host?.bridge === 'failed',
+          hint: '高级运行环境、桌面插件、终端控制台、调试实验室与日志导出',
+          onPress: () => setRoute('diagnostics'),
+        },
+      ],
+    },
+  ];
+
+  /** 二级页「开发者与诊断」分组（搜索设置首页时也会一并检索命中） */
+  const diagnosticsGroups: Array<{ key: string; title: string; rows: SettingsRow[] }> = [
+    {
+      key: 'diag-desktop',
+      title: '对话细节与桌面入口',
+      rows: [
+        {
+          id: 'font',
+          title: '对话字号',
+          value:
+            state.chatFontScale >= 1.3
+              ? '特大'
+              : state.chatFontScale >= 1.15
+                ? '大'
+                : '标准',
+          icon: 'A',
+          tone: 'violet',
+          onPress: () => store.cycleChatFontScale(),
+        },
+        {
+          id: 'collapse',
+          title: '完成后收起过程',
+          value: state.collapseProcess ? '开' : '关',
+          icon: '▾',
+          tone: 'violet',
+          onPress: () => store.setCollapseProcess(!state.collapseProcess),
         },
         {
           id: 'notify',
@@ -491,22 +586,36 @@ export function SettingsScreen(): React.ReactElement {
           },
         },
         {
-          id: 'tile',
-          title: '快捷设置磁贴',
-          value: '添加',
-          icon: '◈',
-          tone: 'amber',
-          onPress: () => {
-            void requestAddTile().then((ok) => {
-              Alert.alert(
-                '快捷设置磁贴',
-                ok
-                  ? '已将「Crabstack」添加到顶部快捷设置栏！下拉手机状态栏即可快速打开。'
-                  : '当前系统版本或定制 ROM 需手动开启：下拉手机通知栏 -> 点击右上角「编辑/笔」图标 -> 将「Crabstack」磁贴拖动到常用区即可。',
-                [{ text: '知道了' }],
-              );
-            });
-          },
+          id: 'workspace',
+          title: '多工作区管理',
+          value: state.workspaces.length > 0 ? `${state.workspaces.length} 个 · 置顶/分组` : '未报告',
+          icon: '区',
+          tone: 'blue',
+          onPress: () => store.openWorkspace(true),
+        },
+        {
+          id: 'search',
+          title: '会话全局搜索',
+          value: '全文检索',
+          icon: '搜',
+          tone: 'slate',
+          onPress: () => store.openSearch(true),
+        },
+      ],
+    },
+    {
+      key: 'diag-engine',
+      title: '运行环境与排错诊断',
+      rows: [
+        {
+          id: 'full-engine',
+          title: '高级运行环境（诊断）',
+          value: hostAvailable ? hostLabel : '不支持',
+          icon: '环',
+          tone: 'slate',
+          warn: host?.engine === 'failed' || host?.bridge === 'failed',
+          hint: '按需加载的本地 Python/Linux 模块 · 内存释放、加载策略与日志',
+          onPress: () => setRoute('engine'),
         },
         {
           id: 'auto-approve',
@@ -517,44 +626,6 @@ export function SettingsScreen(): React.ReactElement {
           hint: '默认关；仅影响本地运行环境命令执行',
           onPress: () => store.setAutoApproveCommands(!state.autoApproveCommands),
         },
-      ],
-    },
-    {
-      key: 'workspace-data',
-      title: '工作区与数据',
-      rows: [
-        {
-          id: 'workspace',
-          title: '工作区管理',
-          value: state.workspaces.length > 0 ? `${state.workspaces.length} 个 · 置顶/分组` : '宿主未报告',
-          icon: '区',
-          tone: 'blue',
-          onPress: () => store.openWorkspace(true),
-        },
-        {
-          id: 'files',
-          title: '文件管理',
-          value: '浏览 /workspace',
-          icon: '文',
-          tone: 'violet',
-          onPress: () => store.openFiles(true),
-        },
-        {
-          id: 'search',
-          title: '会话全局搜索',
-          value: '全文检索',
-          icon: '搜',
-          tone: 'slate',
-          onPress: () => store.openSearch(true),
-        },
-        {
-          id: 'vault',
-          title: '会话备份与互通',
-          value: 'SAF 增量镜像 · 卸载防丢',
-          icon: '盒',
-          tone: 'green',
-          onPress: () => setRoute('vault'),
-        },
         {
           id: 'terminal',
           title: '终端控制台',
@@ -564,80 +635,21 @@ export function SettingsScreen(): React.ReactElement {
           onPress: () => store.openTerminal(true),
         },
         {
-          id: 'remote-pc-host',
-          title: '连接电脑主机',
-          value: '局域网配对',
-          icon: '脑',
-          tone: 'blue',
-          onPress: () => store.openConnectModal(),
-        },
-      ],
-    },
-    {
-      key: 'appearance',
-      title: '外观与对话',
-      rows: [
-        {
-          id: 'theme',
-          title: '主题',
-          value: THEME_LABELS[state.themeMode] ?? '跟随系统',
-          icon: '◐',
-          tone: 'violet',
-          onPress: () => setRoute('theme'),
-        },
-        {
-          id: 'font',
-          title: '对话字号',
-          value:
-            state.chatFontScale >= 1.3
-              ? '特大'
-              : state.chatFontScale >= 1.15
-                ? '大'
-                : '标准',
-          icon: 'A',
-          tone: 'violet',
-          onPress: () => store.cycleChatFontScale(),
-        },
-        {
-          id: 'collapse',
-          title: '完成后收起过程',
-          value: state.collapseProcess ? '开' : '关',
-          icon: '▾',
-          tone: 'violet',
-          onPress: () => store.setCollapseProcess(!state.collapseProcess),
-        },
-      ],
-    },
-    {
-      key: 'advanced-about',
-      title: '高级与关于',
-      rows: [
-        {
-          id: 'plugins',
-          title: '插件兼容库',
-          value: `DSH ${PLUGIN_COMPAT_SNAPSHOT.dsh} · ${PLUGIN_COMPAT_SNAPSHOT.packages} 个包`,
-          icon: '插',
-          tone: 'amber',
-          hint: '内置扩展与手机兼容参考（随 DSH 内核版本同步）',
-          onPress: () => store.openPlugins(true),
-        },
-        {
           id: 'host-info',
-          title: '宿主信息',
+          title: '运行宿主信息',
           value: state.caps?.host.name ?? '未连接',
           icon: '宿',
           tone: 'slate',
           onPress: () => setRoute('host'),
         },
         {
-          id: 'full-engine',
-          title: '高级运行环境（诊断）',
-          value: hostAvailable ? hostLabel : '不支持',
-          icon: '环',
-          tone: 'slate',
-          warn: host?.engine === 'failed' || host?.bridge === 'failed',
-          hint: '按需加载的 Linux/Node 模块 · 内存释放、加载策略与日志',
-          onPress: () => setRoute('engine'),
+          id: 'plugins',
+          title: '插件兼容库',
+          value: `内核 ${PLUGIN_COMPAT_SNAPSHOT.dsh} · ${PLUGIN_COMPAT_SNAPSHOT.packages} 个包`,
+          icon: '插',
+          tone: 'amber',
+          hint: '内置扩展与手机端兼容参考',
+          onPress: () => store.openPlugins(true),
         },
         {
           id: 'lab',
@@ -648,17 +660,8 @@ export function SettingsScreen(): React.ReactElement {
           onPress: () => setRoute('lab'),
         },
         {
-          id: 'version',
-          title: '版本与更新',
-          value: versionLabel,
-          icon: 'v',
-          tone: 'slate',
-          hint: '检查 App 热更新与 DSH 内核版本',
-          onPress: () => setRoute('updates'),
-        },
-        {
           id: 'export',
-          title: '导出宿主日志',
+          title: '导出诊断日志',
           icon: '⇪',
           tone: 'slate',
           hint: '最近 300 行，走系统分享',
@@ -669,7 +672,8 @@ export function SettingsScreen(): React.ReactElement {
   ];
 
   const q = query.trim().toLowerCase();
-  const groups = allGroups
+  const searchableGroups = q ? [...allGroups, ...diagnosticsGroups] : allGroups;
+  const groups = searchableGroups
     .map((group) => ({
       ...group,
       rows: q
@@ -716,6 +720,21 @@ export function SettingsScreen(): React.ReactElement {
     subScreen = <McpScreen onClose={closeSub} />;
   } else if (subKey === 'updates') {
     subScreen = <UpdateScreen onClose={closeSub} />;
+  } else if (subKey === 'diagnostics') {
+    subScreen = (
+      <View style={styles.root}>
+        <View style={styles.header}>
+          <IconButton icon="back" label="返回设置" onPress={closeSub} />
+          <Text style={styles.title}>开发者与诊断</Text>
+          <View style={{ width: 36 }} />
+        </View>
+        <ScrollView style={styles.body} contentContainerStyle={styles.content}>
+          {diagnosticsGroups.map((group) => (
+            <SettingsGroup key={group.key} title={group.title} rows={group.rows} />
+          ))}
+        </ScrollView>
+      </View>
+    );
   }
 
   const homeScreen = (
