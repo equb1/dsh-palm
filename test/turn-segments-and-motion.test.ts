@@ -387,7 +387,7 @@ describe('dsh-Go 从容步骤接棒节拍 & CardEntrance 防抽搐守卫', () =>
 
     const settingsSrc = readFileSync(resolve(process.cwd(), 'app/src/ui/SettingsScreen.tsx'), 'utf8');
     const engineSrc = readFileSync(resolve(process.cwd(), 'app/src/ui/EngineScreen.tsx'), 'utf8');
-    assert.ok(settingsSrc.includes("title: '本地运行环境'"));
-    assert.ok(engineSrc.includes('<Text style={styles.title}>本地运行环境</Text>'));
+    assert.ok(settingsSrc.includes("title: '高级运行环境（诊断）'"));
+    assert.ok(engineSrc.includes('<Text style={styles.title}>高级运行环境（诊断）</Text>'));
   });
 });

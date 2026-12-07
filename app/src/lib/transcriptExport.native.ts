@@ -13,12 +13,37 @@ import {
   transcriptFileName,
   type TranscriptExportResult,
 } from './transcriptExport';
+import {
+  extractSessionWorkspacePaths,
+  VAULT_MAX_SINGLE_WORKSPACE_BYTES,
+  VAULT_MAX_TOTAL_WORKSPACE_BYTES,
+} from './vaultWorkspaceCore';
 import type { SessionDetail } from '../protocol';
 
 export async function exportTranscriptZip(session: SessionDetail): Promise<TranscriptExportResult> {
   try {
     const exportedAt = new Date();
     const files = buildTranscriptFiles(session, exportedAt);
+    // 顺手附带该会话生成/引用的工作区文件（≤15MB 单文件，总计 ≤60MB），避免单会话导出的链接失效
+    const workspaceRoot = new Directory(Paths.document, 'workspace');
+    if (workspaceRoot.exists) {
+      let totalAttached = 0;
+      for (const relPath of extractSessionWorkspacePaths(session.turns)) {
+        try {
+          const target = new File(workspaceRoot, ...relPath.split('/'));
+          if (!target.exists) continue;
+          const size = typeof target.size === 'number' ? target.size : 0;
+          if (size <= 0 || size > VAULT_MAX_SINGLE_WORKSPACE_BYTES) continue;
+          if (totalAttached + size > VAULT_MAX_TOTAL_WORKSPACE_BYTES) continue;
+          const buf = await target.arrayBuffer();
+          if (buf.byteLength <= 0) continue;
+          files[`files/${relPath}`] = new Uint8Array(buf);
+          totalAttached += buf.byteLength;
+        } catch {
+          // 跳过单个不可读文件，不阻塞导出
+        }
+      }
+    }
     const zipBytes = zipSync(files);
     const dir = new Directory(Paths.document, 'exports');
     if (!dir.exists) dir.create({ intermediates: true });

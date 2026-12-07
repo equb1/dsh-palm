@@ -167,6 +167,8 @@ export function Composer({
   scope = 'chat',
   planModeActive = false,
   onExitPlanMode,
+  localRuntimeActive = false,
+  onExitLocalRuntime,
   petMode,
   petAvoidBottom = 0,
   focusSignal,
@@ -216,6 +218,8 @@ export function Composer({
   scope?: 'home' | 'chat';
   planModeActive?: boolean;
   onExitPlanMode?: () => void;
+  localRuntimeActive?: boolean;
+  onExitLocalRuntime?: () => void;
   petMode?: 'home' | 'chat';
   petAvoidBottom?: number;
   focusSignal?: number;
@@ -529,6 +533,7 @@ export function Composer({
 
   const showBar =
     planModeActive ||
+    localRuntimeActive ||
     (permissions.length > 0 && Boolean(onPickPermission)) ||
     (showPresets && presets.length > 0);
 
@@ -612,6 +617,7 @@ export function Composer({
           attaching={attaching}
           scope={scope}
           planModeActive={planModeActive}
+          localRuntimeActive={localRuntimeActive}
           canExecuteCommands={Boolean(onCommand)}
           maxHeight={maxPanelHeight}
           onPickAttachment={(kind) => {
@@ -651,6 +657,24 @@ export function Composer({
               <BrandIcon name="layers" size={13} color={palette.blue} />
               <Text style={styles.barPillPlanText}>计划模式</Text>
               {onExitPlanMode ? <BrandIcon name="close" size={11} color={palette.blue} /> : null}
+            </Pressable>
+          ) : null}
+
+          {localRuntimeActive ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="切回常规对话"
+              onPress={onExitLocalRuntime}
+              disabled={!onExitLocalRuntime}
+              style={({ pressed }) => [
+                styles.barPill,
+                styles.barPillPlan,
+                pressed && onExitLocalRuntime && { opacity: 0.7 },
+              ]}
+            >
+              <BrandIcon name="box" size={13} color={palette.blue} />
+              <Text style={styles.barPillPlanText}>本地环境</Text>
+              {onExitLocalRuntime ? <BrandIcon name="close" size={11} color={palette.blue} /> : null}
             </Pressable>
           ) : null}
 
@@ -712,7 +736,7 @@ export function Composer({
             visible={commandOpen}
             commands={commandMatches}
             scope={scope}
-            activeIds={{ plan: planModeActive }}
+            activeIds={{ plan: planModeActive, local: localRuntimeActive }}
             maxListHeight={maxPanelHeight ? Math.max(96, maxPanelHeight - 36) : undefined}
             onSelect={(command) => {
               if (command.id === 'permission' && scope === 'home' && permissions.length > 0 && onPickPermission) {

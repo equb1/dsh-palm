@@ -218,6 +218,7 @@ import {
   buildReverseSeedText,
   buildSeedText,
   conversationOriginOf,
+  DEFERRED_SEED_USER_DELIMITER,
   detailHasSeedMarker,
   filterAppendTurns,
   findSeedTurnId,
@@ -232,6 +233,7 @@ import {
   preferredLinks,
   stripSeedTurns,
   turnDetailToHistory,
+  unwrapDeferredSeedTurn,
   upsertConversationLink,
   type ConversationLease,
   type ConversationLeaseState,
@@ -703,6 +705,13 @@ export interface BeginHandoffInput {
   /** F8：proot 里跑 bash 需要 danger-full-access，能力卡确认后为 true */
   escalate?: boolean;
   title?: string;
+  /**
+   * 延迟注入交接上下文（Lazy Seed）：仅切换并建立本地运行环境关联会话，
+   * 不立即调用 sessions.send 自动执行；等用户发出下一条新消息时再拼入上下文。
+   */
+  deferSeed?: boolean;
+  /** 是否在交接成功后将当前会话钉选在本地运行环境（如用户手动 /local 或点击横幅切换） */
+  pinFull?: boolean;
 }
 
 /** 列表/会话事件说这一轮已经结束，但 detail 里还挂着 streaming 时，把它收口 */
@@ -856,6 +865,8 @@ export class Store {
   private readonly baseDetails = new Map<string, SessionDetail>();
   /** 「在电脑继续」尚未发出首条提问前的待注入上下文（避免空跑一轮扣费） */
   private readonly pendingRemoteSeeds = new Map<string, string>();
+  /** 延迟注入的本地运行环境交接上下文（fullSessionId -> seedText），避免纯切换时自动重跑上一轮 */
+  private readonly pendingFullSeeds = new Map<string, string>();
   private autoBackupTimer: ReturnType<typeof setTimeout> | null = null;
   private lastEventSeq = 0;
   private lastProgressPushAt = 0;
@@ -1571,6 +1582,7 @@ export class Store {
         ),
         remoteHost: this.state.remoteHost,
         pendingRemoteSeeds: Object.fromEntries(this.pendingRemoteSeeds.entries()),
+        pendingFullSeeds: Object.fromEntries(this.pendingFullSeeds.entries()),
       });
       void writeHostUiCache(payload);
     } catch {
@@ -2006,11 +2018,19 @@ export class Store {
           resolvedApprovals?: Record<string, ApprovalResolution>;
           remoteHost?: { url: string; name: string; hostId: string; lastSeenAt: number } | null;
           pendingRemoteSeeds?: Record<string, string>;
+          pendingFullSeeds?: Record<string, string>;
         };
         if (parsed.pendingRemoteSeeds && typeof parsed.pendingRemoteSeeds === 'object') {
           for (const [sid, seedText] of Object.entries(parsed.pendingRemoteSeeds)) {
             if (sid && typeof seedText === 'string' && seedText && !this.pendingRemoteSeeds.has(sid)) {
               this.pendingRemoteSeeds.set(sid, seedText);
+            }
+          }
+        }
+        if (parsed.pendingFullSeeds && typeof parsed.pendingFullSeeds === 'object') {
+          for (const [sid, seedText] of Object.entries(parsed.pendingFullSeeds)) {
+            if (sid && typeof seedText === 'string' && seedText && !this.pendingFullSeeds.has(sid)) {
+              this.pendingFullSeeds.set(sid, seedText);
             }
           }
         }
@@ -2864,7 +2884,7 @@ export class Store {
         const logicalId = this.linkForSession(detail.id)?.id ?? detail.id;
         const current = visible.find((item) => item.id === logicalId);
         if (current) {
-          detail = { ...detail, ...current };
+          detail = { ...detail, ...current, turns: detail.turns };
           const last = detail.turns[detail.turns.length - 1];
           if (
             current.status !== 'running' &&
@@ -3432,13 +3452,17 @@ export class Store {
   }
 
   /**
-   * 把当前会话交接到完整引擎继续。
+   * 把当前会话交接到本地运行环境继续。
    *
-   * 用户点会话页的引擎角标 / 只读副本上的「用完整模式继续」时调用：
-   * - 已在轻引擎：走正常的 light → full 交接（建完整会话、发 seed）；
-   * - 已在完整引擎（只读副本）：不再切换引擎，只用缓存正文补建完整会话。
+   * - 带新消息 `text` 时：直接带着新问题交接并执行；
+   * - 不带新消息（纯点击切换 / `/local`）：走 `deferSeed: true` 延迟注入上下文，
+   *   **绝不把上一轮旧问题自动重跑一遍**，等用户发出下一条消息时再自动拼入上下文。
    */
-  async continueCurrentInFull(text?: string, files?: FileRef[]): Promise<HandoffOutcome> {
+  async continueCurrentInFull(
+    text?: string,
+    files?: FileRef[],
+    options: { pinFull?: boolean } = {},
+  ): Promise<HandoffOutcome> {
     const outcome = (ok: boolean, stage: HandoffOutcome['stage']): HandoffOutcome => ({
       ok,
       stage,
@@ -3452,6 +3476,7 @@ export class Store {
     }
     const link = this.linkForSession(logicalId);
     if (link?.status === 'active' && link.activeSide === 'full') {
+      if (options.pinFull) this.setSessionPin('full', logicalId);
       if (this.state.engine.mode !== 'full') {
         const ok = await this.switchEngine('full');
         this.lastHandoffStage = ok ? 'linked' : 'before-seed';
@@ -3466,23 +3491,101 @@ export class Store {
     }
     const detail = this.state.detail;
     const newText = text?.trim();
+    const deferSeed = !newText;
     const stagedFiles =
       files ?? this.state.pendingAttachments.filter((item) => item.status === 'ready').map(toFileRef);
     const ok = await this.beginHandoff({
       logicalId,
       reason: 'manual_switch',
-      userText: newText || lastUserTextFromDetail(detail),
+      userText: newText ?? '',
       ...(lastAssistantTextFromDetail(detail)
         ? { assistantText: lastAssistantTextFromDetail(detail) }
         : {}),
       ...(stagedFiles.length > 0 ? { files: stagedFiles } : {}),
       ...(newText ? { title: newText.length > 18 ? `${newText.slice(0, 18)}…` : newText } : {}),
+      deferSeed,
+      pinFull: options.pinFull ?? deferSeed,
     });
-    // seed 已落地（或 link 已激活）时，新消息已经带进完整引擎，附件也不能再发第二次
-    if (ok || this.lastHandoffStage !== 'before-seed') {
+    // 只有携带新消息且已发出 seed 时才清空附件；纯延迟切换时保留附件等用户真正发送
+    if (!deferSeed && (ok || this.lastHandoffStage !== 'before-seed')) {
       this.patch({ pendingAttachments: [] });
     }
     return outcome(ok, this.lastHandoffStage);
+  }
+
+  /**
+   * 手动将当前会话切回常规对话（用于 `/local` 退出或顶栏「本地运行环境」胶囊切回）：
+   * - 清除当前会话的 `full` 钉选；
+   * - 若尚未在本地运行环境发出过新消息（仅存在待注入的 `pendingFullSeeds`），直接无痛回切轻引擎；
+   * - 若已在本地运行环境产生过新回合，优先自动同步回轻会话，原生完整会话则复制上下文回轻。
+   */
+  async exitLocalRuntimeForCurrent(): Promise<boolean> {
+    const logicalId = this.state.currentId;
+    if (!logicalId) {
+      if (this.state.engine.mode === 'full') {
+        return this.switchEngine('light');
+      }
+      return true;
+    }
+    if (this.state.sessionPins[logicalId] === 'full') {
+      this.setSessionPin(null, logicalId);
+    }
+    const link = this.linkForSession(logicalId);
+    if (!link) {
+      if (this.state.engine.mode === 'full') {
+        if (this.state.engineKind === 'proot') {
+          return this.continueFullInLight(logicalId);
+        }
+        return this.switchEngine('light');
+      }
+      return true;
+    }
+    if (link.activeSide !== 'full') {
+      if (this.state.engine.mode === 'full') {
+        return this.switchEngine('light');
+      }
+      return true;
+    }
+    // 情况 1：仅切入了本地环境待命（pendingFullSeeds 还在、从未真正发送新回合）→ 直接回退到轻引擎
+    if (link.fullSessionId && this.pendingFullSeeds.has(link.fullSessionId)) {
+      this.pendingFullSeeds.delete(link.fullSessionId);
+      const reverted: ConversationLink = {
+        ...link,
+        origin: 'light',
+        activeSide: 'light',
+        status: 'active',
+        updatedAt: this.now(),
+      };
+      delete reverted.lease;
+      delete reverted.pendingReturn;
+      this.setLink(reverted);
+      this.releaseFullModuleLease(`turn:${link.id}`);
+      if (this.state.engine.mode !== 'light') {
+        const switched = await this.switchToLightForHandoff();
+        if (!switched) return false;
+      }
+      const base = this.baseDetails.get(link.id);
+      if (base && this.state.currentId === link.id) {
+        this.patch({ detail: base, busy: false, detailReadOnlyEngine: null, error: null });
+      } else {
+        await this.openSession(link.id);
+      }
+      this.persistUiCache();
+      void this.refreshSessions();
+      return true;
+    }
+    // 情况 2：轻出身且已在本地环境执行过回合 → 同步结果回轻引擎
+    if (conversationOriginOf(link) === 'light') {
+      const manualRunId = link.lease?.runId ?? link.pendingReturn?.runId ?? `manual_${this.now()}`;
+      const ok = await this.runAutoReturn(link, {
+        retry: Boolean(link.pendingReturn),
+        runId: manualRunId,
+      });
+      if (ok) return true;
+      return false;
+    }
+    // 情况 3：完整出身会话 → 复制上下文回轻引擎继续
+    return this.continueFullInLight(link.fullSessionId ?? link.id);
   }
 
   async openSession(id: string): Promise<void> {
@@ -3693,7 +3796,19 @@ export class Store {
           if (!stillRunning) {
             this.reportRunActive(false);
             this.stopRunReconciler();
-            if (conversationOriginOf(link) === 'light') {
+            const lastTurn = resolved.turns[resolved.turns.length - 1];
+            const stoppedOrErrored =
+              lastTurn?.status === 'stopped' || lastTurn?.status === 'error';
+            const pinnedFull = this.state.sessionPins[logicalId] === 'full';
+            const awaitingDeferredSeed = Boolean(
+              link.fullSessionId && this.pendingFullSeeds.has(link.fullSessionId),
+            );
+            if (
+              conversationOriginOf(link) === 'light' &&
+              !stoppedOrErrored &&
+              !pinnedFull &&
+              !awaitingDeferredSeed
+            ) {
               if (link.pendingReturn) {
                 void this.runAutoReturn(link, { retry: true });
               } else {
@@ -4861,7 +4976,7 @@ export class Store {
 
   async startWith(
     text: string,
-    options?: { planOnly?: boolean; planMode?: boolean },
+    options?: { planOnly?: boolean; planMode?: boolean; forceFull?: boolean },
   ): Promise<boolean> {
     const trimmed = text.trim();
     const hasAttachments = this.state.pendingAttachments.length > 0;
@@ -4907,7 +5022,7 @@ export class Store {
       : routeTurn({
           text: trimmed,
           attachments: this.routeAttachments(),
-          manualPin: null,
+          manualPin: options?.forceFull ? 'full' : null,
           activeFull: this.state.engine.mode === 'full',
           autoRoute: this.state.autoRoute,
           engine: this.state.engine,
@@ -4980,6 +5095,7 @@ export class Store {
           ...(route.missing ? { missing: route.missing } : {}),
           files: this.state.pendingAttachments.filter((item) => item.status === 'ready').map(toFileRef),
           escalate: this.state.autoApproveCommands && routeNeedsFullPermission(route.signals),
+          ...(options?.forceFull ? { pinFull: true } : {}),
         });
         if (ok) this.patch({ pendingAttachments: [] });
         return ok;
@@ -5125,12 +5241,16 @@ export class Store {
     }
     const latestDetail = this.state.detail && this.state.detail.id === currentId ? this.state.detail : detail;
     const pendingSeed =
-      this.state.engineKind === 'remote' ? this.pendingRemoteSeeds.get(physicalId) : undefined;
+      this.state.engineKind === 'remote'
+        ? this.pendingRemoteSeeds.get(physicalId)
+        : this.state.engineKind === 'proot'
+          ? this.pendingFullSeeds.get(physicalId)
+          : undefined;
     const pendingTitle = pendingSeed
       ? this.state.sessions.find((s) => s.id === physicalId)?.title
       : undefined;
     const wireText = pendingSeed
-      ? `${pendingSeed}\n\n---\n\n以下是用户接续后的最新提问：\n${outgoing}`
+      ? `${pendingSeed}${DEFERRED_SEED_USER_DELIMITER}${outgoing}`
       : outgoing;
     const running = latestDetail.status === 'running' || latestDetail.status === 'waiting_approval';
     // 附件只传路径引用；文件早已由原生收件落进 workspace/uploads
@@ -5174,6 +5294,7 @@ export class Store {
       }
       if (pendingSeed) {
         this.pendingRemoteSeeds.delete(physicalId);
+        this.pendingFullSeeds.delete(physicalId);
         this.persistUiCache();
         if (pendingTitle) {
           void this.client
@@ -5928,8 +6049,15 @@ export class Store {
     if (this.state.engine.mode !== 'full') return;
     if (conversationOriginOf(link) !== 'light') return;
     if (link.status !== 'active' || link.activeSide !== 'full' || !link.fullSessionId) return;
+    if (this.state.sessionPins[link.id] === 'full') return;
+    if (this.pendingFullSeeds.has(link.fullSessionId)) return;
     if (data.reason === 'stopped' || data.reason === 'error') return;
     if (data.error) return;
+    const currentDetail = this.state.detail;
+    if (currentDetail && currentDetail.id === link.id) {
+      const lastTurn = currentDetail.turns[currentDetail.turns.length - 1];
+      if (lastTurn?.status === 'stopped' || lastTurn?.status === 'error') return;
+    }
     if (this.handoffInFlight) {
       // seed 那一轮在交接收口前就结束了：等 beginHandoff 结束再回轻
       if (data.runId) this.deferredAutoReturn.set(link.id, data.runId);
@@ -6441,30 +6569,40 @@ export class Store {
       }
 
       const seedText = buildSeedText(handoff);
-      try {
-        await this.requestFull('sessions.send', { sessionId: fullSessionId, text: seedText });
-      } catch (sendError) {
-        // 发送结果不确定：先看完整引擎里有没有 seed marker；有就说明其实落地了。
-        // 绝不重发 seed（更不会重放已完成的工具）。
-        let seeded = false;
-        try {
-          const got = await this.requestFull('sessions.get', { sessionId: fullSessionId });
-          seeded = detailHasSeedMarker(got.session, handoff.seedMarker);
-        } catch {
-          /* 查不到就按失败回滚 */
-        }
-        if (!seeded) throw sendError;
-      }
-      // 从这里开始即使后续 rename/快照失败，seed 也已经进了完整会话，不能回轻引擎重发
-      this.lastHandoffStage = 'seed-sent';
-
       let fullDetail: SessionDetail | null = null;
-      try {
-        fullDetail = (await this.requestFull('sessions.get', { sessionId: fullSessionId })).session;
-      } catch {
-        /* seed 已发成功；拿不到快照就先显示轻引擎侧，等下一次 refresh */
+      if (input.deferSeed) {
+        // 延迟注入：只创建关联完整会话并缓存上下文，绝不立即调用 sessions.send 自动重跑上一轮
+        this.pendingFullSeeds.set(fullSessionId, seedText);
+        fullDetail = {
+          ...created.session,
+          turns: [],
+          contract: sourceDetail.contract,
+        };
+      } else {
+        try {
+          await this.requestFull('sessions.send', { sessionId: fullSessionId, text: seedText });
+        } catch (sendError) {
+          // 发送结果不确定：先看完整引擎里有没有 seed marker；有就说明其实落地了。
+          // 绝不重发 seed（更不会重放已完成的工具）。
+          let seeded = false;
+          try {
+            const got = await this.requestFull('sessions.get', { sessionId: fullSessionId });
+            seeded = detailHasSeedMarker(got.session, handoff.seedMarker);
+          } catch {
+            /* 查不到就按失败回滚 */
+          }
+          if (!seeded) throw sendError;
+        }
+        // 从这里开始即使后续 rename/快照失败，seed 也已经进了完整会话，不能回轻引擎重发
+        this.lastHandoffStage = 'seed-sent';
+
+        try {
+          fullDetail = (await this.requestFull('sessions.get', { sessionId: fullSessionId })).session;
+        } catch {
+          /* seed 已发成功；拿不到快照就先显示轻引擎侧，等下一次 refresh */
+        }
       }
-      const seedTurnId = findSeedTurnId(fullDetail, handoff.seedMarker);
+      const seedTurnId = input.deferSeed ? undefined : findSeedTurnId(fullDetail, handoff.seedMarker);
       const activeLink: ConversationLink = {
         ...link,
         status: 'active',
@@ -6488,9 +6626,15 @@ export class Store {
         this.rememberBaseDetail(logicalId, sourceDetail);
       }
       if (input.blockId) this.markCapabilityHandedOff(input.blockId, handoff.handoffId);
-      // 用户已经选择继续完整引擎：清掉「留在轻引擎」的 pin，避免下一条又走反向交接报错
-      if (this.state.sessionPins[logicalId]) this.setSessionPin(null, logicalId);
-      this.flushDeferredAutoReturn(logicalId);
+      // 用户手动钉选本地环境时写入 full pin；否则仅清掉冲突的 light pin
+      if (input.pinFull) {
+        this.setSessionPin('full', logicalId);
+      } else if (this.state.sessionPins[logicalId] === 'light') {
+        this.setSessionPin(null, logicalId);
+      }
+      if (!input.deferSeed) {
+        this.flushDeferredAutoReturn(logicalId);
+      }
       void this.refreshSessions();
       this.persistUiCache();
       return true;
@@ -6650,7 +6794,7 @@ export class Store {
       const rawMap = await collectLocalSessions();
       const restored: SessionSummary[] = [];
       for (const [key, content] of Object.entries(rawMap)) {
-        if (!key.startsWith('light_') || !key.endsWith('.json')) continue;
+        if ((!key.startsWith('light/') && !key.startsWith('light_')) || !key.endsWith('.json')) continue;
         try {
           const parsed = JSON.parse(content) as {
             id?: unknown;
@@ -9678,8 +9822,16 @@ export class Store {
           return;
         }
         if (!detail) return;
-        const raw = data.turn as Turn;
+        let raw = data.turn as Turn;
         if (raw.role === 'user') {
+          const activeLink = this.linkForSession(data.sessionId);
+          const cleaned = unwrapDeferredSeedTurn(
+            raw,
+            activeLink?.seedMarker,
+            activeLink?.seedTurnId,
+          );
+          if (!cleaned) return;
+          raw = cleaned;
           // 权威 user turn 到达：原子替换本地乐观插话，最终历史只保留一条
           const replaced = replacePendingSteerTurn(detail.turns, raw);
           if (replaced !== detail.turns) {

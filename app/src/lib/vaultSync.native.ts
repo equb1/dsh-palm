@@ -3,20 +3,45 @@ import * as SecureStore from 'expo-secure-store';
 import { unzipSync, zipSync } from 'fflate';
 import { Buffer } from 'buffer';
 import { shareWorkspaceFileNative } from './host';
+import {
+  decodeSafWorkspaceFileName,
+  encodeSafWorkspaceFileName,
+  extractWorkspacePathsFromLightSessionJsons,
+  extractZipWorkspaceRelPath,
+  isSafeWorkspaceRelPath,
+  isUtf8WorkspacePath,
+  SAF_WORKSPACE_PREFIX,
+  selectWorkspaceEntriesWithBudget,
+  shouldSkipWorkspaceSegment,
+  VAULT_MAX_SINGLE_WORKSPACE_BYTES,
+  VAULT_MAX_TOTAL_WORKSPACE_BYTES,
+  VAULT_REMOTE_MAX_SINGLE_WORKSPACE_BYTES,
+  VAULT_WORKSPACE_SCAN_MAX_DEPTH,
+  VAULT_WORKSPACE_SCAN_MAX_ENTRIES,
+  type WorkspaceCandidateFile,
+} from './vaultWorkspaceCore';
 import type {
+  VaultBackupSummary,
+  VaultCollectOptions,
   VaultEntry,
+  VaultEntryEngine,
   VaultRestoreResult,
   VaultStats,
   VaultTransferEntry,
   VaultUiMeta,
+  VaultWorkspaceSummary,
 } from './vaultSync';
 
 export type {
+  VaultBackupSummary,
+  VaultCollectOptions,
   VaultEntry,
+  VaultEntryEngine,
   VaultRestoreResult,
   VaultStats,
   VaultTransferEntry,
   VaultUiMeta,
+  VaultWorkspaceSummary,
 };
 
 const SAF_KEY = 'dsh-palm.vault.saf_uri';
@@ -35,6 +60,10 @@ function getLightSessionsDir(): Directory {
 
 function getFullSessionsDir(): Directory {
   return new Directory(Paths.document, 'home/.dsh/sessions');
+}
+
+function getWorkspaceDir(): Directory {
+  return new Directory(Paths.document, 'workspace');
 }
 
 export async function getVaultSafUri(): Promise<string | null> {
@@ -137,9 +166,141 @@ async function walkFullSessions(
   }
 }
 
-/** 收集本地所有轻引擎 + 完整引擎会话条目 */
-export async function collectLocalVaultEntries(meta?: VaultUiMeta): Promise<VaultEntry[]> {
+interface WorkspaceCollectionResult {
+  entries: VaultEntry[];
+  skipped: Array<{ relPath: string; size: number; reason: 'too-large' | 'budget-exceeded' }>;
+}
+
+async function scanWorkspaceCandidates(
+  referencedPaths: Set<string>,
+): Promise<WorkspaceCandidateFile[]> {
+  const root = getWorkspaceDir();
+  if (!root.exists) return [];
+  const candidates: WorkspaceCandidateFile[] = [];
+  const seen = new Set<string>();
+
+  // 1. 优先精确探测会话显式引用的路径
+  for (const relPath of referencedPaths) {
+    const safe = isSafeWorkspaceRelPath(relPath);
+    if (!safe || seen.has(safe)) continue;
+    try {
+      const target = new File(root, ...safe.split('/'));
+      if (!target.exists) continue;
+      const size = typeof target.size === 'number' ? target.size : 0;
+      if (size <= 0) continue;
+      const mtime =
+        typeof (target as unknown as { modificationTime?: number }).modificationTime === 'number'
+          ? (target as unknown as { modificationTime: number }).modificationTime
+          : Date.now();
+      seen.add(safe);
+      candidates.push({ relPath: safe, size, mtime, referenced: true });
+    } catch {
+      // 跳过单个不可读文件
+    }
+  }
+
+  // 2. 有界广度扫描工作区常规产物文件（兜底完整引擎 .zstd 会话与未在正文显式链接的生成文件）
+  let scanned = 0;
+  const queue: Array<{ dir: Directory; prefix: string[]; depth: number }> = [
+    { dir: root, prefix: [], depth: 0 },
+  ];
+
+  while (queue.length > 0 && scanned < VAULT_WORKSPACE_SCAN_MAX_ENTRIES) {
+    const current = queue.shift()!;
+    let list: Array<Directory | File> = [];
+    try {
+      list = current.dir.list();
+    } catch {
+      continue;
+    }
+    for (const item of list) {
+      scanned += 1;
+      if (scanned > VAULT_WORKSPACE_SCAN_MAX_ENTRIES) break;
+      const name = item.name;
+      if (!name || shouldSkipWorkspaceSegment(name)) continue;
+      if (item instanceof Directory) {
+        if (current.depth < VAULT_WORKSPACE_SCAN_MAX_DEPTH) {
+          queue.push({ dir: item, prefix: [...current.prefix, name], depth: current.depth + 1 });
+        }
+        continue;
+      }
+      if (item instanceof File) {
+        const rel = [...current.prefix, name].join('/');
+        const safe = isSafeWorkspaceRelPath(rel);
+        if (!safe || seen.has(safe)) continue;
+        const size = typeof item.size === 'number' ? item.size : 0;
+        if (size <= 0) continue;
+        const mtime =
+          typeof (item as unknown as { modificationTime?: number }).modificationTime === 'number'
+            ? (item as unknown as { modificationTime: number }).modificationTime
+            : Date.now();
+        seen.add(safe);
+        candidates.push({
+          relPath: safe,
+          size,
+          mtime,
+          referenced: referencedPaths.has(safe),
+        });
+      }
+    }
+  }
+
+  return candidates;
+}
+
+async function collectWorkspaceVaultEntries(
+  referencedPaths: Set<string>,
+  options: VaultCollectOptions = {},
+): Promise<WorkspaceCollectionResult> {
+  const root = getWorkspaceDir();
+  if (!root.exists) return { entries: [], skipped: [] };
+  const candidates = await scanWorkspaceCandidates(referencedPaths);
+  const { selected, skipped } = selectWorkspaceEntriesWithBudget(candidates, {
+    maxSingleBytes: options.maxSingleWorkspaceBytes ?? VAULT_MAX_SINGLE_WORKSPACE_BYTES,
+    maxTotalBytes: options.maxTotalWorkspaceBytes ?? VAULT_MAX_TOTAL_WORKSPACE_BYTES,
+  });
+
   const entries: VaultEntry[] = [];
+  for (const item of selected) {
+    try {
+      const target = new File(root, ...item.relPath.split('/'));
+      if (!target.exists) continue;
+      const buf = await target.arrayBuffer();
+      if (buf.byteLength <= 0) continue;
+      entries.push({
+        key: `workspace/${item.relPath}`,
+        bytes: new Uint8Array(buf),
+        encoding: isUtf8WorkspacePath(item.relPath) ? 'utf8' : 'base64',
+        updatedAt: item.mtime,
+        engine: 'workspace',
+      });
+    } catch {
+      // 跳过单个不可读工作区文件
+    }
+  }
+  return { entries, skipped };
+}
+
+/** 统计当前可随备份打包的工作区生成文件数量与总大小（供 VaultScreen 展示） */
+export async function summarizeLocalWorkspaceFiles(): Promise<VaultWorkspaceSummary> {
+  try {
+    const candidates = await scanWorkspaceCandidates(new Set());
+    const { selected, totalBytes } = selectWorkspaceEntriesWithBudget(candidates);
+    return { fileCount: selected.length, totalBytes };
+  } catch {
+    return { fileCount: 0, totalBytes: 0 };
+  }
+}
+
+async function collectLocalVaultEntriesDetailed(
+  meta?: VaultUiMeta,
+  options: VaultCollectOptions = {},
+): Promise<{
+  entries: VaultEntry[];
+  skippedWorkspace: Array<{ relPath: string; size: number; reason: 'too-large' | 'budget-exceeded' }>;
+}> {
+  const entries: VaultEntry[] = [];
+  const lightJsonTexts: string[] = [];
 
   const lightDir = getLightSessionsDir();
   if (lightDir.exists) {
@@ -170,6 +331,7 @@ export async function collectLocalVaultEntries(meta?: VaultUiMeta): Promise<Vaul
               // ignore non-standard json
             }
             if (skipEmptyLight) continue;
+            lightJsonTexts.push(text);
             entries.push({
               key: `light/${entry.name}`,
               bytes: new Uint8Array(Buffer.from(text, 'utf8')),
@@ -193,6 +355,15 @@ export async function collectLocalVaultEntries(meta?: VaultUiMeta): Promise<Vaul
     await walkFullSessions(fullDir, '', 0, entries);
   }
 
+  let skippedWorkspace: Array<{ relPath: string; size: number; reason: 'too-large' | 'budget-exceeded' }> =
+    [];
+  if (options.includeWorkspaceFiles !== false) {
+    const referenced = extractWorkspacePathsFromLightSessionJsons(lightJsonTexts);
+    const ws = await collectWorkspaceVaultEntries(referenced, options);
+    entries.push(...ws.entries);
+    skippedWorkspace = ws.skipped;
+  }
+
   if (meta) {
     const payload = JSON.stringify({ ...meta, exportedAt: Date.now() }, null, 2);
     entries.push({
@@ -204,14 +375,28 @@ export async function collectLocalVaultEntries(meta?: VaultUiMeta): Promise<Vaul
     });
   }
 
+  return { entries, skippedWorkspace };
+}
+
+/** 收集本地所有轻引擎 + 完整引擎会话条目（及默认关联的工作区生成文件） */
+export async function collectLocalVaultEntries(
+  meta?: VaultUiMeta,
+  options: VaultCollectOptions = {},
+): Promise<VaultEntry[]> {
+  const { entries } = await collectLocalVaultEntriesDetailed(meta, options);
   return entries;
 }
 
 /** 打包为可直接通过 RPC 发送的 utf8 / base64 Vault 条目 */
 export async function collectLocalVaultPayloads(
   meta?: VaultUiMeta,
+  options: VaultCollectOptions = {},
 ): Promise<VaultTransferEntry[]> {
-  const raw = await collectLocalVaultEntries(meta);
+  const raw = await collectLocalVaultEntries(meta, {
+    includeWorkspaceFiles: true,
+    maxSingleWorkspaceBytes: VAULT_REMOTE_MAX_SINGLE_WORKSPACE_BYTES,
+    ...options,
+  });
   return raw.map((item) => ({
     key: item.key,
     encoding: item.encoding,
@@ -225,7 +410,7 @@ export async function collectLocalVaultPayloads(
 /** 统计本地会话数量（轻引擎按文件，完整引擎按 sessionId 目录计数） */
 export async function collectLocalSessions(): Promise<Record<string, string>> {
   const out: Record<string, string> = {};
-  const entries = await collectLocalVaultEntries();
+  const entries = await collectLocalVaultEntries(undefined, { includeWorkspaceFiles: false });
   for (const item of entries) {
     if (item.engine === 'light') {
       out[item.key] = Buffer.from(item.bytes).toString('utf8');
@@ -240,13 +425,16 @@ export async function collectLocalSessions(): Promise<Record<string, string>> {
   return out;
 }
 
-function encodeSafFileName(entryKey: string): string {
+function encodeSafFileName(entryKey: string): string | null {
   if (entryKey.startsWith('light/')) {
     return `light_${entryKey.slice('light/'.length)}`;
   }
   if (entryKey.startsWith('full/')) {
     const rel = entryKey.slice('full/'.length);
     return `${SAF_FULL_PREFIX}${rel.replace(/\//g, '__')}`;
+  }
+  if (entryKey.startsWith('workspace/')) {
+    return encodeSafWorkspaceFileName(entryKey.slice('workspace/'.length));
   }
   if (entryKey === `meta/${SAF_META_FILE}`) {
     return SAF_META_FILE;
@@ -269,11 +457,12 @@ function ensureNestedFileTarget(baseDir: Directory, relPath: string): File {
   return new File(cursor, parts[parts.length - 1]!);
 }
 
-/** 增量镜像备份到外部 SAF 目录（卸载防丢） */
+/** 增量镜像备份到外部 SAF 目录（卸载防丢，同时镜像会话与关联生成文件） */
 export async function syncBackupToSaf(options?: {
   onlyDirty?: boolean;
   meta?: VaultUiMeta;
-}): Promise<{ count: number; skipped?: boolean; error?: string }> {
+  includeWorkspaceFiles?: boolean;
+}): Promise<{ count: number; workspaceCount?: number; skipped?: boolean; error?: string }> {
   const safUri = await getVaultSafUri();
   if (!safUri) return { count: 0, error: '未绑定外部持久化目录' };
 
@@ -283,8 +472,11 @@ export async function syncBackupToSaf(options?: {
       targetDir.create({ intermediates: true });
     }
 
-    const entries = await collectLocalVaultEntries(options?.meta);
+    const entries = await collectLocalVaultEntries(options?.meta, {
+      includeWorkspaceFiles: options?.includeWorkspaceFiles !== false,
+    });
     let synced = 0;
+    let workspaceSynced = 0;
 
     for (const entry of entries) {
       const sig = `${entry.bytes.byteLength}:${entry.updatedAt}`;
@@ -292,23 +484,25 @@ export async function syncBackupToSaf(options?: {
         continue;
       }
       const fileName = encodeSafFileName(entry.key);
+      if (!fileName) continue;
       const file = new File(targetDir, fileName);
       await file.write(entry.bytes);
       safSyncedFingerprint.set(entry.key, sig);
       synced += 1;
+      if (entry.engine === 'workspace') workspaceSynced += 1;
     }
 
     if (synced > 0) {
       await setLastVaultBackupAt(Date.now());
     }
-    return { count: synced, skipped: synced === 0 };
+    return { count: synced, workspaceCount: workspaceSynced, skipped: synced === 0 };
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
     return { count: 0, error: msg };
   }
 }
 
-/** 从绑定的 SAF 外部目录还原所有会话 */
+/** 从绑定的 SAF 外部目录还原所有会话与工作区生成文件 */
 export async function restoreFromSaf(): Promise<VaultRestoreResult> {
   const safUri = await getVaultSafUri();
   if (!safUri) return { count: 0, error: '未绑定外部持久化目录' };
@@ -318,11 +512,14 @@ export async function restoreFromSaf(): Promise<VaultRestoreResult> {
     if (!sourceDir.exists) return { count: 0, error: '外部目录不可访问' };
 
     let restored = 0;
+    let workspaceRestored = 0;
     let meta: VaultUiMeta | undefined;
     const lightDir = getLightSessionsDir();
     if (!lightDir.exists) lightDir.create({ intermediates: true });
     const fullDir = getFullSessionsDir();
     if (!fullDir.exists) fullDir.create({ intermediates: true });
+    const workspaceDir = getWorkspaceDir();
+    if (!workspaceDir.exists) workspaceDir.create({ intermediates: true });
 
     for (const entry of sourceDir.list()) {
       if (!(entry instanceof File)) continue;
@@ -347,42 +544,66 @@ export async function restoreFromSaf(): Promise<VaultRestoreResult> {
           const target = new File(fullDir, realName);
           await target.write(new Uint8Array(await entry.arrayBuffer()));
           restored += 1;
+        } else if (name.startsWith(SAF_WORKSPACE_PREFIX)) {
+          const rel = decodeSafWorkspaceFileName(name);
+          if (rel) {
+            const target = ensureNestedFileTarget(workspaceDir, rel);
+            await target.write(new Uint8Array(await entry.arrayBuffer()));
+            workspaceRestored += 1;
+          }
         }
       } catch {
         // 单个损坏条目不阻塞其它会话还原
       }
     }
 
-    return { count: restored, ...(meta ? { meta } : {}) };
+    return {
+      count: restored,
+      workspaceCount: workspaceRestored,
+      ...(meta ? { meta } : {}),
+    };
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
     return { count: 0, error: msg };
   }
 }
 
-/** 导出一键 ZIP 备份包（同时包含轻引擎与完整引擎全目录） */
+/** 导出一键 ZIP 备份包（v3：同时包含轻/完整引擎会话与工作区生成文件） */
 export async function exportZipBackup(
   meta?: VaultUiMeta,
-): Promise<{ ok: boolean; path?: string; error?: string }> {
+  options: VaultCollectOptions = {},
+): Promise<VaultBackupSummary> {
   try {
-    const entries = await collectLocalVaultEntries(meta);
+    const { entries, skippedWorkspace } = await collectLocalVaultEntriesDetailed(meta, {
+      includeWorkspaceFiles: true,
+      ...options,
+    });
     const fileEntries: Record<string, Uint8Array> = {};
 
     for (const item of entries) {
       if (item.engine === 'meta') {
         fileEntries[SAF_META_FILE] = item.bytes;
+      } else if (item.engine === 'workspace') {
+        fileEntries[item.key] = item.bytes;
       } else {
         fileEntries[`sessions/${item.key}`] = item.bytes;
       }
     }
-    const sessionCount = entries.filter((item) => item.engine !== 'meta').length;
+    const sessionCount = entries.filter(
+      (item) => item.engine === 'light' || item.engine === 'full',
+    ).length;
+    const workspaceFileCount = entries.filter((item) => item.engine === 'workspace').length;
     fileEntries['metadata.json'] = new Uint8Array(
       Buffer.from(
         JSON.stringify(
           {
-            version: 2,
+            version: 3,
             exportedAt: new Date().toISOString(),
             sessionCount,
+            workspaceFileCount,
+            ...(skippedWorkspace.length > 0
+              ? { skippedWorkspaceFiles: skippedWorkspace.map((s) => s.relPath) }
+              : {}),
           },
           null,
           2,
@@ -412,26 +633,49 @@ export async function exportZipBackup(
       return { ok: false, path: zipFile.uri, error: '系统分享不可用，请检查安装包是否为最新原生基线' };
     }
     await setLastVaultBackupAt(Date.now());
-    return { ok: true, path: zipFile.uri };
+    return {
+      ok: true,
+      path: zipFile.uri,
+      sessionCount,
+      workspaceCount: workspaceFileCount,
+      skippedWorkspaceCount: skippedWorkspace.length,
+    };
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
     return { ok: false, error: msg };
   }
 }
 
-/** 导入 ZIP 备份包解压还原（同时兼容 v1 平铺格式与 v2 目录结构） */
+/** 导入 ZIP 备份包解压还原（兼容 v1 平铺、v2 目录结构、v3 含 workspace 生成文件） */
 export async function importZipBackup(zipBytes: Uint8Array): Promise<VaultRestoreResult> {
   try {
     const unzipped = unzipSync(zipBytes);
     let count = 0;
+    let workspaceCount = 0;
+    let skippedWorkspaceCount = 0;
     let meta: VaultUiMeta | undefined;
 
     const lightDir = getLightSessionsDir();
     if (!lightDir.exists) lightDir.create({ intermediates: true });
     const fullDir = getFullSessionsDir();
     if (!fullDir.exists) fullDir.create({ intermediates: true });
+    const workspaceDir = getWorkspaceDir();
+    if (!workspaceDir.exists) workspaceDir.create({ intermediates: true });
 
     for (const [path, bytes] of Object.entries(unzipped)) {
+      if (path === 'metadata.json') {
+        try {
+          const parsedMeta = JSON.parse(Buffer.from(bytes).toString('utf8')) as {
+            skippedWorkspaceFiles?: unknown[];
+          };
+          if (Array.isArray(parsedMeta.skippedWorkspaceFiles)) {
+            skippedWorkspaceCount = parsedMeta.skippedWorkspaceFiles.length;
+          }
+        } catch {
+          // ignore
+        }
+        continue;
+      }
       if (path === SAF_META_FILE || path === `meta/${SAF_META_FILE}`) {
         try {
           meta = JSON.parse(Buffer.from(bytes).toString('utf8')) as VaultUiMeta;
@@ -462,10 +706,22 @@ export async function importZipBackup(zipBytes: Uint8Array): Promise<VaultRestor
         const target = new File(fullDir, name);
         await target.write(new Uint8Array(bytes));
         count += 1;
+      } else if (path.startsWith('workspace/')) {
+        const rel = extractZipWorkspaceRelPath(path);
+        if (rel && bytes.byteLength > 0) {
+          const target = ensureNestedFileTarget(workspaceDir, rel);
+          await target.write(new Uint8Array(bytes));
+          workspaceCount += 1;
+        }
       }
     }
 
-    return { count, ...(meta ? { meta } : {}) };
+    return {
+      count,
+      workspaceCount,
+      ...(skippedWorkspaceCount > 0 ? { skippedWorkspaceCount } : {}),
+      ...(meta ? { meta } : {}),
+    };
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
     return { count: 0, error: msg };
@@ -489,7 +745,7 @@ export async function pickAndImportZipBackup(): Promise<VaultRestoreResult> {
   }
 }
 
-/** 把从电脑端 Vault 拉回的条目写回手机本地目录 */
+/** 把从电脑端 Vault 拉回的条目写回手机本地目录（含会话与工作区生成文件） */
 export async function applyRemoteVaultEntries(
   entries: Array<{
     key: string;
@@ -498,11 +754,14 @@ export async function applyRemoteVaultEntries(
   }>,
 ): Promise<VaultRestoreResult> {
   let count = 0;
+  let workspaceCount = 0;
   let meta: VaultUiMeta | undefined;
   const lightDir = getLightSessionsDir();
   if (!lightDir.exists) lightDir.create({ intermediates: true });
   const fullDir = getFullSessionsDir();
   if (!fullDir.exists) fullDir.create({ intermediates: true });
+  const workspaceDir = getWorkspaceDir();
+  if (!workspaceDir.exists) workspaceDir.create({ intermediates: true });
 
   for (const item of entries) {
     const bytes =
@@ -527,8 +786,15 @@ export async function applyRemoteVaultEntries(
       const target = ensureNestedFileTarget(fullDir, rel);
       await target.write(bytes);
       count += 1;
+    } else if (item.key.startsWith('workspace/')) {
+      const rel = isSafeWorkspaceRelPath(item.key.slice('workspace/'.length));
+      if (rel && bytes.byteLength > 0) {
+        const target = ensureNestedFileTarget(workspaceDir, rel);
+        await target.write(bytes);
+        workspaceCount += 1;
+      }
     }
   }
 
-  return { count, ...(meta ? { meta } : {}) };
+  return { count, workspaceCount, ...(meta ? { meta } : {}) };
 }

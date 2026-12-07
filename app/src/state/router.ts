@@ -64,6 +64,8 @@ const ZIP_EXTS = new Set(['zip', 'rar', '7z', 'tar', 'gz', 'tgz', 'bz2', 'xz']);
 const VIDEO_EXTS = new Set(['mp4', 'mov', 'mkv', 'webm', 'avi', 'm4v']);
 
 const FULL_PREFIXES: RegExp[] = [
+  /^用本地运行环境[\s，,：:、-]*/u,
+  /^本地运行环境[\s，,：:、-]*/u,
   /^用完整模式[\s，,：:、-]*/u,
   /^用完整引擎[\s，,：:、-]*/u,
   /^完整模式[\s，,：:、-]*/u,
@@ -71,6 +73,9 @@ const FULL_PREFIXES: RegExp[] = [
   /^全[\s，,：:、-]+/u,
 ];
 const LIGHT_PREFIXES: RegExp[] = [
+  /^留在常规对话[\s，,：:、-]*/u,
+  /^用常规对话[\s，,：:、-]*/u,
+  /^常规对话[\s，,：:、-]*/u,
   /^留在快速模式[\s，,：:、-]*/u,
   /^用快速模式[\s，,：:、-]*/u,
   /^快速模式[\s，,：:、-]*/u,
@@ -111,6 +116,12 @@ function proseOf(text: string): string {
 const ACTION_RE =
   /(运行|跑|执行|编译|构建|安装|装上|装一下|测试|调试|重算|启动|调用|跑一下|运行一下|写(?:个|一个)?脚本|做(?:个|一个)?脚本|批量处理|\b(?:run|execute|compile|build|install|test|debug|launch|benchmark)\b)/iu;
 
+const TUTORIAL_OR_QA_RE =
+  /(是什么|是什么意思|有什么区别|原理|教程|攻略|怎么用|如何用|怎么写|如何写|怎么安装|如何安装|如何使用|如何配置|如何运行|怎么运行|怎么跑|如何跑|介绍一下|讲解一下|举个例子|示例|写法|\b(?:how\s+to|what\s+is|tutorial|example)\b)/iu;
+
+const DIRECT_EXEC_REQUEST_RE =
+  /(帮我|请帮我|请直接|直接|立即|马上|现在就|给我)(?:运行|跑|执行|编译|构建|安装|测试|调试|跑一下|运行一下)/iu;
+
 const INTERPRETER_RE =
   /(?:^|[^\w])(python[0-9.]*|node(?:js)?|npm|npx|pnpm|yarn|bun|deno|pip[0-9]*|pipenv|poetry|conda|uv|git|ffmpeg|ffprobe|apt(?:-get)?|dpkg|make|cmake|gcc|g\+\+|cc|clang(?:\+\+)?|javac|java|rustc|cargo|go|ruby|php|perl|mvn|gradle|tsc|pytest|jest|vitest|docker)(?![\w])/giu;
 
@@ -128,9 +139,6 @@ function interpretersIn(text: string): string[] {
   }
   return found;
 }
-
-const BACKGROUND_RE =
-  /(后台|锁屏|息屏|关屏|搁后台|继续跑|继续运行|长时间运行|挂起后|\bbackground\b|\block\s*screen\b)/iu;
 
 const EDIT_VERB_RE =
   /(编辑|修改|改一下|改动|更新|追加|插入|加(?:一段|一行|一列|段落|行|列|公式|样式)|填充|替换|删除.{0,4}(?:行|列|段)|合并单元格|套用.{0,6}样式|调整.{0,6}(?:格式|版式|样式))/iu;
@@ -153,22 +161,22 @@ function attachmentFullReason(attachments: RouteAttachment[]): { reason: string;
     if (ext === 'pptx') {
       if (!missing.includes('pptx')) missing.push('pptx');
       signals.push('attachment:pptx');
-      reason ||= 'pptx 需要完整模式里的 python-pptx';
+      reason ||= 'pptx 附件需要本地运行环境里的 python-pptx';
     }
     if (ZIP_EXTS.has(ext)) {
       if (!missing.includes('zip')) missing.push('zip');
       signals.push('attachment:archive');
-      reason ||= '压缩包需要完整模式解压';
+      reason ||= '压缩包需要本地运行环境解压';
     }
     if (kind === 'video' || mime.startsWith('video/') || VIDEO_EXTS.has(ext)) {
       if (!missing.includes('video')) missing.push('video');
       signals.push('attachment:video');
-      reason ||= '视频需要完整模式里的 ffmpeg';
+      reason ||= '视频需要本地运行环境里的 ffmpeg';
     }
     if (typeof file.bytes === 'number' && file.bytes > ROUTE_FULL_ATTACHMENT_BYTES) {
       if (!missing.includes('>10MB')) missing.push('>10MB');
       signals.push('attachment:large');
-      reason ||= '附件超过 10MB，快速模式单次读不了';
+      reason ||= '附件超过 10MB，需要本地运行环境处理';
     }
   }
   return reason ? { reason, missing, signals } : null;
@@ -195,26 +203,29 @@ function unsupportedReason(text: string, attachments: RouteAttachment[]): { reas
   return null;
 }
 
-const PPTX_ACTION_RE = /(生成|创建|新建|制作|编辑|修改|读取|解析|提取|总结|导出|转|做)/iu;
-
+/**
+ * 方案 B 收紧 Office 编辑触发：
+ * - 只有确实附带了现有 `.docx` / `.xlsx` 附件并明确要求编辑修改时才切本地运行环境；
+ * - 普通聊天提到「修改文档/调整格式」或纯文本要求「生成一份 pptx」（轻引擎已支持 `create_pptx`）
+ *   不再误触切换本地运行环境。
+ */
 function officeEditConflict(text: string, attachments: RouteAttachment[]): boolean {
-  const mentionsDoc = /\.(docx|xlsx)(?![\w])/iu.test(text) || /(word|excel|文档|表格)/iu.test(text);
-  const mentionsPptx = /\.pptx(?![\w])/iu.test(text) || /(pptx|幻灯片|演示文稿)/iu.test(text);
-  const fileDoc = attachments.some((file) => ['docx', 'xlsx'].includes(extensionOf(file.name ?? file.displayName)));
+  const fileDoc = attachments.some((file) =>
+    ['docx', 'xlsx'].includes(extensionOf(file.name ?? file.displayName)),
+  );
+  if (!fileDoc) return false;
   const createOnly = CREATE_VERB_RE.test(text) && !EDIT_VERB_RE.test(text);
-  if (mentionsPptx && PPTX_ACTION_RE.test(text)) return true;
   if (createOnly) return false;
-  if (!EDIT_VERB_RE.test(text)) return false;
-  return (mentionsDoc && (fileDoc || /\.(docx|xlsx)(?![\w])/iu.test(text))) || (fileDoc && EDIT_VERB_RE.test(text));
+  return EDIT_VERB_RE.test(text);
 }
 
 function busyDowngrade(engine?: RouteEngineState): string | null {
   if (!engine) return null;
   if (engine.mode === 'full') return null;
-  if (engine.busy) return '正在执行回合，先留在快速模式，等这一轮结束再切换';
-  if ((engine.pendingApprovals ?? 0) > 0) return '还有审批/提问等着处理，先留在快速模式';
-  if (engine.mode === 'starting-proot' || engine.starting) return '完整模式正在启动，先留在快速模式';
-  if (engine.link === 'remote') return '当前连着另一台电脑的宿主，不能自动切到本机完整模式';
+  if (engine.busy) return '正在执行回合，先留在常规对话，等这一轮结束再切换';
+  if ((engine.pendingApprovals ?? 0) > 0) return '还有审批/提问等着处理，先留在常规对话';
+  if (engine.mode === 'starting-proot' || engine.starting) return '本地运行环境正在加载，先留在常规对话';
+  if (engine.link === 'remote') return '当前连着另一台电脑的宿主，不能自动切到本机运行环境';
   return null;
 }
 
@@ -242,11 +253,11 @@ export function routeTurn(input: RouteTurnInput): RouteTurnResult {
   /* 1. 手动 pin / 消息前缀：用户说了算 */
   if (manualPin === 'light' || parsed.override === 'light') {
     signals.push(manualPin === 'light' ? 'manual_pin:light' : 'override:light');
-    return result('light', '用户指定留在快速模式', 0.98);
+    return result('light', '用户指定留在常规对话', 0.98);
   }
   if (manualPin === 'full' || parsed.override === 'full') {
     signals.push(manualPin === 'full' ? 'manual_pin:full' : 'override:full');
-    return result('full', '用户指定使用完整模式', 0.98);
+    return result('full', '用户指定使用本地运行环境', 0.98);
   }
 
   /* 2. 明确不支持的操作：不路由，直接说明 */
@@ -256,7 +267,7 @@ export function routeTurn(input: RouteTurnInput): RouteTurnResult {
     return result('blocked-unsupported', unsupported.reason, 0.95, { missing: unsupported.missing });
   }
 
-  /* 3. 已在完整模式：短追问/任何追问都粘住，绝不自动切回快速 */
+  /* 3. 已在本地运行环境：追问粘住，绝不自动切回常规对话 */
   if (input.activeFull) {
     signals.push('sticky_full');
     const busy = busyDowngrade(input.engine);
@@ -264,16 +275,16 @@ export function routeTurn(input: RouteTurnInput): RouteTurnResult {
       signals.push('engine_busy');
       return result('light', busy, 0.7);
     }
-    return result('full', '当前逻辑会话已在完整模式，继续用完整模式', 0.9);
+    return result('full', '当前会话已在本地运行环境，继续使用本地运行环境', 0.9);
   }
 
-  /* 3.5 自动路由关闭：先留在快速模式，缺能力时由能力门提示 */
+  /* 3.5 自动路由关闭：先留在常规对话，缺能力时由能力门提示 */
   if (input.autoRoute === false) {
     signals.push('auto_route_off');
-    return result('light', '自动路由已关闭，先走快速模式', 0.7);
+    return result('light', '自动路由已关闭，先走常规对话', 0.7);
   }
 
-  /* 4. 完整专属附件 */
+  /* 4. 本地运行环境专属附件（压缩包 / 视频 / pptx / >10MB） */
   const attachment = attachmentFullReason(input.attachments ?? []);
   if (attachment) {
     signals.push(...attachment.signals);
@@ -285,21 +296,11 @@ export function routeTurn(input: RouteTurnInput): RouteTurnResult {
     return result('full', attachment.reason, 0.9, { missing: attachment.missing });
   }
 
-  /* 5. 后台/锁屏长任务 */
-  if (BACKGROUND_RE.test(text)) {
-    signals.push('background');
-    const busy = busyDowngrade(input.engine);
-    if (busy) {
-      signals.push('engine_busy');
-      return result('light', busy, 0.6);
-    }
-    return result('full', '需要后台/锁屏继续运行，快速模式容易被系统限制', 0.85);
-  }
-
-  /* 6. 代码执行：动作词 + 解释器/编译器（避免把「python 是什么」和裸代码块送去 proot） */
+  /* 5. 代码执行：动作词 + 解释器/编译器（方案 B：排除纯教程/概念问答，避免日常聊技术误触） */
   const prose = proseOf(text);
   const interpreters = interpretersIn(text);
-  if (interpreters.length > 0 && ACTION_RE.test(prose)) {
+  const looksLikeTutorialQa = TUTORIAL_OR_QA_RE.test(prose) && !DIRECT_EXEC_REQUEST_RE.test(prose);
+  if (interpreters.length > 0 && ACTION_RE.test(prose) && !looksLikeTutorialQa) {
     signals.push('code_exec');
     const busy = busyDowngrade(input.engine);
     if (busy) {
@@ -311,7 +312,7 @@ export function routeTurn(input: RouteTurnInput): RouteTurnResult {
     });
   }
 
-  /* 7. Office 编辑（创建/读取 docx/xlsx 仍走快速模式；pptx 全部走完整模式） */
+  /* 6. 编辑现有 Office 附件（仅当附带了 docx/xlsx 附件并要求修改时触发） */
   if (officeEditConflict(text, input.attachments ?? [])) {
     signals.push('office_edit');
     const busy = busyDowngrade(input.engine);
@@ -319,11 +320,11 @@ export function routeTurn(input: RouteTurnInput): RouteTurnResult {
       signals.push('engine_busy');
       return result('light', busy, 0.55);
     }
-    return result('full', '编辑现有 Office 文档 / 处理 pptx 需要完整模式的 Python 三件套', 0.82);
+    return result('full', '编辑现有 Office 附件需要本地运行环境的 Python 工具链', 0.82);
   }
 
   signals.push('default');
-  return result('light', '默认走快速模式', 0.5);
+  return result('light', '默认走常规对话', 0.5);
 }
 
 /** 预路由切完整时是否需要 danger-full-access（proot 里 bash 的 F8 限制） */

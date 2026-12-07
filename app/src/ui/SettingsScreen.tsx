@@ -373,18 +373,8 @@ export function SettingsScreen(): React.ReactElement {
     },
     {
       key: 'engine-desktop',
-      title: '运行环境与后台体验',
+      title: '后台与桌面体验',
       rows: [
-        {
-          id: 'full-engine',
-          title: '本地运行环境',
-          value: hostAvailable ? hostLabel : '不支持',
-          icon: '环',
-          tone: 'green',
-          warn: host?.engine === 'failed' || host?.bridge === 'failed',
-          hint: '内置 Linux + Node + DSH 按需运行环境、自动卸载与日志',
-          onPress: () => setRoute('engine'),
-        },
         {
           id: 'battery',
           title: '后台持续运行（不中断）',
@@ -586,6 +576,16 @@ export function SettingsScreen(): React.ReactElement {
           icon: '宿',
           tone: 'slate',
           onPress: () => setRoute('host'),
+        },
+        {
+          id: 'full-engine',
+          title: '高级运行环境（诊断）',
+          value: hostAvailable ? hostLabel : '不支持',
+          icon: '环',
+          tone: 'slate',
+          warn: host?.engine === 'failed' || host?.bridge === 'failed',
+          hint: '按需加载的 Linux/Node 模块 · 内存释放、加载策略与日志',
+          onPress: () => setRoute('engine'),
         },
         {
           id: 'lab',

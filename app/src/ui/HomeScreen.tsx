@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  Alert,
   Animated,
   BackHandler,
   Keyboard,
@@ -95,6 +96,7 @@ export function HomeScreen(): React.ReactElement {
   const pressRetentionOffset = useStackPressRetentionOffset();
   const [draft, setDraft] = React.useState('');
   const [planMode, setPlanMode] = React.useState(false);
+  const [localRuntimeMode, setLocalRuntimeMode] = React.useState(false);
   const [capabilityPage, setCapabilityPage] = React.useState(0);
   const [activeCapabilityId, setActiveCapabilityId] = React.useState<string | null>(null);
   const [localFocusNonce, setLocalFocusNonce] = React.useState(0);
@@ -282,6 +284,13 @@ export function HomeScreen(): React.ReactElement {
       case 'plan':
         setPlanMode((v) => !v);
         return;
+      case 'local':
+        if (state.engine.mode === 'full' && !localRuntimeMode) {
+          void store.exitLocalRuntimeForCurrent();
+        } else {
+          setLocalRuntimeMode((v) => !v);
+        }
+        return;
       case 'model':
         store.openModelSheet();
         return;
@@ -303,6 +312,22 @@ export function HomeScreen(): React.ReactElement {
     Keyboard.dismiss();
     const parsed = parseSlashCommand(text);
     if (parsed) {
+      if (parsed.command.id === 'local' && parsed.args) {
+        const localArgs = parsed.args;
+        void store
+          .startWith(localArgs, { forceFull: true })
+          .then((ok) => {
+            if (ok) {
+              if (typeof overrideText !== 'string') {
+                setDraft((current) => (current === draft ? '' : current));
+              }
+              setLocalRuntimeMode(false);
+            } else {
+              setDraft((current) => (current.trim().length > 0 ? current : localArgs));
+            }
+          });
+        return;
+      }
       if (parsed.command.id === 'plan' && parsed.args) {
         const isLight = state.engineKind === 'light';
         setPlanMode(true);
@@ -340,8 +365,9 @@ export function HomeScreen(): React.ReactElement {
     // 发送成功才清空草稿：引擎没连上/切完整引擎失败时，用户这句话不能丢
     void store
       .startWith(text, {
-        ...(effectivePlanMode && state.engineKind === 'light' ? { planOnly: true } : {}),
+        ...(effectivePlanMode && state.engineKind === 'light' && !localRuntimeMode ? { planOnly: true } : {}),
         ...(effectivePlanMode ? { planMode: true } : {}),
+        ...(localRuntimeMode ? { forceFull: true } : {}),
       })
       .then((ok) => {
         if (ok) {
@@ -349,6 +375,7 @@ export function HomeScreen(): React.ReactElement {
             setDraft((current) => (current === draft ? '' : current));
           }
           if (planMode) setPlanMode(false);
+          if (localRuntimeMode) setLocalRuntimeMode(false);
           setActiveCapabilityId(null);
         } else {
           if (markLegacyPlan) markNextStartPlan(false);
@@ -402,6 +429,25 @@ export function HomeScreen(): React.ReactElement {
                 Keyboard.dismiss();
                 if (remoteLink) {
                   store.openConnectModal();
+                } else if (runtimeActive) {
+                  Alert.alert(
+                    '本地运行环境',
+                    '当前处于本地运行环境待命状态；未执行任务时会在 2 分钟后自动卸载释放内存。',
+                    [
+                      {
+                        text: '切回常规对话',
+                        onPress: () => {
+                          setLocalRuntimeMode(false);
+                          void store.exitLocalRuntimeForCurrent();
+                        },
+                      },
+                      {
+                        text: '运行环境诊断与日志',
+                        onPress: () => store.openSettingsPage('engine'),
+                      },
+                      { text: '取消', style: 'cancel' as const },
+                    ],
+                  );
                 } else {
                   store.openSettingsPage('engine');
                 }
@@ -552,7 +598,18 @@ export function HomeScreen(): React.ReactElement {
           scope="home"
           planModeActive={planMode}
           onExitPlanMode={() => setPlanMode(false)}
-          placeholder={planMode ? '计划模式：描述任务，先调研并制定实施计划…' : '给 Crabstack 发消息…'}
+          localRuntimeActive={localRuntimeMode || runtimeActive}
+          onExitLocalRuntime={() => {
+            setLocalRuntimeMode(false);
+            if (runtimeActive) void store.exitLocalRuntimeForCurrent();
+          }}
+          placeholder={
+            planMode
+              ? '计划模式：描述任务，先调研并制定实施计划…'
+              : localRuntimeMode || runtimeActive
+                ? '本地运行环境：可运行 Python / Node / 终端脚本…'
+                : '给 Crabstack 发消息…'
+          }
           presets={presets}
           activePresetId={state.draftPresetId}
           showPresets={shouldShowComposerPresets(state.engineKind, presets)}

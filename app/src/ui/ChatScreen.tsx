@@ -119,6 +119,7 @@ function selectChatScreenState(state: StoreAppState) {
     attaching: state.attaching,
     approvals: state.approvals,
     links: state.links,
+    sessionPins: state.sessionPins,
     detailLoading: state.detailLoading,
     detailReadOnlyEngine: state.detailReadOnlyEngine,
     lastStreamActivityAt: state.lastStreamActivityAt,
@@ -157,6 +158,7 @@ function chatScreenStateEqual(a: ChatScreenSlice, b: ChatScreenSlice): boolean {
     a.attaching === b.attaching &&
     a.approvals === b.approvals &&
     a.links === b.links &&
+    a.sessionPins === b.sessionPins &&
     a.detailLoading === b.detailLoading &&
     a.detailReadOnlyEngine === b.detailReadOnlyEngine &&
     a.lastStreamActivityAt === b.lastStreamActivityAt &&
@@ -423,9 +425,18 @@ function ChatScreenInner({
       if (ok) void store.openSession(link.id);
     });
   }, [link, foreignEngine, state.engine.mode, session.id]);
-  /** 轻引擎会话 → 完整引擎：交接上下文后就在完整模式里继续，不再只读 */
+  /** 轻引擎会话 → 本地运行环境：延迟注入上下文，不自动重跑上一轮 */
   const continueInFull = React.useCallback((): void => {
-    void store.continueCurrentInFull();
+    void store.continueCurrentInFull(undefined, undefined, { pinFull: true });
+  }, []);
+  const localRuntimeActive =
+    state.engine.link !== 'remote' &&
+    (state.engine.mode === 'full' ||
+      state.engine.mode === 'starting-proot' ||
+      link?.activeSide === 'full' ||
+      state.sessionPins[session.id] === 'full');
+  const exitLocalRuntime = React.useCallback((): void => {
+    void store.exitLocalRuntimeForCurrent();
   }, []);
   // 完整引擎在切 approval policy 时会写一条 user 角色提示，原生完整会话也不显示（I9）
   const turns = React.useMemo(
@@ -1392,6 +1403,10 @@ function ChatScreenInner({
           if (effectivePlanMode || pendingNativePlanApproval) exitPlanMode();
           else void enterPlanMode();
           return;
+        case 'local':
+          if (localRuntimeActive) exitLocalRuntime();
+          else continueInFull();
+          return;
         case 'compact':
           void store.compactSession();
           return;
@@ -1415,7 +1430,7 @@ function ChatScreenInner({
         case 'export':
           Alert.alert('导出会话', '选择导出方式', [
             { text: '分享 Markdown 文本', onPress: shareTranscriptText },
-            { text: '导出 ZIP 包（含会话 JSON）', onPress: exportTranscriptZipNow },
+            { text: '导出 ZIP 包（含会话 JSON 与生成文件）', onPress: exportTranscriptZipNow },
             { text: '取消', style: 'cancel' as const },
           ]);
           return;
@@ -1429,10 +1444,14 @@ function ChatScreenInner({
       }
     },
     [
+      continueInFull,
+      effectivePlanMode,
       enterPlanMode,
+      exitLocalRuntime,
       exitPlanMode,
       exportTranscriptZipNow,
-      planMode,
+      localRuntimeActive,
+      pendingNativePlanApproval,
       shareTranscriptText,
       state.permissions,
     ],
@@ -1508,6 +1527,24 @@ function ChatScreenInner({
         }
         if (parsed.command.disabled) {
           store.setError(parsed.command.hint ?? '这个命令还没开放');
+          return;
+        }
+        if (parsed.command.id === 'local' && parsed.args) {
+          const localArgs = parsed.args;
+          composerRef.current?.setDraft('');
+          Keyboard.dismiss();
+          snapToBottomAfterSend();
+          if (localRuntimeActive && !readOnly) {
+            void store.send(localArgs, { skipRoute: true }).then((sent) => {
+              if (!sent) composerRef.current?.restoreDraftIfEmpty(localArgs);
+            });
+          } else {
+            void store.continueCurrentInFull(localArgs, undefined, { pinFull: true }).then((outcome) => {
+              if (!outcome.ok && outcome.stage === 'before-seed') {
+                composerRef.current?.restoreDraftIfEmpty(localArgs);
+              }
+            });
+          }
           return;
         }
         if (parsed.command.id === 'plan' && parsed.args) {
@@ -1631,6 +1668,7 @@ function ChatScreenInner({
       foreignEngine,
       handleApproveNativePlan,
       link,
+      localRuntimeActive,
       pendingNativePlanApproval,
       readOnly,
       sendPlanPrompt,
@@ -1866,7 +1904,8 @@ function ChatScreenInner({
         <View style={styles.headerRight}>
           {state.engine.mode === 'starting-proot' ||
           state.engine.link === 'remote' ||
-          state.engine.mode === 'full' ? (
+          state.engine.mode === 'full' ||
+          link?.activeSide === 'full' ? (
             <EngineBadge
               kind="remote"
               label={
@@ -1896,7 +1935,7 @@ function ChatScreenInner({
                         onPress: () => void store.retryPendingReturn(link.id),
                       },
                       {
-                        text: '管理本地运行环境',
+                        text: '运行环境诊断与日志',
                         onPress: () => store.openSettingsPage('engine'),
                       },
                       { text: '取消', style: 'cancel' as const },
@@ -1904,7 +1943,25 @@ function ChatScreenInner({
                   );
                   return;
                 }
-                store.openSettingsPage('engine');
+                if (state.engine.mode === 'starting-proot') {
+                  store.openSettingsPage('engine');
+                  return;
+                }
+                Alert.alert(
+                  '本地运行环境',
+                  '当前会话正在使用本地 Linux / Python 运行环境。切回常规对话会自动保留本会话内容，空闲 2 分钟后自动卸载释放内存。',
+                  [
+                    {
+                      text: '切回常规对话',
+                      onPress: () => void store.exitLocalRuntimeForCurrent(),
+                    },
+                    {
+                      text: '运行环境诊断与日志',
+                      onPress: () => store.openSettingsPage('engine'),
+                    },
+                    { text: '取消', style: 'cancel' as const },
+                  ],
+                );
               }}
             />
           ) : null}
@@ -2243,6 +2300,8 @@ function ChatScreenInner({
           scope="chat"
           planModeActive={effectivePlanMode || Boolean(pendingNativePlanApproval)}
           onExitPlanMode={exitPlanMode}
+          localRuntimeActive={localRuntimeActive}
+          onExitLocalRuntime={exitLocalRuntime}
           petAvoidBottom={showJump ? 54 : 0}
           focusSignal={state.composerFocusNonce}
           focusActive={state.view === 'main'}

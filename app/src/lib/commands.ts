@@ -4,7 +4,7 @@
  * 参考 DSH 的命令面板：命令、标题、一句说明；客户端动作优先，
  * 需要宿主能力的再走 store。技能/插件最后做，所以 /skill 先标 disabled。
  */
-export type CommandId = 'plan' | 'compact' | 'model' | 'permission' | 'export' | 'skill';
+export type CommandId = 'plan' | 'local' | 'compact' | 'model' | 'permission' | 'export' | 'skill';
 
 export interface CommandDef {
   id: CommandId;
@@ -28,6 +28,14 @@ export const COMMANDS: CommandDef[] = [
     title: '计划模式',
     description: '只出计划，不执行工具；确认后再开始',
     keywords: ['计划', 'planmode'],
+    homeSupported: true,
+  },
+  {
+    id: 'local',
+    name: 'local',
+    title: '本地运行环境',
+    description: '启用或退出本地 Linux/Python 运行环境（不自动执行）',
+    keywords: ['本地', '环境', '终端', 'python', '完整', 'local'],
     homeSupported: true,
   },
   {

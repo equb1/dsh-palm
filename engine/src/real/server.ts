@@ -254,7 +254,7 @@ interface StoredVaultEntry {
   key: string;
   updatedAt: number;
   size: number;
-  engine: 'light' | 'full' | 'meta';
+  engine: 'light' | 'full' | 'meta' | 'workspace';
   title?: string;
 }
 
@@ -265,9 +265,12 @@ function sanitizeVaultDeviceId(raw: string): string {
 
 function resolveVaultFilePath(filesDir: string, key: string): string | null {
   const raw = String(key ?? '').replace(/\\/g, '/');
-  if (!raw || raw.startsWith('/') || raw.length > 180 || raw.includes('..')) return null;
-  if (!/^[A-Za-z0-9][A-Za-z0-9_.\/-]*$/.test(raw)) return null;
-  const target = resolve(filesDir, raw);
+  if (!raw || raw.startsWith('/') || raw.length > 320 || /[\u0000-\u001f\u007f]/.test(raw)) {
+    return null;
+  }
+  const segments = raw.split('/');
+  if (segments.some((seg) => !seg || seg === '.' || seg === '..')) return null;
+  const target = resolve(filesDir, ...segments);
   if (target !== filesDir && !target.startsWith(filesDir + sep)) return null;
   return target;
 }
@@ -3215,7 +3218,7 @@ export async function startRealBridge(options: RealBridgeOptions): Promise<RealB
         encoding: 'utf8' | 'base64';
         content: string;
         updatedAt: number;
-        engine: 'light' | 'full' | 'meta';
+        engine: 'light' | 'full' | 'meta' | 'workspace';
         title?: string;
       }> = [];
 

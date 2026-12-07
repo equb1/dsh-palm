@@ -1,5 +1,5 @@
 import React from 'react';
-import { Alert, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { store, useStore } from './useStore';
 import { fullModuleLeaseCount } from '../state/fullRuntimeModule';
@@ -33,6 +33,7 @@ export function EngineScreen({ onClose }: { onClose: () => void }): React.ReactE
   const styles = useThemedStyles(createStyles);
   const kbScroll = useKeyboardScrollAssist();
   const [batteryOk, setBatteryOk] = React.useState<boolean | null>(null);
+  const [advancedOpen, setAdvancedOpen] = React.useState(false);
 
   const host = state.host;
   const engine = state.engine;
@@ -87,14 +88,15 @@ export function EngineScreen({ onClose }: { onClose: () => void }): React.ReactE
     void (async () => {
       await setHostSafeModeNext(true);
       await store.reclaimProot('manual');
-      await store.switchEngine('full');
+      // 仅重启后台宿主热备，不强行切全局模式，避免返回后普通会话变成只读
+      await store.warmLocalHost();
     })();
   };
 
   const restart = (): void => {
     void (async () => {
       await store.reclaimProot('manual');
-      await store.switchEngine('full');
+      await store.warmLocalHost();
     })();
   };
 
@@ -136,7 +138,7 @@ export function EngineScreen({ onClose }: { onClose: () => void }): React.ReactE
     <View style={styles.root}>
       <View style={styles.header}>
         <IconButton glyph="‹" label="返回设置" onPress={onClose} />
-        <Text style={styles.title}>本地运行环境</Text>
+        <Text style={styles.title}>高级运行环境（诊断）</Text>
         <View style={{ width: 36 }} />
       </View>
 
@@ -314,28 +316,42 @@ export function EngineScreen({ onClose }: { onClose: () => void }): React.ReactE
           </View>
 
           <View style={styles.card}>
-            <Text style={styles.cardTitle}>高级</Text>
-            <Text style={styles.hint}>启动命令（留空用默认：proot 里的 dsh + node 桥）</Text>
-            <TextInput
-              style={styles.input}
-              value={state.hostEngineCmd}
-              onChangeText={(t) => store.setHostCommands(t, state.hostBridgeCmd)}
-              placeholder="引擎命令，例如 sh /data/local/tmp/engine.sh"
-              placeholderTextColor={palette.textFaint}
-              autoCapitalize="none"
-              autoCorrect={false}
-              accessibilityLabel="引擎启动命令"
-            />
-            <TextInput
-              style={styles.input}
-              value={state.hostBridgeCmd}
-              onChangeText={(t) => store.setHostCommands(state.hostEngineCmd, t)}
-              placeholder="桥命令，可用 {token} 和 {port} 占位符"
-              placeholderTextColor={palette.textFaint}
-              autoCapitalize="none"
-              autoCorrect={false}
-              accessibilityLabel="桥启动命令"
-            />
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={advancedOpen ? '收起高级启动参数' : '展开高级启动参数'}
+              onPress={() => setAdvancedOpen((v) => !v)}
+              style={({ pressed }) => [styles.rowTop, pressed && { opacity: 0.7 }]}
+            >
+              <Text style={styles.cardTitle}>高级启动参数（调试用）</Text>
+              <Text style={styles.status}>{advancedOpen ? '收起 ▴' : '展开 ▾'}</Text>
+            </Pressable>
+            {advancedOpen ? (
+              <>
+                <Text style={styles.hint}>启动命令（留空用默认：proot 里的 dsh + node 桥）</Text>
+                <TextInput
+                  style={styles.input}
+                  value={state.hostEngineCmd}
+                  onChangeText={(t) => store.setHostCommands(t, state.hostBridgeCmd)}
+                  placeholder="引擎命令，例如 sh /data/local/tmp/engine.sh"
+                  placeholderTextColor={palette.textFaint}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  accessibilityLabel="引擎启动命令"
+                />
+                <TextInput
+                  style={styles.input}
+                  value={state.hostBridgeCmd}
+                  onChangeText={(t) => store.setHostCommands(state.hostEngineCmd, t)}
+                  placeholder="桥命令，可用 {token} 和 {port} 占位符"
+                  placeholderTextColor={palette.textFaint}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  accessibilityLabel="桥启动命令"
+                />
+              </>
+            ) : (
+              <Text style={styles.hint}>日常使用无需调整；仅在排查自定义宿主路径时展开。</Text>
+            )}
             {!hostAvailable ? (
               <Text style={styles.hint}>当前是 Expo Go / web，起不了本机引擎；需要原生构建的 APK。</Text>
             ) : null}

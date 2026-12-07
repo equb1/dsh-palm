@@ -109,7 +109,7 @@ export function GeneratedFilesSheet({
                   {fallback
                     ? `本会话工具记录未解析到文件，以下是工作区最近文件（${activeCount} 个）`
                     : deletedCount > 0
-                      ? `可用 ${activeCount} 个 · 已删除 ${deletedCount} 个（已用删除线标出）`
+                      ? `可用 ${activeCount} 个 · 缺失 ${deletedCount} 个（可能已清理或来自不含文件的旧版备份）`
                       : `共 ${files.length} 个文件 · 可打开或分享`}
                 </Text>
                 {files.map((file) => {
@@ -133,7 +133,7 @@ export function GeneratedFilesSheet({
                           </Text>
                           {isDeleted ? (
                             <View style={styles.deletedTag}>
-                              <Text style={styles.deletedTagText}>已删除</Text>
+                              <Text style={styles.deletedTagText}>文件缺失</Text>
                             </View>
                           ) : null}
                         </View>

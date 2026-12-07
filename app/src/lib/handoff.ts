@@ -1040,15 +1040,58 @@ export function preferredLinks(links: ConversationLink[]): ConversationLink[] {
 }
 
 /** 清空两边的 seed 用户消息；full 快照里如果还有别的轮次也保留。 */
+/** 延迟注入 Seed 与用户真实新提问之间的固定分隔符（展示与回轻同步时只保留分隔符后的用户原文） */
+export const DEFERRED_SEED_USER_DELIMITER = '\n\n---\n\n以下是用户接续后的最新提问：\n';
+
+/**
+ * 处理带有 handoff seedMarker 的用户回合：
+ * - 若包含延迟注入分隔符，剥离前面的交接上下文，仅保留用户真实发出的新问题；
+ * - 否则视为纯自动交接 seed 回合，返回 null 整条过滤。
+ */
+export function unwrapDeferredSeedTurn(
+  turn: Turn,
+  seedMarker?: string,
+  seedTurnId?: string,
+): Turn | null {
+  if (turn.role !== 'user') return turn;
+  const text = turn.blocks
+    .map((block) => (block.kind === 'text' ? block.text : ''))
+    .join('');
+  const marker = seedMarker?.trim() ?? '';
+  const hasMarker =
+    (Boolean(marker) && text.includes(marker)) ||
+    text.includes('[dsh-handoff:');
+  const delimIdx = text.indexOf(DEFERRED_SEED_USER_DELIMITER);
+  if (hasMarker && delimIdx >= 0) {
+    const userText = text.slice(delimIdx + DEFERRED_SEED_USER_DELIMITER.length).trim();
+    if (!userText) return null;
+    const firstTextBlock = turn.blocks.find((b) => b.kind === 'text');
+    const nonTextBlocks = turn.blocks.filter((b) => b.kind !== 'text');
+    return {
+      ...turn,
+      blocks: [
+        ...nonTextBlocks,
+        {
+          kind: 'text',
+          id: firstTextBlock?.id ?? `${turn.id}:text`,
+          text: userText,
+          done: true,
+        },
+      ],
+    };
+  }
+  if (seedTurnId && turn.id === seedTurnId) return null;
+  if (Boolean(marker) && text.includes(marker)) return null;
+  return turn;
+}
+
 export function stripSeedTurns(turns: Turn[], seedMarker: string, seedTurnId?: string): Turn[] {
-  return turns.filter((turn) => {
-    if (turn.id === seedTurnId) return false;
-    if (turn.role !== 'user') return true;
-    const text = turn.blocks
-      .map((block) => (block.kind === 'text' ? block.text : ''))
-      .join('');
-    return !text.includes(seedMarker);
-  });
+  const out: Turn[] = [];
+  for (const turn of turns) {
+    const cleaned = unwrapDeferredSeedTurn(turn, seedMarker, seedTurnId);
+    if (cleaned) out.push(cleaned);
+  }
+  return out;
 }
 
 /**
@@ -1323,13 +1366,15 @@ export function filterAppendTurns(
   for (const turn of turns) {
     if (!turn) continue;
     if (turn.role !== 'user' && turn.role !== 'assistant') continue;
-    if (options.seedTurnId && turn.id === options.seedTurnId) continue;
+    let normalized = turn;
     if (turn.role === 'user') {
-      const text = turnPlainText(turn);
-      if (seedMarker && text.includes(seedMarker)) continue;
+      const cleaned = unwrapDeferredSeedTurn(turn, seedMarker, options.seedTurnId);
+      if (!cleaned) continue;
+      normalized = cleaned;
+      const text = turnPlainText(normalized);
       if (ENGINE_NOTICE_PATTERN.test(text)) continue;
     }
-    out.push(finalizeAppendTurn(turn));
+    out.push(finalizeAppendTurn(normalized));
   }
   return out;
 }

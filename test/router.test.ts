@@ -13,12 +13,22 @@ describe('预路由 · 规则顺序', () => {
     assert.equal(result.signals.includes('code_exec'), false);
   });
 
-  it('动作词 + 解释器 → 完整引擎', () => {
+  it('动作词 + 解释器 → 本地运行环境；纯教程/问句不误触', () => {
     const result = routeTurn({ text: '帮我运行 python 脚本处理这个表格' });
     assert.equal(result.target, 'full');
     assert.ok(result.signals.includes('code_exec'));
     assert.deepEqual(result.missing, ['python']);
     assert.equal(routeNeedsFullPermission(result.signals), true);
+
+    for (const qa of [
+      '怎么安装 python 环境',
+      '如何用 node 写一个脚本示例',
+      'git rebase 原理和教程介绍一下',
+    ]) {
+      const qaResult = routeTurn({ text: qa });
+      assert.equal(qaResult.target, 'light', qa);
+      assert.equal(qaResult.signals.includes('code_exec'), false, qa);
+    }
   });
 
   it('只有一段代码块、没有动作词 → 轻引擎', () => {
@@ -27,11 +37,11 @@ describe('预路由 · 规则顺序', () => {
     assert.equal(result.signals.includes('code_exec'), false);
   });
 
-  it('后台/锁屏 → 完整引擎', () => {
-    for (const text of ['这个任务要在后台跑', '锁屏后继续运行这个任务', '帮我挂后台']) {
+  it('方案 B：日常提及后台/锁屏/继续运行不再误切本地运行环境', () => {
+    for (const text of ['这个任务要在后台跑', '锁屏后继续运行这个任务', '帮我查一下手机后台耗电']) {
       const result = routeTurn({ text });
-      assert.equal(result.target, 'full', text);
-      assert.ok(result.signals.includes('background'));
+      assert.equal(result.target, 'light', text);
+      assert.equal(result.signals.includes('background'), false, text);
     }
   });
 
@@ -73,10 +83,11 @@ describe('预路由 · 规则顺序', () => {
     assert.equal(read.target, 'light');
   });
 
-  it('pptx 文本请求也走完整引擎', () => {
-    const result = routeTurn({ text: '帮我生成一份产品介绍 pptx' });
-    assert.equal(result.target, 'full');
-    assert.ok(result.signals.includes('office_edit'));
+  it('方案 B：纯文本生成 pptx 或无附件提及修改文档留在常规对话（轻引擎已内置 create_pptx）', () => {
+    const pptxText = routeTurn({ text: '帮我生成一份产品介绍 pptx' });
+    assert.equal(pptxText.target, 'light');
+    const plainEdit = routeTurn({ text: '帮我修改一下文档结构并调整格式' });
+    assert.equal(plainEdit.target, 'light');
   });
 });
 

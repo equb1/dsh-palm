@@ -896,7 +896,7 @@ export interface RequestParams {
       encoding: 'utf8' | 'base64';
       content: string;
       updatedAt: number;
-      engine: 'light' | 'full' | 'meta';
+      engine: 'light' | 'full' | 'meta' | 'workspace';
       title?: string;
     }>;
   };
@@ -978,7 +978,7 @@ export interface RequestResults {
       key: string;
       updatedAt: number;
       size: number;
-      engine: 'light' | 'full' | 'meta';
+      engine: 'light' | 'full' | 'meta' | 'workspace';
       title?: string;
     }>;
   };
@@ -989,7 +989,7 @@ export interface RequestResults {
       encoding: 'utf8' | 'base64';
       content: string;
       updatedAt: number;
-      engine: 'light' | 'full' | 'meta';
+      engine: 'light' | 'full' | 'meta' | 'workspace';
       title?: string;
     }>;
   };

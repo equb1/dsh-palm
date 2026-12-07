@@ -20,6 +20,7 @@ const ATTACHMENT_ITEMS: Array<{
 
 const COMMAND_ICONS: Record<CommandId, BrandIconName> = {
   plan: 'layers',
+  local: 'box',
   compact: 'refresh',
   model: 'sparkles',
   permission: 'shield',
@@ -31,6 +32,7 @@ export function ComposerPlusPanel({
   attaching,
   scope = 'chat',
   planModeActive = false,
+  localRuntimeActive = false,
   canExecuteCommands = true,
   maxHeight,
   onPickAttachment,
@@ -39,6 +41,7 @@ export function ComposerPlusPanel({
   attaching?: boolean;
   scope?: 'home' | 'chat';
   planModeActive?: boolean;
+  localRuntimeActive?: boolean;
   canExecuteCommands?: boolean;
   /** 键盘弹出时由 Composer 传入可用上限，保证底部输入框不被挤出可视区 */
   maxHeight?: number;
@@ -139,7 +142,9 @@ export function ComposerPlusPanel({
           <View style={styles.cmdGrid}>
             {visibleCommands.map((cmd) => {
               const homeBlocked = scope === 'home' && !cmd.homeSupported;
-              const active = cmd.id === 'plan' && planModeActive;
+              const active =
+                (cmd.id === 'plan' && planModeActive) ||
+                (cmd.id === 'local' && localRuntimeActive);
               return (
                 <Pressable
                   key={cmd.id}

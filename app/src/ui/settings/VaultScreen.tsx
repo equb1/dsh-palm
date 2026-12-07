@@ -1,5 +1,5 @@
 import React from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { store, useStore } from '../useStore';
 import { Btn, IconButton, Pill } from '../parts';
@@ -15,7 +15,14 @@ import {
   exportZipBackup,
   pickAndImportZipBackup,
   collectLocalSessions,
+  summarizeLocalWorkspaceFiles,
 } from '../../lib/vaultSync';
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
 
 export function VaultScreen({ onClose }: { onClose: () => void }): React.ReactElement {
   const { palette } = useTheme();
@@ -25,18 +32,24 @@ export function VaultScreen({ onClose }: { onClose: () => void }): React.ReactEl
   const [safUri, setSafUri] = React.useState<string | null>(null);
   const [lastBackupAt, setLastBackupAt] = React.useState<number | null>(null);
   const [localCount, setLocalCount] = React.useState(0);
+  const [workspaceFilesCount, setWorkspaceFilesCount] = React.useState(0);
+  const [workspaceBytes, setWorkspaceBytes] = React.useState(0);
+  const [includeWorkspaceFiles, setIncludeWorkspaceFiles] = React.useState(true);
   const [busy, setBusy] = React.useState(false);
   const [msg, setMsg] = React.useState<string | null>(null);
 
   const reloadStats = React.useCallback(async () => {
-    const [uri, at, sessions] = await Promise.all([
+    const [uri, at, sessions, wsSummary] = await Promise.all([
       getVaultSafUri(),
       getLastVaultBackupAt(),
       collectLocalSessions(),
+      summarizeLocalWorkspaceFiles(),
     ]);
     setSafUri(uri);
     setLastBackupAt(at);
     setLocalCount(Object.keys(sessions).length);
+    setWorkspaceFilesCount(wsSummary.fileCount);
+    setWorkspaceBytes(wsSummary.totalBytes);
   }, []);
 
   React.useEffect(() => {
@@ -73,10 +86,17 @@ export function VaultScreen({ onClose }: { onClose: () => void }): React.ReactEl
     setBusy(true);
     setMsg('正在全量校对并增量镜像到外部持久化目录…');
     try {
-      const res = await syncBackupToSaf({ onlyDirty: false, meta: store.exportVaultMeta() });
+      const res = await syncBackupToSaf({
+        onlyDirty: false,
+        meta: store.exportVaultMeta(),
+        includeWorkspaceFiles,
+      });
       await reloadStats();
       if (res.error) setMsg(`备份失败: ${res.error}`);
-      else setMsg(`✅ 已镜像同步 ${res.count} 个会话/元数据条目！卸载重装也不会丢失。`);
+      else {
+        const wsPart = res.workspaceCount ? `（含 ${res.workspaceCount} 个工作区文件）` : '';
+        setMsg(`✅ 已镜像同步 ${res.count} 个条目${wsPart}！卸载重装也不会丢失。`);
+      }
     } finally {
       setBusy(false);
     }
@@ -92,7 +112,8 @@ export function VaultScreen({ onClose }: { onClose: () => void }): React.ReactEl
       } else {
         await store.finishVaultRestore(res.meta);
         await reloadStats();
-        setMsg(`✅ 成功还原 ${res.count} 个历史条目！`);
+        const wsPart = res.workspaceCount ? `与 ${res.workspaceCount} 个生成文件` : '';
+        setMsg(`✅ 成功还原 ${res.count} 个历史会话条目${wsPart}！`);
       }
     } finally {
       setBusy(false);
@@ -101,12 +122,29 @@ export function VaultScreen({ onClose }: { onClose: () => void }): React.ReactEl
 
   const handleExportZip = async () => {
     setBusy(true);
-    setMsg('正在打包并导出 ZIP 备份…');
+    setMsg(
+      includeWorkspaceFiles
+        ? '正在打包会话与生成文件为 ZIP 备份…'
+        : '正在打包会话记录为 ZIP 备份…',
+    );
     try {
-      const res = await exportZipBackup(store.exportVaultMeta());
+      const res = await exportZipBackup(store.exportVaultMeta(), { includeWorkspaceFiles });
       await reloadStats();
-      if (res.error) setMsg(`导出失败: ${res.error}`);
-      else setMsg('✅ 备份包已生成并唤起系统保存/分享！');
+      if (res.error) {
+        setMsg(`导出失败: ${res.error}`);
+      } else {
+        const wsPart =
+          typeof res.workspaceCount === 'number' && res.workspaceCount > 0
+            ? `、${res.workspaceCount} 个工作区文件`
+            : '';
+        const skipPart =
+          typeof res.skippedWorkspaceCount === 'number' && res.skippedWorkspaceCount > 0
+            ? `（跳过 ${res.skippedWorkspaceCount} 个超大/超预算文件）`
+            : '';
+        setMsg(
+          `✅ 备份包已生成（${res.sessionCount ?? localCount} 条会话${wsPart}）${skipPart}，并唤起系统保存/分享！`,
+        );
+      }
     } finally {
       setBusy(false);
     }
@@ -124,7 +162,12 @@ export function VaultScreen({ onClose }: { onClose: () => void }): React.ReactEl
       } else {
         await store.finishVaultRestore(res.meta);
         await reloadStats();
-        setMsg(`✅ 成功从 .zip 备份包还原 ${res.count} 个历史条目！`);
+        const wsPart = res.workspaceCount ? `与 ${res.workspaceCount} 个工作区文件` : '';
+        const skipPart =
+          res.skippedWorkspaceCount && res.skippedWorkspaceCount > 0
+            ? `（原备份中有 ${res.skippedWorkspaceCount} 个超大文件未打包）`
+            : '';
+        setMsg(`✅ 成功从 .zip 备份包还原 ${res.count} 个历史会话条目${wsPart}${skipPart}！`);
       }
     } finally {
       setBusy(false);
@@ -192,7 +235,7 @@ export function VaultScreen({ onClose }: { onClose: () => void }): React.ReactEl
 
             <Text style={styles.hint}>
               授权一个公共目录（如手机 Documents/CrabstackVault）。绑定后每次对话结束、改名或删除，
-              都会自动增量备份全部本地会话，卸载重装后选回该目录即可一键还原。
+              都会自动增量备份本地会话及关联生成文件，卸载重装后选回该目录即可一键还原。
             </Text>
 
             <View style={styles.actions}>
@@ -244,8 +287,42 @@ export function VaultScreen({ onClose }: { onClose: () => void }): React.ReactEl
             </View>
 
             <Text style={styles.hint}>
-              完整打包全部本地会话及置顶/文件夹配置为 .zip；重装或换手机时可直接导入还原。
+              完整打包本地会话、置顶/文件夹配置及工作区生成文件为 .zip（单文件 ≤ 15 MB、总计 ≤ 60 MB）；
+              重装或换手机时可直接导入还原，聊天里的文档超链接也能正常打开。
             </Text>
+
+            <Pressable
+              accessibilityRole="switch"
+              accessibilityState={{ checked: includeWorkspaceFiles }}
+              accessibilityLabel="包含会话生成的文件"
+              disabled={busy}
+              onPress={() => setIncludeWorkspaceFiles((v) => !v)}
+              style={({ pressed }) => [styles.toggleRow, pressed && { opacity: 0.75 }]}
+            >
+              <View style={{ flex: 1 }}>
+                <Text style={styles.toggleTitle}>包含会话生成的文件</Text>
+                <Text style={styles.toggleSub}>
+                  {workspaceFilesCount > 0
+                    ? `当前可打包 ${workspaceFilesCount} 个工作区文件（约 ${formatBytes(workspaceBytes)}）`
+                    : '当前工作区暂无可打包产物文件'}
+                </Text>
+              </View>
+              <View
+                style={[
+                  styles.togglePill,
+                  includeWorkspaceFiles && { backgroundColor: palette.blueSoft, borderColor: palette.blue },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.togglePillText,
+                    includeWorkspaceFiles && { color: palette.blue },
+                  ]}
+                >
+                  {includeWorkspaceFiles ? '已开启' : '仅会话'}
+                </Text>
+              </View>
+            </Pressable>
 
             <View style={styles.btnRow}>
               <Btn
@@ -395,5 +472,40 @@ const createStyles = (t: Theme) =>
     btnRow: {
       flexDirection: 'row',
       gap: space.sm,
+    },
+    toggleRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: space.sm,
+      paddingHorizontal: space.sm,
+      paddingVertical: 10,
+      borderRadius: radius.md,
+      backgroundColor: t.palette.glass,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: t.palette.border,
+    },
+    toggleTitle: {
+      fontSize: 13.5,
+      fontWeight: '600',
+      color: t.palette.text,
+    },
+    toggleSub: {
+      fontSize: 11.5,
+      color: t.palette.textFaint,
+      marginTop: 2,
+    },
+    togglePill: {
+      paddingHorizontal: 10,
+      paddingVertical: 4,
+      borderRadius: radius.pill,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: t.palette.borderStrong,
+      backgroundColor: t.palette.bg,
+    },
+    togglePillText: {
+      fontSize: 11.5,
+      fontWeight: '600',
+      color: t.palette.textDim,
     },
   });
