@@ -120,7 +120,61 @@ export function extractThinkingFirstLine(text: string, maxChars = 120): string {
   return '';
 }
 
-/** 静谧语义思考卡片的最小换句间隔（毫秒），让眼睛能从容扫读而不是被狂滚字流轰炸 */
+/** 实时单行思考：同行续写原地延伸节流（毫秒），兼顾短思考即时响应与 60fps 零卡顿 */
+export const THINKING_LIVE_EXTEND_INTERVAL_MS = 90;
+
+/** 实时单行思考：切到全新思路/新句时的最小间隔（毫秒），让眼睛从容扫读不眼花 */
+export const THINKING_LIVE_SWAP_INTERVAL_MS = 360;
+
+/**
+ * 从实时推理流中提取「单行原地实时摘要」：
+ * - 剥离 Markdown 修饰符与末尾孤立星号；
+ * - 优先取当前尾部最新有效行；刚换行且不足 4 字时暂留上一行，避免 1 字闪烁；
+ * - 单行超长时自动切到当前正在写的最新语义句，保证长思考持续跟进最新思路。
+ */
+export function extractLiveThinkingLine(text: string, maxChars = 72): string {
+  const tail = String(text ?? '')
+    .slice(-800)
+    .replace(/\r\n?/g, '\n')
+    .trim();
+  if (!tail) return '';
+
+  const lines = tail
+    .split('\n')
+    .map((line) =>
+      line
+        .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+        .replace(/\*$/g, '')
+        .replace(/^\s*(?:[-*+•]|#{1,6}|>|\d+[.)、])\s*/g, '')
+        .replace(/[`*_]+/g, '')
+        .replace(/\s+/g, ' ')
+        .trim(),
+    )
+    .filter(Boolean);
+
+  if (lines.length === 0) return '';
+
+  let chosen = lines[lines.length - 1]!;
+  if (chosen.length < 4 && lines.length >= 2) {
+    chosen = lines[lines.length - 2]!;
+  }
+
+  // 若单行累计过多句子（无换行连续推理），自动跟进当前最新一句，避免被开头锁死
+  if (chosen.length > maxChars) {
+    const clauses = chosen
+      .split(/(?<=[。！？；.!?;])\s*/)
+      .map((c) => c.trim())
+      .filter(Boolean);
+    if (clauses.length >= 2) {
+      const lastClause = clauses[clauses.length - 1]!;
+      chosen = lastClause.length >= 6 ? lastClause : clauses[clauses.length - 2]!;
+    }
+  }
+
+  return chosen.length > maxChars ? `${chosen.slice(0, maxChars - 1).trimEnd()}…` : chosen;
+}
+
+/** 静谧语义思考卡片的最小换句间隔（毫秒，保留导出兼容历史单测） */
 export const THINKING_CALM_INTERVAL_MS = 900;
 
 export interface CalmThinkingSnippet {

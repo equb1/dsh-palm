@@ -38,7 +38,12 @@ import {
 } from '../app/src/lib/chatJumpCore';
 import { buildMemoryInjectionBlock, wrapUserTextWithMemory } from '../app/src/lib/memoryCore';
 import { shouldExitVoiceModeForDraft } from '../app/src/ui/composerFocusLogic';
-import { extractCalmThinkingSnippet } from '../app/src/ui/chat/thinkingTickerLogic';
+import {
+  extractCalmThinkingSnippet,
+  extractLiveThinkingLine,
+  THINKING_LIVE_EXTEND_INTERVAL_MS,
+  THINKING_LIVE_SWAP_INTERVAL_MS,
+} from '../app/src/ui/chat/thinkingTickerLogic';
 import { FLUID_INK_FADE_DURATION_MS, snapPhraseRevealIndex } from '../app/src/ui/streaming/reveal';
 import type { Turn } from '../app/src/protocol';
 
@@ -284,7 +289,35 @@ describe('输入面板、静谧思考卡片、词组流体正文与折叠复原�
     assert.equal(en.slice(6, nextEn).trim(), 'streaming');
   });
 
-  it('静态守卫：+ 面板走 BottomSheet 且收键盘，TurnView 折叠使用 unmountOnCollapse + rAF 锁帧', async () => {
+  it('extractLiveThinkingLine 支持短思考实时延伸、换行防闪与单行长推理跟进最新句', () => {
+    assert.ok(THINKING_LIVE_EXTEND_INTERVAL_MS <= 120);
+    assert.ok(THINKING_LIVE_SWAP_INTERVAL_MS >= 300 && THINKING_LIVE_SWAP_INTERVAL_MS <= 500);
+
+    // 短思考首词与续写都能直接呈现，绝不卡死在 2 字
+    assert.equal(extractLiveThinkingLine('信息'), '信息');
+    assert.equal(
+      extractLiveThinkingLine('信息很完整，我现在整理成结构化 Word 文档。'),
+      '信息很完整，我现在整理成结构化 Word 文档。',
+    );
+
+    // 刚换行但新行不足 4 字时暂留上一句，避免 1 字闪烁
+    assert.equal(
+      extractLiveThinkingLine('**分析目录结构**\n先检查工作区里的文档内容。\n接'),
+      '先检查工作区里的文档内容。',
+    );
+    assert.equal(
+      extractLiveThinkingLine('**分析目录结构**\n先检查工作区里的文档内容。\n接下来生成表格'),
+      '接下来生成表格',
+    );
+
+    // 无换行单行长段落自动推进到当前最新一句
+    const longOneLine =
+      '首先搜索关于悲惨世界原著与音乐剧的核心背景资料，梳理主要人物脉络和经典章节。然后把搜到的信息按时间线整理成清晰的分节结构，准备生成最终文档。';
+    const live = extractLiveThinkingLine(longOneLine, 50);
+    assert.ok(live.includes('准备生成最终文档'), `应推进到最新一句，实际: ${live}`);
+  });
+
+  it('静态守卫：单行实时思考无弹出卡片、工具行无蓝色底块、时间线居中对齐且审批态隐藏底部心跳', async () => {
     const plusSrc = await readFile(join(ROOT, 'app/src/ui/ComposerPlusPanel.tsx'), 'utf8');
     const composerSrc = await readFile(join(ROOT, 'app/src/ui/Composer.tsx'), 'utf8');
     const turnViewSrc = await readFile(join(ROOT, 'app/src/ui/chat/TurnView.tsx'), 'utf8');
@@ -294,5 +327,12 @@ describe('输入面板、静谧思考卡片、词组流体正文与折叠复原�
     assert.match(composerSrc, /if \(!focusActive\)\s*\{\s*setPlusOpen\(false\)/);
     assert.match(turnViewSrc, /unmountOnCollapse:\s*true/);
     assert.match(turnViewSrc, /collapseRafRef\.current\s*=\s*requestAnimationFrame/);
+    assert.doesNotMatch(turnViewSrc, /toolRowActiveBg/);
+    assert.doesNotMatch(turnViewSrc, /calmThinkingCard/);
+    assert.doesNotMatch(turnViewSrc, /ThinkingFluidWindow/);
+    assert.match(turnViewSrc, /extractLiveThinkingLine/);
+    assert.match(turnViewSrc, /stepIconSlot/);
+    assert.match(turnViewSrc, /stepRailWrap/);
+    assert.match(turnViewSrc, /suppressed=\{hasPendingPrompt\}/);
   });
 });
