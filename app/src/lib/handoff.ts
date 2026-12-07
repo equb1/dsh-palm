@@ -9,6 +9,8 @@
  * 真正的副作用（启 proot、建会话、发 seed、回滚）在 store.ts。
  */
 import { HANDOFF_REPLAY_SCHEMA } from '../protocol';
+import { MEMORY_CONTEXT_MARKER, stripMemoryPrefixFromText } from './memoryCore';
+import { SKILL_CONTEXT_MARKER_PREFIX, stripSkillPrefixFromText } from './skillsCore';
 import type {
   Block,
   FileRef,
@@ -1054,7 +1056,7 @@ export function unwrapDeferredSeedTurn(
   seedTurnId?: string,
 ): Turn | null {
   if (turn.role !== 'user') return turn;
-  const text = turn.blocks
+  let text = turn.blocks
     .map((block) => (block.kind === 'text' ? block.text : ''))
     .join('');
   const marker = seedMarker?.trim() ?? '';
@@ -1062,27 +1064,47 @@ export function unwrapDeferredSeedTurn(
     (Boolean(marker) && text.includes(marker)) ||
     text.includes('[dsh-handoff:');
   const delimIdx = text.indexOf(DEFERRED_SEED_USER_DELIMITER);
+  let rewritten = false;
+
   if (hasMarker && delimIdx >= 0) {
-    const userText = text.slice(delimIdx + DEFERRED_SEED_USER_DELIMITER.length).trim();
-    if (!userText) return null;
-    const firstTextBlock = turn.blocks.find((b) => b.kind === 'text');
-    const nonTextBlocks = turn.blocks.filter((b) => b.kind !== 'text');
-    return {
-      ...turn,
-      blocks: [
-        ...nonTextBlocks,
-        {
-          kind: 'text',
-          id: firstTextBlock?.id ?? `${turn.id}:text`,
-          text: userText,
-          done: true,
-        },
-      ],
-    };
+    text = text.slice(delimIdx + DEFERRED_SEED_USER_DELIMITER.length).trim();
+    if (!text) return null;
+    rewritten = true;
+  } else {
+    if (seedTurnId && turn.id === seedTurnId) return null;
+    if (Boolean(marker) && text.includes(marker)) return null;
   }
-  if (seedTurnId && turn.id === seedTurnId) return null;
-  if (Boolean(marker) && text.includes(marker)) return null;
-  return turn;
+
+  if (text.includes(MEMORY_CONTEXT_MARKER)) {
+    const stripped = stripMemoryPrefixFromText(text);
+    if (stripped !== text) {
+      text = stripped;
+      rewritten = true;
+    }
+  }
+  if (text.includes(SKILL_CONTEXT_MARKER_PREFIX)) {
+    const skillParsed = stripSkillPrefixFromText(text);
+    if (skillParsed) {
+      text = skillParsed.displayText;
+      rewritten = true;
+    }
+  }
+
+  if (!rewritten) return turn;
+  const firstTextBlock = turn.blocks.find((b) => b.kind === 'text');
+  const nonTextBlocks = turn.blocks.filter((b) => b.kind !== 'text');
+  return {
+    ...turn,
+    blocks: [
+      ...nonTextBlocks,
+      {
+        kind: 'text',
+        id: firstTextBlock?.id ?? `${turn.id}:text`,
+        text,
+        done: true,
+      },
+    ],
+  };
 }
 
 export function stripSeedTurns(turns: Turn[], seedMarker: string, seedTurnId?: string): Turn[] {
@@ -1092,6 +1114,26 @@ export function stripSeedTurns(turns: Turn[], seedMarker: string, seedTurnId?: s
     if (cleaned) out.push(cleaned);
   }
   return out;
+}
+
+/** 展示层统一剥离记忆前缀与技能指令前缀（普通会话重新打开时也保持干净气泡） */
+export function unwrapDisplayTurns(turns: Turn[]): Turn[] {
+  let changed = false;
+  const out: Turn[] = [];
+  for (const turn of turns) {
+    if (turn.role !== 'user') {
+      out.push(turn);
+      continue;
+    }
+    const cleaned = unwrapDeferredSeedTurn(turn);
+    if (!cleaned) {
+      changed = true;
+      continue;
+    }
+    if (cleaned !== turn) changed = true;
+    out.push(cleaned);
+  }
+  return changed ? out : turns;
 }
 
 /**

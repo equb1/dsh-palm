@@ -28,7 +28,9 @@ import { VoiceFeedbackCard } from './components/VoiceFeedbackCard';
 import { useStackPressRetentionOffset } from './components/ScreenStack';
 import { SessionDrawer } from './SessionDrawer';
 import { ModelSheet } from './ModelSheet';
+import { SkillPickerSheet } from './SkillPickerSheet';
 import { Composer } from './Composer';
+import { findMatchingSkill } from '../lib/skillsCore';
 import { shouldShowComposerPresets } from './composerPresets';
 import { SmoothKeyboardAvoid } from './SmoothKeyboardAvoid';
 import { modelReadiness } from '../lib/readiness';
@@ -97,6 +99,7 @@ export function HomeScreen(): React.ReactElement {
   const [draft, setDraft] = React.useState('');
   const [planMode, setPlanMode] = React.useState(false);
   const [localRuntimeMode, setLocalRuntimeMode] = React.useState(false);
+  const [skillSheetOpen, setSkillSheetOpen] = React.useState(false);
   const [capabilityPage, setCapabilityPage] = React.useState(0);
   const [activeCapabilityId, setActiveCapabilityId] = React.useState<string | null>(null);
   const [localFocusNonce, setLocalFocusNonce] = React.useState(0);
@@ -297,9 +300,11 @@ export function HomeScreen(): React.ReactElement {
       case 'permission':
         store.setError('请点输入框上方的权限胶囊切换权限');
         return;
+      case 'skill':
+        setSkillSheetOpen(true);
+        return;
       case 'compact':
       case 'export':
-      case 'skill':
         store.setError(command.hint ?? HOME_COMMAND_HINT);
         return;
     }
@@ -312,6 +317,29 @@ export function HomeScreen(): React.ReactElement {
     Keyboard.dismiss();
     const parsed = parseSlashCommand(text);
     if (parsed) {
+      if (parsed.command.id === 'skill') {
+        if (!parsed.args) {
+          if (typeof overrideText !== 'string') setDraft('');
+          setSkillSheetOpen(true);
+          return;
+        }
+        const [firstToken, ...restTokens] = parsed.args.split(/\s+/);
+        const matched =
+          findMatchingSkill(state.skills, firstToken ?? '') ??
+          findMatchingSkill(state.skills, parsed.args);
+        if (matched) {
+          const rest =
+            matched === findMatchingSkill(state.skills, firstToken ?? '')
+              ? restTokens.join(' ').trim()
+              : '';
+          if (typeof overrideText !== 'string') setDraft('');
+          void store.runSkill(matched, rest);
+          return;
+        }
+        if (typeof overrideText !== 'string') setDraft('');
+        setSkillSheetOpen(true);
+        return;
+      }
       if (parsed.command.id === 'local' && parsed.args) {
         const localArgs = parsed.args;
         void store
@@ -567,6 +595,57 @@ export function HomeScreen(): React.ReactElement {
                       </Pressable>
                     ) : null}
                   </View>
+
+                  {(() => {
+                    const pinnedSkills = state.skills.filter((s) => s.pinnedHome);
+                    if (pinnedSkills.length === 0) return null;
+                    return (
+                      <View style={styles.pinnedSkillsBlock}>
+                        <View style={styles.pinnedSkillsHead}>
+                          <Text style={styles.pinnedSkillsTitle}>我的技能</Text>
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel="打开全部技能"
+                            onPress={() => {
+                              Keyboard.dismiss();
+                              setSkillSheetOpen(true);
+                            }}
+                          >
+                            <Text style={styles.pinnedSkillsMore}>全部 /skill</Text>
+                          </Pressable>
+                        </View>
+                        <ScrollView
+                          horizontal
+                          showsHorizontalScrollIndicator={false}
+                          contentContainerStyle={styles.pinnedSkillsRow}
+                          keyboardShouldPersistTaps="handled"
+                        >
+                          {pinnedSkills.map((sk) => (
+                            <Pressable
+                              key={sk.slug}
+                              accessibilityRole="button"
+                              accessibilityLabel={`运行技能 ${sk.title}`}
+                              onPress={() => {
+                                Keyboard.dismiss();
+                                store.runSkill(sk, draft.trim());
+                                setDraft('');
+                              }}
+                              style={({ pressed }) => [
+                                styles.pinnedSkillChip,
+                                pressed && styles.pressed,
+                              ]}
+                            >
+                              <Text style={styles.pinnedSkillSlash}>/</Text>
+                              <Text numberOfLines={1} style={styles.pinnedSkillTitle}>
+                                {sk.title}
+                              </Text>
+                              {sk.script ? <Text style={styles.pinnedSkillPy}>Py</Text> : null}
+                            </Pressable>
+                          ))}
+                        </ScrollView>
+                      </View>
+                    );
+                  })()}
                 </View>
               )}
 
@@ -655,6 +734,15 @@ export function HomeScreen(): React.ReactElement {
         progress={drawerAnim}
       />
       <ModelSheet />
+      <SkillPickerSheet
+        visible={skillSheetOpen}
+        skills={state.skills}
+        onClose={() => setSkillSheetOpen(false)}
+        onRunSkill={(skill, extraInput) => {
+          void store.runSkill(skill, extraInput);
+        }}
+        onManageSkills={() => store.openSettingsPage('skills')}
+      />
     </View>
   );
 }
@@ -825,6 +913,64 @@ const createStyles = ({ palette: c, resolved }: Theme) =>
       backgroundColor: c.glassStrong,
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: c.border,
+    },
+    pinnedSkillsBlock: {
+      gap: 8,
+      marginTop: 4,
+    },
+    pinnedSkillsHead: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+    },
+    pinnedSkillsTitle: {
+      color: c.textFaint,
+      fontSize: 12,
+      fontWeight: '600',
+    },
+    pinnedSkillsMore: {
+      color: c.blue,
+      fontSize: 12,
+      fontWeight: '600',
+    },
+    pinnedSkillsRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      paddingRight: 8,
+    },
+    pinnedSkillChip: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 5,
+      paddingHorizontal: 12,
+      paddingVertical: 8,
+      borderRadius: radius.pill,
+      backgroundColor: c.glass,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: c.border,
+      maxWidth: 180,
+    },
+    pinnedSkillSlash: {
+      color: c.blue,
+      fontSize: 13,
+      fontWeight: '700',
+    },
+    pinnedSkillTitle: {
+      color: c.text,
+      fontSize: 13,
+      fontWeight: '500',
+      flexShrink: 1,
+    },
+    pinnedSkillPy: {
+      color: c.gold,
+      fontSize: 10,
+      fontWeight: '700',
+      paddingHorizontal: 5,
+      paddingVertical: 1,
+      borderRadius: radius.pill,
+      backgroundColor: c.goldSoft,
+      overflow: 'hidden',
     },
     swapLabel: {
       color: c.textDim,

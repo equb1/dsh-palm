@@ -55,6 +55,9 @@ import { ProvidersScreen } from './settings/ProvidersScreen';
 import { VoiceSettingsScreen } from './settings/VoiceSettingsScreen';
 import { ThemeScreen } from './settings/ThemeScreen';
 import { UpdateScreen } from './settings/UpdateScreen';
+import { MemoryScreen } from './settings/MemoryScreen';
+import { SkillsScreen } from './settings/SkillsScreen';
+import { McpScreen } from './settings/McpScreen';
 import { SettingsGroup, type SettingsRow } from './settings/SettingsTile';
 import { ScreenStack } from './components/ScreenStack';
 import { deepSeekVoiceLabel } from '../engine/light/speech';
@@ -70,6 +73,9 @@ type SettingsRoute =
   | 'engine'
   | 'light'
   | 'vault'
+  | 'memory'
+  | 'skills'
+  | 'mcp'
   | 'theme'
   | 'updates';
 
@@ -328,6 +334,10 @@ export function SettingsScreen(): React.ReactElement {
         ? '云端语音已配置'
         : '系统语音';
 
+  const enabledMemoryCount = state.memory.entries.filter((e) => e.enabled).length;
+  const enabledMcpServers = state.mcpServers.filter((s) => s.enabled);
+  const enabledMcpToolCount = enabledMcpServers.reduce((acc, s) => acc + s.tools.length, 0);
+
   const allGroups: Array<{ key: string; title: string; rows: SettingsRow[] }> = [
     {
       key: 'account-model',
@@ -368,6 +378,48 @@ export function SettingsScreen(): React.ReactElement {
           tone: 'blue',
           hint: '朗读音色（女声/男声）、离线 SenseVoice 与语音转文字',
           onPress: () => setRoute('voice'),
+        },
+      ],
+    },
+    {
+      key: 'agent-extensions',
+      title: '记忆、技能与外部工具',
+      rows: [
+        {
+          id: 'memory',
+          title: '个人长期记忆',
+          value: !state.memory.enabled
+            ? '已暂停'
+            : enabledMemoryCount > 0
+              ? `${enabledMemoryCount} 条生效`
+              : '未添加',
+          icon: '忆',
+          tone: 'violet',
+          hint: '保存于 /workspace/MEMORY.md · 随时可改可删，随备份带走',
+          onPress: () => setRoute('memory'),
+        },
+        {
+          id: 'skills',
+          title: '个人技能库 (/skill)',
+          value: `${state.skills.length} 个技能`,
+          icon: '技',
+          tone: 'green',
+          hint: '一句话新建技能、对话一键沉淀与本地 Python 脚本复用',
+          onPress: () => setRoute('skills'),
+        },
+        {
+          id: 'mcp',
+          title: 'MCP 工具服务',
+          value:
+            enabledMcpToolCount > 0
+              ? `${enabledMcpServers.length} 服务 · ${enabledMcpToolCount} 工具`
+              : state.mcpServers.length > 0
+                ? `${state.mcpServers.length} 个已配置`
+                : '未连接',
+          icon: '联',
+          tone: 'blue',
+          hint: '连接飞书、Notion、GitHub、Home Assistant 或私有 HTTP/SSE MCP',
+          onPress: () => setRoute('mcp'),
         },
       ],
     },
@@ -656,6 +708,12 @@ export function SettingsScreen(): React.ReactElement {
     subScreen = <LabScreen onClose={closeSub} />;
   } else if (subKey === 'vault') {
     subScreen = <VaultScreen onClose={closeSub} />;
+  } else if (subKey === 'memory') {
+    subScreen = <MemoryScreen onClose={closeSub} />;
+  } else if (subKey === 'skills') {
+    subScreen = <SkillsScreen onClose={closeSub} />;
+  } else if (subKey === 'mcp') {
+    subScreen = <McpScreen onClose={closeSub} />;
   } else if (subKey === 'updates') {
     subScreen = <UpdateScreen onClose={closeSub} />;
   }

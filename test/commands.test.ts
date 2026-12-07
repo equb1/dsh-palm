@@ -81,10 +81,11 @@ describe('斜杠命令', () => {
     assert.equal(commandQueryForDraft(''), null);
   });
 
-  it('技能最后做，当前禁用且回车跳过一个禁用项', () => {
+  it('技能命令已解锁且支持首页触发；回车仍跳过禁用项', () => {
     const skill = matchCommands('skill').find((command) => command.id === 'skill');
-    assert.equal(skill?.disabled, true);
-    assert.equal(firstExecutableCommand(matchCommands('skill')), undefined);
+    assert.equal(Boolean(skill?.disabled), false);
+    assert.equal(skill?.homeSupported, true);
+    assert.equal(firstExecutableCommand(matchCommands('skill'))?.id, 'skill');
     // 过滤结果里第一个是禁用项时，回车执行第一个可执行项
     const mixed: CommandDef[] = [
       { id: 'skill', name: 'skill', title: '技能', description: '', disabled: true },

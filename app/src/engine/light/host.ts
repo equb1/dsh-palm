@@ -179,6 +179,8 @@ export interface LightHostOptions {
   onLog?: (message: string) => void;
   /** 测试注入假模型 */
   stream?: typeof streamChat;
+  /** 动态外部工具提供器（如移动端 MCP Client 工具） */
+  getExtraTools?: () => import('./types').AgentTool[];
 }
 
 type Listener = (event: EngineEvent) => void;
@@ -203,10 +205,12 @@ export class LightHost {
   private readonly remoteFileCache = new Map<string, RemoteFileRef>();
   private seq = 0;
   private readonly eventBuffer: EngineEvent[] = [];
+  private extraToolsProvider: (() => import('./types').AgentTool[]) | null = null;
   private closed = false;
 
   constructor(options: LightHostOptions) {
     this.options = options;
+    this.extraToolsProvider = options.getExtraTools ?? null;
     this.now = options.now ?? (() => Date.now());
     this.repo = new SessionRepo(options.dataFs, '/sessions', options.onWarn);
     this.agent = new Agent({
@@ -218,6 +222,7 @@ export class LightHost {
       ...(options.now ? { now: options.now } : {}),
       ...(options.stream ? { stream: options.stream } : {}),
       ...(options.onLog ? { log: options.onLog } : {}),
+      getExtraTools: () => this.extraToolsProvider?.() ?? [],
     });
     this.workspace = {
       id: LIGHT_WORKSPACE_ID,
@@ -255,6 +260,11 @@ export class LightHost {
   }
 
   /* --------------------------- 生命周期 --------------------------- */
+
+  /** 动态更新外部扩展工具提供器（用于移动端 MCP 工具热插拔） */
+  setExtraToolsProvider(provider: (() => import('./types').AgentTool[]) | null): void {
+    this.extraToolsProvider = provider;
+  }
 
   ready(): Promise<void> {
     if (!this.readyPromise) {

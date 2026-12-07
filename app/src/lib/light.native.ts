@@ -32,7 +32,10 @@ const SELF_CHECK_CASES = [
   'rm -rf selftest',
 ];
 
-export async function createLightHost(setup: LightEngineSetup): Promise<LightHost> {
+export async function createLightHost(
+  setup: LightEngineSetup,
+  extra?: { getExtraTools?: () => import('../engine/light/types').AgentTool[] },
+): Promise<LightHost> {
   const startedAt = Date.now();
   const normalized = normalizeSetup(setup);
   const image = imageConfigFrom(normalized);
@@ -71,6 +74,7 @@ export async function createLightHost(setup: LightEngineSetup): Promise<LightHos
       ...(normalized.reasoningEffort ? { reasoningEffort: normalized.reasoningEffort } : {}),
     },
     ...(image ? { image } : {}),
+    ...(extra?.getExtraTools ? { getExtraTools: extra.getExtraTools } : {}),
     hostName: 'Crabstack 快速模式（本机）',
     onWarn: (message) => console.warn('[light]', message),
     onLog: (message) => console.log('[light] ' + message),

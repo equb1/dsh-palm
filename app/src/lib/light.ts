@@ -26,7 +26,10 @@ export interface WorkspaceSelfCheck {
   results: SelfCheckCase[];
 }
 
-export async function createLightHost(_setup: LightEngineSetup): Promise<LightHost> {
+export async function createLightHost(
+  _setup: LightEngineSetup,
+  _extra?: { getExtraTools?: () => import('../engine/light/types').AgentTool[] },
+): Promise<LightHost> {
   throw new Error('快速模式需要 Android / iOS 原生构建（Expo Go 和 web 上没有真实工作区）');
 }
 

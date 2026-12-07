@@ -73,12 +73,10 @@ export const COMMANDS: CommandDef[] = [
   {
     id: 'skill',
     name: 'skill',
-    title: '技能 / 插件',
-    description: '技能市场最后做，本次先占位',
-    keywords: ['技能', '插件', 'skill'],
-    disabled: true,
-    hint: '技能/插件在最后阶段实现',
-    homeSupported: false,
+    title: '个人技能',
+    description: '调用、创建或将当前对话沉淀为可复用技能',
+    keywords: ['技能', '插件', 'skill', '模板', '工作流'],
+    homeSupported: true,
   },
 ];
 

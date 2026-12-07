@@ -29,7 +29,9 @@ import { VoiceFeedbackCard } from './components/VoiceFeedbackCard';
 import { SmoothKeyboardAvoid } from './SmoothKeyboardAvoid';
 import { ModelSheet } from './ModelSheet';
 import { GeneratedFilesSheet } from './GeneratedFilesSheet';
+import { SkillPickerSheet } from './SkillPickerSheet';
 import { SessionMetricsModal } from './chat/SessionMetricsModal';
+import { findMatchingSkill } from '../lib/skillsCore';
 import { TtsSetupModal } from './chat/TtsSetupModal';
 import {
   nextSuppressAutoScrollUntil,
@@ -120,6 +122,7 @@ function selectChatScreenState(state: StoreAppState) {
     approvals: state.approvals,
     links: state.links,
     sessionPins: state.sessionPins,
+    skills: state.skills,
     detailLoading: state.detailLoading,
     detailReadOnlyEngine: state.detailReadOnlyEngine,
     lastStreamActivityAt: state.lastStreamActivityAt,
@@ -159,6 +162,7 @@ function chatScreenStateEqual(a: ChatScreenSlice, b: ChatScreenSlice): boolean {
     a.approvals === b.approvals &&
     a.links === b.links &&
     a.sessionPins === b.sessionPins &&
+    a.skills === b.skills &&
     a.detailLoading === b.detailLoading &&
     a.detailReadOnlyEngine === b.detailReadOnlyEngine &&
     a.lastStreamActivityAt === b.lastStreamActivityAt &&
@@ -308,6 +312,7 @@ function ChatScreenInner({
   }, [session.id]);
   const [showJump, setShowJump] = React.useState(false);
   const [filesOpen, setFilesOpen] = React.useState(false);
+  const [skillSheetOpen, setSkillSheetOpen] = React.useState(false);
   const [sheetFiles, setSheetFiles] = React.useState<GeneratedFile[]>([]);
   const [sheetFallback, setSheetFallback] = React.useState(false);
   const [planMode, setPlanMode] = React.useState(false);
@@ -1435,9 +1440,7 @@ function ChatScreenInner({
           ]);
           return;
         case 'skill':
-          Alert.alert('技能 / 插件', '技能和插件放在最后阶段实现；现在先用模型和内置工具。', [
-            { text: '知道了' },
-          ]);
+          setSkillSheetOpen(true);
           return;
         default:
           return;
@@ -1527,6 +1530,25 @@ function ChatScreenInner({
         }
         if (parsed.command.disabled) {
           store.setError(parsed.command.hint ?? '这个命令还没开放');
+          return;
+        }
+        if (parsed.command.id === 'skill') {
+          composerRef.current?.setDraft('');
+          Keyboard.dismiss();
+          if (!parsed.args) {
+            setSkillSheetOpen(true);
+            return;
+          }
+          const [firstToken, ...restTokens] = parsed.args.split(/\s+/);
+          const byFirst = findMatchingSkill(state.skills, firstToken ?? '');
+          const matched = byFirst ?? findMatchingSkill(state.skills, parsed.args);
+          if (matched) {
+            const rest = byFirst ? restTokens.join(' ').trim() : '';
+            snapToBottomAfterSend();
+            void store.runSkill(matched, rest);
+            return;
+          }
+          setSkillSheetOpen(true);
           return;
         }
         if (parsed.command.id === 'local' && parsed.args) {
@@ -1675,6 +1697,7 @@ function ChatScreenInner({
       snapToBottomAfterSend,
       state.engineKind,
       state.pendingAttachments.length,
+      state.skills,
       timelineMeta.latestPendingPlanTurnId,
       waitingPlanReviewOnly,
     ],
@@ -2189,6 +2212,20 @@ function ChatScreenInner({
           workspaceRoot={workspaceRoot}
           fallback={sheetFallback}
           onClose={() => setFilesOpen(false)}
+        />
+        <SkillPickerSheet
+          visible={skillSheetOpen}
+          skills={state.skills}
+          canDistillCurrent={session.turns.length > 0}
+          onClose={() => setSkillSheetOpen(false)}
+          onRunSkill={(skill, extraInput) => {
+            snapToBottomAfterSend();
+            void store.runSkill(skill, extraInput);
+          }}
+          onDistillCurrent={() => {
+            store.openSkillDistillFromCurrent();
+          }}
+          onManageSkills={() => store.openSettingsPage('skills')}
         />
         <PlanReviewSheet
           visible={

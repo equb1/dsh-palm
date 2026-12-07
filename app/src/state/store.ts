@@ -213,6 +213,46 @@ import {
 } from '../lib/planMode';
 import type { AttachmentEngine, AttachmentKind, IntakeSource } from '../lib/attachments/types';
 import {
+  buildMemoryInjectionBlock,
+  createMemoryEntry,
+  extractCandidateMemoriesFromTurns,
+  MEMORY_CONTEXT_MARKER,
+  upsertMemoryEntries,
+  wrapUserTextWithMemory,
+  type MemoryCandidate,
+  type MemoryCategory,
+  type MemoryState,
+} from '../lib/memoryCore';
+import {
+  loadPersonalMemory,
+  readRawMemoryMarkdown,
+  savePersonalMemory,
+  writeRawMemoryMarkdown,
+} from '../lib/memoryStorage';
+import {
+  BUILTIN_STARTER_SKILLS,
+  buildSkillPrompt,
+  distillSkillFromSession,
+  type PersonalSkill,
+} from '../lib/skillsCore';
+import {
+  deletePersonalSkill,
+  loadPersonalSkills,
+  savePersonalSkill,
+} from '../lib/skillsStorage';
+import {
+  buildMcpAgentTools,
+  mcpCallTool,
+  mcpDiscoverTools,
+  type McpCallResult,
+  type McpServerConfig,
+} from '../lib/mcpCore';
+import {
+  loadMcpServers,
+  removeMcpServer,
+  saveMcpServers,
+} from '../lib/mcpStorage';
+import {
   appendImportIdFor,
   buildHandoff,
   buildReverseSeedText,
@@ -234,6 +274,7 @@ import {
   stripSeedTurns,
   turnDetailToHistory,
   unwrapDeferredSeedTurn,
+  unwrapDisplayTurns,
   upsertConversationLink,
   type ConversationLease,
   type ConversationLeaseState,
@@ -506,8 +547,25 @@ export interface AppState {
   prewarmTier: PrewarmTier;
   /** 轻引擎配置页是否打开（HomeScreen 的「配置轻引擎」入口） */
   lightSetupOpen: boolean;
-  /** 设置页直接落到的二级页（账号 / 模型与 API Key / 语音与朗读 / 本地运行环境 / 轻引擎 / 保管库）；null = 设置首页 */
-  settingsRoute: 'account' | 'credentials' | 'providers' | 'voice' | 'engine' | 'light' | 'vault' | null;
+  /** 设置页直接落到的二级页；null = 设置首页 */
+  settingsRoute:
+    | 'account'
+    | 'credentials'
+    | 'providers'
+    | 'voice'
+    | 'engine'
+    | 'light'
+    | 'vault'
+    | 'memory'
+    | 'skills'
+    | 'mcp'
+    | null;
+  /** Stage 1：个人长期记忆（workspace/MEMORY.md） */
+  memory: MemoryState;
+  /** Stage 1：个人技能库（workspace/skills/<slug>/SKILL.md） */
+  skills: PersonalSkill[];
+  /** Stage 2：移动端 MCP Server 列表 */
+  mcpServers: McpServerConfig[];
   /** 是否从首页/抽屉直达二级设置页；为 true 时返回直接退回首页而非设置主页 */
   settingsDirectEntry: boolean;
   /** 当前详情是另一个引擎的只读副本；null = 可发送 */
@@ -821,6 +879,9 @@ export class Store {
     prewarmTier: initialEngineState.tier,
     lightSetupOpen: false,
     settingsRoute: null,
+    memory: { enabled: true, entries: [] },
+    skills: [...BUILTIN_STARTER_SKILLS],
+    mcpServers: [],
     settingsDirectEntry: false,
     detailReadOnlyEngine: null,
     draftWorkspaceId: null,
@@ -867,6 +928,10 @@ export class Store {
   private readonly pendingRemoteSeeds = new Map<string, string>();
   /** 延迟注入的本地运行环境交接上下文（fullSessionId -> seedText），避免纯切换时自动重跑上一轮 */
   private readonly pendingFullSeeds = new Map<string, string>();
+  /** 已注入过长期记忆前缀的逻辑会话 id，避免同一会话每轮重复注入 */
+  private readonly memoryInjectedSessions = new Set<string>();
+  /** 从聊天页一键沉淀技能跳转 SkillsScreen 时暂存的草稿 */
+  private pendingSkillDraft: PersonalSkill | null = null;
   private autoBackupTimer: ReturnType<typeof setTimeout> | null = null;
   private lastEventSeq = 0;
   private lastProgressPushAt = 0;
@@ -2480,8 +2545,12 @@ export class Store {
     let client: EngineTransport | null = null;
     try {
       // 优先连接独立 Node 轻守护子进程（pid_<light_node>，天然免疫国产 ROM 对主界面进程的 Cgroup 墓碑冻结）；
-      // 首装尚未解压 Node 运行时或处于测试/Web 环境时，零延迟回退进程内 LocalEngineClient 并在后台静默就绪后平滑升级。
-      const daemon = await ensureNativeLightDaemon(JSON.stringify(setup), true);
+      // 若已启用移动端 MCP 外部工具，则走 OTA 可热更新的进程内 LightHost 以实时挂载动态 MCP 工具；
+      // 首装尚未解压 Node 运行时或处于测试/Web 环境时，同样零延迟回退进程内 LocalEngineClient。
+      const useInProcessForMcp = this.hasActiveMcpTools();
+      const daemon = useInProcessForMcp
+        ? null
+        : await ensureNativeLightDaemon(JSON.stringify(setup), true);
       if (daemon?.ok && daemon.wsUrl) {
         const daemonClient = new EngineClient({
           url: daemon.wsUrl,
@@ -2524,11 +2593,14 @@ export class Store {
         this.scheduleLightDaemonUpgrade();
       }
 
-      // 两阶段：进程内轻引擎兜底（首装解压期间或非原生环境），几十毫秒内秒开
-      host = await createLightHost(setup);
+      // 两阶段：进程内轻引擎兜底（首装解压期间、启用 MCP 工具或非原生环境），几十毫秒内秒开
+      host = await createLightHost(setup, {
+        getExtraTools: () => buildMcpAgentTools(this.state.mcpServers),
+      });
       const localClient = new LocalEngineClient(host);
       client = localClient;
       const caps = await localClient.connect();
+      this.lightDaemonWsUrl = null;
       this.client?.close();
       this.lightHost?.close();
       this.lightHost = host;
@@ -3690,7 +3762,9 @@ export class Store {
         }
       }
       const baseTurns = this.state.currentId === id ? (this.state.detail?.turns ?? []) : [];
-      const stableTurns = this.applyResolvedApprovalsToTurns(reconcileTurns(baseTurns, turns));
+      const stableTurns = unwrapDisplayTurns(
+        this.applyResolvedApprovalsToTurns(reconcileTurns(baseTurns, turns)),
+      );
       const nextDetail = { ...session, turns: stableTurns };
       this.recordSessionEngine(id, this.state.engineKind);
       this.rememberDetail(id, nextDetail);
@@ -3912,6 +3986,9 @@ export class Store {
       view: 'settings',
       viewReturn: null,
       settingsRoute: null,
+    memory: { enabled: true, entries: [] },
+    skills: [...BUILTIN_STARTER_SKILLS],
+    mcpServers: [],
       settingsDirectEntry: false,
       error: null,
     });
@@ -4275,6 +4352,9 @@ export class Store {
     this.patch({
       view: 'main',
       settingsRoute: null,
+    memory: { enabled: true, entries: [] },
+    skills: [...BUILTIN_STARTER_SKILLS],
+    mcpServers: [],
       lightSetupOpen: false,
       connectModalOpen: false,
     });
@@ -5249,9 +5329,24 @@ export class Store {
     const pendingTitle = pendingSeed
       ? this.state.sessions.find((s) => s.id === physicalId)?.title
       : undefined;
-    const wireText = pendingSeed
+    let wireText = pendingSeed
       ? `${pendingSeed}${DEFERRED_SEED_USER_DELIMITER}${outgoing}`
       : outgoing;
+    // Stage 1：新会话首轮自动注入个人长期记忆（气泡展示层自动剥离前置上下文，不污染界面）
+    const existingUserTurns = latestDetail.turns.filter((t) => t.role === 'user').length;
+    if (
+      !pendingSeed &&
+      !options.planOnly &&
+      existingUserTurns === 0 &&
+      !this.memoryInjectedSessions.has(currentId) &&
+      !wireText.includes(MEMORY_CONTEXT_MARKER)
+    ) {
+      const memBlock = buildMemoryInjectionBlock(this.state.memory);
+      if (memBlock) {
+        wireText = wrapUserTextWithMemory(memBlock, wireText);
+        this.memoryInjectedSessions.add(currentId);
+      }
+    }
     const running = latestDetail.status === 'running' || latestDetail.status === 'waiting_approval';
     // 附件只传路径引用；文件早已由原生收件落进 workspace/uploads
     const files = stagedList.filter((item) => item.status === 'ready').map(toFileRef);
@@ -6905,6 +7000,7 @@ export class Store {
     if (this.state.engineKind !== 'light') {
       await this.hydrateRestoredLightCacheFromDisk();
     }
+    void this.loadAgentExtensions();
   }
 
   async applyRestoredVaultMeta(meta?: VaultUiMeta): Promise<void> {
@@ -8443,6 +8539,7 @@ export class Store {
 
   private async engineStartInner(): Promise<void> {
     await this.hydrateLocalCache();
+    await this.loadAgentExtensions();
     void ensureNotificationPermission();
     // 没有轻引擎配置、且用户上次选了「先用完整模式」：直接起完整引擎，不再弹配置页
     if (!this.lightSetup) {
@@ -8491,7 +8588,9 @@ export class Store {
    * 首页/抽屉的“去配置”入口：打开设置并直接落在账号 / 模型提供商页。
    * 标记 settingsDirectEntry 为 true，返回时直接退回首页。
    */
-  openSettingsPage(route: 'account' | 'providers' | 'engine' | 'light' | 'vault'): void {
+  openSettingsPage(
+    route: 'account' | 'providers' | 'engine' | 'light' | 'vault' | 'memory' | 'skills' | 'mcp',
+  ): void {
     this.patch({
       view: 'settings',
       viewReturn: null,
@@ -8500,6 +8599,256 @@ export class Store {
       lightSetupOpen: route === 'light',
       error: null,
     });
+  }
+
+  /* ------------------ Stage 1 & 2：长期记忆 / 个人技能 / 移动端 MCP ------------------ */
+
+  hasActiveMcpTools(): boolean {
+    return this.state.mcpServers.some((s) => s.enabled && s.tools.length > 0);
+  }
+
+  /** 启动或 Vault 还原后并行加载 MEMORY.md、技能目录与 MCP 服务配置 */
+  async loadAgentExtensions(): Promise<void> {
+    try {
+      const [memory, skills, mcpServers] = await Promise.all([
+        loadPersonalMemory().catch(() => ({ enabled: true, entries: [] })),
+        loadPersonalSkills().catch(() => [...BUILTIN_STARTER_SKILLS]),
+        loadMcpServers().catch(() => []),
+      ]);
+      this.patch({ memory, skills, mcpServers });
+      this.lightHost?.setExtraToolsProvider(() => buildMcpAgentTools(this.state.mcpServers));
+    } catch {
+      // 扩展加载失败不阻塞主流程
+    }
+  }
+
+  async refreshPersonalMemory(): Promise<MemoryState> {
+    const memory = await loadPersonalMemory().catch(() => this.state.memory);
+    this.patch({ memory });
+    return memory;
+  }
+
+  async setMemoryEnabled(enabled: boolean): Promise<void> {
+    const next: MemoryState = { ...this.state.memory, enabled };
+    this.patch({ memory: next });
+    await savePersonalMemory(next);
+  }
+
+  async addMemoryEntry(category: MemoryCategory, text: string): Promise<boolean> {
+    const entry = createMemoryEntry(category, text);
+    if (!entry) return false;
+    const entries = upsertMemoryEntries(this.state.memory.entries, [
+      { category: entry.category, text: entry.text, enabled: true },
+    ]);
+    const next: MemoryState = { ...this.state.memory, entries };
+    this.patch({ memory: next });
+    await savePersonalMemory(next);
+    this.scheduleAutoVaultBackup();
+    return true;
+  }
+
+  async addMemoryEntries(candidates: MemoryCandidate[]): Promise<number> {
+    const before = this.state.memory.entries.length;
+    const entries = upsertMemoryEntries(this.state.memory.entries, candidates);
+    const added = entries.length - before;
+    if (added <= 0) return 0;
+    const next: MemoryState = { ...this.state.memory, entries };
+    this.patch({ memory: next });
+    await savePersonalMemory(next);
+    this.scheduleAutoVaultBackup();
+    return added;
+  }
+
+  async toggleMemoryEntry(id: string): Promise<void> {
+    const entries = this.state.memory.entries.map((item) =>
+      item.id === id ? { ...item, enabled: !item.enabled, updatedAt: this.now() } : item,
+    );
+    const next: MemoryState = { ...this.state.memory, entries };
+    this.patch({ memory: next });
+    await savePersonalMemory(next);
+    this.scheduleAutoVaultBackup();
+  }
+
+  async updateMemoryEntry(id: string, category: MemoryCategory, text: string): Promise<boolean> {
+    const clean = text.replace(/\s+/g, ' ').trim();
+    if (!clean) return false;
+    const entries = this.state.memory.entries.map((item) =>
+      item.id === id ? { ...item, category, text: clean, updatedAt: this.now() } : item,
+    );
+    const next: MemoryState = { ...this.state.memory, entries };
+    this.patch({ memory: next });
+    await savePersonalMemory(next);
+    this.scheduleAutoVaultBackup();
+    return true;
+  }
+
+  async deleteMemoryEntry(id: string): Promise<void> {
+    const entries = this.state.memory.entries.filter((item) => item.id !== id);
+    const next: MemoryState = { ...this.state.memory, entries };
+    this.patch({ memory: next });
+    await savePersonalMemory(next);
+    this.scheduleAutoVaultBackup();
+  }
+
+  async readRawMemoryMarkdown(): Promise<string> {
+    return readRawMemoryMarkdown();
+  }
+
+  async saveRawMemoryMarkdown(markdown: string): Promise<MemoryState> {
+    const parsed = await writeRawMemoryMarkdown(markdown);
+    this.patch({ memory: parsed });
+    this.scheduleAutoVaultBackup();
+    return parsed;
+  }
+
+  extractMemoryCandidatesFromCurrent(): MemoryCandidate[] {
+    const detail = this.state.detail;
+    if (!detail || detail.turns.length === 0) return [];
+    return extractCandidateMemoriesFromTurns(detail.turns, this.state.memory.entries);
+  }
+
+  async refreshPersonalSkills(): Promise<PersonalSkill[]> {
+    const skills = await loadPersonalSkills().catch(() => this.state.skills);
+    this.patch({ skills });
+    return skills;
+  }
+
+  async savePersonalSkill(skill: PersonalSkill): Promise<PersonalSkill[]> {
+    const skills = await savePersonalSkill(skill);
+    this.patch({ skills });
+    this.scheduleAutoVaultBackup();
+    return skills;
+  }
+
+  async deletePersonalSkill(slug: string): Promise<PersonalSkill[]> {
+    const skills = await deletePersonalSkill(slug);
+    this.patch({ skills });
+    this.scheduleAutoVaultBackup();
+    return skills;
+  }
+
+  async toggleSkillPinnedHome(slug: string): Promise<void> {
+    const target = this.state.skills.find((s) => s.slug === slug);
+    if (!target) return;
+    await this.savePersonalSkill({ ...target, pinnedHome: !target.pinnedHome });
+  }
+
+  distillSkillFromCurrentSession(): PersonalSkill | null {
+    const detail = this.state.detail;
+    if (!detail || detail.turns.length === 0) return null;
+    return distillSkillFromSession(detail);
+  }
+
+  openSkillDistillFromCurrent(): boolean {
+    const draft = this.distillSkillFromCurrentSession();
+    if (!draft) return false;
+    this.pendingSkillDraft = draft;
+    this.openSettingsPage('skills');
+    return true;
+  }
+
+  consumePendingSkillDraft(): PersonalSkill | null {
+    const draft = this.pendingSkillDraft;
+    this.pendingSkillDraft = null;
+    return draft;
+  }
+
+  /** 在当前会话或首页触发一个个人技能（带 Python 脚本的自动路由到本地运行环境） */
+  async runSkill(skill: PersonalSkill, userInput = ''): Promise<boolean> {
+    const { wireText, requiresLocal } = buildSkillPrompt(skill, userInput);
+    if (!this.state.currentId) {
+      return this.startWith(wireText, { ...(requiresLocal ? { forceFull: true } : {}) });
+    }
+    if (requiresLocal && this.state.engine.mode !== 'full') {
+      const outcome = await this.continueCurrentInFull(wireText, undefined, { pinFull: true });
+      return outcome.ok || outcome.stage === 'seed-sent';
+    }
+    return this.send(wireText, { skipRoute: !requiresLocal });
+  }
+
+  async refreshMcpServers(): Promise<McpServerConfig[]> {
+    const mcpServers = await loadMcpServers().catch(() => this.state.mcpServers);
+    this.patch({ mcpServers });
+    this.lightHost?.setExtraToolsProvider(() => buildMcpAgentTools(this.state.mcpServers));
+    return mcpServers;
+  }
+
+  private async ensureMcpToolsAttached(): Promise<void> {
+    if (this.lightHost) {
+      this.lightHost.setExtraToolsProvider(() => buildMcpAgentTools(this.state.mcpServers));
+      return;
+    }
+    // 当前挂在 APK 内置 daemon 上且用户刚启用了 MCP 工具：热切至 OTA 进程内 LightHost 以立即生效
+    if (
+      this.state.engineKind === 'light' &&
+      this.lightDaemonWsUrl &&
+      this.hasActiveMcpTools() &&
+      !this.state.busy
+    ) {
+      await this.connectLightEffect({ force: true });
+    }
+  }
+
+  async upsertMcpServer(server: McpServerConfig): Promise<McpServerConfig[]> {
+    const exists = this.state.mcpServers.some((s) => s.id === server.id);
+    const next = exists
+      ? this.state.mcpServers.map((s) => (s.id === server.id ? server : s))
+      : [server, ...this.state.mcpServers];
+    const saved = await saveMcpServers(next);
+    this.patch({ mcpServers: saved });
+    await this.ensureMcpToolsAttached();
+    return saved;
+  }
+
+  async removeMcpServer(id: string): Promise<McpServerConfig[]> {
+    const saved = await removeMcpServer(id);
+    this.patch({ mcpServers: saved });
+    this.lightHost?.setExtraToolsProvider(() => buildMcpAgentTools(this.state.mcpServers));
+    return saved;
+  }
+
+  async toggleMcpServer(id: string, enabled: boolean): Promise<void> {
+    const target = this.state.mcpServers.find((s) => s.id === id);
+    if (!target) return;
+    await this.upsertMcpServer({ ...target, enabled });
+  }
+
+  async syncMcpServerTools(
+    id: string,
+  ): Promise<{ ok: boolean; count: number; error?: string }> {
+    const target = this.state.mcpServers.find((s) => s.id === id);
+    if (!target) return { ok: false, count: 0, error: '未找到该 MCP 服务' };
+    try {
+      const tools = await mcpDiscoverTools(target);
+      const updated: McpServerConfig = {
+        ...target,
+        tools,
+        lastStatus: 'ok',
+        lastSyncedAt: this.now(),
+      };
+      delete updated.lastError;
+      await this.upsertMcpServer(updated);
+      return { ok: true, count: tools.length };
+    } catch (err) {
+      const error = err instanceof Error ? err.message : String(err);
+      await this.upsertMcpServer({
+        ...target,
+        lastStatus: 'error',
+        lastError: error,
+        lastSyncedAt: this.now(),
+      });
+      return { ok: false, count: target.tools.length, error };
+    }
+  }
+
+  async testCallMcpTool(
+    serverId: string,
+    toolName: string,
+    args: Record<string, unknown>,
+  ): Promise<McpCallResult> {
+    const target = this.state.mcpServers.find((s) => s.id === serverId);
+    if (!target) return { ok: false, isError: true, text: '未找到该 MCP 服务' };
+    return mcpCallTool(target, toolName, args);
   }
 
   openVault(): void {
@@ -8512,6 +8861,9 @@ export class Store {
         view: 'main',
         viewReturn: null,
         settingsRoute: null,
+    memory: { enabled: true, entries: [] },
+    skills: [...BUILTIN_STARTER_SKILLS],
+    mcpServers: [],
         settingsDirectEntry: false,
         lightSetupOpen: false,
       });

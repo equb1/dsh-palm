@@ -103,6 +103,8 @@ export interface AgentDeps {
   stream?: typeof streamChat;
   /** 诊断日志（真机 logcat 用；测试不传就不打） */
   log?: (message: string) => void;
+  /** 动态扩展工具提供器（如移动端 MCP Client 发现的远程工具） */
+  getExtraTools?: () => AgentTool[];
 }
 
 export interface RunOutcome {
@@ -262,6 +264,17 @@ export class Agent {
         '回答要求：请直接用清晰的中文 Markdown 分步列出可执行计划；如果完成目标后续需要联网搜索、阅读网页或读写工作区文件，请直接写入计划步骤（待用户批准后系统再启用工具执行）。',
       ].join('\n');
     }
+    const extraTools = this.resolveExtraTools(session.permission);
+    const mcpHint =
+      extraTools.length > 0
+        ? [
+            '',
+            `已连接外部 MCP 工具（共 ${extraTools.length} 个）：${extraTools
+              .slice(0, 12)
+              .map((t) => t.name)
+              .join('、')}${extraTools.length > 12 ? ' 等' : ''}；当用户任务涉及对应外部服务时可直接调用。`,
+          ]
+        : [];
     return [
       '你是「Crabstack」（dsh-palm）手机轻引擎里的助手。你运行在用户手机上的一个沙箱里，',
       '能读写一个真实的工作区 /workspace，并能执行受限的 bash 命令。',
@@ -273,10 +286,20 @@ export class Agent {
       permissionNote(session.permission),
       '',
       TOOL_CONTEXT_HELP,
+      ...mcpHint,
       '',
       '回答要求：中文；简洁、直接；需要动手就直接用工具做，不要只说「你可以……」；',
       '涉及文件时给出 /workspace 里的路径。',
     ].join('\n');
+  }
+
+  private resolveExtraTools(permission: StoredSession['permission']): AgentTool[] {
+    const raw = this.deps.getExtraTools?.() ?? [];
+    if (raw.length === 0) return [];
+    if (permission === 'read-only') {
+      return raw.filter((tool) => !tool.needsApproval);
+    }
+    return raw;
   }
 
   /** 历史太长就丢最老的消息（Hermes 内存有限） */
@@ -313,7 +336,9 @@ export class Agent {
     let useDeepSeekWebTools = !planOnly && supportsDeepSeekBuiltinWebTools(modelConfig);
     // 保留客户端 web_search/web_fetch：deepseek-flash 可把它们当兜底（也与系统提示一致），
     // deepseek-v4-pro / API Key 渠道等则直接靠它们走 DeepSeek /v1/tools/search 与通用搜索引擎。
-    const tools = planOnly ? [] : toolsForPermission(session.permission);
+    const tools = planOnly
+      ? []
+      : [...toolsForPermission(session.permission), ...this.resolveExtraTools(session.permission)];
     const toolMap = new Map(tools.map((tool) => [tool.name, tool]));
     const maxSteps = planOnly ? 1 : (this.deps.maxSteps ?? MAX_STEPS);
     const runStartedAt = this.now();
