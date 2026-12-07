@@ -3,12 +3,13 @@ import React from 'react';
 import { isAppBackgrounded, onForegroundResume } from '../../lib/backgroundRecovery';
 import {
   appendFadeChunks,
-  CHUNK_FADE_DURATION_MS,
   computeTailFadeSpans,
+  FLUID_INK_FADE_DURATION_MS,
   lookupRevealedLength,
   recordRevealedText,
   safeMarkdownRevealIndex,
   sameTailFadeSpans,
+  snapPhraseRevealIndex,
   stepVelocityReveal,
   type ChunkFadeEntry,
   type TailFadeSpan,
@@ -20,9 +21,11 @@ import {
  * 普通首包突发（即使 300~1200 字）一律经速度阻尼节拍器平稳流出，彻底消灭「突然整段全弹出来」。
  */
 const REJOIN_SNAPSHOT_LIMIT = 1800;
-/** 16ms（60fps）细腻推进节拍与墨尖透明度 */
+/** 16ms（60fps）墨尖透明度流畅渲染 */
 const FRAME_INTERVAL_MS = 16;
-const PACED_FADE_DURATION_MS = Math.min(260, CHUNK_FADE_DURATION_MS);
+/** 词组级文本释放最小间隔（28ms ≈ 35Hz），消除 1 字/帧机械打字机感并降低 Markdown 重排频次 */
+const PHRASE_RELEASE_INTERVAL_MS = 28;
+const PACED_FADE_DURATION_MS = FLUID_INK_FADE_DURATION_MS;
 const EMPTY_SPANS: TailFadeSpan[] = [];
 
 export interface FlowingStreamMeta {
@@ -134,6 +137,7 @@ export function useFlowingText(
 
   const rafRef = React.useRef<number>(0);
   const lastFrameAtRef = React.useRef<number>(0);
+  const lastPhraseReleaseAtRef = React.useRef<number>(0);
   const lastLedgerRecordAtRef = React.useRef<number>(0);
   const unmountedRef = React.useRef(false);
   const settledNotifiedRef = React.useRef(false);
@@ -232,23 +236,36 @@ export function useFlowingText(
     const prevLen = revealedLenRef.current;
     let nextLen = prevLen;
 
-    if (prevLen < curTarget.length) {
-      // 流式结束后的收尾档更快且无停顿，保证尾段在 <=380ms 内丝滑流完而非瞬间硬跳
-      const nextVel = stepVelocityReveal(velocityRef.current, curTarget.length, dtMs, {
-        lagSec: isActive ? 0.30 : 0.14,
-        minRate: isActive ? 50 : 110,
-        maxRate: isActive ? 480 : 900,
-        smoothingSec: isActive ? 0.14 : 0.07,
-        ...(isActive ? { sourceText: curTarget } : {}),
+    const canReleasePhrase =
+      !isActive ||
+      lastPhraseReleaseAtRef.current === 0 ||
+      now - lastPhraseReleaseAtRef.current >= PHRASE_RELEASE_INTERVAL_MS ||
+      curTarget.length - prevLen >= 48;
+
+    if (prevLen < curTarget.length && canReleasePhrase) {
+      // 词组级平滑推进（去除标点顿挫，配合 420ms 墨尖柔光涌现，彻底告别机械打字机感）
+      const phraseDt =
+        lastPhraseReleaseAtRef.current > 0
+          ? Math.max(dtMs, Math.min(60, now - lastPhraseReleaseAtRef.current))
+          : dtMs;
+      lastPhraseReleaseAtRef.current = now;
+      const nextVel = stepVelocityReveal(velocityRef.current, curTarget.length, phraseDt, {
+        lagSec: isActive ? 0.24 : 0.12,
+        minRate: isActive ? 78 : 160,
+        maxRate: isActive ? 540 : 960,
+        smoothingSec: isActive ? 0.12 : 0.06,
       });
       velocityRef.current = nextVel;
       const rawCandidate = Math.floor(nextVel.cursor);
       nextLen =
         rawCandidate >= curTarget.length
           ? curTarget.length
-          : safeMarkdownRevealIndex(curTarget, rawCandidate, prevLen);
+          : snapPhraseRevealIndex(curTarget, rawCandidate, prevLen);
       if (nextLen > prevLen) {
         revealedLenRef.current = nextLen;
+        if (nextLen > velocityRef.current.cursor) {
+          velocityRef.current = { ...velocityRef.current, cursor: nextLen };
+        }
         chunksRef.current = appendFadeChunks(chunksRef.current, prevLen, nextLen, now);
         if (
           turnId &&

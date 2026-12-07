@@ -22,7 +22,10 @@ import { isVoiceCancelZone } from '../lib/voiceHold';
 import { AttachmentChips } from './AttachmentChips';
 import { CommandPalette } from './CommandPalette';
 import { ComposerPlusPanel } from './ComposerPlusPanel';
-import { resolveComposerFocusTransition } from './composerFocusLogic';
+import {
+  resolveComposerFocusTransition,
+  shouldExitVoiceModeForDraft,
+} from './composerFocusLogic';
 import { useKeyboardAvoid } from './SmoothKeyboardAvoid';
 import {
   AnchoredPopover,
@@ -246,6 +249,8 @@ export function Composer({
   const styles = useThemedStyles(createStyles);
   const skills = useStoreSelector((s) => s.skills);
   const activeSkill = useStoreSelector((s) => s.activeSkill);
+  const storeView = useStoreSelector((s) => s.view);
+  const storeCurrentId = useStoreSelector((s) => s.currentId);
   const { keyboardVisible, availableHeight } = useKeyboardAvoid();
   const inputRef = React.useRef<React.ElementRef<typeof TextInput>>(null);
   const permissionBtnRef = React.useRef<React.ElementRef<typeof View>>(null);
@@ -310,6 +315,39 @@ export function Composer({
   const [voiceInputMode, setVoiceInputMode] = React.useState(false);
   const [voiceHolding, setVoiceHolding] = React.useState(false);
   const [voiceCancelZone, setVoiceCancelZone] = React.useState(false);
+  const prevDraftRef = React.useRef(draft);
+  const prevActiveSkillSlugRef = React.useRef<string | null>(activeSkill?.slug ?? null);
+
+  // 切页、打开抽屉、切换会话时自动关闭 + 面板，杜绝回到首页仍残留弹窗
+  React.useEffect(() => {
+    if (!focusActive) {
+      setPlusOpen(false);
+    }
+  }, [focusActive]);
+
+  React.useEffect(() => {
+    setPlusOpen(false);
+  }, [storeView, storeCurrentId, scope]);
+
+  // 语音输入态下：外部填入草稿（首页预设示例/分享文本/引用追问）或选中技能时，
+  // 自动退出语音态切回键盘发送模式，用户无需手动切回即可直接修改/发送。
+  React.useEffect(() => {
+    const exitedForDraft = shouldExitVoiceModeForDraft(voiceInputMode, prevDraftRef.current, draft);
+    prevDraftRef.current = draft;
+    if (exitedForDraft) {
+      setVoiceInputMode(false);
+      setPlusOpen(false);
+    }
+  }, [draft, voiceInputMode]);
+
+  React.useEffect(() => {
+    const nextSlug = activeSkill?.slug ?? null;
+    const changed = nextSlug !== null && nextSlug !== prevActiveSkillSlugRef.current;
+    prevActiveSkillSlugRef.current = nextSlug;
+    if (changed && voiceInputMode) {
+      setVoiceInputMode(false);
+    }
+  }, [activeSkill?.slug, voiceInputMode]);
 
   const holdSupport = Boolean(onHoldVoiceStart && onHoldVoiceFinish && onHoldVoiceCancel);
   const voiceHoldCallbacksRef = React.useRef({
@@ -558,8 +596,15 @@ export function Composer({
   }, [attachments, reading]);
 
   const handlePlus = () => {
-    if (onPickAttachment) setPlusOpen((v) => !v);
-    else if (onAttach) onAttach();
+    if (onPickAttachment) {
+      setPlusOpen((v) => {
+        const next = !v;
+        if (next) Keyboard.dismiss();
+        return next;
+      });
+    } else if (onAttach) {
+      onAttach();
+    }
   };
 
   const handleCommand = (command: CommandDef): void => {
@@ -622,14 +667,14 @@ export function Composer({
         </View>
       ) : null}
 
-      {plusOpen && onPickAttachment ? (
+      {onPickAttachment ? (
         <ComposerPlusPanel
+          visible={plusOpen}
           attaching={attaching}
           scope={scope}
           planModeActive={planModeActive}
           localRuntimeActive={localRuntimeActive}
           canExecuteCommands={Boolean(onCommand)}
-          maxHeight={maxPanelHeight}
           skills={skills}
           activeSkillSlug={activeSkill?.slug ?? null}
           onPickAttachment={(kind) => {
@@ -638,8 +683,9 @@ export function Composer({
           }}
           onSelectSkill={(skill) => {
             setPlusOpen(false);
+            setVoiceInputMode(false);
             store.setActiveSkill(skill);
-            setTimeout(() => inputRef.current?.focus(), 60);
+            setTimeout(() => inputRef.current?.focus(), 120);
           }}
           onManageSkills={() => {
             setPlusOpen(false);

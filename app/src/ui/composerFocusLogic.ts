@@ -28,3 +28,16 @@ export function resolveComposerFocusTransition(
     shouldFocus: active && normalized > 0,
   };
 }
+
+/**
+ * 语音输入态下若外部向输入框填入草稿（例如点击首页预设示例、系统分享文本、引用追问），
+ * 自动退出语音按住态切回键盘文本态，用户无需手动切模式即可直接修改或点击发送。
+ */
+export function shouldExitVoiceModeForDraft(
+  voiceInputMode: boolean,
+  prevDraft: string,
+  nextDraft: string,
+): boolean {
+  if (!voiceInputMode) return false;
+  return nextDraft.trim().length > 0 && nextDraft !== prevDraft;
+}

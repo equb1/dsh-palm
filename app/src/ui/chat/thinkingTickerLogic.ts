@@ -120,6 +120,69 @@ export function extractThinkingFirstLine(text: string, maxChars = 120): string {
   return '';
 }
 
+/** 静谧语义思考卡片的最小换句间隔（毫秒），让眼睛能从容扫读而不是被狂滚字流轰炸 */
+export const THINKING_CALM_INTERVAL_MS = 900;
+
+export interface CalmThinkingSnippet {
+  /** 可选：最近一条推理小标题（如 `**梳理需求与边界**`） */
+  heading: string | null;
+  /** 当前最适合阅读的完整语义短句（1–2 行，约 <=68 字） */
+  body: string;
+}
+
+/**
+ * 从实时推理流中提炼「静谧语义思考短句」：
+ * 1. 优先识别最近一个完整的 Markdown 粗体小标题（`**...**`）；
+ * 2. 正文优先取最近一句已收尾的完整短句（避免末尾逐字跳动）；尚无句尾标点时取当前最近非空行；
+ * 3. 剥离 Markdown 标记与多余空白，稳定控制在 `maxChars` 内。
+ */
+export function extractCalmThinkingSnippet(
+  text: string,
+  maxChars = 68,
+): CalmThinkingSnippet {
+  const tail = String(text ?? '').slice(-1400).trim();
+  if (!tail) return { heading: null, body: '' };
+
+  let heading: string | null = null;
+  const headingMatches = [...tail.matchAll(/\*\*([^*\n]{2,36})\*\*/g)];
+  if (headingMatches.length > 0) {
+    const rawH = (headingMatches[headingMatches.length - 1]?.[1] ?? '').trim();
+    if (rawH) heading = rawH;
+  }
+
+  const cleaned = tail
+    .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+    .replace(/[`*_#>-]+/g, ' ')
+    .replace(/\r\n?/g, '\n');
+
+  // 优先按句末标点与换行拆出完整短句，取最近一条有实质内容的完整句
+  const rawClauses = cleaned
+    .split(/(?<=[。！？；.!?;])|\n+/)
+    .map((s) => s.replace(/\s+/g, ' ').trim())
+    .filter((s) => s.length >= 6);
+
+  let chosen = '';
+  if (rawClauses.length >= 2) {
+    const last = rawClauses[rawClauses.length - 1]!;
+    const endsSentence = /[。！？；.!?;]$/.test(last);
+    chosen = endsSentence || last.length >= 36 ? last : rawClauses[rawClauses.length - 2]!;
+  } else if (rawClauses.length === 1) {
+    chosen = rawClauses[0]!;
+  } else {
+    chosen = cleaned.replace(/\s+/g, ' ').trim();
+  }
+
+  // 若选中的句子恰好等于小标题本身，再退一句避免标题正文重复
+  if (heading && chosen === heading && rawClauses.length >= 2) {
+    const alt = rawClauses[rawClauses.length - 2]!;
+    if (alt && alt !== heading) chosen = alt;
+  }
+
+  const trimmedBody =
+    chosen.length > maxChars ? `${chosen.slice(0, maxChars - 1).trimEnd()}…` : chosen;
+  return { heading, body: trimmedBody };
+}
+
 const MIN_SETTLE_SEC = 0.09;
 const MAX_SETTLE_SEC = 0.45;
 

@@ -9,6 +9,9 @@
  * - 回合级已显影台账：即使中途穿插思考/工具块、引擎切换 blockId 或回合完成重排，
  *   已经显影过的正文绝不重播流动动画。
  */
+/** 词组级柔光涌现的墨尖淡入周期（毫秒）：420ms cubic-out 消除生硬打字机感 */
+export const FLUID_INK_FADE_DURATION_MS = 420;
+
 export interface RevealOptions {
   /** 目标视觉滞后（毫秒），越小追得越快 */
   targetLagMs?: number;
@@ -150,6 +153,48 @@ export function safeMarkdownRevealIndex(
     return safeRevealIndex(text, trimmed);
   }
   return end;
+}
+
+const ASCII_WORD_CHAR = /[A-Za-z0-9_'-]/;
+
+/**
+ * 词组级流体推进切片（消除逐字机械打字机感）：
+ * - 当积压充足时每次至少放出 3~5 字的语义小块；
+ * - 遇到英文/数字单词中间时，优先补齐到当前完整词尾（最多向前看 12 字符），避免半个英文单词跳帧；
+ * - 保留半截 Markdown 行内标记与 UTF-16 代理对安全保护。
+ */
+export function snapPhraseRevealIndex(
+  text: string,
+  candidateIndex: number,
+  prevIndex = 0,
+): number {
+  const total = text.length;
+  if (candidateIndex >= total) return total;
+  const backlog = total - prevIndex;
+  // 积压充足时保证最小词组步长（>= 3 字符），避免 1 字 1 帧的打字机节奏
+  const minPhraseStep = backlog >= 10 ? 4 : backlog >= 5 ? 3 : 2;
+  let target = Math.max(candidateIndex, Math.min(total, prevIndex + minPhraseStep));
+
+  // 若落在英文/数字单词中间，向前补齐完整词尾（最多 12 字）
+  if (
+    target < total &&
+    target > prevIndex &&
+    ASCII_WORD_CHAR.test(text[target - 1] ?? '') &&
+    ASCII_WORD_CHAR.test(text[target] ?? '')
+  ) {
+    let probe = target;
+    let steps = 0;
+    while (probe < total && steps < 12 && ASCII_WORD_CHAR.test(text[probe] ?? '')) {
+      probe += 1;
+      steps += 1;
+    }
+    if (probe < total && (text[probe] === ' ' || text[probe] === ',' || text[probe] === '.')) {
+      probe += 1;
+    }
+    target = probe;
+  }
+
+  return safeMarkdownRevealIndex(text, target, prevIndex);
 }
 
 export interface FlowingTailSegments {

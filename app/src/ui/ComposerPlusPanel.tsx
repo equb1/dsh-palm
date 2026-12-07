@@ -1,12 +1,13 @@
 import React from 'react';
-import { Animated, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import type { AttachmentKind } from '../lib/attachments/types';
 import { COMMANDS, type CommandDef, type CommandId } from '../lib/commands';
 import type { PersonalSkill } from '../lib/skillsCore';
 import { hapticTap } from '../lib/haptics';
+import { BottomSheet } from './components/BottomSheet';
 import { BrandIcon, type BrandIconName } from './components/BrandIcon';
-import { motion, radius, space, useTheme, useThemedStyles, type Theme } from './theme';
+import { radius, space, useTheme, useThemedStyles, type Theme } from './theme';
 
 const ATTACHMENT_ITEMS: Array<{
   kind: AttachmentKind;
@@ -39,12 +40,12 @@ function skillTileIcon(skill: PersonalSkill): BrandIconName {
 }
 
 export function ComposerPlusPanel({
+  visible = true,
   attaching,
   scope = 'chat',
   planModeActive = false,
   localRuntimeActive = false,
   canExecuteCommands = true,
-  maxHeight,
   skills = [],
   activeSkillSlug = null,
   onPickAttachment,
@@ -53,12 +54,13 @@ export function ComposerPlusPanel({
   onManageSkills,
   onClose,
 }: {
+  visible?: boolean;
   attaching?: boolean;
   scope?: 'home' | 'chat';
   planModeActive?: boolean;
   localRuntimeActive?: boolean;
   canExecuteCommands?: boolean;
-  /** 键盘弹出时由 Composer 传入可用上限，保证底部输入框不被挤出可视区 */
+  /** 保留向后兼容，BottomSheet 自主控制屏幕高度 */
   maxHeight?: number;
   skills?: PersonalSkill[];
   activeSkillSlug?: string | null;
@@ -66,23 +68,21 @@ export function ComposerPlusPanel({
   onSelectCommand: (command: CommandDef) => void;
   onSelectSkill?: (skill: PersonalSkill) => void;
   onManageSkills?: () => void;
-  onClose?: () => void;
+  onClose: () => void;
 }): React.ReactElement {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
-  const entrance = React.useRef(new Animated.Value(0)).current;
   const [subView, setSubView] = React.useState<'main' | 'skills'>('main');
   const [skillSearchOpen, setSkillSearchOpen] = React.useState(false);
   const [skillQuery, setSkillQuery] = React.useState('');
 
   React.useEffect(() => {
-    Animated.timing(entrance, {
-      toValue: 1,
-      duration: 170,
-      easing: motion.easing.decelerate,
-      useNativeDriver: true,
-    }).start();
-  }, [entrance]);
+    if (!visible) {
+      setSubView('main');
+      setSkillSearchOpen(false);
+      setSkillQuery('');
+    }
+  }, [visible]);
 
   const visibleCommands = COMMANDS.filter((c) => !c.disabled);
   const q = skillQuery.trim().toLowerCase();
@@ -95,23 +95,7 @@ export function ComposerPlusPanel({
     : skills;
 
   return (
-    <Animated.View
-      style={[
-        styles.panel,
-        maxHeight && maxHeight > 0 ? { maxHeight } : undefined,
-        {
-          opacity: entrance,
-          transform: [
-            {
-              translateY: entrance.interpolate({
-                inputRange: [0, 1],
-                outputRange: [10, 0],
-              }),
-            },
-          ],
-        },
-      ]}
-    >
+    <BottomSheet visible={visible} onClose={onClose} sheetStyle={styles.sheet}>
       {subView === 'skills' ? (
         <View style={styles.skillSubWrap}>
           <View style={styles.skillSubHeader}>
@@ -141,16 +125,14 @@ export function ComposerPlusPanel({
               >
                 <BrandIcon name="search" size={17} color={palette.textDim} />
               </Pressable>
-              {onClose ? (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="关闭技能面板"
-                  onPress={onClose}
-                  style={({ pressed }) => [styles.skillIconBtn, pressed && styles.pressed]}
-                >
-                  <BrandIcon name="close" size={17} color={palette.textDim} />
-                </Pressable>
-              ) : null}
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="关闭技能面板"
+                onPress={onClose}
+                style={({ pressed }) => [styles.skillIconBtn, pressed && styles.pressed]}
+              >
+                <BrandIcon name="close" size={17} color={palette.textDim} />
+              </Pressable>
             </View>
           </View>
 
@@ -244,6 +226,18 @@ export function ComposerPlusPanel({
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={styles.panelContent}
         >
+          <View style={styles.mainHead}>
+            <Text style={styles.mainTitle}>更多操作</Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="关闭更多面板"
+              onPress={onClose}
+              style={({ pressed }) => [styles.skillIconBtn, pressed && styles.pressed]}
+            >
+              <BrandIcon name="close" size={17} color={palette.textDim} />
+            </Pressable>
+          </View>
+
           <View style={styles.section}>
             <View style={styles.sectionHead}>
               <Text style={styles.sectionTitle}>添加附件</Text>
@@ -281,7 +275,7 @@ export function ComposerPlusPanel({
                     ]}
                   >
                     <View style={[styles.attachIconBox, { backgroundColor: bg }]}>
-                      <BrandIcon name={item.icon} size={20} color={fg} strokeWidth={1.8} />
+                      <BrandIcon name={item.icon} size={19} color={fg} strokeWidth={1.8} />
                     </View>
                     <Text style={styles.attachLabel}>{item.label}</Text>
                   </Pressable>
@@ -345,7 +339,7 @@ export function ComposerPlusPanel({
                       >
                         <BrandIcon
                           name={COMMAND_ICONS[cmd.id]}
-                          size={16}
+                          size={15}
                           color={active ? palette.blue : palette.textDim}
                           strokeWidth={1.8}
                         />
@@ -368,23 +362,37 @@ export function ComposerPlusPanel({
           ) : null}
         </ScrollView>
       )}
-    </Animated.View>
+    </BottomSheet>
   );
 }
 
 const createStyles = ({ palette: c }: Theme) =>
   StyleSheet.create({
-    panel: {
-      marginTop: 8,
-      backgroundColor: c.bgElevated,
-      borderRadius: radius.xl,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: c.borderStrong,
-      padding: space.md,
-      flexShrink: 1,
+    sheet: {
+      backgroundColor: c.bg,
+      borderTopLeftRadius: radius.xl,
+      borderTopRightRadius: radius.xl,
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderColor: c.border,
+      paddingHorizontal: space.md,
+      paddingTop: space.md,
+      paddingBottom: 22,
+      maxHeight: '72%',
+      overflow: 'hidden',
     },
     panelContent: {
       gap: 12,
+      paddingBottom: 4,
+    },
+    mainHead: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+    },
+    mainTitle: {
+      color: c.text,
+      fontSize: 15.5,
+      fontWeight: '700',
     },
     section: {
       gap: 8,
@@ -410,17 +418,17 @@ const createStyles = ({ palette: c }: Theme) =>
     attachCell: {
       flex: 1,
       alignItems: 'center',
-      gap: 6,
-      paddingVertical: 10,
+      gap: 5,
+      paddingVertical: 9,
       borderRadius: radius.md,
-      backgroundColor: c.glass,
+      backgroundColor: c.bgElevated,
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: c.border,
     },
     attachIconBox: {
-      width: 38,
-      height: 38,
-      borderRadius: 19,
+      width: 36,
+      height: 36,
+      borderRadius: 18,
       alignItems: 'center',
       justifyContent: 'center',
     },
@@ -434,9 +442,9 @@ const createStyles = ({ palette: c }: Theme) =>
       alignItems: 'center',
       gap: 10,
       paddingHorizontal: 12,
-      paddingVertical: 11,
+      paddingVertical: 10,
       borderRadius: radius.lg,
-      backgroundColor: c.glass,
+      backgroundColor: c.bgElevated,
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: c.border,
     },
@@ -453,6 +461,7 @@ const createStyles = ({ palette: c }: Theme) =>
     skillEntryChevron: { color: c.textFaint, fontSize: 20, fontWeight: '400', paddingHorizontal: 2 },
     skillSubWrap: {
       gap: 10,
+      flexShrink: 1,
     },
     skillSubHeader: {
       flexDirection: 'row',
@@ -494,10 +503,12 @@ const createStyles = ({ palette: c }: Theme) =>
       fontSize: 13,
     },
     skillList: {
-      maxHeight: 240,
+      maxHeight: 300,
+      flexShrink: 1,
     },
     skillListContent: {
       gap: 8,
+      paddingBottom: 2,
     },
     skillEmpty: {
       color: c.textFaint,
@@ -512,7 +523,7 @@ const createStyles = ({ palette: c }: Theme) =>
       paddingHorizontal: 12,
       paddingVertical: 11,
       borderRadius: radius.lg,
-      backgroundColor: c.glass,
+      backgroundColor: c.bgElevated,
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: c.border,
     },
@@ -560,10 +571,10 @@ const createStyles = ({ palette: c }: Theme) =>
       justifyContent: 'center',
       paddingVertical: 12,
       borderRadius: radius.pill,
-      backgroundColor: c.glass,
+      backgroundColor: c.bgElevated,
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: c.borderStrong,
-      marginTop: 2,
+      marginTop: 4,
     },
     manageSkillsBtnText: {
       color: c.text,
@@ -579,11 +590,11 @@ const createStyles = ({ palette: c }: Theme) =>
       width: '48.5%',
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 9,
-      paddingHorizontal: 11,
-      paddingVertical: 9,
+      gap: 8,
+      paddingHorizontal: 10,
+      paddingVertical: 8,
       borderRadius: radius.md,
-      backgroundColor: c.glass,
+      backgroundColor: c.bgElevated,
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: c.border,
     },
@@ -597,7 +608,7 @@ const createStyles = ({ palette: c }: Theme) =>
     },
     cmdTitle: {
       color: c.text,
-      fontSize: 13,
+      fontSize: 12.5,
       fontWeight: '600',
     },
     cmdTitleActive: {
@@ -605,7 +616,7 @@ const createStyles = ({ palette: c }: Theme) =>
     },
     cmdSlug: {
       color: c.textFaint,
-      fontSize: 11,
+      fontSize: 10.5,
     },
     disabled: {
       opacity: 0.42,

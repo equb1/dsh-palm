@@ -74,13 +74,11 @@ import {
   type ToolBlock,
 } from './turnSegments';
 import {
+  extractCalmThinkingSnippet,
   extractThinkingFirstLine,
-  fluidTickerText,
-  stepMonotonicScrollY,
-  StreamPacer,
-  THINKING_LIVE_SOFT_MAX_CHARS,
+  THINKING_CALM_INTERVAL_MS,
   THINKING_TICKER_ROWS,
-  updateAdaptiveSettle,
+  type CalmThinkingSnippet,
 } from './thinkingTickerLogic';
 
 function toolIconName(name: string): BrandIconName {
@@ -148,6 +146,11 @@ const THINKING_PUBLISH_INTERVAL_MS = 33;
  *   「先瞬跳再拽回」抽搐；
  * - 不叠加实色背景渐变遮罩，兼容透明玻璃与 AGSL 动态壁纸（如碧海晴空）。
  */
+/**
+ * 静谧语义思考预览卡片：
+ * 取代高速狂滚的 3 行原始字流，每 >= 900ms 提炼当前最新的完整思考短句/小标题，
+ * 以柔和的 260ms 轻浮淡入（6px → 0）切换，随时点击可展开查看完整思考全文。
+ */
 const ThinkingFluidWindow = React.memo(function ThinkingFluidWindow({
   text,
   onPress,
@@ -156,160 +159,96 @@ const ThinkingFluidWindow = React.memo(function ThinkingFluidWindow({
   onPress: () => void;
 }): React.ReactElement {
   const styles = useThemedStyles(createStyles);
-  const pacerRef = React.useRef<StreamPacer | null>(null);
-  if (!pacerRef.current) {
-    pacerRef.current = new StreamPacer(text.length);
-  }
-  const targetTextRef = React.useRef(text);
-  const [shownText, setShownText] = React.useState(() =>
-    fluidTickerText(text, THINKING_LIVE_SOFT_MAX_CHARS),
+  const [displayed, setDisplayed] = React.useState<CalmThinkingSnippet>(() =>
+    extractCalmThinkingSnippet(text),
   );
-  const lastPublishedShownRef = React.useRef(text.length);
-  const lastPublishMsRef = React.useRef(0);
+  const displayedKeyRef = React.useRef(`${displayed.heading ?? ''}|${displayed.body}`);
+  const lastSwapAtRef = React.useRef<number>(Date.now());
+  const pendingTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const swapAnim = React.useRef(new Animated.Value(1)).current;
 
-  const initializedRef = React.useRef(false);
-  const currentYRef = React.useRef(0);
-  const targetYRef = React.useRef(0);
-  const settleRef = React.useRef(0.22);
-  const lastLineMsRef = React.useRef(0);
-  const translateYAnim = React.useRef(new Animated.Value(0)).current;
+  const commitSnippet = React.useCallback(
+    (next: CalmThinkingSnippet): void => {
+      const key = `${next.heading ?? ''}|${next.body}`;
+      if (!next.body && !next.heading) return;
+      if (key === displayedKeyRef.current) return;
+      displayedKeyRef.current = key;
+      lastSwapAtRef.current = Date.now();
+      setDisplayed(next);
+      swapAnim.setValue(0);
+      Animated.timing(swapAnim, {
+        toValue: 1,
+        duration: 260,
+        easing: CHAT_EASING.enter,
+        useNativeDriver: true,
+      }).start();
+    },
+    [swapAnim],
+  );
 
-  const rafIdRef = React.useRef<number | null>(null);
-  const lastFrameMsRef = React.useRef(0);
-  const tickRef = React.useRef<(now: number) => void>(() => {});
+  React.useEffect(() => {
+    const next = extractCalmThinkingSnippet(text);
+    const key = `${next.heading ?? ''}|${next.body}`;
+    if (!next.body && !next.heading) return;
+    if (key === displayedKeyRef.current) return;
 
-  const startLoop = React.useCallback((): void => {
-    if (rafIdRef.current !== null) return;
-    lastFrameMsRef.current = 0;
-    rafIdRef.current = requestAnimationFrame((now) => tickRef.current(now));
-  }, []);
-
-  tickRef.current = (now: number): void => {
-    const pacer = pacerRef.current!;
-    const target = targetTextRef.current;
-    const dtSec =
-      lastFrameMsRef.current > 0
-        ? Math.min(0.1, Math.max(0.001, (now - lastFrameMsRef.current) / 1000))
-        : 1 / 60;
-    lastFrameMsRef.current = now;
-
-    pacer.advance(dtSec, target.length);
-
-    if (currentYRef.current > targetYRef.current) {
-      currentYRef.current = stepMonotonicScrollY(
-        currentYRef.current,
-        targetYRef.current,
-        dtSec,
-        settleRef.current,
-        THINKING_FLUID_HEIGHT,
-      );
-      translateYAnim.setValue(currentYRef.current);
-    }
-
-    const shown = pacer.shown;
-    const caughtUp = pacer.caughtUp(target.length);
-    if (
-      shown !== lastPublishedShownRef.current &&
-      (caughtUp || now - lastPublishMsRef.current >= THINKING_PUBLISH_INTERVAL_MS)
-    ) {
-      lastPublishedShownRef.current = shown;
-      lastPublishMsRef.current = now;
-      setShownText(fluidTickerText(target.slice(0, shown), THINKING_LIVE_SOFT_MAX_CHARS));
-    }
-
-    if (caughtUp && currentYRef.current <= targetYRef.current) {
-      rafIdRef.current = null;
-      lastFrameMsRef.current = 0;
+    const elapsed = Date.now() - lastSwapAtRef.current;
+    if (!displayedKeyRef.current || displayedKeyRef.current === '|' || elapsed >= THINKING_CALM_INTERVAL_MS) {
+      if (pendingTimerRef.current) {
+        clearTimeout(pendingTimerRef.current);
+        pendingTimerRef.current = null;
+      }
+      commitSnippet(next);
       return;
     }
 
-    rafIdRef.current = requestAnimationFrame((nextNow) => tickRef.current(nextNow));
-  };
+    if (pendingTimerRef.current) clearTimeout(pendingTimerRef.current);
+    pendingTimerRef.current = setTimeout(() => {
+      pendingTimerRef.current = null;
+      commitSnippet(next);
+    }, Math.max(80, THINKING_CALM_INTERVAL_MS - elapsed));
+  }, [commitSnippet, text]);
 
-  React.useEffect(() => {
-    const pacer = pacerRef.current!;
-    targetTextRef.current = text;
-    if (text.length < pacer.shown) {
-      pacer.reset(text.length);
-      initializedRef.current = false;
-      currentYRef.current = 0;
-      targetYRef.current = 0;
-      translateYAnim.setValue(0);
-      lastPublishedShownRef.current = text.length;
-      setShownText(fluidTickerText(text, THINKING_LIVE_SOFT_MAX_CHARS));
-      return;
-    }
-    if (!pacer.caughtUp(text.length) || currentYRef.current > targetYRef.current) {
-      startLoop();
-    }
-  }, [startLoop, text, translateYAnim]);
-
-  React.useEffect(() => {
-    return () => {
-      if (rafIdRef.current !== null) {
-        cancelAnimationFrame(rafIdRef.current);
-        rafIdRef.current = null;
-      }
-    };
-  }, []);
-
-  const handleContentLayout = React.useCallback(
-    (e: { nativeEvent: { layout: { height: number } } }): void => {
-      const height = e.nativeEvent.layout.height;
-      if (height <= 0) return;
-
-      const nextTargetY = -Math.max(0, height - THINKING_FLUID_HEIGHT);
-
-      // 首次布局（如从展开态收起回 3 行窗，或进入已在思考中的会话）直接静默定位到末 3 行
-      if (!initializedRef.current) {
-        initializedRef.current = true;
-        targetYRef.current = nextTargetY;
-        currentYRef.current = nextTargetY;
-        translateYAnim.setValue(nextTargetY);
-        return;
-      }
-
-      if (nextTargetY < targetYRef.current - 0.5) {
-        const now = Date.now();
-        if (lastLineMsRef.current > 0) {
-          const sinceSec = (now - lastLineMsRef.current) / 1000;
-          settleRef.current = updateAdaptiveSettle(settleRef.current, sinceSec);
-        }
-        lastLineMsRef.current = now;
-        targetYRef.current = nextTargetY;
-        // 突发大块一次折出多行时，仅单向快进到距目标最多 3 行处再顺滑收尾，绝不反向回拽
-        if (currentYRef.current - nextTargetY > THINKING_FLUID_HEIGHT) {
-          currentYRef.current = nextTargetY + THINKING_FLUID_HEIGHT;
-          translateYAnim.setValue(currentYRef.current);
-        }
-        startLoop();
-      } else if (nextTargetY > targetYRef.current + 0.5) {
-        targetYRef.current = nextTargetY;
-        currentYRef.current = nextTargetY;
-        translateYAnim.setValue(nextTargetY);
+  React.useEffect(
+    () => () => {
+      if (pendingTimerRef.current) {
+        clearTimeout(pendingTimerRef.current);
+        pendingTimerRef.current = null;
       }
     },
-    [startLoop, translateYAnim],
+    [],
   );
+
+  const translateY = swapAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [6, 0],
+  });
+
+  if (!displayed.body && !displayed.heading) return <></>;
 
   return (
     <Pressable
       onPress={onPress}
       accessibilityRole="button"
       accessibilityLabel="展开完整思考内容"
-      style={({ pressed }) => [styles.thinkingFluidThread, pressed && { opacity: 0.78 }]}
+      style={({ pressed }) => [styles.calmThinkingCard, pressed && { opacity: 0.78 }]}
     >
-      <View style={styles.thinkingFluidViewport}>
-        <Animated.View
-          onLayout={handleContentLayout}
-          style={[
-            styles.thinkingFluidInner,
-            { transform: [{ translateY: translateYAnim }] },
-          ]}
-        >
-          <Text style={styles.thinkingBody}>{shownText}</Text>
-        </Animated.View>
-      </View>
+      <View style={styles.calmThinkingAccent} />
+      <Animated.View
+        style={[
+          styles.calmThinkingContent,
+          { opacity: swapAnim, transform: [{ translateY }] },
+        ]}
+      >
+        {displayed.heading ? (
+          <Text style={styles.calmThinkingHeading} numberOfLines={1}>
+            {displayed.heading}
+          </Text>
+        ) : null}
+        <Text style={styles.calmThinkingBody} numberOfLines={2}>
+          {displayed.body || displayed.heading}
+        </Text>
+      </Animated.View>
     </Pressable>
   );
 });
@@ -339,12 +278,15 @@ function useSmoothDisclosure(
     collapseDurationMs?: number;
     expandDurationMs?: number;
     skipNextEnter?: boolean;
+    /** 收起完成后立即卸载节点（避免作为父容器 flex 子项残留幽灵 gap） */
+    unmountOnCollapse?: boolean;
   },
 ): SmoothDisclosureState {
   const maxAnimatedHeight = options?.maxAnimatedHeight ?? 360;
   const expandDurationMs = options?.expandDurationMs ?? 200;
   const collapseDurationMs = options?.collapseDurationMs ?? 190;
   const skipNextEnter = options?.skipNextEnter === true;
+  const unmountOnCollapse = options?.unmountOnCollapse === true;
 
   const [mounted, setMounted] = React.useState(open);
   const [settledOpen, setSettledOpen] = React.useState(open);
@@ -356,6 +298,7 @@ function useSmoothDisclosure(
   const measuredHeightRef = React.useRef(0);
   const waitingMeasureRef = React.useRef(false);
   const keepAliveTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const collapseRafRef = React.useRef<number | null>(null);
 
   // 解析法追踪当前实时高度，彻底省去每帧触发 JS 的 heightAnim.addListener
   const animTrackRef = React.useRef<{
@@ -393,6 +336,10 @@ function useSmoothDisclosure(
       clearTimeout(keepAliveTimerRef.current);
       keepAliveTimerRef.current = null;
     }
+    if (collapseRafRef.current !== null) {
+      cancelAnimationFrame(collapseRafRef.current);
+      collapseRafRef.current = null;
+    }
   }, []);
 
   const stopActiveJobs = React.useCallback((): void => {
@@ -415,15 +362,15 @@ function useSmoothDisclosure(
       waitingMeasureRef.current = false;
 
       const clampedH = Math.max(1, Math.min(Math.round(rawHeight), maxAnimatedHeight));
+      const wasSettledOpen = settledOpenRef.current;
       let currentH = animTrackRef.current.toH;
-      // 若此前处于完全落定展开态（外层 height: undefined），先将 heightAnim 同步到真实高度再平滑收拢
-      if (!targetOpen && settledOpenRef.current) {
+      if (!targetOpen && wasSettledOpen) {
         currentH = clampedH;
         animTrackRef.current = { fromH: clampedH, toH: clampedH, startMs: 0, durationMs: 0, running: false };
         heightAnim.setValue(clampedH);
       }
 
-      const currentProgress = settledOpenRef.current
+      const currentProgress = wasSettledOpen
         ? 1
         : clampedH > 0
           ? currentH / clampedH
@@ -438,10 +385,26 @@ function useSmoothDisclosure(
         collapseDurationMs,
       });
 
-      if (settledOpenRef.current) {
+      if (wasSettledOpen) {
         setSettledOpen(false);
         settledOpenRef.current = false;
       }
+
+      const finishClosed = (): void => {
+        clearKeepAliveTimer();
+        if (unmountOnCollapse) {
+          if (epochRef.current === myEpoch && !prevOpenRef.current) {
+            setMounted(false);
+          }
+          return;
+        }
+        keepAliveTimerRef.current = setTimeout(() => {
+          keepAliveTimerRef.current = null;
+          if (epochRef.current === myEpoch && !prevOpenRef.current) {
+            setMounted(false);
+          }
+        }, DISCLOSURE_KEEP_ALIVE_MS);
+      };
 
       if (plan.alreadyAtTarget) {
         heightAnim.setValue(plan.targetHeight);
@@ -457,69 +420,83 @@ function useSmoothDisclosure(
           setSettledOpen(true);
           settledOpenRef.current = true;
         } else {
-          clearKeepAliveTimer();
-          keepAliveTimerRef.current = setTimeout(() => {
-            keepAliveTimerRef.current = null;
-            if (epochRef.current === myEpoch && !prevOpenRef.current) {
-              setMounted(false);
-            }
-          }, DISCLOSURE_KEEP_ALIVE_MS);
+          finishClosed();
         }
         return;
       }
 
-      animTrackRef.current = {
-        fromH: currentH,
-        toH: plan.targetHeight,
-        startMs: Date.now(),
-        durationMs: plan.durationMs,
-        running: true,
-      };
-
-      const hJob = Animated.timing(heightAnim, {
-        toValue: plan.targetHeight,
-        duration: plan.durationMs,
-        easing: targetOpen
-          ? Easing.bezier(0.22, 1, 0.36, 1)
-          : Easing.bezier(0.32, 0, 0.2, 1),
-        useNativeDriver: false,
-      });
-      const oJob = Animated.timing(opacityAnim, {
-        toValue: plan.targetProgress,
-        duration: plan.opacityDurationMs,
-        easing: targetOpen ? CHAT_EASING.enter : CHAT_EASING.exit,
-        useNativeDriver: true,
-      });
-      activeHeightJobRef.current = hJob;
-      activeOpacityJobRef.current = oJob;
-      oJob.start(() => {
-        if (activeOpacityJobRef.current === oJob) activeOpacityJobRef.current = null;
-      });
-      hJob.start(({ finished }) => {
-        if (activeHeightJobRef.current === hJob) activeHeightJobRef.current = null;
-        if (!shouldCommitDisclosureCallback({ callbackEpoch: myEpoch, currentEpoch: epochRef.current, finished })) {
-          return;
-        }
+      const launchTween = (): void => {
+        if (epochRef.current !== myEpoch) return;
         animTrackRef.current = {
-          fromH: plan.targetHeight,
+          fromH: currentH,
           toH: plan.targetHeight,
-          startMs: 0,
-          durationMs: 0,
-          running: false,
+          startMs: Date.now(),
+          durationMs: plan.durationMs,
+          running: true,
         };
-        if (targetOpen) {
-          setSettledOpen(true);
-          settledOpenRef.current = true;
-        } else {
-          clearKeepAliveTimer();
+
+        const hJob = Animated.timing(heightAnim, {
+          toValue: plan.targetHeight,
+          duration: plan.durationMs,
+          easing: targetOpen
+            ? Easing.bezier(0.22, 1, 0.36, 1)
+            : Easing.bezier(0.32, 0, 0.2, 1),
+          useNativeDriver: false,
+        });
+        const oJob = Animated.timing(opacityAnim, {
+          toValue: plan.targetProgress,
+          duration: plan.opacityDurationMs,
+          easing: targetOpen ? CHAT_EASING.enter : CHAT_EASING.exit,
+          useNativeDriver: true,
+        });
+        activeHeightJobRef.current = hJob;
+        activeOpacityJobRef.current = oJob;
+        oJob.start(() => {
+          if (activeOpacityJobRef.current === oJob) activeOpacityJobRef.current = null;
+        });
+        hJob.start(({ finished }) => {
+          if (activeHeightJobRef.current === hJob) activeHeightJobRef.current = null;
+          if (!shouldCommitDisclosureCallback({ callbackEpoch: myEpoch, currentEpoch: epochRef.current, finished })) {
+            return;
+          }
+          animTrackRef.current = {
+            fromH: plan.targetHeight,
+            toH: plan.targetHeight,
+            startMs: 0,
+            durationMs: 0,
+            running: false,
+          };
+          if (targetOpen) {
+            setSettledOpen(true);
+            settledOpenRef.current = true;
+          } else {
+            finishClosed();
+          }
+        });
+        // 硬兜底：防止极端低帧率/Fabric 丢回调导致收起卡在中间态
+        if (!targetOpen) {
           keepAliveTimerRef.current = setTimeout(() => {
             keepAliveTimerRef.current = null;
             if (epochRef.current === myEpoch && !prevOpenRef.current) {
-              setMounted(false);
+              heightAnim.setValue(0);
+              opacityAnim.setValue(0);
+              animTrackRef.current = { fromH: 0, toH: 0, startMs: 0, durationMs: 0, running: false };
+              finishClosed();
             }
-          }, DISCLOSURE_KEEP_ALIVE_MS);
+          }, plan.durationMs + 160);
         }
-      });
+      };
+
+      // Android Fabric 竞态保护：从 settledOpen(style=undefined) 切回 outerClipStyle 后，
+      // 等一帧 React commit 把 heightAnim 重新挂回原生节点再启动收缩动画，确保 100% 稳定收拢归零。
+      if (!targetOpen && wasSettledOpen) {
+        collapseRafRef.current = requestAnimationFrame(() => {
+          collapseRafRef.current = null;
+          launchTween();
+        });
+      } else {
+        launchTween();
+      }
     },
     [
       clearKeepAliveTimer,
@@ -529,6 +506,7 @@ function useSmoothDisclosure(
       maxAnimatedHeight,
       opacityAnim,
       stopActiveJobs,
+      unmountOnCollapse,
     ],
   );
 
@@ -657,7 +635,7 @@ const DISCLOSURE_PINNED_STYLE: ViewStyle = {
   right: 0,
   top: 0,
 };
-const COMPLETED_PROCESS_STYLE: ViewStyle = { gap: 8 };
+const COMPLETED_PROCESS_STYLE: ViewStyle = { gap: 8, paddingTop: 8 };
 const PROCESS_SEGMENT_STYLE: ViewStyle = { gap: 8, paddingTop: 4 };
 
 function SmoothDisclosurePanel({
@@ -799,14 +777,16 @@ const ThinkingRow = React.memo(function ThinkingRow({
   }, [isLive, open, text]);
 
   const tickerDisclosure = useSmoothDisclosure(tickerLive && !open, {
-    maxAnimatedHeight: THINKING_FLUID_HEIGHT + 12,
-    expandDurationMs: 180,
-    collapseDurationMs: 200,
+    maxAnimatedHeight: 110,
+    expandDurationMs: 200,
+    collapseDurationMs: 210,
+    unmountOnCollapse: true,
   });
   const fullDisclosure = useSmoothDisclosure(open, {
     maxAnimatedHeight: 340,
     expandDurationMs: 220,
     collapseDurationMs: 210,
+    unmountOnCollapse: true,
   });
   const canSyncLive = open && fullDisclosure.isOpenSettled;
   const displaySource = canSyncLive && isLive ? throttledLiveText : text;
@@ -976,6 +956,7 @@ const ToolRow = React.memo(function ToolRow({
     maxAnimatedHeight: 340,
     expandDurationMs: 210,
     collapseDurationMs: 200,
+    unmountOnCollapse: true,
   });
   // 懒解析：未展开详情时绝不运行 JSON 美化 / ANSI 解析 / 行级 LCS diff，消除长工具列表展开卡顿
   const detailModel = React.useMemo(
@@ -995,17 +976,30 @@ const ToolRow = React.memo(function ToolRow({
   const prevStateRef = React.useRef(block.state);
   const settleAnim = React.useRef(new Animated.Value(1)).current;
   const metricOpacity = React.useRef(new Animated.Value(block.state === 'running' ? 0 : 1)).current;
+  const runningGlowAnim = React.useRef(new Animated.Value(block.state === 'running' ? 1 : 0)).current;
   React.useEffect(() => {
     const wasRunning = prevStateRef.current === 'running';
     prevStateRef.current = block.state;
     if (block.state === 'running') {
       metricOpacity.setValue(0);
+      Animated.timing(runningGlowAnim, {
+        toValue: 1,
+        duration: 220,
+        easing: CHAT_EASING.enter,
+        useNativeDriver: true,
+      }).start();
       return;
     }
     if (wasRunning) {
       settleAnim.setValue(0);
       metricOpacity.setValue(0);
       Animated.parallel([
+        Animated.timing(runningGlowAnim, {
+          toValue: 0,
+          duration: 300,
+          easing: CHAT_EASING.exit,
+          useNativeDriver: true,
+        }),
         Animated.timing(settleAnim, {
           toValue: 1,
           duration: CHAT_MOTION_DURATION.toolSettle,
@@ -1023,17 +1017,25 @@ const ToolRow = React.memo(function ToolRow({
         ]),
       ]).start();
     } else {
+      runningGlowAnim.setValue(0);
       settleAnim.setValue(1);
       metricOpacity.setValue(1);
     }
-  }, [block.state, metricOpacity, settleAnim]);
+  }, [block.state, metricOpacity, runningGlowAnim, settleAnim]);
   const settleScale = settleAnim.interpolate({
     inputRange: [0, 1],
-    outputRange: [0.76, 1],
+    outputRange: [0.72, 1],
   });
 
   return (
-    <View>
+    <View style={styles.toolRowShell}>
+      <Animated.View
+        pointerEvents="none"
+        style={[
+          styles.toolRowActiveBg,
+          { opacity: runningGlowAnim },
+        ]}
+      />
       <Pressable
         onPress={
           canExpand
@@ -1301,6 +1303,7 @@ const ProcessSegmentRow = React.memo(function ProcessSegmentRow({
     maxAnimatedHeight: 420,
     expandDurationMs: 220,
     collapseDurationMs: 230,
+    unmountOnCollapse: true,
   });
 
   const listNode = (
@@ -1370,7 +1373,7 @@ const StepRailConnector = React.memo(function StepRailConnector({
     if (!shouldPlay) return;
     const job = Animated.timing(anim, {
       toValue: 1,
-      duration: 180,
+      duration: 240,
       easing: CHAT_EASING.enter,
       useNativeDriver: true,
     });
@@ -1382,8 +1385,11 @@ const StepRailConnector = React.memo(function StepRailConnector({
       style={[
         styles.stepRailLine,
         shouldPlay && {
-          opacity: anim.interpolate({ inputRange: [0, 1], outputRange: [0, 0.72] }),
-          transform: [{ scaleY: anim }],
+          opacity: anim.interpolate({ inputRange: [0, 1], outputRange: [0, 0.85] }),
+          transform: [
+            { translateY: anim.interpolate({ inputRange: [0, 1], outputRange: [-4, 0] }) },
+            { scaleY: anim },
+          ],
         },
       ]}
     />
@@ -1873,12 +1879,13 @@ const AssistantTurn = React.memo(function AssistantTurn({
   const completed = turn.status !== 'streaming';
   const wasStreamingRef = React.useRef(!completed);
   if (!completed) wasStreamingRef.current = true;
-  // 记录首次挂载（或首次从空缓存水合）时已有的 block ID：仅活跃流式期间新追加的步骤/卡片播入场动画，
-  // 重开历史/中断/待审批会话零动画直出，彻底消除重开抽搐。
+  // 仅对历史已完结回合记录已有 block ID（零动画直出）；实时流式新回合允许从第 1 步起全链路播连贯入场动画
   const initialBlockIdsRef = React.useRef<Set<string> | null>(null);
   if (initialBlockIdsRef.current === null) {
-    initialBlockIdsRef.current = new Set(turn.blocks.map((b) => b.id));
-  } else if (initialBlockIdsRef.current.size === 0 && completed && turn.blocks.length > 0) {
+    initialBlockIdsRef.current = completed
+      ? new Set(turn.blocks.map((b) => b.id))
+      : new Set<string>();
+  } else if (initialBlockIdsRef.current.size === 0 && completed && turn.blocks.length > 0 && !wasStreamingRef.current) {
     for (const b of turn.blocks) initialBlockIdsRef.current.add(b.id);
   }
   const hasNativePlanReview = React.useMemo(
@@ -2053,14 +2060,15 @@ const AssistantTurn = React.memo(function AssistantTurn({
     [answerText, onToggleSpeak, turn.id],
   );
   const isSegmentedPlanTurn = completed && completedLayout.segmented;
-  // 已完成回合的过程区统一走单树无克隆平滑折叠：高度与透明度同步收放，消除空洞与瞬移
+  // 已完成回合的过程区统一走单树无克隆平滑折叠：收起完成即卸载，像素级精准复原最初紧凑态
   const completedProcessDisclosure = useSmoothDisclosure(
     completed && !isSegmentedPlanTurn && open && processEntries.length > 0,
     {
-      maxAnimatedHeight: 640,
-      expandDurationMs: 205,
-      collapseDurationMs: 205,
+      maxAnimatedHeight: 680,
+      expandDurationMs: 220,
+      collapseDurationMs: 210,
       skipNextEnter: justCompletedFromStreamRef.current,
+      unmountOnCollapse: true,
     },
   );
   // 所有实时流式回合完成时，顶部「已完成」摘要栏均平滑展入而非单帧硬挤正文
@@ -2158,16 +2166,19 @@ const AssistantTurn = React.memo(function AssistantTurn({
 
   return (
     <View style={styles.assistant}>
-      {animateSummaryReveal ? (
-        <SmoothDisclosurePanel disclosure={summaryDisclosure}>{summaryHeaderNode}</SmoothDisclosurePanel>
-      ) : completed ? (
-        summaryHeaderNode
-      ) : null}
-
-      {completed && !isSegmentedPlanTurn ? (
-        <SmoothDisclosurePanel disclosure={completedProcessDisclosure} style={COMPLETED_PROCESS_STYLE}>
-          {unsegmentedProcessNode}
-        </SmoothDisclosurePanel>
+      {animateSummaryReveal || completed ? (
+        <View>
+          {animateSummaryReveal ? (
+            <SmoothDisclosurePanel disclosure={summaryDisclosure}>{summaryHeaderNode}</SmoothDisclosurePanel>
+          ) : (
+            summaryHeaderNode
+          )}
+          {completed && !isSegmentedPlanTurn ? (
+            <SmoothDisclosurePanel disclosure={completedProcessDisclosure} style={COMPLETED_PROCESS_STYLE}>
+              {unsegmentedProcessNode}
+            </SmoothDisclosurePanel>
+          ) : null}
+        </View>
       ) : null}
 
       {completed ? (
@@ -3254,12 +3265,60 @@ const createStyles = ({ palette: c }: Theme) =>
   },
   stepRailLine: {
     width: 1.5,
-    height: 10,
+    height: 14,
     marginLeft: 10,
     marginTop: 2,
+    marginBottom: 1,
     borderRadius: 1,
-    backgroundColor: c.border,
+    backgroundColor: c.borderStrong,
+    opacity: 0.85,
+  },
+  toolRowShell: {
+    position: 'relative',
+    borderRadius: radius.md,
+  },
+  toolRowActiveBg: {
+    position: 'absolute',
+    top: 0,
+    right: -6,
+    bottom: 0,
+    left: -6,
+    borderRadius: radius.md,
+    backgroundColor: c.blueSoft,
+  },
+  calmThinkingCard: {
+    flexDirection: 'row',
+    alignItems: 'stretch',
+    gap: 9,
+    marginTop: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: radius.md,
+    backgroundColor: c.glass,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: c.border,
+  },
+  calmThinkingAccent: {
+    width: 2.5,
+    borderRadius: 2,
+    backgroundColor: c.blue,
     opacity: 0.72,
+  },
+  calmThinkingContent: {
+    flex: 1,
+    minWidth: 0,
+    gap: 2,
+  },
+  calmThinkingHeading: {
+    color: c.text,
+    fontSize: 12,
+    fontWeight: '600',
+    lineHeight: 16,
+  },
+  calmThinkingBody: {
+    color: c.textDim,
+    fontSize: 12.5,
+    lineHeight: 18,
   },
   processMoreBtn: {
     alignSelf: 'flex-start',

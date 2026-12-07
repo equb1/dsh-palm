@@ -301,9 +301,13 @@ export const StreamStepEntrance = React.memo(function StreamStepEntrance({
     inputRange: [0, 1],
     outputRange: [offsetRef, 0],
   });
+  const scale = progress.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0.975, 1],
+  });
 
   return (
-    <Animated.View style={{ opacity: progress, transform: [{ translateY }] }}>
+    <Animated.View style={{ opacity: progress, transform: [{ translateY }, { scale }] }}>
       {children}
     </Animated.View>
   );

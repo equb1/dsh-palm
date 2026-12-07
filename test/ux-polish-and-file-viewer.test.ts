@@ -37,6 +37,9 @@ import {
   sessionLikelyHasFiles,
 } from '../app/src/lib/chatJumpCore';
 import { buildMemoryInjectionBlock, wrapUserTextWithMemory } from '../app/src/lib/memoryCore';
+import { shouldExitVoiceModeForDraft } from '../app/src/ui/composerFocusLogic';
+import { extractCalmThinkingSnippet } from '../app/src/ui/chat/thinkingTickerLogic';
+import { FLUID_INK_FADE_DURATION_MS, snapPhraseRevealIndex } from '../app/src/ui/streaming/reveal';
 import type { Turn } from '../app/src/protocol';
 
 const ROOT = join(import.meta.dirname, '..');
@@ -243,5 +246,53 @@ describe('设置页瘦身与去工程黑话静态守卫', () => {
     assert.match(settingsSrc, /开发者与诊断/);
     assert.doesNotMatch(engineSrc, /重置 profiles/);
     assert.doesNotMatch(pluginsSrc, /L0 WebView/);
+  });
+});
+
+describe('输入面板、静谧思考卡片、词组流体正文与折叠复原回归', () => {
+  it('语音模式下外部填入预设草稿自动切回键盘文本态', () => {
+    assert.equal(shouldExitVoiceModeForDraft(true, '', '帮我制定成都三日游攻略'), true);
+    assert.equal(shouldExitVoiceModeForDraft(true, '已有内容', '已有内容'), false);
+    assert.equal(shouldExitVoiceModeForDraft(true, '', '   '), false);
+    assert.equal(shouldExitVoiceModeForDraft(false, '', '帮我制定攻略'), false);
+  });
+
+  it('extractCalmThinkingSnippet 提取语义小标题与完整思考短句，不截出残缺半句', () => {
+    const raw = [
+      '**分析用户需求与文件结构**',
+      '先检查工作区里的 Markdown 文件与路径映射逻辑。',
+      '接下来需要确认 Android 端的编码',
+    ].join('\n');
+    const snippet = extractCalmThinkingSnippet(raw);
+    assert.equal(snippet.heading, '分析用户需求与文件结构');
+    assert.equal(snippet.body, '先检查工作区里的 Markdown 文件与路径映射逻辑。');
+
+    const shortOnly = extractCalmThinkingSnippet('正在排查本地存储读取失败原因');
+    assert.equal(shortOnly.heading, null);
+    assert.equal(shortOnly.body, '正在排查本地存储读取失败原因');
+  });
+
+  it('snapPhraseRevealIndex 按词组平滑推进、不撕裂英文单词与代理对', () => {
+    assert.ok(FLUID_INK_FADE_DURATION_MS >= 400);
+    const cn = '这是一段用于测试流体正文的中文段落内容';
+    const nextCn = snapPhraseRevealIndex(cn, 1, 0);
+    assert.ok(nextCn >= 4, `积压充足时单次应推进 >=4 字，实际为 ${nextCn}`);
+
+    const en = 'Hello streaming world today';
+    // prev=6 -> candidate=9 落在 "streaming" 中间，应补齐到完整单词结尾
+    const nextEn = snapPhraseRevealIndex(en, 9, 6);
+    assert.equal(en.slice(6, nextEn).trim(), 'streaming');
+  });
+
+  it('静态守卫：+ 面板走 BottomSheet 且收键盘，TurnView 折叠使用 unmountOnCollapse + rAF 锁帧', async () => {
+    const plusSrc = await readFile(join(ROOT, 'app/src/ui/ComposerPlusPanel.tsx'), 'utf8');
+    const composerSrc = await readFile(join(ROOT, 'app/src/ui/Composer.tsx'), 'utf8');
+    const turnViewSrc = await readFile(join(ROOT, 'app/src/ui/chat/TurnView.tsx'), 'utf8');
+
+    assert.match(plusSrc, /<BottomSheet/);
+    assert.match(composerSrc, /if \(next\) Keyboard\.dismiss\(\)/);
+    assert.match(composerSrc, /if \(!focusActive\)\s*\{\s*setPlusOpen\(false\)/);
+    assert.match(turnViewSrc, /unmountOnCollapse:\s*true/);
+    assert.match(turnViewSrc, /collapseRafRef\.current\s*=\s*requestAnimationFrame/);
   });
 });

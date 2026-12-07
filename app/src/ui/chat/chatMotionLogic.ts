@@ -55,23 +55,23 @@ export function computeStepRelayTiming(
 ): StepRelayTiming {
   if (nextKind === 'tool') {
     if (prevKind === 'thinking') {
-      return { delayMs: 110, durationMs: 270, translateY: 7 };
+      return { delayMs: 110, durationMs: 285, translateY: 12 };
     }
     if (prevKind === 'tool') {
-      return { delayMs: 55, durationMs: 230, translateY: 5 };
+      return { delayMs: 65, durationMs: 260, translateY: 10 };
     }
-    return { delayMs: 40, durationMs: 230, translateY: 5 };
+    return { delayMs: 45, durationMs: 260, translateY: 10 };
   }
   if (nextKind === 'thinking') {
     if (prevKind === 'tool') {
-      return { delayMs: 95, durationMs: 265, translateY: 7 };
+      return { delayMs: 95, durationMs: 280, translateY: 11 };
     }
     if (prevKind === 'thinking') {
-      return { delayMs: 100, durationMs: 265, translateY: 7 };
+      return { delayMs: 100, durationMs: 280, translateY: 11 };
     }
-    return { delayMs: 0, durationMs: 240, translateY: 5 };
+    return { delayMs: 0, durationMs: 260, translateY: 10 };
   }
-  return { delayMs: 40, durationMs: 230, translateY: 5 };
+  return { delayMs: 45, durationMs: 250, translateY: 9 };
 }
 
 /**
