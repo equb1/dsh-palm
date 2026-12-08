@@ -21,11 +21,13 @@ import {
   type SkillRuntimeMode,
 } from '../../lib/skillsCore';
 import {
+  detectSkillMcpRequirement,
   fetchSkillFromUrl,
   fetchSkillHubPage,
   fetchSkillHubSkill,
   SKILLHUB_SERVER_CATEGORIES,
   SKILLHUB_SITE_URL,
+  stripSkillFrontmatter,
   type SkillMarketItem,
 } from '../../lib/extensionMarketCore';
 import { showToast } from '../../lib/uiDialog';
@@ -33,6 +35,7 @@ import { hapticConfirm, hapticTap } from '../../lib/haptics';
 import { store, useStore } from '../useStore';
 import { BottomSheet } from '../components';
 import { BrandIcon, type BrandIconName } from '../components/BrandIcon';
+import { MarkdownView } from '../MarkdownView';
 import { Btn, IconButton } from '../parts';
 import { SmoothKeyboardAvoid } from '../SmoothKeyboardAvoid';
 import { font, radius, space, topInset, useTheme, useThemedStyles, type Theme } from '../theme';
@@ -138,6 +141,7 @@ export function SkillsScreen({ onClose }: { onClose: () => void }): React.ReactE
   // 技能详情与安装抽屉（SkillHub / GitHub 直装）
   const [detailMarketSkill, setDetailMarketSkill] = React.useState<SkillMarketItem | null>(null);
   const [detailPreviewMd, setDetailPreviewMd] = React.useState<string | null>(null);
+  const [detailPreviewMode, setDetailPreviewMode] = React.useState<'rendered' | 'raw'>('rendered');
   const [detailPreviewSkill, setDetailPreviewSkill] = React.useState<PersonalSkill | null>(null);
   const [detailLoading, setDetailLoading] = React.useState(false);
   const [detailError, setDetailError] = React.useState<string | null>(null);
@@ -324,6 +328,7 @@ export function SkillsScreen({ onClose }: { onClose: () => void }): React.ReactE
     hapticTap();
     setDetailMarketSkill(item);
     setDetailPreviewMd(null);
+    setDetailPreviewMode('rendered');
     setDetailPreviewSkill(null);
     setDetailError(null);
     setDetailLoading(true);
@@ -724,9 +729,19 @@ export function SkillsScreen({ onClose }: { onClose: () => void }): React.ReactE
                                 <Text style={styles.skillTitle} numberOfLines={1}>
                                   {item.name}
                                 </Text>
+                                {installed ? (
+                                  <View style={[styles.capBadge, { backgroundColor: palette.okSoft }]}>
+                                    <Text style={[styles.capBadgeText, { color: palette.ok }]}>已装</Text>
+                                  </View>
+                                ) : null}
                                 {item.verified ? (
                                   <View style={[styles.capBadge, styles.capBadgeBlue]}>
                                     <Text style={[styles.capBadgeText, { color: palette.blue }]}>认证</Text>
+                                  </View>
+                                ) : null}
+                                {item.requiresApiKey ? (
+                                  <View style={[styles.capBadge, styles.capBadgeGold]}>
+                                    <Text style={[styles.capBadgeText, { color: palette.gold }]}>需授权</Text>
                                   </View>
                                 ) : null}
                               </View>
@@ -1144,7 +1159,17 @@ export function SkillsScreen({ onClose }: { onClose: () => void }): React.ReactE
           if (!detailInstalling) setDetailMarketSkill(null);
         }}
       >
-        {detailMarketSkill ? (
+        {detailMarketSkill ? (() => {
+          const installedDetailSkill = installedBySlug.get(sanitizeSkillSlug(detailMarketSkill.slug));
+          const mcpReq = detailPreviewMd
+            ? detectSkillMcpRequirement(detailPreviewMd, {
+                requiresApiKey: detailMarketSkill.requiresApiKey,
+              })
+            : null;
+          const renderedPreviewText = detailPreviewMd
+            ? stripSkillFrontmatter(detailPreviewMd).slice(0, 4200)
+            : '';
+          return (
           <ScrollView
             style={styles.sheetScroll}
             contentContainerStyle={styles.sheetBody}
@@ -1158,7 +1183,16 @@ export function SkillsScreen({ onClose }: { onClose: () => void }): React.ReactE
                 fg={palette.blue}
               />
               <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                <Text style={styles.sheetTitle}>{detailMarketSkill.name}</Text>
+                <View style={styles.titleRow}>
+                  <Text style={styles.sheetTitle} numberOfLines={1}>
+                    {detailMarketSkill.name}
+                  </Text>
+                  {installedDetailSkill ? (
+                    <View style={[styles.capBadge, { backgroundColor: palette.okSoft }]}>
+                      <Text style={[styles.capBadgeText, { color: palette.ok }]}>已安装</Text>
+                    </View>
+                  ) : null}
+                </View>
                 <Text style={styles.marketMeta}>
                   引用源：{detailMarketSkill.sourceLabel || 'SkillHub'} ·{' '}
                   {detailMarketSkill.publisherName || detailMarketSkill.slug}
@@ -1192,8 +1226,67 @@ export function SkillsScreen({ onClose }: { onClose: () => void }): React.ReactE
 
             <Text style={styles.hint}>{detailMarketSkill.description}</Text>
 
+            {mcpReq?.summary ? (
+              <View style={styles.mcpNoticeBox}>
+                <Text style={styles.mcpNoticeTitle}>
+                  {mcpReq.usesMcp ? '技能 × MCP 联动说明' : '授权提示'}
+                </Text>
+                <Text style={styles.mcpNoticeText}>{mcpReq.summary}</Text>
+                {mcpReq.usesMcp ? (
+                  <Pressable
+                    onPress={() => {
+                      hapticTap();
+                      setDetailMarketSkill(null);
+                      store.openSettingsPage('mcp');
+                    }}
+                    style={styles.mcpNoticeLink}
+                  >
+                    <Text style={styles.sourceLinkText}>前往「连接器与 MCP」查看/配置 Token ›</Text>
+                  </Pressable>
+                ) : null}
+              </View>
+            ) : null}
+
             <View style={styles.previewBox}>
-              <Text style={styles.label}>SKILL.md 规范预览</Text>
+              <View style={styles.rowTop}>
+                <Text style={styles.label}>SKILL.md 规范预览</Text>
+                {detailPreviewMd ? (
+                  <View style={styles.previewModeRow}>
+                    <Pressable
+                      onPress={() => setDetailPreviewMode('rendered')}
+                      style={[
+                        styles.previewModeChip,
+                        detailPreviewMode === 'rendered' && styles.previewModeChipActive,
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.previewModeText,
+                          detailPreviewMode === 'rendered' && styles.previewModeTextActive,
+                        ]}
+                      >
+                        排版
+                      </Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => setDetailPreviewMode('raw')}
+                      style={[
+                        styles.previewModeChip,
+                        detailPreviewMode === 'raw' && styles.previewModeChipActive,
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.previewModeText,
+                          detailPreviewMode === 'raw' && styles.previewModeTextActive,
+                        ]}
+                      >
+                        源码
+                      </Text>
+                    </Pressable>
+                  </View>
+                ) : null}
+              </View>
               {detailLoading ? (
                 <View style={styles.loadingWrapSm}>
                   <ActivityIndicator size="small" color={palette.blue} />
@@ -1203,33 +1296,98 @@ export function SkillsScreen({ onClose }: { onClose: () => void }): React.ReactE
                 <Text style={[styles.hint, { color: palette.danger }]}>{detailError}</Text>
               ) : (
                 <ScrollView style={styles.previewScroll} nestedScrollEnabled>
-                  <Text style={styles.previewCode} selectable>
-                    {(detailPreviewMd ?? '').slice(0, 2600)}
-                  </Text>
+                  {detailPreviewMode === 'rendered' && renderedPreviewText ? (
+                    <MarkdownView
+                      text={renderedPreviewText}
+                      variant="secondary"
+                      streaming={false}
+                      selectable
+                    />
+                  ) : (
+                    <Text style={styles.previewCode} selectable>
+                      {(detailPreviewMd ?? '').slice(0, 3200)}
+                    </Text>
+                  )}
                 </ScrollView>
               )}
             </View>
 
             <Text style={styles.marketMeta}>
-              安装后将写入工作区 `/workspace/skills/{sanitizeSkillSlug(detailMarketSkill.slug)}/SKILL.md`，随 Vault 备份带走。
+              {installedDetailSkill
+                ? `已安装于工作区 /workspace/skills/${installedDetailSkill.slug}/SKILL.md，可在 + → 技能 中选用。`
+                : `安装后将写入工作区 /workspace/skills/${sanitizeSkillSlug(detailMarketSkill.slug)}/SKILL.md，随 Vault 备份带走。`}
             </Text>
 
-            <View style={{ gap: 8 }}>
-              <Btn
-                label={detailInstalling ? '正在安装…' : '同意并安装到我的技能'}
-                kind="primary"
-                disabled={detailInstalling || detailLoading}
-                onPress={() => void handleInstallSkillHubDetail()}
-              />
-              <Btn
-                label="交给 AI 定制安装"
-                kind="ghost"
-                disabled={detailInstalling}
-                onPress={() => handleLaunchAiSkillInstall(detailMarketSkill)}
-              />
-            </View>
+            {installedDetailSkill ? (
+              <View style={{ gap: 8 }}>
+                <Btn
+                  label="去对话使用"
+                  kind="primary"
+                  disabled={detailInstalling}
+                  onPress={() => {
+                    setDetailMarketSkill(null);
+                    handleUseInComposer(installedDetailSkill);
+                  }}
+                />
+                <View style={styles.installedActionRow}>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => {
+                      hapticTap();
+                      setDetailMarketSkill(null);
+                      setPageMode('mine');
+                      openEditorWithSkill(installedDetailSkill);
+                    }}
+                    style={styles.installedSubBtn}
+                  >
+                    <Text style={styles.installedSubText}>编辑规范</Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    disabled={detailInstalling || detailLoading}
+                    onPress={() => void handleInstallSkillHubDetail()}
+                    style={styles.installedSubBtn}
+                  >
+                    <Text style={styles.installedSubText}>
+                      {detailInstalling ? '更新中…' : '更新覆盖'}
+                    </Text>
+                  </Pressable>
+                  {!installedDetailSkill.builtin ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      disabled={detailInstalling}
+                      onPress={() => {
+                        hapticTap();
+                        setDetailMarketSkill(null);
+                        void store.deletePersonalSkill(installedDetailSkill.slug);
+                        showToast(`已卸载技能「${installedDetailSkill.title}」`, { tone: 'info' });
+                      }}
+                      style={styles.installedSubBtn}
+                    >
+                      <Text style={[styles.installedSubText, { color: palette.danger }]}>卸载</Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+              </View>
+            ) : (
+              <View style={{ gap: 8 }}>
+                <Btn
+                  label={detailInstalling ? '正在安装…' : '同意并安装到我的技能'}
+                  kind="primary"
+                  disabled={detailInstalling || detailLoading}
+                  onPress={() => void handleInstallSkillHubDetail()}
+                />
+                <Btn
+                  label="交给 AI 定制安装"
+                  kind="ghost"
+                  disabled={detailInstalling}
+                  onPress={() => handleLaunchAiSkillInstall(detailMarketSkill)}
+                />
+              </View>
+            )}
           </ScrollView>
-        ) : null}
+          );
+        })() : null}
       </BottomSheet>
 
       {/* GitHub / 任意 SKILL.md 链接快速直装抽屉 */}
@@ -1587,11 +1745,44 @@ const createStyles = (t: Theme) =>
     previewBox: {
       backgroundColor: t.palette.glassStrong,
       borderRadius: radius.md,
-      padding: 10,
-      gap: 6,
+      padding: 11,
+      gap: 8,
     },
-    previewScroll: { maxHeight: 200 },
+    previewScroll: { maxHeight: 230 },
     previewCode: { fontSize: 11.5, color: t.palette.textDim, fontFamily: font.mono, lineHeight: 17 },
+    previewModeRow: { flexDirection: 'row', gap: 4 },
+    previewModeChip: {
+      paddingHorizontal: 8,
+      paddingVertical: 3,
+      borderRadius: radius.pill,
+      backgroundColor: t.palette.bgElevated,
+    },
+    previewModeChipActive: { backgroundColor: t.palette.blueSoft },
+    previewModeText: { fontSize: 11, fontWeight: '600', color: t.palette.textFaint },
+    previewModeTextActive: { color: t.palette.blue },
+    mcpNoticeBox: {
+      backgroundColor: t.palette.warnSoft,
+      borderRadius: radius.md,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: t.palette.warn,
+      padding: 10,
+      gap: 5,
+    },
+    mcpNoticeTitle: { fontSize: 12, fontWeight: '700', color: t.palette.warn },
+    mcpNoticeText: { fontSize: 12, lineHeight: 17.5, color: t.palette.text },
+    mcpNoticeLink: { alignSelf: 'flex-start', paddingTop: 2 },
+    installedActionRow: { flexDirection: 'row', gap: 8 },
+    installedSubBtn: {
+      flex: 1,
+      alignItems: 'center',
+      justifyContent: 'center',
+      paddingVertical: 10,
+      borderRadius: radius.md,
+      backgroundColor: t.palette.glassStrong,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: t.palette.border,
+    },
+    installedSubText: { fontSize: 13, fontWeight: '600', color: t.palette.text },
     sourceBar: {
       flexDirection: 'row',
       alignItems: 'center',

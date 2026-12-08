@@ -1053,7 +1053,12 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
           if (!sheetConnecting) setSelectedItem(null);
         }}
       >
-        {selectedItem ? (
+        {selectedItem ? (() => {
+          const installedConnector = isConnectorInstalled(selectedItem);
+          const hasConfigEdit =
+            Boolean(sheetToken.trim()) ||
+            (Boolean(installedConnector) && sheetUrl.trim() !== installedConnector?.url);
+          return (
           <ScrollView
             style={styles.sheetScroll}
             contentContainerStyle={styles.sheetBody}
@@ -1067,7 +1072,32 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
                 fg={toneColors(selectedItem.badgeTone, palette).fg}
               />
               <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                <Text style={styles.sheetTitle}>{selectedItem.name}</Text>
+                <View style={styles.connectorTitleRow}>
+                  <Text style={styles.sheetTitle} numberOfLines={1}>
+                    {selectedItem.name}
+                  </Text>
+                  {installedConnector ? (
+                    <View
+                      style={[
+                        styles.compatTag,
+                        installedConnector.enabled
+                          ? { backgroundColor: palette.okSoft }
+                          : { backgroundColor: palette.glassStrong },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.compatTagText,
+                          installedConnector.enabled
+                            ? { color: palette.ok }
+                            : { color: palette.textFaint },
+                        ]}
+                      >
+                        {installedConnector.enabled ? '已连接' : '已停用'}
+                      </Text>
+                    </View>
+                  ) : null}
+                </View>
                 <Text style={styles.sheetSub}>
                   {selectedItem.sourceLabel || selectedItem.category}
                   {selectedItem.version ? ` · v${selectedItem.version}` : ''} ·{' '}
@@ -1181,30 +1211,85 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
               </View>
             ) : null}
 
-            <View style={{ gap: 8, paddingTop: 4 }}>
-              {selectedItem.mobileCompat !== 'desktop-only' ? (
+            {installedConnector ? (
+              <View style={{ gap: 8, paddingTop: 4 }}>
+                {hasConfigEdit || !installedConnector.enabled ? (
+                  <Btn
+                    label={sheetConnecting ? '正在重新握手…' : '保存配置并连接'}
+                    kind="primary"
+                    disabled={sheetConnecting}
+                    onPress={() => void handleSheetConnect()}
+                  />
+                ) : (
+                  <Btn
+                    label={`去管理与试跑工具（${installedConnector.tools.length} 个）`}
+                    kind="primary"
+                    onPress={() => {
+                      hapticTap();
+                      setSelectedItem(null);
+                      setPageMode('mine');
+                      setExpandedId(installedConnector.id);
+                    }}
+                  />
+                )}
+                <View style={styles.installedActionRow}>
+                  <Pressable
+                    accessibilityRole="button"
+                    disabled={sheetConnecting}
+                    onPress={() => {
+                      hapticTap();
+                      const next = !installedConnector.enabled;
+                      void store.toggleMcpServer(installedConnector.id, next);
+                      showToast(next ? '已启用连接器' : '已停用连接器', { tone: 'info' });
+                    }}
+                    style={styles.installedSubBtn}
+                  >
+                    <Text style={styles.installedSubText}>
+                      {installedConnector.enabled ? '暂时停用' : '立即启用'}
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    disabled={sheetConnecting}
+                    onPress={() => {
+                      hapticTap();
+                      setSelectedItem(null);
+                      void store.removeMcpServer(installedConnector.id);
+                      showToast(`已移除连接器「${installedConnector.name}」`, { tone: 'info' });
+                    }}
+                    style={styles.installedSubBtn}
+                  >
+                    <Text style={[styles.installedSubText, { color: palette.danger }]}>移除连接</Text>
+                  </Pressable>
+                </View>
+              </View>
+            ) : (
+              <View style={{ gap: 8, paddingTop: 4 }}>
+                {selectedItem.mobileCompat !== 'desktop-only' ? (
+                  <Btn
+                    label={
+                      sheetConnecting
+                        ? '正在握手验证…'
+                        : sheetSaveDisabled
+                          ? '同意并仅保存配置'
+                          : '同意并连接'
+                    }
+                    kind="primary"
+                    disabled={sheetConnecting}
+                    onPress={() => void handleSheetConnect()}
+                  />
+                ) : null}
                 <Btn
-                  label={
-                    sheetConnecting
-                      ? '正在握手验证…'
-                      : sheetSaveDisabled
-                        ? '同意并仅保存配置'
-                        : '同意并连接'
-                  }
-                  kind="primary"
+                  label="交给 AI 自动安装与排查"
+                  kind="ghost"
                   disabled={sheetConnecting}
-                  onPress={() => void handleSheetConnect()}
+                  onPress={() => handleAiInstallFromItem(selectedItem)}
                 />
-              ) : null}
-              <Btn
-                label="交给 AI 自动安装与排查"
-                kind="ghost"
-                disabled={sheetConnecting}
-                onPress={() => handleAiInstallFromItem(selectedItem)}
-              />
-            </View>
+              </View>
+            )}
           </ScrollView>
-        ) : null}
+          );
+        })() : null}
       </BottomSheet>
     </View>
   );
@@ -1533,4 +1618,16 @@ const createStyles = (t: Theme) =>
       marginTop: 4,
     },
     loadMoreText: { color: t.palette.blue, fontSize: 13, fontWeight: '600' },
+    installedActionRow: { flexDirection: 'row', gap: 8 },
+    installedSubBtn: {
+      flex: 1,
+      alignItems: 'center',
+      justifyContent: 'center',
+      paddingVertical: 10,
+      borderRadius: radius.md,
+      backgroundColor: t.palette.glassStrong,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: t.palette.border,
+    },
+    installedSubText: { color: t.palette.text, fontSize: 13, fontWeight: '600' },
   });

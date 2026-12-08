@@ -717,6 +717,62 @@ export async function searchSkillHub(
   return res.items;
 }
 
+export interface SkillMcpRequirement {
+  usesMcp: boolean;
+  requiresAuth: boolean;
+  endpoints: string[];
+  summary?: string;
+}
+
+/** 剥离 SKILL.md 顶部的 YAML frontmatter，供 MarkdownView 干净渲染正文规范 */
+export function stripSkillFrontmatter(markdown: string): string {
+  const raw = String(markdown ?? '').trim();
+  const match = /^---\s*\r?\n[\s\S]*?\r?\n---\s*(?:\r?\n|$)([\s\S]*)$/.exec(raw);
+  return match ? (match[1] ?? '').trim() : raw;
+}
+
+/**
+ * 识别 Skill 的 SKILL.md 是否依赖外部 MCP 连接器或需要 Token/API Key：
+ * - 让用户在安装前就清楚「Skill 负责步骤编排，MCP 负责调用外部账号接口」，避免使用时突然被要求配 Token 感到困惑。
+ */
+export function detectSkillMcpRequirement(
+  markdown: string,
+  meta?: { requiresApiKey?: boolean },
+): SkillMcpRequirement {
+  const raw = String(markdown ?? '');
+  const endpointMatches = [
+    ...raw.matchAll(/https?:\/\/[^\s"'`<>)\]]+(?:\/mcp(?:\/[^\s"'`<>)\]]*)?|\/sse(?:\/[^\s"'`<>)\]]*)?)/gi),
+  ];
+  const endpoints: string[] = [];
+  for (const m of endpointMatches) {
+    const cleaned = (m[0] ?? '').replace(/[.,;。，；]+$/, '');
+    const valid = validateMcpUrl(cleaned);
+    if (valid && !endpoints.includes(valid)) endpoints.push(valid);
+  }
+
+  const usesMcp =
+    endpoints.length > 0 ||
+    /\bmcpServers\b|\bmcp__|\bstreamable[-_ ]?http\b|mcp\s*(?:服务|连接器|server|端点|endpoint|工具)/i.test(
+      raw,
+    );
+  const requiresAuth =
+    Boolean(meta?.requiresApiKey) ||
+    /(?:bearer\s+token|api[_ -]?key|access[_ -]?token|authorization|令牌|密钥|授权\s*token)/i.test(
+      raw,
+    );
+
+  if (!usesMcp && !requiresAuth) {
+    return { usesMcp: false, requiresAuth: false, endpoints: [] };
+  }
+
+  const endpointPart = endpoints[0] ? `（检测到端点 ${endpoints[0]}）` : '';
+  const summary = usesMcp
+    ? `该技能需要联动外部 MCP 连接器${endpointPart}${requiresAuth ? '，且需配置对应服务的 Token/授权' : ''}。Skill 负责指导 AI 执行步骤，MCP 负责读写你在该平台的真实数据。`
+    : '该技能可能需要配置对应服务的 API Key / 授权 Token 才能完整运行。';
+
+  return { usesMcp, requiresAuth, endpoints, summary };
+}
+
 /** 从 SkillHub 免解压直拉 SKILL.md 并转为本地 PersonalSkill */
 export async function fetchSkillHubSkill(
   slug: string,

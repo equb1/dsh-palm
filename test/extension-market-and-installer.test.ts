@@ -15,6 +15,7 @@ import {
 } from '../app/src/lib/mcpCore';
 import {
   CURATED_MCP_CONNECTORS,
+  detectSkillMcpRequirement,
   fetchSkillFromUrl,
   fetchSkillHubPage,
   fetchSkillHubSkill,
@@ -23,6 +24,7 @@ import {
   resolveMcpIconUrl,
   resolveMcpIconUrls,
   resolveSkillUrlsFromInput,
+  stripSkillFrontmatter,
 } from '../app/src/lib/extensionMarketCore';
 import {
   buildExtensionManagerTools,
@@ -217,6 +219,20 @@ describe('外部市场解析（SkillHub / GitHub / 官方 MCP Registry 移动端
     assert.equal(page2.hasMore, true);
     assert.equal(page2.items[0]?.iconUrl, 'https://cdn.example.com/wps.png');
     assert.match(page2.items[0]?.sourceUrl ?? '', /skillhub\.cn/);
+
+    // SKILL.md frontmatter 剥离与 MCP/Token 联动依赖识别
+    const tencentDocsMd =
+      '---\nname: 腾讯文档\ndescription: 读写在线文档\n---\n\n# 腾讯文档指南\n请连接 `https://docs.qq.com/openapi/mcp` 并配置 Bearer Token。';
+    assert.equal(stripSkillFrontmatter(tencentDocsMd).startsWith('# 腾讯文档指南'), true);
+    const req = detectSkillMcpRequirement(tencentDocsMd);
+    assert.equal(req.usesMcp, true);
+    assert.equal(req.requiresAuth, true);
+    assert.equal(req.endpoints[0], 'https://docs.qq.com/openapi/mcp');
+    assert.match(req.summary ?? '', /联动外部 MCP/);
+
+    const purePromptReq = detectSkillMcpRequirement('# 周报润色\n整理本周进展与风险。');
+    assert.equal(purePromptReq.usesMcp, false);
+    assert.equal(purePromptReq.requiresAuth, false);
   });
 });
 
@@ -390,6 +406,10 @@ describe('AI 自主安装元工具与会话顶栏推理强度守卫', () => {
     assert.match(skillsSrc, /引用源：SkillHub 开放技能市场/);
     assert.match(skillsSrc, /store\.openInAppBrowser\(/);
     assert.doesNotMatch(skillsSrc, /Linking\.openURL/);
+    assert.match(skillsSrc, /<MarkdownView/);
+    assert.match(skillsSrc, /detectSkillMcpRequirement/);
+    assert.match(skillsSrc, /去对话使用/);
     assert.match(skillsSrc, /同意并安装/);
+    assert.match(mcpSrc, /去管理与试跑工具/);
   });
 });
