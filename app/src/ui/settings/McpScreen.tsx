@@ -1,6 +1,8 @@
 import React from 'react';
 import {
   ActivityIndicator,
+  Image,
+  Linking,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -20,6 +22,8 @@ import {
 import {
   CURATED_MCP_CONNECTORS,
   fetchOfficialMcpRegistry,
+  MCP_REGISTRY_TOPICS,
+  OFFICIAL_MCP_REGISTRY_SITE_URL,
   type McpMarketItem,
 } from '../../lib/extensionMarketCore';
 import { hapticConfirm, hapticTap } from '../../lib/haptics';
@@ -52,6 +56,57 @@ function toneColors(
   }
 }
 
+function RemoteMcpAvatar({
+  uri,
+  bg,
+  fg,
+}: {
+  uri?: string;
+  bg: string;
+  fg: string;
+}): React.ReactElement {
+  const [failed, setFailed] = React.useState(false);
+  React.useEffect(() => {
+    setFailed(false);
+  }, [uri]);
+  if (uri && !failed) {
+    return (
+      <View
+        style={{
+          width: 44,
+          height: 44,
+          borderRadius: 12,
+          backgroundColor: bg,
+          alignItems: 'center',
+          justifyContent: 'center',
+          overflow: 'hidden',
+        }}
+      >
+        <Image
+          source={{ uri }}
+          onError={() => setFailed(true)}
+          style={{ width: 32, height: 32, borderRadius: 7 }}
+          resizeMode="contain"
+        />
+      </View>
+    );
+  }
+  return (
+    <View
+      style={{
+        width: 44,
+        height: 44,
+        borderRadius: 12,
+        backgroundColor: bg,
+        alignItems: 'center',
+        justifyContent: 'center',
+      }}
+    >
+      <BrandIcon name="globe" size={20} color={fg} strokeWidth={1.8} />
+    </View>
+  );
+}
+
 export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElement {
   const state = useStore();
   const { palette } = useTheme();
@@ -62,9 +117,12 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
   const [searchOpen, setSearchOpen] = React.useState(false);
   const [query, setQuery] = React.useState('');
 
-  // 官方 MCP Registry 在线数据
+  // 官方 MCP Registry 在线数据（支持话题快捷筛选 + cursor 分页加载更多）
+  const [registryTopic, setRegistryTopic] = React.useState<string>('');
   const [registryItems, setRegistryItems] = React.useState<McpMarketItem[]>([]);
+  const [registryNextCursor, setRegistryNextCursor] = React.useState<string | undefined>(undefined);
   const [registryLoading, setRegistryLoading] = React.useState(false);
+  const [registryLoadingMore, setRegistryLoadingMore] = React.useState(false);
   const [registryError, setRegistryError] = React.useState<string | null>(null);
   const [hiddenDesktopCount, setHiddenDesktopCount] = React.useState(0);
   const [showDesktopOnly, setShowDesktopOnly] = React.useState(false);
@@ -95,22 +153,30 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
   }, []);
 
   const loadRegistry = React.useCallback(
-    async (searchText: string, includeDesktop: boolean) => {
-      setRegistryLoading(true);
+    async (searchText: string, includeDesktop: boolean, cursor?: string, append = false) => {
+      if (append) setRegistryLoadingMore(true);
+      else setRegistryLoading(true);
       setRegistryError(null);
       try {
         const res = await fetchOfficialMcpRegistry({
           search: searchText.trim() || undefined,
-          limit: 50,
+          limit: 60,
+          cursor,
           includeDesktopOnly: includeDesktop,
         });
-        setRegistryItems(res.items);
-        setHiddenDesktopCount(res.hiddenDesktopCount);
+        setRegistryNextCursor(res.nextCursor);
+        setRegistryItems((prev) => {
+          if (!append) return res.items;
+          const seen = new Set(prev.map((x) => x.id));
+          return [...prev, ...res.items.filter((x) => !seen.has(x.id))];
+        });
+        setHiddenDesktopCount((prev) => (append ? prev + res.hiddenDesktopCount : res.hiddenDesktopCount));
         registryLoadedRef.current = true;
       } catch (err) {
         setRegistryError(err instanceof Error ? err.message : String(err));
       } finally {
         setRegistryLoading(false);
+        setRegistryLoadingMore(false);
       }
     },
     [],
@@ -118,15 +184,16 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
 
   React.useEffect(() => {
     if (marketTab !== 'registry') return;
-    if (!registryLoadedRef.current && !query.trim()) {
-      void loadRegistry('', showDesktopOnly);
+    const effectiveSearch = query.trim() || registryTopic;
+    if (!registryLoadedRef.current && !effectiveSearch) {
+      void loadRegistry('', showDesktopOnly, undefined, false);
       return;
     }
     const timer = setTimeout(() => {
-      void loadRegistry(query, showDesktopOnly);
-    }, 360);
+      void loadRegistry(effectiveSearch, showDesktopOnly, undefined, false);
+    }, 320);
     return () => clearTimeout(timer);
-  }, [loadRegistry, marketTab, query, showDesktopOnly]);
+  }, [loadRegistry, marketTab, query, registryTopic, showDesktopOnly]);
 
   const budget = React.useMemo(() => computeMcpToolBudget(state.mcpServers), [state.mcpServers]);
 
@@ -340,9 +407,7 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
         onPress={() => openConnectorSheet(item)}
         style={({ pressed }) => [styles.connectorCard, pressed && { opacity: 0.78 }]}
       >
-        <View style={[styles.connectorIcon, { backgroundColor: tone.bg }]}>
-          <Text style={[styles.connectorGlyph, { color: tone.fg }]}>{item.iconGlyph}</Text>
-        </View>
+        <RemoteMcpAvatar uri={item.iconUrl} bg={tone.bg} fg={tone.fg} />
         <View style={styles.connectorInfo}>
           <View style={styles.connectorTitleRow}>
             <Text style={styles.connectorName} numberOfLines={1}>
@@ -548,6 +613,25 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
 
               {marketTab === 'curated' ? (
                 <View style={styles.listWrap}>
+                  <View style={styles.sourceBar}>
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text style={styles.sourceTitle} numberOfLines={1}>
+                        引用源：各服务官方公开远程 MCP 端点（精选 {CURATED_MCP_CONNECTORS.length} 项）
+                      </Text>
+                      <Text style={styles.sourceSub} numberOfLines={1}>
+                        想要更多服务？切换到「MCP 市场」可分页浏览官方全库
+                      </Text>
+                    </View>
+                    <Pressable
+                      onPress={() => {
+                        hapticTap();
+                        setMarketTab('registry');
+                      }}
+                      style={styles.sourceLinkBtn}
+                    >
+                      <Text style={styles.sourceLinkText}>逛全库 ›</Text>
+                    </Pressable>
+                  </View>
                   {filteredCurated.length === 0 ? (
                     <Text style={styles.emptyText}>
                       推荐列表里没找到「{query}」，可以切到「MCP 市场」在线搜索，或让 AI 帮你查找接入。
@@ -558,9 +642,55 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
                 </View>
               ) : marketTab === 'registry' ? (
                 <View style={styles.listWrap}>
+                  {/* 官方引用源声明栏 */}
+                  <View style={styles.sourceBar}>
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text style={styles.sourceTitle} numberOfLines={1}>
+                        引用源：MCP 官方开放注册中心
+                      </Text>
+                      <Text style={styles.sourceSub} numberOfLines={1}>
+                        registry.modelcontextprotocol.io · 默认仅显示手机可用远程服务
+                      </Text>
+                    </View>
+                    <Pressable
+                      accessibilityRole="link"
+                      onPress={() => void Linking.openURL(OFFICIAL_MCP_REGISTRY_SITE_URL)}
+                      style={styles.sourceLinkBtn}
+                    >
+                      <Text style={styles.sourceLinkText}>访问官网 ↗</Text>
+                    </Pressable>
+                  </View>
+
+                  {/* 热门话题快捷筛选（摆脱默认字母排序，直达常用领域） */}
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    contentContainerStyle={styles.topicRow}
+                  >
+                    {MCP_REGISTRY_TOPICS.map((topic) => {
+                      const active = !query.trim() && registryTopic === topic.id;
+                      return (
+                        <Pressable
+                          key={`topic-${topic.id || 'all'}`}
+                          onPress={() => {
+                            hapticTap();
+                            if (query.trim()) setQuery('');
+                            setRegistryTopic(topic.id);
+                          }}
+                          style={[styles.topicPill, active && styles.topicPillActive]}
+                        >
+                          <Text style={[styles.topicText, active && styles.topicTextActive]}>
+                            {topic.label}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </ScrollView>
+
                   <View style={styles.registryMetaRow}>
                     <Text style={styles.registryMetaText}>
-                      官方开放市场 · 默认仅展示手机可直连的远程 HTTP/SSE 服务
+                      已加载 {registryItems.length} 个远程连接器
+                      {registryNextCursor ? ' · 下滑可加载更多' : ''}
                     </Text>
                     {hiddenDesktopCount > 0 || showDesktopOnly ? (
                       <Pressable
@@ -591,7 +721,9 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
                         <Btn
                           label="重试"
                           kind="ghost"
-                          onPress={() => void loadRegistry(query, showDesktopOnly)}
+                          onPress={() =>
+                            void loadRegistry(query.trim() || registryTopic, showDesktopOnly, undefined, false)
+                          }
                         />
                         <Btn
                           label="让 AI 联网查找安装"
@@ -605,7 +737,31 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
                       没有匹配到手机可直接连接的远程 MCP 服务，建议换英文关键词搜索或切到「手动接入」。
                     </Text>
                   ) : (
-                    registryItems.map(renderConnectorCard)
+                    <>
+                      {registryItems.map(renderConnectorCard)}
+                      {registryNextCursor ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          disabled={registryLoadingMore}
+                          onPress={() =>
+                            void loadRegistry(
+                              query.trim() || registryTopic,
+                              showDesktopOnly,
+                              registryNextCursor,
+                              true,
+                            )
+                          }
+                          style={({ pressed }) => [styles.loadMoreBtn, pressed && { opacity: 0.72 }]}
+                        >
+                          {registryLoadingMore ? (
+                            <ActivityIndicator size="small" color={palette.blue} />
+                          ) : null}
+                          <Text style={styles.loadMoreText}>
+                            {registryLoadingMore ? '正在加载更多连接器…' : '加载更多官方 MCP 服务'}
+                          </Text>
+                        </Pressable>
+                      ) : null}
+                    </>
                   )}
                 </View>
               ) : (
@@ -888,25 +1044,15 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
             keyboardShouldPersistTaps="handled"
           >
             <View style={styles.sheetHeader}>
-              <View
-                style={[
-                  styles.connectorIcon,
-                  { backgroundColor: toneColors(selectedItem.badgeTone, palette).bg },
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.connectorGlyph,
-                    { color: toneColors(selectedItem.badgeTone, palette).fg },
-                  ]}
-                >
-                  {selectedItem.iconGlyph}
-                </Text>
-              </View>
+              <RemoteMcpAvatar
+                uri={selectedItem.iconUrl}
+                bg={toneColors(selectedItem.badgeTone, palette).bg}
+                fg={toneColors(selectedItem.badgeTone, palette).fg}
+              />
               <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
                 <Text style={styles.sheetTitle}>{selectedItem.name}</Text>
                 <Text style={styles.sheetSub}>
-                  {selectedItem.category}
+                  {selectedItem.sourceLabel || selectedItem.category}
                   {selectedItem.version ? ` · v${selectedItem.version}` : ''} ·{' '}
                   {selectedItem.mobileCompat === 'ready'
                     ? '手机免密即用'
@@ -925,6 +1071,31 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
             </View>
 
             <Text style={styles.sheetDesc}>{selectedItem.description}</Text>
+
+            {selectedItem.sourceUrl || selectedItem.websiteUrl || selectedItem.repositoryUrl ? (
+              <View style={styles.sourceLinksRow}>
+                {selectedItem.websiteUrl || selectedItem.sourceUrl ? (
+                  <Pressable
+                    accessibilityRole="link"
+                    onPress={() =>
+                      void Linking.openURL((selectedItem.websiteUrl || selectedItem.sourceUrl)!)
+                    }
+                    style={styles.sourceLinkBtn}
+                  >
+                    <Text style={styles.sourceLinkText}>引用源 / 官网 ↗</Text>
+                  </Pressable>
+                ) : null}
+                {selectedItem.repositoryUrl ? (
+                  <Pressable
+                    accessibilityRole="link"
+                    onPress={() => void Linking.openURL(selectedItem.repositoryUrl!)}
+                    style={styles.sourceLinkBtn}
+                  >
+                    <Text style={styles.sourceLinkText}>开源仓库 ↗</Text>
+                  </Pressable>
+                ) : null}
+              </View>
+            ) : null}
 
             <View style={styles.consentBox}>
               <Text style={styles.consentTitle}>连接权限与安全说明</Text>
@@ -1288,4 +1459,53 @@ const createStyles = (t: Theme) =>
     },
     saveDisabledText: { color: t.palette.textDim, fontSize: 12.5, flex: 1 },
     chevronText: { color: t.palette.textFaint, fontSize: 20, fontWeight: '500' },
+    sourceBar: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
+      backgroundColor: t.palette.glassStrong,
+      borderRadius: radius.md,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: t.palette.border,
+      paddingHorizontal: 12,
+      paddingVertical: 9,
+    },
+    sourceTitle: { color: t.palette.text, fontSize: 12, fontWeight: '600' },
+    sourceSub: { color: t.palette.textFaint, fontSize: 11, marginTop: 1 },
+    sourceLinkBtn: {
+      paddingHorizontal: 9,
+      paddingVertical: 5,
+      borderRadius: radius.pill,
+      backgroundColor: t.palette.blueSoft,
+    },
+    sourceLinkText: { color: t.palette.blue, fontSize: 11.5, fontWeight: '600' },
+    sourceLinksRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+    topicRow: { gap: 6, paddingVertical: 2 },
+    topicPill: {
+      paddingHorizontal: 11,
+      paddingVertical: 5,
+      borderRadius: radius.pill,
+      backgroundColor: t.palette.bgElevated,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: t.palette.border,
+    },
+    topicPillActive: {
+      backgroundColor: t.palette.blueSoft,
+      borderColor: t.palette.blue,
+    },
+    topicText: { color: t.palette.textDim, fontSize: 12, fontWeight: '500' },
+    topicTextActive: { color: t.palette.blue, fontWeight: '700' },
+    loadMoreBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 8,
+      paddingVertical: 12,
+      borderRadius: radius.md,
+      backgroundColor: t.palette.bgElevated,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: t.palette.border,
+      marginTop: 4,
+    },
+    loadMoreText: { color: t.palette.blue, fontSize: 13, fontWeight: '600' },
   });

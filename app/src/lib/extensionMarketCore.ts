@@ -18,9 +18,79 @@ import {
 } from './skillsCore';
 
 export const SKILLHUB_BASE_URL = 'https://lightmake.site';
+export const SKILLHUB_SITE_URL = 'https://skillhub.cn';
 export const OFFICIAL_MCP_REGISTRY_URL = 'https://registry.modelcontextprotocol.io/v0.1/servers';
+export const OFFICIAL_MCP_REGISTRY_SITE_URL = 'https://registry.modelcontextprotocol.io';
+
+export const SKILLHUB_SERVER_CATEGORIES: ReadonlyArray<{ id: string; label: string }> = [
+  { id: 'all', label: '全部热门' },
+  { id: 'office-efficiency', label: '办公提效' },
+  { id: 'dev-programming', label: '开发编程' },
+  { id: 'knowledge-management', label: '知识管理' },
+  { id: 'content-creation', label: '内容创作' },
+  { id: 'data-analysis', label: '数据分析' },
+  { id: 'life-service', label: '生活服务' },
+  { id: 'ai-agent', label: 'AI 智能体' },
+  { id: 'design-media', label: '设计媒体' },
+];
+
+export const MCP_REGISTRY_TOPICS: ReadonlyArray<{ id: string; label: string }> = [
+  { id: '', label: '全部目录' },
+  { id: 'github', label: 'GitHub' },
+  { id: 'docs', label: '文档知识' },
+  { id: 'search', label: '联网检索' },
+  { id: 'notion', label: 'Notion' },
+  { id: 'database', label: '数据库' },
+  { id: 'finance', label: '金融行情' },
+  { id: 'weather', label: '天气地图' },
+  { id: 'slack', label: '团队协作' },
+];
 
 const MARKET_FETCH_TIMEOUT_MS = 12_000;
+
+/** 从网站 URL 或端点推导可用的高兼容位图图标 URL（跳过局域网与 .svg） */
+export function deriveSiteFaviconUrl(...urls: Array<string | undefined>): string | undefined {
+  for (const raw of urls) {
+    if (!raw) continue;
+    try {
+      const u = new URL(raw);
+      const host = u.hostname.toLowerCase();
+      if (
+        !host ||
+        host === 'localhost' ||
+        host.endsWith('.local') ||
+        host.endsWith('.example.com') ||
+        /^(?:\d{1,3}\.){3}\d{1,3}$/.test(host)
+      ) {
+        continue;
+      }
+      return `https://icons.duckduckgo.com/ip3/${encodeURIComponent(host)}.ico`;
+    } catch {
+      continue;
+    }
+  }
+  return undefined;
+}
+
+/** 从 MCP Registry `icons` 数组中优先挑出 RN `<Image>` 可直接渲染的位图（PNG/WebP/JPG/ICO），跳过 SVG */
+export function resolveMcpIconUrl(
+  icons: unknown,
+  websiteUrl?: string,
+  endpointUrl?: string,
+): string | undefined {
+  if (Array.isArray(icons)) {
+    for (const raw of icons) {
+      if (!raw || typeof raw !== 'object') continue;
+      const rec = raw as Record<string, unknown>;
+      const src = typeof rec.src === 'string' ? rec.src.trim() : '';
+      const mime = typeof rec.mimeType === 'string' ? rec.mimeType.toLowerCase() : '';
+      if (!src.startsWith('http://') && !src.startsWith('https://')) continue;
+      if (mime.includes('svg') || /\.svg(?:\?|$)/i.test(src)) continue;
+      return src;
+    }
+  }
+  return deriveSiteFaviconUrl(websiteUrl, endpointUrl);
+}
 
 export interface SkillMarketItem {
   slug: string;
@@ -34,10 +104,19 @@ export interface SkillMarketItem {
   verified?: boolean;
   iconUrl?: string;
   homepage?: string;
+  sourceLabel?: string;
+  sourceUrl?: string;
   requiresApiKey?: boolean;
   version?: string;
   tags: string[];
   source: 'skillhub';
+}
+
+export interface SkillHubPageResult {
+  items: SkillMarketItem[];
+  total: number;
+  page: number;
+  hasMore: boolean;
 }
 
 export type McpMobileCompat = 'ready' | 'needs-config' | 'desktop-only';
@@ -53,8 +132,11 @@ export interface McpMarketItem {
   url: string;
   requiresAuth: boolean;
   tokenHint?: string;
+  iconUrl?: string;
   websiteUrl?: string;
   repositoryUrl?: string;
+  sourceLabel?: string;
+  sourceUrl?: string;
   permissionNote: string;
   badgeTone: 'blue' | 'ok' | 'violet' | 'warn' | 'gold';
   iconGlyph: string;
@@ -62,7 +144,7 @@ export interface McpMarketItem {
   source: 'curated' | 'official-registry';
 }
 
-/** 对标 WorkBuddy「连接器」页的高频移动端精选连接器目录 */
+/** 对标 WorkBuddy「连接器」页的高频移动端精选连接器目录（附真实站点图标与官方引用源） */
 export const CURATED_MCP_CONNECTORS: readonly McpMarketItem[] = [
   {
     id: 'curated-deepwiki',
@@ -73,7 +155,10 @@ export const CURATED_MCP_CONNECTORS: readonly McpMarketItem[] = [
     transport: 'streamable-http',
     url: 'https://mcp.deepwiki.com/mcp',
     requiresAuth: false,
+    iconUrl: 'https://icons.duckduckgo.com/ip3/deepwiki.com.ico',
     websiteUrl: 'https://deepwiki.com',
+    sourceLabel: 'Devin / DeepWiki 官方',
+    sourceUrl: 'https://deepwiki.com',
     permissionNote: '仅只读查询公开开源仓库知识库，不读写你的私人账号或本地文件。',
     badgeTone: 'blue',
     iconGlyph: 'D',
@@ -88,10 +173,49 @@ export const CURATED_MCP_CONNECTORS: readonly McpMarketItem[] = [
     transport: 'streamable-http',
     url: 'https://mcp.context7.com/mcp',
     requiresAuth: false,
+    iconUrl: 'https://icons.duckduckgo.com/ip3/context7.com.ico',
     websiteUrl: 'https://context7.com',
+    sourceLabel: 'Upstash / Context7 官方',
+    sourceUrl: 'https://context7.com',
     permissionNote: '公开只读文档检索服务，无需登录或配置 Token。',
     badgeTone: 'ok',
     iconGlyph: 'C7',
+    source: 'curated',
+  },
+  {
+    id: 'curated-cloudflare-docs',
+    name: 'Cloudflare 开发文档',
+    description: '实时检索 Cloudflare Workers、Pages、R2、D1 与 AI Gateway 官方最新文档与最佳实践。',
+    category: '开发与文档',
+    mobileCompat: 'ready',
+    transport: 'sse',
+    url: 'https://docs.mcp.cloudflare.com/sse',
+    requiresAuth: false,
+    iconUrl: 'https://icons.duckduckgo.com/ip3/cloudflare.com.ico',
+    websiteUrl: 'https://developers.cloudflare.com',
+    sourceLabel: 'Cloudflare 官方 MCP',
+    sourceUrl: 'https://github.com/cloudflare/mcp-server-cloudflare',
+    permissionNote: '官方公开只读技术文档检索服务，免密直接连接。',
+    badgeTone: 'warn',
+    iconGlyph: 'CF',
+    source: 'curated',
+  },
+  {
+    id: 'curated-semgrep',
+    name: 'Semgrep 代码安全审查',
+    description: '使用 Semgrep 规则实时扫描代码片段的常见安全漏洞、注入风险与合规问题。',
+    category: '开发与文档',
+    mobileCompat: 'ready',
+    transport: 'streamable-http',
+    url: 'https://mcp.semgrep.ai/mcp',
+    requiresAuth: false,
+    iconUrl: 'https://icons.duckduckgo.com/ip3/semgrep.dev.ico',
+    websiteUrl: 'https://semgrep.dev',
+    sourceLabel: 'Semgrep 官方 MCP',
+    sourceUrl: 'https://mcp.semgrep.ai',
+    permissionNote: '公开代码静态安全审查端点，无需配置密钥即可体验。',
+    badgeTone: 'ok',
+    iconGlyph: 'SG',
     source: 'curated',
   },
   {
@@ -104,7 +228,10 @@ export const CURATED_MCP_CONNECTORS: readonly McpMarketItem[] = [
     url: '',
     requiresAuth: true,
     tokenHint: '飞书 MCP 服务地址 + Bearer Token / User Access Token',
+    iconUrl: 'https://icons.duckduckgo.com/ip3/feishu.cn.ico',
     websiteUrl: 'https://open.feishu.cn',
+    sourceLabel: '飞书开放平台',
+    sourceUrl: 'https://open.feishu.cn',
     permissionNote: '只读查询自动执行，发消息/改文档等写入操作每次均会弹窗由你确认。',
     badgeTone: 'blue',
     iconGlyph: '飞',
@@ -120,7 +247,10 @@ export const CURATED_MCP_CONNECTORS: readonly McpMarketItem[] = [
     url: 'https://mcp.notion.com/mcp',
     requiresAuth: true,
     tokenHint: 'Notion Integration Token (ntn_...)',
+    iconUrl: 'https://icons.duckduckgo.com/ip3/notion.so.ico',
     websiteUrl: 'https://www.notion.so/my-integrations',
+    sourceLabel: 'Notion 官方 MCP',
+    sourceUrl: 'https://developers.notion.com',
     permissionNote: 'Token 仅加密保存在手机安全存储区；写入页面需经你审批。',
     badgeTone: 'violet',
     iconGlyph: 'N',
@@ -136,7 +266,10 @@ export const CURATED_MCP_CONNECTORS: readonly McpMarketItem[] = [
     url: 'https://api.githubcopilot.com/mcp/',
     requiresAuth: true,
     tokenHint: 'GitHub Personal Access Token (ghp_... / github_pat_...)',
+    iconUrl: 'https://icons.duckduckgo.com/ip3/github.com.ico',
     websiteUrl: 'https://github.com/settings/tokens',
+    sourceLabel: 'GitHub 官方 MCP',
+    sourceUrl: 'https://github.com/github/github-mcp-server',
     permissionNote: '只读查询仓库免打扰；创建 Issue、评论或变更操作将触发审批确认。',
     badgeTone: 'violet',
     iconGlyph: 'GH',
@@ -152,10 +285,70 @@ export const CURATED_MCP_CONNECTORS: readonly McpMarketItem[] = [
     url: 'https://mcp.linear.app/mcp',
     requiresAuth: true,
     tokenHint: 'Linear Personal API Key (lin_api_...)',
+    iconUrl: 'https://icons.duckduckgo.com/ip3/linear.app.ico',
     websiteUrl: 'https://linear.app/settings/api',
+    sourceLabel: 'Linear 官方 MCP',
+    sourceUrl: 'https://linear.app/docs/mcp',
     permissionNote: 'Token 加密保存于本机；修改任务状态或新建工单需经你确认。',
     badgeTone: 'blue',
     iconGlyph: 'L',
+    source: 'curated',
+  },
+  {
+    id: 'curated-sentry',
+    name: 'Sentry 线上报错监控',
+    description: '直接查看线上应用异常堆栈、影响用户数与最近发版回归，手机随时排障。',
+    category: '开发与文档',
+    mobileCompat: 'needs-config',
+    transport: 'streamable-http',
+    url: 'https://mcp.sentry.dev/mcp',
+    requiresAuth: true,
+    tokenHint: 'Sentry Auth Token',
+    iconUrl: 'https://icons.duckduckgo.com/ip3/sentry.io.ico',
+    websiteUrl: 'https://sentry.io',
+    sourceLabel: 'Sentry 官方 MCP',
+    sourceUrl: 'https://mcp.sentry.dev',
+    permissionNote: '只读查错免弹窗，更新 Issue 状态需经你审批。',
+    badgeTone: 'violet',
+    iconGlyph: 'S',
+    source: 'curated',
+  },
+  {
+    id: 'curated-supabase',
+    name: 'Supabase 云数据库',
+    description: '查询项目表结构、执行只读 SQL 统计与查看 Edge Functions 日志。',
+    category: '开发与文档',
+    mobileCompat: 'needs-config',
+    transport: 'streamable-http',
+    url: 'https://mcp.supabase.com/mcp',
+    requiresAuth: true,
+    tokenHint: 'Supabase Personal Access Token (sbp_...)',
+    iconUrl: 'https://icons.duckduckgo.com/ip3/supabase.com.ico',
+    websiteUrl: 'https://supabase.com/dashboard/account/tokens',
+    sourceLabel: 'Supabase 官方 MCP',
+    sourceUrl: 'https://supabase.com/docs/guides/getting-started/mcp',
+    permissionNote: '数据库变更或迁移操作均会触发弹窗审批保护。',
+    badgeTone: 'ok',
+    iconGlyph: 'SB',
+    source: 'curated',
+  },
+  {
+    id: 'curated-figma',
+    name: 'Figma 设计稿',
+    description: '读取设计稿图层结构、配色变量与组件标注，辅助前端还原与设计评审。',
+    category: '办公协同',
+    mobileCompat: 'needs-config',
+    transport: 'streamable-http',
+    url: 'https://mcp.figma.com/mcp',
+    requiresAuth: true,
+    tokenHint: 'Figma Personal Access Token',
+    iconUrl: 'https://icons.duckduckgo.com/ip3/figma.com.ico',
+    websiteUrl: 'https://www.figma.com/developers/api',
+    sourceLabel: 'Figma 官方 MCP',
+    sourceUrl: 'https://www.figma.com',
+    permissionNote: '读取设计资源安全免打扰，Token 加密存储于手机安全区。',
+    badgeTone: 'warn',
+    iconGlyph: 'F',
     source: 'curated',
   },
   {
@@ -168,7 +361,10 @@ export const CURATED_MCP_CONNECTORS: readonly McpMarketItem[] = [
     url: 'http://homeassistant.local:8123/mcp_server/sse',
     requiresAuth: true,
     tokenHint: 'Home Assistant 长期访问令牌（Long-Lived Access Token）',
+    iconUrl: 'https://icons.duckduckgo.com/ip3/home-assistant.io.ico',
     websiteUrl: 'https://www.home-assistant.io/integrations/mcp_server/',
+    sourceLabel: 'Home Assistant 官方集成',
+    sourceUrl: 'https://www.home-assistant.io/integrations/mcp_server/',
     permissionNote: '控制灯光、空调或开关等写操作每次均会弹窗确认，防止误操作。',
     badgeTone: 'gold',
     iconGlyph: '家',
@@ -258,6 +454,18 @@ export function parseSkillHubListResponse(payload: unknown): SkillMarketItem[] {
         : null;
     const rawCat = typeof rec.category === 'string' ? rec.category : undefined;
 
+    const resolvedIcon =
+      typeof rec.iconUrl === 'string' && rec.iconUrl.startsWith('http')
+        ? rec.iconUrl
+        : typeof rec.icon_url === 'string' && rec.icon_url.startsWith('http')
+          ? rec.icon_url
+          : typeof publisher?.logoUrl === 'string' && publisher.logoUrl.startsWith('http')
+            ? publisher.logoUrl
+            : undefined;
+    const homepage =
+      typeof rec.homepage === 'string' && rec.homepage.startsWith('http') ? rec.homepage : undefined;
+    const sourceUrl = homepage || `${SKILLHUB_SITE_URL}/skills/${encodeURIComponent(slug)}`;
+
     out.push({
       slug,
       name,
@@ -272,14 +480,10 @@ export function parseSkillHubListResponse(payload: unknown): SkillMarketItem[] {
           ? { publisherName: rec.owner_name.trim() }
           : {}),
       verified: publisher?.verified === true,
-      ...(typeof rec.iconUrl === 'string' && rec.iconUrl.startsWith('http')
-        ? { iconUrl: rec.iconUrl }
-        : typeof rec.icon_url === 'string' && rec.icon_url.startsWith('http')
-          ? { iconUrl: rec.icon_url }
-          : {}),
-      ...(typeof rec.homepage === 'string' && rec.homepage.startsWith('http')
-        ? { homepage: rec.homepage }
-        : {}),
+      ...(resolvedIcon ? { iconUrl: resolvedIcon } : {}),
+      ...(homepage ? { homepage } : {}),
+      sourceLabel: 'SkillHub 开放市场',
+      sourceUrl,
       requiresApiKey: String(labels?.requires_api_key ?? '').toLowerCase() === 'true',
       ...(typeof rec.version === 'string' && rec.version.trim() ? { version: rec.version.trim() } : {}),
       tags: Array.isArray(rec.tags)
@@ -292,16 +496,60 @@ export function parseSkillHubListResponse(payload: unknown): SkillMarketItem[] {
   return out;
 }
 
+/** 分页拉取 SkillHub 技能列表（支持服务端分类筛选、翻页加载更多与实时语义检索） */
+export async function fetchSkillHubPage(
+  options: {
+    page?: number;
+    pageSize?: number;
+    category?: string;
+    query?: string;
+    fetchImpl?: typeof fetch;
+    baseUrl?: string;
+  } = {},
+): Promise<SkillHubPageResult> {
+  const base = (options.baseUrl ?? SKILLHUB_BASE_URL).replace(/\/+$/, '');
+  const cleanQuery = (options.query ?? '').trim();
+  const pageSize = Math.min(50, Math.max(10, options.pageSize ?? 24));
+  const page = Math.max(1, Math.trunc(options.page ?? 1));
+
+  if (cleanQuery) {
+    const url = `${base}/api/v1/search?q=${encodeURIComponent(cleanQuery)}&limit=${pageSize}`;
+    const res = await fetchTextWithTimeout(url, { fetchImpl: options.fetchImpl });
+    if (!res.ok) throw new Error(`SkillHub 搜索失败（HTTP ${res.status}）`);
+    const items = parseSkillHubListResponse(JSON.parse(res.text));
+    return { items, total: items.length, page: 1, hasMore: false };
+  }
+
+  const params = new URLSearchParams();
+  params.set('sortBy', 'downloads');
+  params.set('order', 'desc');
+  params.set('page', String(page));
+  params.set('pageSize', String(pageSize));
+  if (options.category && options.category !== 'all') {
+    params.set('category', options.category);
+  }
+  const url = `${base}/api/skills?${params.toString()}`;
+  const res = await fetchTextWithTimeout(url, { fetchImpl: options.fetchImpl });
+  if (!res.ok) throw new Error(`SkillHub 热门榜加载失败（HTTP ${res.status}）`);
+  const parsedJson = JSON.parse(res.text) as { data?: { total?: unknown } };
+  const items = parseSkillHubListResponse(parsedJson);
+  const rawTotal = parsedJson?.data?.total;
+  const total = typeof rawTotal === 'number' && Number.isFinite(rawTotal) ? rawTotal : items.length;
+  const hasMore = items.length > 0 && page * pageSize < total;
+  return { items, total, page, hasMore };
+}
+
 /** 拉取 SkillHub 热门技能榜 */
 export async function fetchSkillHubFeatured(
   options: { pageSize?: number; fetchImpl?: typeof fetch; baseUrl?: string } = {},
 ): Promise<SkillMarketItem[]> {
-  const base = (options.baseUrl ?? SKILLHUB_BASE_URL).replace(/\/+$/, '');
-  const size = Math.min(40, Math.max(6, options.pageSize ?? 24));
-  const url = `${base}/api/skills?sortBy=downloads&order=desc&pageSize=${size}`;
-  const res = await fetchTextWithTimeout(url, { fetchImpl: options.fetchImpl });
-  if (!res.ok) throw new Error(`SkillHub 热门榜加载失败（HTTP ${res.status}）`);
-  return parseSkillHubListResponse(JSON.parse(res.text));
+  const res = await fetchSkillHubPage({
+    page: 1,
+    pageSize: options.pageSize ?? 24,
+    fetchImpl: options.fetchImpl,
+    baseUrl: options.baseUrl,
+  });
+  return res.items;
 }
 
 /** 在 SkillHub 在线语义搜索技能 */
@@ -309,14 +557,14 @@ export async function searchSkillHub(
   query: string,
   options: { limit?: number; fetchImpl?: typeof fetch; baseUrl?: string } = {},
 ): Promise<SkillMarketItem[]> {
-  const clean = query.trim();
-  if (!clean) return fetchSkillHubFeatured({ pageSize: options.limit ?? 24, ...options });
-  const base = (options.baseUrl ?? SKILLHUB_BASE_URL).replace(/\/+$/, '');
-  const limit = Math.min(40, Math.max(5, options.limit ?? 24));
-  const url = `${base}/api/v1/search?q=${encodeURIComponent(clean)}&limit=${limit}`;
-  const res = await fetchTextWithTimeout(url, { fetchImpl: options.fetchImpl });
-  if (!res.ok) throw new Error(`SkillHub 搜索失败（HTTP ${res.status}）`);
-  return parseSkillHubListResponse(JSON.parse(res.text));
+  const res = await fetchSkillHubPage({
+    page: 1,
+    pageSize: options.limit ?? 24,
+    query,
+    fetchImpl: options.fetchImpl,
+    baseUrl: options.baseUrl,
+  });
+  return res.items;
 }
 
 /** 从 SkillHub 免解压直拉 SKILL.md 并转为本地 PersonalSkill */
@@ -599,6 +847,8 @@ export function parseOfficialMcpRegistryResponse(payload: unknown): {
         : 'ready';
 
     const glyph = title.replace(/[^A-Za-z0-9\u4e00-\u9fa5]/g, '').slice(0, 2).toUpperCase() || 'M';
+    const iconUrl = resolveMcpIconUrl(srv.icons, websiteUrl, bestRemote?.url);
+    const registryUrl = `${OFFICIAL_MCP_REGISTRY_SITE_URL}/?search=${encodeURIComponent(rawName)}`;
     const item: McpMarketItem = {
       id: `reg:${rawName}`,
       name: title,
@@ -609,8 +859,11 @@ export function parseOfficialMcpRegistryResponse(payload: unknown): {
       url: bestRemote?.url ?? '',
       requiresAuth: Boolean(bestRemote?.requiresAuth),
       ...(bestRemote?.requiresAuth ? { tokenHint: '该服务可能需要 API Key / Bearer Token' } : {}),
+      ...(iconUrl ? { iconUrl } : {}),
       ...(websiteUrl ? { websiteUrl } : {}),
       ...(repoUrl ? { repositoryUrl: repoUrl } : {}),
+      sourceLabel: 'MCP Official Registry',
+      sourceUrl: websiteUrl || repoUrl || registryUrl,
       permissionNote:
         mobileCompat === 'desktop-only'
           ? '该服务仅声明了桌面命令行包（stdio），手机端无法直接通过 HTTP/SSE 连接。'
@@ -640,11 +893,16 @@ export async function fetchOfficialMcpRegistry(
     fetchImpl?: typeof fetch;
     baseUrl?: string;
   } = {},
-): Promise<{ items: McpMarketItem[]; nextCursor?: string; hiddenDesktopCount: number }> {
+): Promise<{
+  items: McpMarketItem[];
+  nextCursor?: string;
+  hiddenDesktopCount: number;
+  hasMore: boolean;
+}> {
   const base = (options.baseUrl ?? OFFICIAL_MCP_REGISTRY_URL).replace(/\/+$/, '');
   const params = new URLSearchParams();
   params.set('version', 'latest');
-  params.set('limit', String(Math.min(80, Math.max(10, options.limit ?? 50))));
+  params.set('limit', String(Math.min(100, Math.max(10, options.limit ?? 60))));
   if (options.search?.trim()) params.set('search', options.search.trim());
   if (options.cursor?.trim()) params.set('cursor', options.cursor.trim());
 
@@ -664,5 +922,6 @@ export async function fetchOfficialMcpRegistry(
     items,
     ...(parsed.nextCursor ? { nextCursor: parsed.nextCursor } : {}),
     hiddenDesktopCount: options.includeDesktopOnly ? 0 : desktopCount,
+    hasMore: Boolean(parsed.nextCursor),
   };
 }

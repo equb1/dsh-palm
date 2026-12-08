@@ -16,9 +16,11 @@ import {
 import {
   CURATED_MCP_CONNECTORS,
   fetchSkillFromUrl,
+  fetchSkillHubPage,
   fetchSkillHubSkill,
   parseOfficialMcpRegistryResponse,
   parseSkillHubListResponse,
+  resolveMcpIconUrl,
   resolveSkillUrlsFromInput,
 } from '../app/src/lib/extensionMarketCore';
 import {
@@ -162,6 +164,57 @@ describe('外部市场解析（SkillHub / GitHub / 官方 MCP Registry 移动端
     assert.equal(byId.get('reg:io.demo/public-docs')?.mobileCompat, 'ready');
     assert.equal(byId.get('reg:io.demo/authed-crm')?.mobileCompat, 'needs-config');
     assert.equal(byId.get('reg:io.demo/local-stdio')?.mobileCompat, 'desktop-only');
+
+    // 图标解析：优先取非 SVG 位图，无位图则推导公开站 favicon，跳过局域网/SVG
+    assert.equal(
+      resolveMcpIconUrl(
+        [
+          { src: 'https://a.com/logo.svg', mimeType: 'image/svg+xml' },
+          { src: 'https://a.com/icon-512.png', mimeType: 'image/png' },
+        ],
+        'https://a.com',
+      ),
+      'https://a.com/icon-512.png',
+    );
+    assert.equal(
+      resolveMcpIconUrl([], 'https://github.com/demo'),
+      'https://icons.duckduckgo.com/ip3/github.com.ico',
+    );
+    assert.equal(resolveMcpIconUrl([], 'http://homeassistant.local:8123'), undefined);
+  });
+
+  it('fetchSkillHubPage 支持服务端分类筛选、页码与 hasMore 分页计算', async () => {
+    const mockFetch = makeMockFetch({
+      'https://lightmake.site/api/skills?sortBy=downloads&order=desc&page=2&pageSize=20&category=office-efficiency':
+        {
+          body: JSON.stringify({
+            code: 0,
+            data: {
+              total: 15576,
+              skills: [
+                {
+                  slug: 'wps-suite',
+                  name: 'WPS 办公',
+                  description_zh: '处理办公文档',
+                  category: 'office-efficiency',
+                  downloads: 8800,
+                  iconUrl: 'https://cdn.example.com/wps.png',
+                },
+              ],
+            },
+          }),
+        },
+    });
+    const page2 = await fetchSkillHubPage({
+      page: 2,
+      pageSize: 20,
+      category: 'office-efficiency',
+      fetchImpl: mockFetch,
+    });
+    assert.equal(page2.total, 15576);
+    assert.equal(page2.hasMore, true);
+    assert.equal(page2.items[0]?.iconUrl, 'https://cdn.example.com/wps.png');
+    assert.match(page2.items[0]?.sourceUrl ?? '', /skillhub\.cn/);
   });
 });
 
@@ -326,7 +379,11 @@ describe('AI 自主安装元工具与会话顶栏推理强度守卫', () => {
     assert.match(vaultSrc, /importVaultMcpServers/);
     assert.match(mcpSrc, /同意并连接/);
     assert.match(mcpSrc, /fetchOfficialMcpRegistry/);
-    assert.match(skillsSrc, /fetchSkillHubFeatured/);
+    assert.match(mcpSrc, /RemoteMcpAvatar/);
+    assert.match(mcpSrc, /引用源：MCP 官方开放注册中心/);
+    assert.match(skillsSrc, /fetchSkillHubPage/);
+    assert.match(skillsSrc, /RemoteSkillIcon/);
+    assert.match(skillsSrc, /引用源：SkillHub 开放技能市场/);
     assert.match(skillsSrc, /同意并安装/);
   });
 });
