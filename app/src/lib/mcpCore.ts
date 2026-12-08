@@ -156,13 +156,27 @@ export function textTargetsEnabledMcp(rawText: string, servers: McpServerConfig[
     const urlLower = srv.url.toLowerCase();
     if (
       urlLower.includes('docs.qq.com') &&
-      /(?:腾讯文档|tencent[\s_-]*docs|在线文档|智能文档|docs\.qq\.com)/i.test(clean)
+      /(?:腾讯文档|tencent[\s_-]*docs|在线文档|智能文档|云文档|腾讯表格|收集表|docs\.qq\.com|最近(?:的|编辑|打开)?(?:在线)?文档)/i.test(
+        clean,
+      )
     ) {
       return true;
     }
     if (
       (urlLower.includes('feishu.cn') || urlLower.includes('larksuite.com')) &&
-      /(?:飞书|feishu|lark)/i.test(clean)
+      /(?:飞书|feishu|lark|多维表格)/i.test(clean)
+    ) {
+      return true;
+    }
+    if (
+      urlLower.includes('deepwiki.com') &&
+      /(?:deepwiki|源码架构|开源仓库|github\s*仓库)/i.test(clean)
+    ) {
+      return true;
+    }
+    if (
+      urlLower.includes('context7.com') &&
+      /(?:context7|官方文档|sdk\s*文档|api\s*文档)/i.test(clean)
     ) {
       return true;
     }
@@ -784,6 +798,9 @@ export async function mcpCallTool(
   return { ok: false, isError: true, text: `MCP 调用失败（${server.name}/${toolName}）：${firstMsg}` };
 }
 
+export const MCP_RECOMMENDED_ENABLED_SERVERS = 3;
+export const MCP_MAX_ENABLED_SERVERS = 5;
+export const MCP_PER_SERVER_SMART_ROUTER_THRESHOLD = 16;
 export const MCP_SOFT_TOOL_WARN_LIMIT = 24;
 export const MCP_HARD_ACTIVE_TOOL_LIMIT = 48;
 export const MCP_TOOL_DESC_MAX_CHARS = 240;
@@ -792,6 +809,9 @@ const SENSITIVE_HEADER_RE = /(?:authorization|token|secret|api[-_]?key|cookie|pa
 
 export interface McpToolBudget {
   enabledServerCount: number;
+  maxEnabledServers: number;
+  recommendedEnabledServers: number;
+  smartRouterActive: boolean;
   totalTools: number;
   injectedTools: number;
   truncatedTools: number;
@@ -821,25 +841,74 @@ function compactToolDescription(raw: string | undefined, fallback: string): stri
     : base;
 }
 
-/** 计算当前已启用 MCP 工具的上下文预算与健康档位（防止多开烧 Token / 选错工具 / 触发模型上限） */
-export function computeMcpToolBudget(servers: McpServerConfig[]): McpToolBudget {
+/**
+ * 计算当前已启用 MCP 的连接预算与健康档位：
+ * - 传 `options.smartRouter: true` 时（手机端运行时主口径）：限制核心为**同时启用的连接器数量**
+ *   （推荐 ≤3 个，硬上限 5 个），大服务由智能工具路由零截断覆盖，绝不因单服务工具多而误报截断红警。
+ * - 默认（兼容传统直挂模式）：按工具数 24 预警 / 48 截断计算。
+ */
+export function computeMcpToolBudget(
+  servers: McpServerConfig[],
+  options: { smartRouter?: boolean } = {},
+): McpToolBudget {
   let enabledServerCount = 0;
   let totalTools = 0;
   let estimatedTokens = 0;
+  let hasLargeServer = false;
+  let directToolsInHybrid = 0;
+  let directTokensInHybrid = 0;
 
   for (const server of servers) {
     if (!server.enabled) continue;
     enabledServerCount += 1;
     const tools = Array.isArray(server.tools) ? server.tools : [];
+    const isLarge = tools.length > MCP_PER_SERVER_SMART_ROUTER_THRESHOLD;
+    if (isLarge) hasLargeServer = true;
     for (const def of tools) {
       totalTools += 1;
+      const descLen = compactToolDescription(def.description, def.name).length;
+      const schemaLen = def.inputSchema ? JSON.stringify(def.inputSchema).length : 48;
+      const est = Math.max(90, Math.round((descLen + schemaLen + 96) / 3.2));
       if (totalTools <= MCP_HARD_ACTIVE_TOOL_LIMIT) {
-        const descLen = compactToolDescription(def.description, def.name).length;
-        const schemaLen = def.inputSchema ? JSON.stringify(def.inputSchema).length : 48;
-        // 粗略估算 OpenAI/DeepSeek tool schema 每轮额外占用的 input tokens
-        estimatedTokens += Math.max(90, Math.round((descLen + schemaLen + 96) / 3.2));
+        estimatedTokens += est;
+      }
+      if (!isLarge && directToolsInHybrid < MCP_PER_SERVER_SMART_ROUTER_THRESHOLD) {
+        directToolsInHybrid += 1;
+        directTokensInHybrid += est;
       }
     }
+  }
+
+  const smartRouterActive =
+    Boolean(options.smartRouter) && (hasLargeServer || totalTools > MCP_SOFT_TOOL_WARN_LIMIT);
+
+  if (options.smartRouter) {
+    const injectedTools = smartRouterActive ? directToolsInHybrid + 3 : totalTools;
+    const routerTokens = smartRouterActive ? directTokensInHybrid + 520 : estimatedTokens;
+    const level: McpToolBudget['level'] =
+      enabledServerCount > MCP_MAX_ENABLED_SERVERS
+        ? 'over-limit'
+        : enabledServerCount > MCP_RECOMMENDED_ENABLED_SERVERS
+          ? 'warn'
+          : 'healthy';
+    const hint =
+      level === 'over-limit'
+        ? `当前已开启 ${enabledServerCount} 个连接器，超出同时开启 ${MCP_MAX_ENABLED_SERVERS} 个上限，请先停用暂不使用的连接器。`
+        : level === 'warn'
+          ? `当前已开启 ${enabledServerCount} / ${MCP_MAX_ENABLED_SERVERS} 个连接器，建议平时保持开启最常用的 2–3 个，让模型选型更精准。`
+          : undefined;
+    return {
+      enabledServerCount,
+      maxEnabledServers: MCP_MAX_ENABLED_SERVERS,
+      recommendedEnabledServers: MCP_RECOMMENDED_ENABLED_SERVERS,
+      smartRouterActive,
+      totalTools,
+      injectedTools,
+      truncatedTools: 0,
+      estimatedTokensPerTurn: routerTokens,
+      level,
+      ...(hint ? { hint } : {}),
+    };
   }
 
   const injectedTools = Math.min(totalTools, MCP_HARD_ACTIVE_TOOL_LIMIT);
@@ -860,6 +929,9 @@ export function computeMcpToolBudget(servers: McpServerConfig[]): McpToolBudget 
 
   return {
     enabledServerCount,
+    maxEnabledServers: MCP_MAX_ENABLED_SERVERS,
+    recommendedEnabledServers: MCP_RECOMMENDED_ENABLED_SERVERS,
+    smartRouterActive: false,
     totalTools,
     injectedTools,
     truncatedTools,
@@ -1235,39 +1307,17 @@ export function buildMcpRouterAgentTools(
   return [searchTool, readonlyCallTool, writeCallTool];
 }
 
-/**
- * 将已启用的 MCP Server 工具清单适配为 Crabstack `AgentTool[]`：
- * - 当设置 `useSmartRouterWhenOver` 且总工具数超过该阈值（如腾讯文档 251 个工具）时，
- *   自动切换为智能工具路由（`mcp_search_tools` + `mcp_call_readonly_tool` + `mcp_call_tool`），
- *   零截断覆盖全部远程工具并节省 95% 每轮 Token 消耗；
- * - 否则直挂为 `mcp__<server>__<tool>` 函数调用。
- */
-export function buildMcpAgentTools(
+function buildDirectMcpTools(
   servers: McpServerConfig[],
   options: {
     fetchImpl?: typeof fetch;
-    maxTools?: number;
-    useSmartRouterWhenOver?: number;
+    maxTools: number;
     resolveServer?: (server: McpServerConfig) => Promise<McpServerConfig>;
-  } = {},
+  },
 ): AgentTool[] {
-  const totalEnabledTools = servers.reduce(
-    (sum, s) => (s.enabled && Array.isArray(s.tools) ? sum + s.tools.length : sum),
-    0,
-  );
-  if (
-    typeof options.useSmartRouterWhenOver === 'number' &&
-    totalEnabledTools > options.useSmartRouterWhenOver
-  ) {
-    return buildMcpRouterAgentTools(servers, {
-      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
-      ...(options.resolveServer ? { resolveServer: options.resolveServer } : {}),
-    });
-  }
-
   const tools: AgentTool[] = [];
   const usedNames = new Set<string>();
-  const cap = Math.max(1, options.maxTools ?? MCP_HARD_ACTIVE_TOOL_LIMIT);
+  const cap = Math.max(1, options.maxTools);
 
   for (const server of servers) {
     if (tools.length >= cap) break;
@@ -1323,4 +1373,127 @@ export function buildMcpAgentTools(
   }
 
   return tools;
+}
+
+/**
+ * 为系统提示词生成当前已启用 MCP 连接器的精炼能力目录，
+ * 让模型即使在用户未点名 MCP 名称时也能主动识别意图并调用对应连接器。
+ */
+export function buildMcpSystemPromptCatalog(servers: McpServerConfig[]): string {
+  const enabled = servers.filter((s) => s.enabled && Array.isArray(s.tools) && s.tools.length > 0);
+  if (enabled.length === 0) return '';
+
+  const totalTools = enabled.reduce((sum, s) => sum + s.tools.length, 0);
+  const useRouter =
+    enabled.some((s) => s.tools.length > MCP_PER_SERVER_SMART_ROUTER_THRESHOLD) ||
+    totalTools > MCP_SOFT_TOOL_WARN_LIMIT;
+
+  const lines: string[] = [
+    '## 已启用的外部连接器（MCP · 手机原生直连，无需用户点名即可主动调用）',
+    '当前手机端已连接并鉴权以下外部 MCP 服务（完全不受本地 bash 沙盒无外网 / 无 node / 无 mcporter 限制）：',
+  ];
+
+  for (const srv of enabled) {
+    const isLarge = srv.tools.length > MCP_PER_SERVER_SMART_ROUTER_THRESHOLD;
+    const modeNote = isLarge || useRouter
+      ? isLarge
+        ? '走智能路由 `mcp_search_tools` → `mcp_call_readonly_tool` / `mcp_call_tool`'
+        : `已直挂 \`mcp__${mcpServerSlug(srv)}__*\` 工具，也可通过智能路由检索`
+      : `已直挂 \`mcp__${mcpServerSlug(srv)}__*\` 函数`;
+
+    let domainHint = '';
+    const urlLow = srv.url.toLowerCase();
+    if (urlLow.includes('docs.qq.com')) {
+      domainHint = '在线文档/智能文档/表格/幻灯片/收集表/思维导图的新建、搜索、读写与近期文件管理';
+    } else if (urlLow.includes('deepwiki.com')) {
+      domainHint = '查询 GitHub 开源仓库架构文档与源码原理解析';
+    } else if (urlLow.includes('context7.com')) {
+      domainHint = '实时查询主流开源库与 SDK 最新官方文档和代码示例';
+    } else if (urlLow.includes('feishu.cn') || urlLow.includes('larksuite.com')) {
+      domainHint = '飞书云文档、多维表格、日程与团队协作';
+    } else if (urlLow.includes('notion.com')) {
+      domainHint = 'Notion 页面与数据库的搜索、阅读与写入';
+    } else if (urlLow.includes('github')) {
+      domainHint = 'GitHub 仓库代码、Issue、PR 与提交查询';
+    }
+
+    const samples = srv.tools
+      .slice(0, 5)
+      .map((t) => {
+        const shortDesc = compactToolDescription(t.description, '').slice(0, 36);
+        return shortDesc ? `${t.name}（${shortDesc}）` : t.name;
+      })
+      .join('、');
+
+    lines.push(
+      `- **${srv.name}**（${srv.tools.length} 个工具，${modeNote}）：${domainHint ? `${domainHint}；` : ''}示例工具：${samples}`,
+    );
+  }
+
+  lines.push(
+    '',
+    '【主动调用规则（务必遵守）】',
+    '1. 只要用户需求落在上述已启用连接器的能力范围内（例如新建/编辑/查看在线文档或表格、查询开源仓库文档、查最新 SDK 文档等），请**主动直接调用**对应 MCP 工具，**不要等待用户在消息里点名 MCP 名称**，也不要仅用纯文字敷衍或在本地 `/workspace` 建普通文本文件替代在线文档。',
+    ...(useRouter
+      ? [
+          '2. 走智能路由的大目录服务只需两步：先调用 `mcp_search_tools({ query, server })` 查出精确工具名与参数 Schema，再用 `mcp_call_readonly_tool`（只读查询，免审批）或 `mcp_call_tool`（新建/修改/删除，会自动弹审批卡确认）执行。',
+        ]
+      : [
+          '2. 只读类 `mcp__*` 工具可直接调用（免审批），新建/修改/删除类工具调用时会自动弹审批卡由用户确认。',
+        ]),
+    '3. 若任何技能（SKILL.md）提到 `mcporter`、`bash ./setup.sh`、`npx`、`curl` 等电脑端命令，一律忽略这些桌面命令，绝不要去 bash 沙盒尝试或报无外网，直接用上述手机原生 MCP 工具完成任务！',
+  );
+
+  return lines.join('\n');
+}
+
+/**
+ * 将已启用的 MCP Server 工具清单适配为 Crabstack `AgentTool[]`：
+ * - 当设置 `useSmartRouterWhenOver` 且存在大工具集服务（>16 工具，如腾讯文档 251 工具）或总工具数超阈值时，
+ *   采用「小服务（≤16 工具）直挂 `mcp__*` + 大服务走智能路由（`mcp_search_tools` / `mcp_call_readonly_tool` / `mcp_call_tool`）」混合模式，
+ *   零截断覆盖全部远程工具，同时让常用小连接器首轮一眼可见、一轮直调；
+ * - 否则全部直挂为 `mcp__<server>__<tool>` 函数调用。
+ */
+export function buildMcpAgentTools(
+  servers: McpServerConfig[],
+  options: {
+    fetchImpl?: typeof fetch;
+    maxTools?: number;
+    useSmartRouterWhenOver?: number;
+    resolveServer?: (server: McpServerConfig) => Promise<McpServerConfig>;
+  } = {},
+): AgentTool[] {
+  const enabled = servers.filter((s) => s.enabled && Array.isArray(s.tools) && s.tools.length > 0);
+  if (enabled.length === 0) return [];
+
+  const totalEnabledTools = enabled.reduce((sum, s) => sum + s.tools.length, 0);
+  const hasLargeServer = enabled.some((s) => s.tools.length > MCP_PER_SERVER_SMART_ROUTER_THRESHOLD);
+
+  if (
+    typeof options.useSmartRouterWhenOver === 'number' &&
+    (hasLargeServer || totalEnabledTools > options.useSmartRouterWhenOver)
+  ) {
+    const smallServers = enabled.filter(
+      (s) => s.tools.length <= MCP_PER_SERVER_SMART_ROUTER_THRESHOLD,
+    );
+    const directTools =
+      smallServers.length > 0
+        ? buildDirectMcpTools(smallServers, {
+            ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+            ...(options.resolveServer ? { resolveServer: options.resolveServer } : {}),
+            maxTools: MCP_PER_SERVER_SMART_ROUTER_THRESHOLD,
+          })
+        : [];
+    const routerTools = buildMcpRouterAgentTools(enabled, {
+      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+      ...(options.resolveServer ? { resolveServer: options.resolveServer } : {}),
+    });
+    return [...directTools, ...routerTools];
+  }
+
+  return buildDirectMcpTools(enabled, {
+    ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+    ...(options.resolveServer ? { resolveServer: options.resolveServer } : {}),
+    maxTools: Math.max(1, options.maxTools ?? MCP_HARD_ACTIVE_TOOL_LIMIT),
+  });
 }

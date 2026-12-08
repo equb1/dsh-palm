@@ -14,7 +14,7 @@ import {
 import {
   computeMcpToolBudget,
   isReadOnlyMcpTool,
-  MCP_SOFT_TOOL_WARN_LIMIT,
+  MCP_MAX_ENABLED_SERVERS,
   validateMcpUrl,
   type McpServerConfig,
   type McpTransport,
@@ -354,7 +354,10 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
     return () => clearTimeout(timer);
   }, [loadRegistry, marketTab, query, registryTopic, showDesktopOnly]);
 
-  const budget = React.useMemo(() => computeMcpToolBudget(state.mcpServers), [state.mcpServers]);
+  const budget = React.useMemo(
+    () => computeMcpToolBudget(state.mcpServers, { smartRouter: true }),
+    [state.mcpServers],
+  );
 
   const isConnectorInstalled = React.useCallback(
     (item: McpMarketItem): McpServerConfig | undefined => {
@@ -375,9 +378,11 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
     setSheetUrl(existing?.url || item.url);
     setSheetToken('');
     setSheetTransport(existing?.transport || item.transport);
-    setSheetSaveDisabled(budget.totalTools >= MCP_SOFT_TOOL_WARN_LIMIT && !existing?.enabled);
+    setSheetSaveDisabled(budget.enabledServerCount >= MCP_MAX_ENABLED_SERVERS && !existing?.enabled);
     setSheetFeedback(null);
-    setSheetManualTokenOpen(item.authMode === 'token' || !item.url);
+    setSheetManualTokenOpen(
+      !(item.authMode === 'tencent-docs-poll' || isTencentDocsMcpUrl(item.url)),
+    );
   };
 
   const handlePasteToField = async (setter: (val: string) => void): Promise<void> => {
@@ -479,12 +484,8 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
         await handleSheetOAuth(true);
         return;
       }
-      if (selectedItem.authMode === 'oauth') {
-        await handleSheetOAuth(false);
-        return;
-      }
       setSheetManualTokenOpen(true);
-      setSheetFeedback('该连接器需要填写 Token / API Key 才能完成握手连接。');
+      setSheetFeedback('该连接器需要填写 Token / API Key 才能完成握手连接，可先点上方「去官方密钥页」获取后粘贴。');
       return;
     }
     const id = existing?.id ?? `mcp_${Date.now().toString(36)}`;
@@ -523,21 +524,23 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
           `✅ 已接入「${selectedItem.name}」（${sync.count} 个工具）${nextEnabled ? '，对话中可直接调用。' : '，可在「我的连接」随时开启。'}`,
         );
       } else {
-        // 市场未知远端 MCP 返回 401/403 且尚未填 Token：自动探测标准 MCP OAuth 2.1 一键授权
-        if (!hasTokenNow && /\b(?:401|403)\b/.test(sync.error ?? '')) {
-          setSheetFeedback('检测到服务端需要授权，正在自动探测标准 OAuth 2.1 入口…');
+        // 仅腾讯文档已验证通道在未填 Token 时自动发起微信快捷授权；其他服务直接引导粘贴 Token
+        if (!hasTokenNow && isTencentDocsMcpUrl(validUrl) && /\b(?:401|403)\b/.test(sync.error ?? '')) {
+          setSheetFeedback('正在准备腾讯文档微信免复制授权…');
           const oauthRes = await store.startMcpOAuth({
             serverId: id,
             serverName: selectedItem.name,
             serverUrl: validUrl,
             transport: sheetTransport,
             enableOnSuccess: nextEnabled,
-            preferTencentPoll: isTencentDocsMcpUrl(validUrl),
+            preferTencentPoll: true,
           });
           if (oauthRes.ok) {
             setSelectedItem(null);
             return;
           }
+          setSheetManualTokenOpen(true);
+        } else if (!hasTokenNow && /\b(?:401|403)\b/.test(sync.error ?? '')) {
           setSheetManualTokenOpen(true);
         }
         // 预握手失败：自动置为停用以免拖慢后续对话
@@ -549,7 +552,7 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
           lastSyncedAt: Date.now(),
         });
         setSheetFeedback(
-          `握手失败（已暂存配置并停用）：${sync.error ?? '未知错误'}。\n请尝试一键授权、填写 Token，或切换传输协议重试。`,
+          `握手失败（已暂存配置并停用）：${sync.error ?? '未知错误'}。\n请填写有效的 Token / API Key，或检查端点地址与传输协议后重试。`,
         );
       }
     } finally {
@@ -841,11 +844,9 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
                 </View>
               ) : null}
 
-              {budget.totalTools > MCP_SOFT_TOOL_WARN_LIMIT ? (
+              {budget.hint ? (
                 <View style={styles.noticeBox}>
-                  <Text style={styles.noticeText}>
-                    已自动开启智能工具路由：全部 {budget.totalTools} 个远程工具均可按需检索直调（零截断，每轮仅约 ~0.5k tok）。
-                  </Text>
+                  <Text style={styles.noticeText}>{budget.hint}</Text>
                 </View>
               ) : null}
 
@@ -864,11 +865,9 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
                 <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
                   <Text style={styles.mineEntryTitle}>我的连接 ({state.mcpServers.length})</Text>
                   <Text style={styles.mineEntrySub} numberOfLines={1}>
-                    {budget.totalTools > MCP_SOFT_TOOL_WARN_LIMIT
-                      ? `已启用 ${budget.enabledServerCount} 个 · 智能路由覆盖 ${budget.totalTools} 个工具 · ~0.5k tok/轮`
-                      : budget.totalTools > 0
-                        ? `已启用 ${budget.enabledServerCount} 个 · ${budget.injectedTools} 个工具 · 约 ~${(budget.estimatedTokensPerTurn / 1000).toFixed(1)}k tok/轮`
-                        : '查看已接入服务、按需开关与单工具试跑'}
+                    {budget.enabledServerCount > 0
+                      ? `已启用 ${budget.enabledServerCount} / ${budget.maxEnabledServers} 个 · 覆盖 ${budget.totalTools} 个工具${budget.smartRouterActive ? '（智能按需检索）' : ''}`
+                      : '查看已接入服务、按需开关与单工具试跑'}
                   </Text>
                 </View>
                 <Text style={styles.chevronText}>›</Text>
@@ -1125,7 +1124,7 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
                       <View style={styles.rowTop}>
                         <Text style={styles.label}>鉴权令牌（Token / API Key）</Text>
                         <View style={styles.inlineRow}>
-                          {validManualUrl ? (
+                          {validManualUrl && isTencentDocsMcpUrl(validManualUrl) ? (
                             <Pressable
                               accessibilityRole="button"
                               onPress={() => {
@@ -1133,11 +1132,11 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
                                 void store
                                   .startMcpOAuth({
                                     serverId: editingId ?? undefined,
-                                    serverName: name.trim() || '自定义 MCP',
+                                    serverName: name.trim() || '腾讯文档',
                                     serverUrl: validManualUrl,
                                     transport,
                                     enableOnSuccess: true,
-                                    preferTencentPoll: isTencentDocsMcpUrl(validManualUrl),
+                                    preferTencentPoll: true,
                                   })
                                   .then((res) => {
                                     if (!res.ok && res.error) {
@@ -1147,7 +1146,7 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
                               }}
                               style={styles.authGuidePill}
                             >
-                              <Text style={styles.authGuideText}>尝试一键 OAuth</Text>
+                              <Text style={styles.authGuideText}>微信快捷授权</Text>
                             </Pressable>
                           ) : null}
                           {guide ? (
@@ -1212,11 +1211,9 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
                 <Text style={styles.noticeText}>{notice}</Text>
               </View>
             ) : null}
-            {budget.totalTools > MCP_SOFT_TOOL_WARN_LIMIT ? (
+            {budget.hint ? (
               <View style={styles.noticeBox}>
-                <Text style={styles.noticeText}>
-                  已自动开启智能工具路由：全部 {budget.totalTools} 个远程工具均可按需检索直调（零截断，每轮仅约 ~0.5k tok）。
-                </Text>
+                <Text style={styles.noticeText}>{budget.hint}</Text>
               </View>
             ) : null}
             <View style={styles.card}>
@@ -1224,18 +1221,29 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
                 <View style={{ flex: 1 }}>
                   <Text style={styles.cardTitle}>已配置的连接器</Text>
                   <Text style={styles.cardSub}>
-                    {budget.totalTools > MCP_SOFT_TOOL_WARN_LIMIT
-                      ? `已启用 ${budget.enabledServerCount} 个 · 智能路由覆盖全部 ${budget.totalTools} 个工具 · ~0.5k tok/轮`
-                      : `已启用 ${budget.enabledServerCount} 个 · 挂载 ${budget.injectedTools} 个工具${budget.estimatedTokensPerTurn > 0 ? ` · 约 ~${(budget.estimatedTokensPerTurn / 1000).toFixed(1)}k tok/轮` : ''}`}
+                    已启用 {budget.enabledServerCount} / {budget.maxEnabledServers} 个连接器 · 覆盖{' '}
+                    {budget.totalTools} 个工具
+                    {budget.smartRouterActive ? '（智能按需直调，零截断）' : ''}
                   </Text>
                 </View>
                 <Pill>
-                  <Text style={styles.pillText}>{state.mcpServers.length} 个</Text>
+                  <Text style={styles.pillText}>
+                    {budget.enabledServerCount}/{budget.maxEnabledServers} 开启
+                  </Text>
                 </Pill>
               </View>
-              <Text style={styles.hint}>
-                建议安装多个但平时只开启最常用的 2–3 个，既省每轮 Token，也能避免模型选错工具。
-              </Text>
+              <View style={styles.usageGuideBox}>
+                <Text style={styles.usageGuideTitle}>怎么使用连接器？</Text>
+                <Text style={styles.usageGuideLine}>
+                  1. 保持「已启用」后，在快速模式直接聊需求即可自动调用（无需点名，如“帮我新建一份周报在线文档”）。
+                </Text>
+                <Text style={styles.usageGuideLine}>
+                  2. 只读查询会自动执行，新建 / 修改 / 删除等写操作会先弹审批卡由你确认。
+                </Text>
+                <Text style={styles.usageGuideLine}>
+                  3. 可安装任意多个连接器，同时最多开启 {budget.maxEnabledServers} 个（建议日常保留 2–3 个常用）；固定流程也可在「管理技能」里绑定。
+                </Text>
+              </View>
 
               {state.mcpServers.length === 0 ? (
                 <View style={{ gap: 10, paddingTop: 4 }}>
@@ -1337,7 +1345,8 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
                         >
                           <Text style={styles.actionBtnText}>编辑/Token</Text>
                         </Pressable>
-                        {!server.hasToken || server.lastStatus === 'error' || server.oauth ? (
+                        {isTencentDocsMcpUrl(server.url) &&
+                        (!server.hasToken || server.lastStatus === 'error' || server.oauth) ? (
                           <Pressable
                             accessibilityRole="button"
                             disabled={Boolean(busyId)}
@@ -1348,7 +1357,7 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
                             ]}
                           >
                             <Text style={[styles.actionBtnText, { color: palette.blue }]}>
-                              {isTencentDocsMcpUrl(server.url) ? '微信免复制授权' : '一键授权'}
+                              微信快捷授权
                             </Text>
                           </Pressable>
                         ) : null}
@@ -1562,8 +1571,6 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
             {(() => {
               const isTencentSheet =
                 selectedItem.authMode === 'tencent-docs-poll' || isTencentDocsMcpUrl(sheetUrl);
-              const isOAuthSheet =
-                selectedItem.authMode === 'oauth' || isTencentSheet;
               const needsEndpointInput =
                 selectedItem.mobileCompat !== 'desktop-only' &&
                 (selectedItem.mobileCompat === 'needs-config' || !selectedItem.url);
@@ -1576,51 +1583,24 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
                 <>
                   {needsEndpointInput ? (
                     <View style={{ gap: 8 }}>
-                      {isOAuthSheet ? (
+                      {isTencentSheet ? (
                         <View style={styles.oauthCard}>
                           <Text style={styles.oauthCardTitle}>
-                            {isTencentSheet
-                              ? '推荐：零复制自动授权（微信 / 应用内双通道）'
-                              : '推荐：标准 MCP OAuth 2.1 一键授权（免复制 Token）'}
+                            推荐：微信 / 浏览器快捷授权（切回自动连接）
                           </Text>
                           <Text style={styles.oauthCardDesc}>
-                            {isTencentSheet
-                              ? '点击跳转微信或浏览器完成腾讯文档官方授权后直接切回本 App，自动拉取 Token 并连接。'
-                              : '支持自动动态注册与授权回调拦截，登录确认后自动换取访问令牌并支持过期无感刷新。'}
+                            点击跳转微信或浏览器完成腾讯文档官方授权后直接切回本 App，自动拉取 Token 并同步全部工具，免手动复制。
                           </Text>
-                          <View style={{ gap: 8 }}>
-                            {isTencentSheet ? (
-                              <>
-                                <Btn
-                                  label={
-                                    sheetConnecting
-                                      ? '正在准备授权…'
-                                      : '去微信 / 浏览器授权（切回自动连接）'
-                                  }
-                                  kind="primary"
-                                  disabled={sheetConnecting}
-                                  onPress={() => void handleSheetOAuth(true)}
-                                />
-                                <Btn
-                                  label="在应用内网页一键 OAuth 授权"
-                                  kind="ghost"
-                                  disabled={sheetConnecting}
-                                  onPress={() => void handleSheetOAuth(false)}
-                                />
-                              </>
-                            ) : (
-                              <Btn
-                                label={
-                                  sheetConnecting
-                                    ? '正在探测 OAuth 授权入口…'
-                                    : '一键 OAuth 授权并连接（免复制 Token）'
-                                }
-                                kind="primary"
-                                disabled={sheetConnecting}
-                                onPress={() => void handleSheetOAuth(false)}
-                              />
-                            )}
-                          </View>
+                          <Btn
+                            label={
+                              sheetConnecting
+                                ? '正在准备授权…'
+                                : '去微信 / 浏览器授权（切回自动连接）'
+                            }
+                            kind="primary"
+                            disabled={sheetConnecting}
+                            onPress={() => void handleSheetOAuth(true)}
+                          />
                           <Pressable
                             accessibilityRole="button"
                             onPress={() => {
@@ -1636,7 +1616,7 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
                         </View>
                       ) : null}
 
-                      {!isOAuthSheet || sheetManualTokenOpen ? (
+                      {!isTencentSheet || sheetManualTokenOpen ? (
                         <View style={{ gap: 8 }}>
                           <View style={styles.rowTop}>
                             <Text style={styles.label}>服务地址与手动鉴权</Text>
@@ -1691,7 +1671,7 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
             })()}
 
             {selectedItem.mobileCompat !== 'desktop-only' &&
-            budget.totalTools >= MCP_SOFT_TOOL_WARN_LIMIT ? (
+            budget.enabledServerCount >= MCP_MAX_ENABLED_SERVERS ? (
               <Pressable
                 onPress={() => setSheetSaveDisabled((v) => !v)}
                 style={styles.saveDisabledRow}
@@ -1702,7 +1682,7 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
                   color={sheetSaveDisabled ? palette.blue : palette.textFaint}
                 />
                 <Text style={styles.saveDisabledText}>
-                  当前已开启 {budget.totalTools} 个工具，仅保存配置暂不启用（推荐）
+                  当前已开启 {budget.enabledServerCount} / {MCP_MAX_ENABLED_SERVERS} 个连接器，仅保存配置暂不启用
                 </Text>
               </Pressable>
             ) : null}
@@ -2190,4 +2170,24 @@ const createStyles = (t: Theme) =>
     oauthCardDesc: { color: t.palette.textDim, fontSize: 12, lineHeight: 17.5 },
     manualToggleBtn: { alignSelf: 'center', paddingVertical: 4 },
     manualToggleText: { color: t.palette.textFaint, fontSize: 12, fontWeight: '500' },
+    usageGuideBox: {
+      backgroundColor: t.palette.glass,
+      borderRadius: radius.md,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: t.palette.border,
+      paddingHorizontal: 12,
+      paddingVertical: 10,
+      gap: 4,
+    },
+    usageGuideTitle: {
+      color: t.palette.text,
+      fontSize: 12.5,
+      fontWeight: '700',
+      marginBottom: 2,
+    },
+    usageGuideLine: {
+      color: t.palette.textDim,
+      fontSize: 12,
+      lineHeight: 17.5,
+    },
   });

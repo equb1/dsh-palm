@@ -244,7 +244,9 @@ import {
 } from '../lib/skillsStorage';
 import {
   buildMcpAgentTools,
+  buildMcpSystemPromptCatalog,
   exportMcpServersForVault,
+  MCP_MAX_ENABLED_SERVERS,
   mcpCallTool,
   mcpDiscoverToolsWithFallback,
   mergeImportedMcpServers,
@@ -2647,6 +2649,7 @@ export class Store {
       // 两阶段：进程内轻引擎兜底（首装解压期间、启用 MCP 工具或非原生环境），几十毫秒内秒开
       host = await createLightHost(setup, {
         getExtraTools: () => this.buildDynamicAgentTools(),
+        getExtraSystemPrompt: () => buildMcpSystemPromptCatalog(this.state.mcpServers),
       });
       const localClient = new LocalEngineClient(host);
       client = localClient;
@@ -8912,6 +8915,9 @@ export class Store {
     this.preferInProcessLightHost = true;
     if (this.lightHost && !this.lightDaemonWsUrl) {
       this.lightHost.setExtraToolsProvider(() => this.buildDynamicAgentTools());
+      this.lightHost.setExtraSystemPromptProvider(() =>
+        buildMcpSystemPromptCatalog(this.state.mcpServers),
+      );
       return;
     }
     if (this.state.engineKind === 'light' && !this.state.busy) {
@@ -8946,6 +8952,9 @@ export class Store {
   private async ensureMcpToolsAttached(): Promise<void> {
     if (this.lightHost && !this.lightDaemonWsUrl) {
       this.lightHost.setExtraToolsProvider(() => this.buildDynamicAgentTools());
+      this.lightHost.setExtraSystemPromptProvider(() =>
+        buildMcpSystemPromptCatalog(this.state.mcpServers),
+      );
       return;
     }
     // 当前挂在 APK 内置 daemon 上（或尚未建进程内 LightHost）且用户已启用 MCP 工具：立即热切至 OTA 进程内 LightHost
@@ -8960,9 +8969,22 @@ export class Store {
 
   async upsertMcpServer(server: McpServerConfig): Promise<McpServerConfig[]> {
     const exists = this.state.mcpServers.some((s) => s.id === server.id);
+    const otherEnabledCount = this.state.mcpServers.filter(
+      (s) => s.enabled && s.id !== server.id,
+    ).length;
+    const effectiveServer =
+      server.enabled && otherEnabledCount >= MCP_MAX_ENABLED_SERVERS
+        ? { ...server, enabled: false }
+        : server;
+    if (server.enabled && !effectiveServer.enabled) {
+      showToast(
+        `同时最多开启 ${MCP_MAX_ENABLED_SERVERS} 个连接器，「${server.name}」已保存为停用状态，停用其他连接器后即可开启`,
+        { tone: 'warn', durationMs: 3600 },
+      );
+    }
     const next = exists
-      ? this.state.mcpServers.map((s) => (s.id === server.id ? server : s))
-      : [server, ...this.state.mcpServers];
+      ? this.state.mcpServers.map((s) => (s.id === effectiveServer.id ? effectiveServer : s))
+      : [effectiveServer, ...this.state.mcpServers];
     const saved = await saveMcpServers(next);
     this.patch({ mcpServers: saved });
     await this.ensureMcpToolsAttached();
@@ -8973,6 +8995,9 @@ export class Store {
     const saved = await removeMcpServer(id);
     this.patch({ mcpServers: saved });
     this.lightHost?.setExtraToolsProvider(() => this.buildDynamicAgentTools());
+    this.lightHost?.setExtraSystemPromptProvider(() =>
+      buildMcpSystemPromptCatalog(this.state.mcpServers),
+    );
     return saved;
   }
 
@@ -9000,10 +9025,21 @@ export class Store {
     return { importedCount, needsTokenCount, syncedCount };
   }
 
-  async toggleMcpServer(id: string, enabled: boolean): Promise<void> {
+  async toggleMcpServer(id: string, enabled: boolean): Promise<boolean> {
     const target = this.state.mcpServers.find((s) => s.id === id);
-    if (!target) return;
+    if (!target) return false;
+    if (enabled && !target.enabled) {
+      const enabledCount = this.state.mcpServers.filter((s) => s.enabled).length;
+      if (enabledCount >= MCP_MAX_ENABLED_SERVERS) {
+        showToast(
+          `同时最多开启 ${MCP_MAX_ENABLED_SERVERS} 个连接器，请先停用 1 个后再开启「${target.name}」`,
+          { tone: 'warn', durationMs: 3200 },
+        );
+        return false;
+      }
+    }
     await this.upsertMcpServer({ ...target, enabled });
+    return true;
   }
 
   /** 缓存各 OAuth issuer 动态注册后的 client_id，避免重复注册 */

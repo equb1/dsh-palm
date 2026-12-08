@@ -34,7 +34,10 @@ const SELF_CHECK_CASES = [
 
 export async function createLightHost(
   setup: LightEngineSetup,
-  extra?: { getExtraTools?: () => import('../engine/light/types').AgentTool[] },
+  extra?: {
+    getExtraTools?: () => import('../engine/light/types').AgentTool[];
+    getExtraSystemPrompt?: () => string;
+  },
 ): Promise<LightHost> {
   const startedAt = Date.now();
   const normalized = normalizeSetup(setup);
@@ -75,6 +78,9 @@ export async function createLightHost(
     },
     ...(image ? { image } : {}),
     ...(extra?.getExtraTools ? { getExtraTools: extra.getExtraTools } : {}),
+    ...(extra?.getExtraSystemPrompt
+      ? { getExtraSystemPrompt: extra.getExtraSystemPrompt }
+      : {}),
     hostName: 'Crabstack 快速模式（本机）',
     onWarn: (message) => console.warn('[light]', message),
     onLog: (message) => console.log('[light] ' + message),

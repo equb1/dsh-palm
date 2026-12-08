@@ -26,12 +26,17 @@ import { motion, radius, space, useTheme } from '../theme';
 export function BottomSheet({
   visible,
   onClose,
+  onDismissed,
+  dismissDurationMs = 240,
   children,
   sheetStyle,
   showHandle = true,
 }: {
   visible: boolean;
   onClose: () => void;
+  /** 退场动画结束并彻底卸载原生 Modal 后触发（用于跳页防闪烁） */
+  onDismissed?: () => void;
+  dismissDurationMs?: number;
   children: React.ReactNode;
   sheetStyle?: StyleProp<ViewStyle>;
   showHandle?: boolean;
@@ -44,6 +49,10 @@ export function BottomSheet({
   const [measuredHeight, setMeasuredHeight] = React.useState(0);
   const renderRef = React.useRef(render);
   renderRef.current = render;
+  const onDismissedRef = React.useRef(onDismissed);
+  onDismissedRef.current = onDismissed;
+  const dismissDurationRef = React.useRef(dismissDurationMs);
+  dismissDurationRef.current = dismissDurationMs;
   const progress = React.useRef(new Animated.Value(visible ? 1 : 0)).current;
   const animationRef = React.useRef<Animated.CompositeAnimation | null>(null);
 
@@ -96,7 +105,7 @@ export function BottomSheet({
     // 使用匀加速退场曲线 + 全屏完整滑出距离，确保 86% 高面板完全离开底边后才卸载 Modal
     animationRef.current = Animated.timing(progress, {
       toValue: 0,
-      duration: 240,
+      duration: Math.max(100, dismissDurationRef.current),
       easing: Easing.bezier(0.32, 0, 0.2, 1),
       useNativeDriver: true,
     });
@@ -104,6 +113,11 @@ export function BottomSheet({
       if (finished) {
         setRender(false);
         setKeyboardHeight(0);
+        if (onDismissedRef.current) {
+          requestAnimationFrame(() => {
+            onDismissedRef.current?.();
+          });
+        }
       }
     });
     return () => animationRef.current?.stop();

@@ -5,9 +5,11 @@ import { describe, it } from 'node:test';
 
 import {
   buildMcpAgentTools,
+  buildMcpSystemPromptCatalog,
   computeMcpToolBudget,
   exportMcpServersForVault,
   MCP_HARD_ACTIVE_TOOL_LIMIT,
+  MCP_MAX_ENABLED_SERVERS,
   MCP_SOFT_TOOL_WARN_LIMIT,
   MCP_TOOL_DESC_MAX_CHARS,
   mergeImportedMcpServers,
@@ -725,5 +727,90 @@ updatedAt: 1796700000000
     assert.doesNotMatch(browserSrc, /name="loader"/, '内置浏览器不应使用静态 loader 图标');
     assert.match(browserSrc, /name="refresh"/, '内置浏览器应使用 refresh 图标');
     assert.match(browserSrc, /spinRotate/, '加载中刷新图标应带旋转动画');
+  });
+
+  it('MCP 连接器数量限制（最多 5 个）、混合挂载（小服务直挂 + 大服务智能路由）与自动调用能力目录', async () => {
+    const bigServer: McpServerConfig = {
+      id: 'tdoc',
+      name: '腾讯文档',
+      url: 'https://docs.qq.com/openapi/mcp',
+      transport: 'streamable-http',
+      enabled: true,
+      hasToken: true,
+      tools: Array.from({ length: 251 }, (_, i) => ({
+        name: i === 0 ? 'create_smartcanvas_by_mdx' : `tool_${i}`,
+        description: i === 0 ? '新建在线智能文档' : `工具 ${i}`,
+      })),
+    };
+    const smallServer: McpServerConfig = {
+      id: 'deepwiki',
+      name: 'DeepWiki',
+      url: 'https://mcp.deepwiki.com/mcp',
+      transport: 'streamable-http',
+      enabled: true,
+      tools: [
+        { name: 'ask_question', description: '查询开源项目架构与源码原理' },
+        { name: 'read_wiki_structure', description: '读取仓库文档目录' },
+      ],
+    };
+
+    // 1. 智能路由口径：限制的是连接器数量（最多 5 个），而非单连接器工具数（251 工具不报截断红警）
+    const smartBudget = computeMcpToolBudget([bigServer, smallServer], { smartRouter: true });
+    assert.equal(smartBudget.enabledServerCount, 2);
+    assert.equal(smartBudget.maxEnabledServers, MCP_MAX_ENABLED_SERVERS);
+    assert.equal(smartBudget.smartRouterActive, true);
+    assert.equal(smartBudget.truncatedTools, 0);
+    assert.equal(smartBudget.level, 'healthy');
+
+    const sixEnabled = Array.from({ length: 6 }, (_, i) => ({
+      ...smallServer,
+      id: `srv_${i}`,
+      name: `Srv${i}`,
+    }));
+    const overServersBudget = computeMcpToolBudget(sixEnabled, { smartRouter: true });
+    assert.equal(overServersBudget.level, 'over-limit');
+    assert.match(overServersBudget.hint ?? '', /超出同时开启 5 个上限/);
+
+    // 2. 混合挂载：DeepWiki 2 个工具直挂 mcp__*，腾讯文档 251 工具走智能路由 3 工具（共 5 个工具）
+    const hybridTools = buildMcpAgentTools([bigServer, smallServer], {
+      useSmartRouterWhenOver: 24,
+    });
+    const names = hybridTools.map((t) => t.name);
+    assert.ok(names.some((n) => n.startsWith('mcp__deepwiki__ask_question')));
+    assert.ok(names.includes('mcp_search_tools'));
+    assert.ok(names.includes('mcp_call_readonly_tool'));
+    assert.ok(names.includes('mcp_call_tool'));
+
+    // 3. System Prompt 动态能力目录包含各已启用连接器与“无需用户点名即可主动调用”指令
+    const catalog = buildMcpSystemPromptCatalog([bigServer, smallServer]);
+    assert.match(catalog, /腾讯文档/);
+    assert.match(catalog, /DeepWiki/);
+    assert.match(catalog, /不要等待用户在消息里点名 MCP 名称/);
+    assert.match(catalog, /mcp_search_tools/);
+
+    // 4. 通用 OAuth 已从非腾讯文档连接器移除，仅保留腾讯文档微信快捷授权
+    const nonTencentOAuth = CURATED_MCP_CONNECTORS.filter(
+      (c) => c.authMode === 'oauth',
+    );
+    assert.equal(nonTencentOAuth.length, 0, '精选连接器不应再使用频繁 401 的通用 oauth 模式');
+    assert.equal(
+      CURATED_MCP_CONNECTORS.find((c) => c.id === 'curated-tencent-docs')?.authMode,
+      'tencent-docs-poll',
+    );
+
+    // 5. 静态守卫：McpScreen 去通用 OAuth + 使用说明；App.tsx screenKey 修复 + Composer 先关弹窗再切页防闪烁
+    const mcpSrc = await readFile(join(ROOT, 'app/src/ui/settings/McpScreen.tsx'), 'utf8');
+    const appSrc = await readFile(join(ROOT, 'app/App.tsx'), 'utf8');
+    const composerSrc = await readFile(join(ROOT, 'app/src/ui/Composer.tsx'), 'utf8');
+    const sheetSrc = await readFile(join(ROOT, 'app/src/ui/components/BottomSheet.tsx'), 'utf8');
+
+    assert.doesNotMatch(mcpSrc, /一键 OAuth 授权并连接/);
+    assert.doesNotMatch(mcpSrc, /尝试一键 OAuth/);
+    assert.match(mcpSrc, /MCP_MAX_ENABLED_SERVERS/);
+    assert.match(mcpSrc, /怎么使用连接器/);
+    assert.match(appSrc, /shell\.view === 'main' && shell\.hasDetail && !shell\.connectModalOpen/);
+    assert.match(sheetSrc, /onDismissed\?:/);
+    assert.match(composerSrc, /navigateAfterPlusDismiss/);
+    assert.match(composerSrc, /onDismissed=\{flushPendingSettingsPage\}/);
   });
 });

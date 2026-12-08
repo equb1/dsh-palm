@@ -181,6 +181,8 @@ export interface LightHostOptions {
   stream?: typeof streamChat;
   /** 动态外部工具提供器（如移动端 MCP Client 工具） */
   getExtraTools?: () => import('./types').AgentTool[];
+  /** 动态系统提示词提供器（如已启用 MCP 连接器能力目录） */
+  getExtraSystemPrompt?: () => string;
 }
 
 type Listener = (event: EngineEvent) => void;
@@ -206,11 +208,13 @@ export class LightHost {
   private seq = 0;
   private readonly eventBuffer: EngineEvent[] = [];
   private extraToolsProvider: (() => import('./types').AgentTool[]) | null = null;
+  private extraSystemPromptProvider: (() => string) | null = null;
   private closed = false;
 
   constructor(options: LightHostOptions) {
     this.options = options;
     this.extraToolsProvider = options.getExtraTools ?? null;
+    this.extraSystemPromptProvider = options.getExtraSystemPrompt ?? null;
     this.now = options.now ?? (() => Date.now());
     this.repo = new SessionRepo(options.dataFs, '/sessions', options.onWarn);
     this.agent = new Agent({
@@ -223,6 +227,7 @@ export class LightHost {
       ...(options.stream ? { stream: options.stream } : {}),
       ...(options.onLog ? { log: options.onLog } : {}),
       getExtraTools: () => this.extraToolsProvider?.() ?? [],
+      getExtraSystemPrompt: () => this.extraSystemPromptProvider?.() ?? '',
     });
     this.workspace = {
       id: LIGHT_WORKSPACE_ID,
@@ -264,6 +269,11 @@ export class LightHost {
   /** 动态更新外部扩展工具提供器（用于移动端 MCP 工具热插拔） */
   setExtraToolsProvider(provider: (() => import('./types').AgentTool[]) | null): void {
     this.extraToolsProvider = provider;
+  }
+
+  /** 动态更新系统提示词扩展提供器（同步已启用 MCP 能力目录） */
+  setExtraSystemPromptProvider(provider: (() => string) | null): void {
+    this.extraSystemPromptProvider = provider;
   }
 
   ready(): Promise<void> {

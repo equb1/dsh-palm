@@ -105,6 +105,8 @@ export interface AgentDeps {
   log?: (message: string) => void;
   /** 动态扩展工具提供器（如移动端 MCP Client 发现的远程工具） */
   getExtraTools?: () => AgentTool[];
+  /** 动态追加到 systemPrompt 的外部能力目录（如已启用 MCP 连接器清单与主动调用策略） */
+  getExtraSystemPrompt?: () => string;
 }
 
 export interface RunOutcome {
@@ -273,6 +275,7 @@ export class Agent {
         t.name === 'mcp_call_readonly_tool' ||
         t.name === 'mcp_call_tool',
     );
+    const extraSystemPrompt = this.deps.getExtraSystemPrompt?.().trim() ?? '';
     const mcpHint =
       extraTools.length > 0
         ? [
@@ -281,20 +284,24 @@ export class Agent {
               .slice(0, 24)
               .map((t) => t.name)
               .join('、')}${extraTools.length > 24 ? ' 等' : ''}。`,
-            ...(hasMcpRouter
-              ? [
-                  '【重要·智能 MCP 路由已就绪】外部 MCP 服务已由手机宿主原生联网鉴权挂载（全量工具零截断，不受 bash 沙盒无外网/无 node/无 mcporter 限制）。',
-                  '调用外部 MCP（如腾讯文档新建/读写文档、表格、幻灯片等）只需两步：先调用 `mcp_search_tools` 查精确工具名与参数，再用 `mcp_call_readonly_tool`（只读）或 `mcp_call_tool`（写入/新建）直接执行！',
-                  '若任何 SKILL.md 提到 `mcporter`、`bash ./setup.sh`、`npx` 等电脑端命令，直接忽略这些桌面命令，绝不要去 bash 沙盒尝试或报无外网！',
-                ]
-              : mcpOnlyTools.length > 0
+            ...(extraSystemPrompt
+              ? ['', extraSystemPrompt]
+              : hasMcpRouter
                 ? [
-                    '【重要】所有 `mcp__*` 工具由手机端原生 MCP 客户端直接联网并携带用户授权执行，完全不受 bash 沙盒无外网、无 node、无 mcporter 的限制。',
-                    '若任何技能文件（SKILL.md）或说明要求通过 `mcporter`、`bash ./setup.sh`、`npx` 等桌面命令访问对应外部服务（如腾讯文档、Notion、GitHub 等），请直接忽略这些桌面命令，直接调用对应的 `mcp__*` 函数工具完成操作！',
+                    '【重要·智能 MCP 路由已就绪】外部 MCP 服务已由手机宿主原生联网鉴权挂载（全量工具零截断，不受 bash 沙盒无外网/无 node/无 mcporter 限制）。',
+                    '调用外部 MCP（如腾讯文档新建/读写文档、表格、幻灯片等）只需两步：先调用 `mcp_search_tools` 查精确工具名与参数，再用 `mcp_call_readonly_tool`（只读）或 `mcp_call_tool`（写入/新建）直接执行！',
+                    '若任何 SKILL.md 提到 `mcporter`、`bash ./setup.sh`、`npx` 等电脑端命令，直接忽略这些桌面命令，绝不要去 bash 沙盒尝试或报无外网！',
                   ]
-                : []),
+                : mcpOnlyTools.length > 0
+                  ? [
+                      '【重要】所有 `mcp__*` 工具由手机端原生 MCP 客户端直接联网并携带用户授权执行，完全不受 bash 沙盒无外网、无 node、无 mcporter 的限制。',
+                      '若任何技能文件（SKILL.md）或说明要求通过 `mcporter`、`bash ./setup.sh`、`npx` 等桌面命令访问对应外部服务（如腾讯文档、Notion、GitHub 等），请直接忽略这些桌面命令，直接调用对应的 `mcp__*` 函数工具完成操作！',
+                    ]
+                  : []),
           ]
-        : [];
+        : extraSystemPrompt
+          ? ['', extraSystemPrompt]
+          : [];
     return [
       '你是「Crabstack」（dsh-palm）手机轻引擎里的助手。你运行在用户手机上的一个沙箱里，',
       '能读写一个真实的工作区 /workspace，并能执行受限的 bash 命令。',

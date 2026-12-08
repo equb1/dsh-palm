@@ -243,13 +243,20 @@ function AppShell(): React.ReactElement {
     );
 
   // web 上收成一列手机宽度，两边留黑，看起来才像手机
-  // 详情页只占栈里的一层：在聊天页里换会话不重复 push（否则越切越深）。
+  // 详情页只占栈里的一层：在聊天页里换会话不重复 push（否则越切越深）；
+  // 从聊天页跳往设置 / MCP / 技能 / 文件等独立视图时必须生成独立 screenKey，走正常压栈动画，避免原地强拆 ChatScreen 与正在退场的 BottomSheet 造成闪烁。
   const screenKey =
-    shell.hasDetail && !shell.connectModalOpen
+    shell.view === 'main' && shell.hasDetail && !shell.connectModalOpen
       ? 'main:detail'
       : `${shell.view}:${shell.connectModalOpen ? 'connect' : ''}`;
   const screenDepth =
-    shell.view === 'main' && !shell.hasDetail && !shell.connectModalOpen ? 0 : 1;
+    shell.view === 'main'
+      ? shell.hasDetail && !shell.connectModalOpen
+        ? 1
+        : 0
+      : shell.hasDetail
+        ? 2
+        : 1;
   const shown = (
     <ScreenStack screenKey={screenKey} depth={screenDepth}>
       {screen}

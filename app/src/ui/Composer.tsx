@@ -312,6 +312,39 @@ export function Composer({
     !reading &&
     (!running || canSteer || delivery === 'queue');
   const [plusOpen, setPlusOpen] = React.useState(false);
+  const pendingSettingsPageRef = React.useRef<'skills' | 'mcp' | null>(null);
+  const pendingSettingsTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const flushPendingSettingsPage = React.useCallback(() => {
+    if (pendingSettingsTimerRef.current) {
+      clearTimeout(pendingSettingsTimerRef.current);
+      pendingSettingsTimerRef.current = null;
+    }
+    const target = pendingSettingsPageRef.current;
+    if (!target) return;
+    pendingSettingsPageRef.current = null;
+    store.openSettingsPage(target);
+  }, []);
+  const navigateAfterPlusDismiss = React.useCallback(
+    (target: 'skills' | 'mcp') => {
+      pendingSettingsPageRef.current = target;
+      setPlusOpen(false);
+      Keyboard.dismiss();
+      if (pendingSettingsTimerRef.current) clearTimeout(pendingSettingsTimerRef.current);
+      // 兜底保护：若退场动画被意外中断，260ms 后仍保证完成跳页
+      pendingSettingsTimerRef.current = setTimeout(() => {
+        flushPendingSettingsPage();
+      }, 260);
+    },
+    [flushPendingSettingsPage],
+  );
+  React.useEffect(() => {
+    return () => {
+      if (pendingSettingsTimerRef.current) {
+        clearTimeout(pendingSettingsTimerRef.current);
+        pendingSettingsTimerRef.current = null;
+      }
+    };
+  }, []);
   const [presetMenuOpen, setPresetMenuOpen] = React.useState(false);
   const [permissionMenuOpen, setPermissionMenuOpen] = React.useState(false);
   const [pendingPermission, setPendingPermission] = React.useState<string | null>(null);
@@ -691,17 +724,11 @@ export function Composer({
             store.setActiveSkill(skill);
             setTimeout(() => inputRef.current?.focus(), 120);
           }}
-          onManageSkills={() => {
-            setPlusOpen(false);
-            Keyboard.dismiss();
-            store.openSettingsPage('skills');
-          }}
-          onOpenConnectors={() => {
-            setPlusOpen(false);
-            Keyboard.dismiss();
-            store.openSettingsPage('mcp');
-          }}
+          onManageSkills={() => navigateAfterPlusDismiss('skills')}
+          onOpenConnectors={() => navigateAfterPlusDismiss('mcp')}
           onClose={() => setPlusOpen(false)}
+          onDismissed={flushPendingSettingsPage}
+          dismissDurationMs={pendingSettingsPageRef.current ? 150 : 240}
           onSelectCommand={(command) => {
             setPlusOpen(false);
             if (command.id === 'permission' && scope === 'home' && permissions.length > 0 && onPickPermission) {

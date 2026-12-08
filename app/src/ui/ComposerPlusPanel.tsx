@@ -56,6 +56,8 @@ export function ComposerPlusPanel({
   onManageSkills,
   onOpenConnectors,
   onClose,
+  onDismissed,
+  dismissDurationMs,
 }: {
   visible?: boolean;
   attaching?: boolean;
@@ -74,6 +76,8 @@ export function ComposerPlusPanel({
   onManageSkills?: () => void;
   onOpenConnectors?: () => void;
   onClose: () => void;
+  onDismissed?: () => void;
+  dismissDurationMs?: number;
 }): React.ReactElement {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
@@ -100,7 +104,13 @@ export function ComposerPlusPanel({
     : skills;
 
   return (
-    <BottomSheet visible={visible} onClose={onClose} sheetStyle={styles.sheet}>
+    <BottomSheet
+      visible={visible}
+      onClose={onClose}
+      onDismissed={onDismissed}
+      dismissDurationMs={dismissDurationMs}
+      sheetStyle={styles.sheet}
+    >
       {subView === 'skills' ? (
         <View style={styles.skillSubWrap}>
           <View style={styles.skillSubHeader}>

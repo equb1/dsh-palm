@@ -8,7 +8,6 @@
 import type { AgentTool } from '../engine/light/types';
 import {
   computeMcpToolBudget,
-  MCP_SOFT_TOOL_WARN_LIMIT,
   validateMcpUrl,
   type McpServerConfig,
   type McpTransport,
@@ -273,7 +272,7 @@ export function buildExtensionManagerTools(handlers: ExtensionManagerHandlers): 
       }
 
       const combined = [...curatedMatches, ...registryItems].slice(0, limit);
-      const budget = computeMcpToolBudget(handlers.getMcpServers());
+      const budget = computeMcpToolBudget(handlers.getMcpServers(), { smartRouter: true });
 
       if (combined.length === 0) {
         return `未找到手机可直接连接的远程 HTTP/SSE MCP 服务${registryErr ? `（官方市场提示：${registryErr}）` : ''}。如果用户已有远程 MCP URL，可直接调用 \`install_mcp_server\` 接入。`;
@@ -286,8 +285,8 @@ export function buildExtensionManagerTools(handlers: ExtensionManagerHandlers): 
       });
 
       const budgetLine =
-        budget.totalTools > 0
-          ? `\n当前本机已启用 ${budget.enabledServerCount} 个连接器（${budget.totalTools} 个工具，约 ~${budget.estimatedTokensPerTurn} tok/轮）。`
+        budget.enabledServerCount > 0
+          ? `\n当前本机已启用 ${budget.enabledServerCount} / ${budget.maxEnabledServers} 个连接器（共 ${budget.totalTools} 个远程工具${budget.smartRouterActive ? '，已自动开启智能路由零截断' : ''}）。`
           : '';
 
       return `手机可用远程 MCP 候选（共展示 ${lines.length} 条，已自动过滤纯电脑 stdio 包）：\n\n${lines.join('\n')}${budgetLine}${registryErr ? `\n（注：官方 Registry 本次检索异常：${registryErr}）` : ''}`;
@@ -392,12 +391,9 @@ export function buildExtensionManagerTools(handlers: ExtensionManagerHandlers): 
 
       const afterList = handlers.getMcpServers();
       const updated = afterList.find((s) => s.id === id);
-      const budget = computeMcpToolBudget(afterList);
+      const budget = computeMcpToolBudget(afterList, { smartRouter: true });
       const toolNames = (updated?.tools ?? []).slice(0, 12).map((t) => `\`${t.name}\``).join('、');
-      const budgetWarn =
-        budget.totalTools > MCP_SOFT_TOOL_WARN_LIMIT
-          ? `\n⚠️ 提示：当前已启用 ${budget.totalTools} 个外部工具（约 ~${budget.estimatedTokensPerTurn} tok/轮），建议在「连接器」中停用暂不使用的服务以保持速度与准确率。`
-          : '';
+      const budgetWarn = budget.hint ? `\n⚠️ 提示：${budget.hint}` : '';
 
       return [
         `✅ 已成功连接 MCP「${name}」，共发现并挂载 **${sync.count}** 个外部工具！`,
