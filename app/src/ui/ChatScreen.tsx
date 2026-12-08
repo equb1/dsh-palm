@@ -586,12 +586,13 @@ function ChatScreenInner({
     const speed = formatSpeed(sessionMetrics.tokensPerSec);
     if (speed) parts.push(speed);
     const hit = formatHitRate(sessionMetrics.cacheHitRate);
-    if (hit) parts.push(`缓存 ${hit}`);
+    // 窄屏优先把头部宽度留给「模型 · 推理强度」，胶囊只显示速率（完整命中率点开统计卡可见）
+    if (hit && (!isNarrowScreen || !speed)) parts.push(`缓存 ${hit}`);
     if (parts.length === 0 && sessionMetrics.tokenUsage?.outputTokens) {
       parts.push(`${formatCompactNumber(sessionMetrics.tokenUsage.outputTokens)} tok`);
     }
     return parts.join(' · ');
-  }, [sessionMetrics]);
+  }, [isNarrowScreen, sessionMetrics]);
 
   // 仅在切换到「全新的独立会话」时才走重型会话延后挂载，
   // 同一会话增长超过阈值或同一逻辑对话跨引擎交接/切换时绝不卸载 FlatList 闪骨架屏
@@ -1981,14 +1982,14 @@ function ChatScreenInner({
           <View style={styles.headerMetaRow}>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={`模型选择：${shortModelName ?? '模型'}`}
+              accessibilityLabel={`模型选择：${shortModelName ?? '模型'}${effortName ? ` · ${effortName}` : ''}`}
               onPress={() => store.openModelSheet()}
               style={({ pressed }) => [styles.headerSubtitleRow, pressed && { opacity: 0.7 }]}
               hitSlop={6}
             >
-              <Text style={styles.presetText} numberOfLines={1}>
+              <Text style={styles.presetText} numberOfLines={1} ellipsizeMode="tail">
                 {shortModelName ?? '模型'}
-                {effortName && !isNarrowScreen ? ` · ${effortName}` : ''}
+                {effortName ? ` · ${effortName}` : ''}
               </Text>
               <BrandIcon name="chevronDown" size={10} color={palette.textFaint} />
             </Pressable>

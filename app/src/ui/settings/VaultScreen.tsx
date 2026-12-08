@@ -2,9 +2,13 @@ import React from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { store, useStore } from '../useStore';
+import { validateMcpUrl, type VaultMcpServerBackup } from '../../lib/mcpCore';
+import { hapticConfirm, hapticTap } from '../../lib/haptics';
+import { showToast } from '../../lib/uiDialog';
+import { BottomSheet, BrandIcon } from '../components';
 import { Btn, IconButton, Pill } from '../parts';
 import { SmoothKeyboardAvoid } from '../SmoothKeyboardAvoid';
-import { radius, space, topInset, useTheme, useThemedStyles, type Theme } from '../theme';
+import { font, radius, space, topInset, useTheme, useThemedStyles, type Theme } from '../theme';
 import {
   getVaultSafUri,
   getLastVaultBackupAt,
@@ -37,6 +41,57 @@ export function VaultScreen({ onClose }: { onClose: () => void }): React.ReactEl
   const [includeWorkspaceFiles, setIncludeWorkspaceFiles] = React.useState(true);
   const [busy, setBusy] = React.useState(false);
   const [msg, setMsg] = React.useState<string | null>(null);
+  const [pendingMcpBackups, setPendingMcpBackups] = React.useState<VaultMcpServerBackup[] | null>(null);
+  const [selectedMcpIds, setSelectedMcpIds] = React.useState<Record<string, boolean>>({});
+  const [mcpImporting, setMcpImporting] = React.useState(false);
+  const [showTokenJumpBtn, setShowTokenJumpBtn] = React.useState(false);
+
+  const promptImportedMcpIfAny = React.useCallback(
+    (backups?: VaultMcpServerBackup[]) => {
+      if (!Array.isArray(backups) || backups.length === 0) return;
+      const existingUrls = new Set(
+        state.mcpServers
+          .map((s) => validateMcpUrl(s.url)?.toLowerCase())
+          .filter((u): u is string => Boolean(u)),
+      );
+      const existingIds = new Set(state.mcpServers.map((s) => s.id));
+      const initial: Record<string, boolean> = {};
+      for (const b of backups) {
+        const u = validateMcpUrl(b.url)?.toLowerCase();
+        const exists = existingIds.has(b.id) || (u ? existingUrls.has(u) : false);
+        initial[b.id] = !exists;
+      }
+      setSelectedMcpIds(initial);
+      setPendingMcpBackups(backups);
+    },
+    [state.mcpServers],
+  );
+
+  const handleConfirmImportMcp = async () => {
+    if (!pendingMcpBackups || mcpImporting) return;
+    const ids = pendingMcpBackups.filter((b) => selectedMcpIds[b.id]).map((b) => b.id);
+    if (ids.length === 0) {
+      setPendingMcpBackups(null);
+      return;
+    }
+    setMcpImporting(true);
+    try {
+      const res = await store.importVaultMcpServers(pendingMcpBackups, ids);
+      hapticConfirm();
+      setPendingMcpBackups(null);
+      const parts = [`已导入 ${res.importedCount} 个 MCP 连接器`];
+      if (res.syncedCount > 0) parts.push(`${res.syncedCount} 个免密服务已自动同步工具`);
+      if (res.needsTokenCount > 0) {
+        parts.push(`${res.needsTokenCount} 个含密钥服务已暂置停用，请前往「连接器」补填 Token`);
+        setShowTokenJumpBtn(true);
+      }
+      const summaryText = `✅ ${parts.join('，')}。`;
+      setMsg(summaryText);
+      showToast(`已导入 ${res.importedCount} 个 MCP 连接器`, { tone: 'success' });
+    } finally {
+      setMcpImporting(false);
+    }
+  };
 
   const reloadStats = React.useCallback(async () => {
     const [uri, at, sessions, wsSummary] = await Promise.all([
@@ -114,6 +169,7 @@ export function VaultScreen({ onClose }: { onClose: () => void }): React.ReactEl
         await reloadStats();
         const wsPart = res.workspaceCount ? `与 ${res.workspaceCount} 个生成文件` : '';
         setMsg(`✅ 成功还原 ${res.count} 个历史会话条目${wsPart}！`);
+        promptImportedMcpIfAny(res.meta?.mcpServers);
       }
     } finally {
       setBusy(false);
@@ -168,6 +224,7 @@ export function VaultScreen({ onClose }: { onClose: () => void }): React.ReactEl
             ? `（原备份中有 ${res.skippedWorkspaceCount} 个超大文件未打包）`
             : '';
         setMsg(`✅ 成功从 .zip 备份包还原 ${res.count} 个历史会话条目${wsPart}${skipPart}！`);
+        promptImportedMcpIfAny(res.meta?.mcpServers);
       }
     } finally {
       setBusy(false);
@@ -213,6 +270,18 @@ export function VaultScreen({ onClose }: { onClose: () => void }): React.ReactEl
           {msg ? (
             <View style={styles.msgBox}>
               <Text style={styles.msgText}>{msg}</Text>
+              {showTokenJumpBtn ? (
+                <Pressable
+                  onPress={() => {
+                    hapticTap();
+                    setShowTokenJumpBtn(false);
+                    store.openSettingsPage('mcp');
+                  }}
+                  style={styles.tokenJumpBtn}
+                >
+                  <Text style={styles.tokenJumpText}>前往「连接器」补填 Token ›</Text>
+                </Pressable>
+              ) : null}
             </View>
           ) : null}
 
@@ -287,8 +356,10 @@ export function VaultScreen({ onClose }: { onClose: () => void }): React.ReactEl
             </View>
 
             <Text style={styles.hint}>
-              完整打包本地会话、置顶/文件夹配置及工作区生成文件为 .zip（单文件 ≤ 15 MB、总计 ≤ 60 MB）；
-              重装或换手机时可直接导入还原，聊天里的文档超链接也能正常打开。
+              完整打包本地会话、置顶/文件夹配置、长期记忆、个人技能及工作区生成文件为 .zip（单文件 ≤ 15 MB、总计 ≤ 60 MB）。
+              {state.mcpServers.length > 0
+                ? `同时附带 ${state.mcpServers.length} 个已脱敏的 MCP 连接器清单（不含 Token 密钥，还原时由你勾选导入）。`
+                : '若配置了 MCP 连接器，导出时会自动附带脱敏清单并在还原时供你勾选导入。'}
             </Text>
 
             <Pressable
@@ -385,6 +456,118 @@ export function VaultScreen({ onClose }: { onClose: () => void }): React.ReactEl
           </View>
         </ScrollView>
       </SmoothKeyboardAvoid>
+
+      {/* 导入备份中发现 MCP 连接器：先提示并让用户自由勾选 */}
+      <BottomSheet
+        visible={Boolean(pendingMcpBackups && pendingMcpBackups.length > 0)}
+        onClose={() => {
+          if (!mcpImporting) setPendingMcpBackups(null);
+        }}
+      >
+        {pendingMcpBackups ? (
+          <View style={styles.mcpSheetWrap}>
+            <View style={styles.rowTop}>
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text style={styles.cardTitle}>发现备份中的 MCP 连接器</Text>
+                <Text style={styles.cardSub}>
+                  共 {pendingMcpBackups.length} 个 · 为保护隐私不含密钥，请勾选需要导入的服务
+                </Text>
+              </View>
+              <Pressable
+                onPress={() => {
+                  hapticTap();
+                  const allSelected = pendingMcpBackups.every((b) => selectedMcpIds[b.id]);
+                  const next: Record<string, boolean> = {};
+                  for (const b of pendingMcpBackups) next[b.id] = !allSelected;
+                  setSelectedMcpIds(next);
+                }}
+              >
+                <Text style={styles.selectAllLink}>
+                  {pendingMcpBackups.every((b) => selectedMcpIds[b.id]) ? '取消全选' : '全选'}
+                </Text>
+              </Pressable>
+            </View>
+
+            <ScrollView style={styles.mcpSheetList} contentContainerStyle={{ gap: 8 }}>
+              {pendingMcpBackups.map((item) => {
+                const checked = Boolean(selectedMcpIds[item.id]);
+                const u = validateMcpUrl(item.url)?.toLowerCase();
+                const exists = state.mcpServers.some(
+                  (s) => s.id === item.id || (u && validateMcpUrl(s.url)?.toLowerCase() === u),
+                );
+                return (
+                  <Pressable
+                    key={item.id}
+                    accessibilityRole="checkbox"
+                    accessibilityState={{ checked }}
+                    onPress={() => {
+                      hapticTap();
+                      setSelectedMcpIds((prev) => ({ ...prev, [item.id]: !prev[item.id] }));
+                    }}
+                    style={[
+                      styles.mcpCheckRow,
+                      checked && { borderColor: palette.blue, backgroundColor: palette.blueSoft },
+                    ]}
+                  >
+                    <View
+                      style={[
+                        styles.mcpCheckBox,
+                        checked && { backgroundColor: palette.blue, borderColor: palette.blue },
+                      ]}
+                    >
+                      {checked ? <BrandIcon name="check" size={12} color="#fff" strokeWidth={2.4} /> : null}
+                    </View>
+                    <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                      <View style={styles.mcpTagRow}>
+                        <Text style={styles.mcpItemName} numberOfLines={1}>
+                          {item.name}
+                        </Text>
+                        <Text
+                          style={[
+                            styles.mcpStatusTag,
+                            exists ? { color: palette.textFaint } : { color: palette.ok },
+                          ]}
+                        >
+                          {exists ? '本机已有' : '新增'}
+                        </Text>
+                        {item.hasToken ? (
+                          <Text style={[styles.mcpStatusTag, { color: palette.warn }]}>需补 Token</Text>
+                        ) : null}
+                      </View>
+                      <Text style={styles.mcpItemUrl} numberOfLines={1}>
+                        {item.transport === 'sse' ? 'SSE' : 'HTTP'} · {item.url}
+                      </Text>
+                    </View>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+
+            <View style={styles.btnRow}>
+              <Btn
+                label="暂不导入"
+                kind="ghost"
+                disabled={mcpImporting}
+                onPress={() => setPendingMcpBackups(null)}
+                style={{ flex: 1 }}
+              />
+              <Btn
+                label={
+                  mcpImporting
+                    ? '正在导入…'
+                    : `导入所选 (${pendingMcpBackups.filter((b) => selectedMcpIds[b.id]).length})`
+                }
+                kind="primary"
+                disabled={
+                  mcpImporting || pendingMcpBackups.filter((b) => selectedMcpIds[b.id]).length === 0
+                }
+                onPress={() => void handleConfirmImportMcp()}
+                style={{ flex: 1 }}
+              />
+            </View>
+          </View>
+        ) : null}
+      </BottomSheet>
     </View>
   );
 }
@@ -507,5 +690,71 @@ const createStyles = (t: Theme) =>
       fontSize: 11.5,
       fontWeight: '600',
       color: t.palette.textDim,
+    },
+    tokenJumpBtn: {
+      marginTop: 8,
+      alignSelf: 'flex-start',
+      paddingHorizontal: 10,
+      paddingVertical: 5,
+      borderRadius: radius.pill,
+      backgroundColor: t.palette.blueSoft,
+    },
+    tokenJumpText: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: t.palette.blue,
+    },
+    mcpSheetWrap: {
+      padding: space.md,
+      gap: 12,
+      paddingBottom: 22,
+    },
+    mcpSheetList: {
+      maxHeight: 320,
+    },
+    selectAllLink: {
+      color: t.palette.blue,
+      fontSize: 13,
+      fontWeight: '600',
+    },
+    mcpCheckRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
+      padding: 11,
+      borderRadius: radius.md,
+      backgroundColor: t.palette.glassStrong,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: t.palette.border,
+    },
+    mcpCheckBox: {
+      width: 20,
+      height: 20,
+      borderRadius: 6,
+      borderWidth: 1.5,
+      borderColor: t.palette.borderStrong,
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: t.palette.bgElevated,
+    },
+    mcpTagRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+    },
+    mcpItemName: {
+      color: t.palette.text,
+      fontSize: 14,
+      fontWeight: '700',
+      flexShrink: 1,
+    },
+    mcpStatusTag: {
+      fontSize: 11,
+      fontWeight: '600',
+    },
+    mcpItemUrl: {
+      color: t.palette.textFaint,
+      fontSize: 11,
+      fontFamily: font.mono,
     },
   });

@@ -243,11 +243,18 @@ import {
 } from '../lib/skillsStorage';
 import {
   buildMcpAgentTools,
+  exportMcpServersForVault,
   mcpCallTool,
   mcpDiscoverTools,
+  mergeImportedMcpServers,
   type McpCallResult,
   type McpServerConfig,
+  type VaultMcpServerBackup,
 } from '../lib/mcpCore';
+import {
+  buildExtensionManagerTools,
+  isExtensionInstallIntent,
+} from '../lib/extensionAgentTools';
 import {
   loadMcpServers,
   removeMcpServer,
@@ -2549,9 +2556,9 @@ export class Store {
     let client: EngineTransport | null = null;
     try {
       // 优先连接独立 Node 轻守护子进程（pid_<light_node>，天然免疫国产 ROM 对主界面进程的 Cgroup 墓碑冻结）；
-      // 若已启用移动端 MCP 外部工具，则走 OTA 可热更新的进程内 LightHost 以实时挂载动态 MCP 工具；
+      // 若已启用移动端 MCP 外部工具或用户触发 AI 自主安装扩展，则走 OTA 可热更新的进程内 LightHost 实时挂载动态工具；
       // 首装尚未解压 Node 运行时或处于测试/Web 环境时，同样零延迟回退进程内 LocalEngineClient。
-      const useInProcessForMcp = this.hasActiveMcpTools();
+      const useInProcessForMcp = this.hasActiveMcpTools() || this.preferInProcessLightHost;
       const daemon = useInProcessForMcp
         ? null
         : await ensureNativeLightDaemon(JSON.stringify(setup), true);
@@ -2599,7 +2606,7 @@ export class Store {
 
       // 两阶段：进程内轻引擎兜底（首装解压期间、启用 MCP 工具或非原生环境），几十毫秒内秒开
       host = await createLightHost(setup, {
-        getExtraTools: () => buildMcpAgentTools(this.state.mcpServers),
+        getExtraTools: () => this.buildDynamicAgentTools(),
       });
       const localClient = new LocalEngineClient(host);
       client = localClient;
@@ -2638,6 +2645,7 @@ export class Store {
   }
 
   private lightDaemonWsUrl: string | null = null;
+  private preferInProcessLightHost = false;
   private lightDaemonUpgradePolling = false;
 
   private async restoreSessionAfterLightConnect(previousKind: AppState['engineKind']): Promise<void> {
@@ -5068,6 +5076,9 @@ export class Store {
     const hasAttachments = this.state.pendingAttachments.length > 0;
     if (!trimmed && !hasAttachments) return false;
     this.noteUserActivity();
+    if (trimmed && this.state.engineKind === 'light' && isExtensionInstallIntent(trimmed)) {
+      await this.ensureInProcessLightHostForExtensionTools();
+    }
     if (!this.client || this.state.conn !== 'connected') {
       if (this.state.engine.mode === 'starting-proot') {
         this.setError('完整模式正在启动，请稍候片刻再发送');
@@ -5255,6 +5266,9 @@ export class Store {
       return false;
     }
     this.noteUserActivity();
+    if (trimmed && this.state.engineKind === 'light' && isExtensionInstallIntent(trimmed)) {
+      await this.ensureInProcessLightHostForExtensionTools();
+    }
     let outgoing = trimmed;
     let route = options.route;
     if (!options.skipRoute && !options.planOnly) {
@@ -6866,11 +6880,13 @@ export class Store {
   }
 
   exportVaultMeta(): VaultUiMeta {
+    const mcpBackup = exportMcpServersForVault(this.state.mcpServers);
     return {
       sessionPins: this.state.sessionPins,
       sessionFolders: this.state.sessionFolders,
       workspaceMeta: this.state.workspaceMeta,
       links: this.state.links,
+      ...(mcpBackup.length > 0 ? { mcpServers: mcpBackup } : {}),
       exportedAt: Date.now(),
     };
   }
@@ -8622,7 +8638,7 @@ export class Store {
         loadMcpServers().catch(() => []),
       ]);
       this.patch({ memory, skills, mcpServers });
-      this.lightHost?.setExtraToolsProvider(() => buildMcpAgentTools(this.state.mcpServers));
+      this.lightHost?.setExtraToolsProvider(() => this.buildDynamicAgentTools());
     } catch {
       // 扩展加载失败不阻塞主流程
     }
@@ -8797,16 +8813,56 @@ export class Store {
     return this.send(wireText, { skipRoute: !requiresLocal });
   }
 
+  private buildDynamicAgentTools(): import('../engine/light/types').AgentTool[] {
+    return [
+      ...buildMcpAgentTools(this.state.mcpServers),
+      ...buildExtensionManagerTools({
+        getSkills: () => this.state.skills,
+        saveSkill: (skill) => this.savePersonalSkill(skill),
+        getMcpServers: () => this.state.mcpServers,
+        upsertMcpServer: (server) => this.upsertMcpServer(server),
+        syncMcpServerTools: (id) => this.syncMcpServerTools(id),
+      }),
+    ];
+  }
+
+  private async ensureInProcessLightHostForExtensionTools(): Promise<void> {
+    this.preferInProcessLightHost = true;
+    if (this.lightHost) {
+      this.lightHost.setExtraToolsProvider(() => this.buildDynamicAgentTools());
+      return;
+    }
+    if (this.state.engineKind === 'light' && this.lightDaemonWsUrl && !this.state.busy) {
+      await this.connectLightEffect({ force: true });
+    }
+  }
+
+  /** 从技能/连接器市场一键发起由 AI 执行的自动安装对话任务 */
+  async launchAiExtensionInstall(prompt: string): Promise<boolean> {
+    const clean = prompt.trim();
+    if (!clean) return false;
+    this.patch({
+      view: 'main',
+      viewReturn: null,
+      settingsRoute: null,
+      settingsDirectEntry: false,
+    });
+    if (this.state.engineKind === 'light') {
+      await this.ensureInProcessLightHostForExtensionTools();
+    }
+    return this.startWith(clean);
+  }
+
   async refreshMcpServers(): Promise<McpServerConfig[]> {
     const mcpServers = await loadMcpServers().catch(() => this.state.mcpServers);
     this.patch({ mcpServers });
-    this.lightHost?.setExtraToolsProvider(() => buildMcpAgentTools(this.state.mcpServers));
+    this.lightHost?.setExtraToolsProvider(() => this.buildDynamicAgentTools());
     return mcpServers;
   }
 
   private async ensureMcpToolsAttached(): Promise<void> {
     if (this.lightHost) {
-      this.lightHost.setExtraToolsProvider(() => buildMcpAgentTools(this.state.mcpServers));
+      this.lightHost.setExtraToolsProvider(() => this.buildDynamicAgentTools());
       return;
     }
     // 当前挂在 APK 内置 daemon 上且用户刚启用了 MCP 工具：热切至 OTA 进程内 LightHost 以立即生效
@@ -8834,8 +8890,32 @@ export class Store {
   async removeMcpServer(id: string): Promise<McpServerConfig[]> {
     const saved = await removeMcpServer(id);
     this.patch({ mcpServers: saved });
-    this.lightHost?.setExtraToolsProvider(() => buildMcpAgentTools(this.state.mcpServers));
+    this.lightHost?.setExtraToolsProvider(() => this.buildDynamicAgentTools());
     return saved;
+  }
+
+  /** 将用户勾选的 Vault 备份 MCP 列表选择性合入本机，并自动同步免密项的工具清单 */
+  async importVaultMcpServers(
+    backups: VaultMcpServerBackup[],
+    selectedIds: string[],
+  ): Promise<{ importedCount: number; needsTokenCount: number; syncedCount: number }> {
+    const { merged, importedCount, needsTokenCount, autoSyncIds } = mergeImportedMcpServers(
+      this.state.mcpServers,
+      backups,
+      selectedIds,
+    );
+    if (importedCount === 0) {
+      return { importedCount: 0, needsTokenCount: 0, syncedCount: 0 };
+    }
+    const saved = await saveMcpServers(merged);
+    this.patch({ mcpServers: saved });
+    await this.ensureMcpToolsAttached();
+    let syncedCount = 0;
+    for (const id of autoSyncIds) {
+      const res = await this.syncMcpServerTools(id).catch(() => ({ ok: false, count: 0 }));
+      if (res.ok) syncedCount += 1;
+    }
+    return { importedCount, needsTokenCount, syncedCount };
   }
 
   async toggleMcpServer(id: string, enabled: boolean): Promise<void> {

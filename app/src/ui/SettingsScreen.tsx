@@ -399,25 +399,25 @@ export function SettingsScreen(): React.ReactElement {
         },
         {
           id: 'skills',
-          title: '个人技能库 (/skill)',
+          title: '技能与市场',
           value: `${state.skills.length} 个技能`,
           icon: '技',
           tone: 'green',
-          hint: '一句话新建技能、对话一键沉淀与本地 Python 脚本复用',
+          hint: '接入 SkillHub 在线市场、GitHub 链接直装与对话一句话安装',
           onPress: () => setRoute('skills'),
         },
         {
           id: 'mcp',
-          title: 'MCP 工具服务',
+          title: '连接器与 MCP',
           value:
             enabledMcpToolCount > 0
-              ? `${enabledMcpServers.length} 服务 · ${enabledMcpToolCount} 工具`
+              ? `${enabledMcpServers.length} 已连 · ${enabledMcpToolCount} 工具`
               : state.mcpServers.length > 0
                 ? `${state.mcpServers.length} 个已配置`
-                : '未连接',
+                : '逛市场',
           icon: '联',
           tone: 'blue',
-          hint: '连接飞书、Notion、GitHub、Home Assistant 或私有 HTTP/SSE MCP',
+          hint: '高频连接器与官方 MCP 市场，支持一键连接与 AI 自动接入',
           onPress: () => setRoute('mcp'),
         },
       ],

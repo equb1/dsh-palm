@@ -1,0 +1,332 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { describe, it } from 'node:test';
+
+import {
+  buildMcpAgentTools,
+  computeMcpToolBudget,
+  exportMcpServersForVault,
+  MCP_HARD_ACTIVE_TOOL_LIMIT,
+  MCP_SOFT_TOOL_WARN_LIMIT,
+  MCP_TOOL_DESC_MAX_CHARS,
+  mergeImportedMcpServers,
+  type McpServerConfig,
+} from '../app/src/lib/mcpCore';
+import {
+  CURATED_MCP_CONNECTORS,
+  fetchSkillFromUrl,
+  fetchSkillHubSkill,
+  parseOfficialMcpRegistryResponse,
+  parseSkillHubListResponse,
+  resolveSkillUrlsFromInput,
+} from '../app/src/lib/extensionMarketCore';
+import {
+  buildExtensionManagerTools,
+  isExtensionInstallIntent,
+} from '../app/src/lib/extensionAgentTools';
+import type { PersonalSkill } from '../app/src/lib/skillsCore';
+import type { ToolContext } from '../app/src/engine/light/types';
+
+const ROOT = join(import.meta.dirname, '..');
+
+function makeMockFetch(map: Record<string, { status?: number; body: string }>): typeof fetch {
+  return (async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    const hit = map[url];
+    if (!hit) {
+      return new Response('Not Found', { status: 404, headers: { 'content-type': 'text/plain' } });
+    }
+    return new Response(hit.body, {
+      status: hit.status ?? 200,
+      headers: { 'content-type': 'text/plain; charset=utf-8' },
+    });
+  }) as typeof fetch;
+}
+
+describe('外部市场解析（SkillHub / GitHub / 官方 MCP Registry 移动端分级）', () => {
+  it('parseSkillHubListResponse 兼容热门榜与语义搜索两种信封结构', () => {
+    const popular = parseSkillHubListResponse({
+      code: 0,
+      data: {
+        skills: [
+          {
+            slug: 'pdf',
+            name: 'PDF 专家',
+            description_zh: '处理 PDF 合并与提取',
+            category: 'office-efficiency',
+            downloads: 12000,
+            publisher: { name: '官方认证', verified: true },
+            labels: { requires_api_key: 'false' },
+            tags: ['pdf', '办公'],
+          },
+        ],
+      },
+    });
+    assert.equal(popular.length, 1);
+    assert.equal(popular[0]?.slug, 'pdf');
+    assert.equal(popular[0]?.verified, true);
+    assert.equal(popular[0]?.category, 'writing');
+
+    const searched = parseSkillHubListResponse({
+      results: [
+        {
+          slug: 'stock-research',
+          displayName: '股市研究',
+          summary: '金融研究分析',
+          category: 'finance-research',
+          downloads: 420,
+        },
+      ],
+    });
+    assert.equal(searched.length, 1);
+    assert.equal(searched[0]?.name, '股市研究');
+    assert.equal(searched[0]?.category, 'research');
+  });
+
+  it('resolveSkillUrlsFromInput 与 fetchSkillFromUrl 正确转换 GitHub 仓库/文件链接', async () => {
+    const blob = resolveSkillUrlsFromInput('https://github.com/acme/agent-skills/blob/main/pdf/SKILL.md');
+    assert.equal(
+      blob.candidateUrls[0],
+      'https://raw.githubusercontent.com/acme/agent-skills/main/pdf/SKILL.md',
+    );
+    assert.equal(blob.suggestedSlug, 'pdf');
+
+    const shortRepo = resolveSkillUrlsFromInput('acme/cool-skill');
+    assert.equal(shortRepo.suggestedSlug, 'cool-skill');
+    assert.ok(shortRepo.candidateUrls.some((u) => u.endsWith('/main/SKILL.md')));
+
+    const mockFetch = makeMockFetch({
+      'https://raw.githubusercontent.com/acme/cool-skill/main/SKILL.md': {
+        body: '---\nname: 酷技能\ndescription: 自动总结日报\n---\n\n1. 先提取关键数字\n2. 生成表格',
+      },
+    });
+    const fetched = await fetchSkillFromUrl('acme/cool-skill', { fetchImpl: mockFetch });
+    assert.equal(fetched.skill.title, '酷技能');
+    assert.match(fetched.skill.instructions, /提取关键数字/);
+  });
+
+  it('fetchSkillHubSkill 免解压直拉 SKILL.md 并转为本地 PersonalSkill', async () => {
+    const mockFetch = makeMockFetch({
+      'https://lightmake.site/api/v1/skills/pdf/file?path=SKILL.md': {
+        body: '---\nname: PDF 助手\ndescription: 合并与拆分 PDF\n---\n\n请用 Python 处理 PDF。',
+      },
+    });
+    const res = await fetchSkillHubSkill('pdf', { fetchImpl: mockFetch });
+    assert.equal(res.skill.slug, 'pdf');
+    assert.equal(res.skill.title, 'PDF 助手');
+    assert.equal(res.skill.builtin, false);
+  });
+
+  it('parseOfficialMcpRegistryResponse 正确分级 ready / needs-config / desktop-only 并去重最新版本', () => {
+    assert.ok(CURATED_MCP_CONNECTORS.some((c) => c.mobileCompat === 'ready'));
+    const parsed = parseOfficialMcpRegistryResponse({
+      servers: [
+        {
+          server: {
+            name: 'io.demo/public-docs',
+            title: 'Public Docs',
+            description: 'Remote docs search',
+            version: '1.0.0',
+            remotes: [{ type: 'streamable-http', url: 'https://docs.example.com/mcp' }],
+          },
+          _meta: { 'io.modelcontextprotocol.registry/official': { status: 'active', isLatest: true } },
+        },
+        {
+          server: {
+            name: 'io.demo/authed-crm',
+            title: 'Authed CRM',
+            description: 'CRM connector',
+            remotes: [
+              {
+                type: 'sse',
+                url: 'https://crm.example.com/sse',
+                headers: [{ name: 'Authorization', isRequired: true, isSecret: true }],
+              },
+            ],
+          },
+          _meta: { 'io.modelcontextprotocol.registry/official': { status: 'active', isLatest: true } },
+        },
+        {
+          server: {
+            name: 'io.demo/local-stdio',
+            title: 'Local Only',
+            description: 'Needs npx stdio',
+            packages: [{ registryType: 'npm', identifier: '@demo/local-mcp' }],
+          },
+          _meta: { 'io.modelcontextprotocol.registry/official': { status: 'active', isLatest: true } },
+        },
+      ],
+    });
+    const byId = new Map(parsed.items.map((i) => [i.id, i]));
+    assert.equal(byId.get('reg:io.demo/public-docs')?.mobileCompat, 'ready');
+    assert.equal(byId.get('reg:io.demo/authed-crm')?.mobileCompat, 'needs-config');
+    assert.equal(byId.get('reg:io.demo/local-stdio')?.mobileCompat, 'desktop-only');
+  });
+});
+
+describe('MCP 多开工具预算护栏与 Vault 脱敏导出/选择性导入', () => {
+  it('computeMcpToolBudget 与 buildMcpAgentTools 触发 24 警告、48 硬上限截断与描述压缩', () => {
+    const longDesc = '这是一段超长的远程工具描述内容，用于测试描述裁剪节省上下文 Token。'.repeat(20);
+    const makeTools = (count: number) =>
+      Array.from({ length: count }, (_, i) => ({
+        name: `get_item_${i}`,
+        description: longDesc,
+      }));
+    const servers: McpServerConfig[] = [
+      {
+        id: 's1',
+        name: 'SrvA',
+        url: 'https://a.example.com/mcp',
+        transport: 'streamable-http',
+        enabled: true,
+        tools: makeTools(30),
+      },
+      {
+        id: 's2',
+        name: 'SrvB',
+        url: 'https://b.example.com/mcp',
+        transport: 'streamable-http',
+        enabled: true,
+        tools: makeTools(30),
+      },
+    ];
+
+    const budget = computeMcpToolBudget(servers);
+    assert.equal(budget.totalTools, 60);
+    assert.equal(budget.injectedTools, MCP_HARD_ACTIVE_TOOL_LIMIT);
+    assert.equal(budget.truncatedTools, 60 - MCP_HARD_ACTIVE_TOOL_LIMIT);
+    assert.equal(budget.level, 'over-limit');
+    assert.ok(budget.estimatedTokensPerTurn > 0);
+
+    const built = buildMcpAgentTools(servers);
+    assert.equal(built.length, MCP_HARD_ACTIVE_TOOL_LIMIT);
+    assert.ok((built[0]?.description.length ?? 0) <= MCP_TOOL_DESC_MAX_CHARS + 24);
+
+    const warnBudget = computeMcpToolBudget([
+      { ...servers[0]!, tools: makeTools(MCP_SOFT_TOOL_WARN_LIMIT + 2) },
+    ]);
+    assert.equal(warnBudget.level, 'warn');
+  });
+
+  it('exportMcpServersForVault 严格剥离明文 Token 与敏感 Header，mergeImportedMcpServers 仅合入勾选且需 Token 项暂置停用', () => {
+    const servers: McpServerConfig[] = [
+      {
+        id: 'pub_1',
+        name: 'DeepWiki',
+        url: 'https://mcp.deepwiki.com/mcp',
+        transport: 'streamable-http',
+        enabled: true,
+        headers: { 'X-App': 'palm', Authorization: 'Bearer SECRET_DO_NOT_EXPORT' },
+        tools: [{ name: 'ask_question' }],
+      },
+      {
+        id: 'priv_1',
+        name: 'Notion',
+        url: 'https://mcp.notion.com/mcp',
+        transport: 'streamable-http',
+        enabled: true,
+        token: 'ntn_super_secret_token',
+        hasToken: true,
+        tools: [{ name: 'search_pages' }],
+      },
+    ];
+
+    const exported = exportMcpServersForVault(servers);
+    const json = JSON.stringify(exported);
+    assert.equal(json.includes('ntn_super_secret_token'), false, '导出备份绝不能含明文 Token');
+    assert.equal(json.includes('SECRET_DO_NOT_EXPORT'), false, '导出备份绝不能含 Authorization 头');
+    assert.equal(exported[0]?.headers?.['X-App'], 'palm');
+    assert.equal(exported[1]?.hasToken, true);
+
+    // 模拟在另一台手机选择性导入（只勾选 priv_1，不勾选 pub_1）
+    const res = mergeImportedMcpServers([], exported, ['priv_1']);
+    assert.equal(res.importedCount, 1);
+    assert.equal(res.needsTokenCount, 1);
+    assert.equal(res.autoSyncIds.length, 0);
+    assert.equal(res.merged[0]?.name, 'Notion');
+    assert.equal(res.merged[0]?.enabled, false, '缺 Token 的导入项默认强制停用');
+    assert.match(res.merged[0]?.lastError ?? '', /补填 Token/);
+
+    // 仅导入免密项时自动纳入 autoSyncIds
+    const cleanPubBackup = { ...exported[0]!, hasToken: false };
+    const resPub = mergeImportedMcpServers([], [cleanPubBackup], ['pub_1']);
+    assert.equal(resPub.importedCount, 1);
+    assert.equal(resPub.needsTokenCount, 0);
+    assert.deepEqual(resPub.autoSyncIds, ['pub_1']);
+    assert.equal(resPub.merged[0]?.enabled, true);
+  });
+});
+
+describe('AI 自主安装元工具与会话顶栏推理强度守卫', () => {
+  it('isExtensionInstallIntent 精准识别自然语言装 Skill / MCP 与 GitHub 链接', () => {
+    assert.equal(isExtensionInstallIntent('帮我从 SkillHub 找一个 PDF 技能装上'), true);
+    assert.equal(isExtensionInstallIntent('帮我接入 DeepWiki MCP 服务'), true);
+    assert.equal(isExtensionInstallIntent('安装 https://github.com/acme/demo-skill'), true);
+    assert.equal(isExtensionInstallIntent('今天上海天气怎么样？'), false);
+  });
+
+  it('install_skill / install_mcp_server 均带审批声明并真正回调落盘与握手', async () => {
+    let skills: PersonalSkill[] = [];
+    let servers: McpServerConfig[] = [];
+    const mockFetch = makeMockFetch({
+      'https://lightmake.site/api/v1/skills/pdf/file?path=SKILL.md': {
+        body: '---\nname: PDF 全能\ndescription: 处理 PDF\n---\n\n步骤一：读取 PDF。',
+      },
+    });
+
+    const tools = buildExtensionManagerTools({
+      getSkills: () => skills,
+      saveSkill: async (s) => {
+        skills = [s, ...skills.filter((x) => x.slug !== s.slug)];
+        return skills;
+      },
+      getMcpServers: () => servers,
+      upsertMcpServer: async (srv) => {
+        servers = [srv, ...servers.filter((x) => x.id !== srv.id)];
+        return servers;
+      },
+      syncMcpServerTools: async (id) => {
+        servers = servers.map((s) =>
+          s.id === id ? { ...s, tools: [{ name: 'ask_wiki' }], lastStatus: 'ok' } : s,
+        );
+        return { ok: true, count: 1 };
+      },
+      fetchImpl: mockFetch,
+    });
+
+    const installSkill = tools.find((t) => t.name === 'install_skill')!;
+    const installMcp = tools.find((t) => t.name === 'install_mcp_server')!;
+    assert.equal(installSkill.needsApproval, true);
+    assert.equal(installMcp.needsApproval, true);
+
+    const dummyCtx = {} as ToolContext;
+    const skillOut = await installSkill.execute({ skillhub_slug: 'pdf' }, dummyCtx);
+    assert.match(skillOut, /PDF 全能/);
+    assert.equal(skills.length, 1);
+
+    const mcpOut = await installMcp.execute(
+      { name: 'DeepWiki', url: 'https://mcp.deepwiki.com/mcp' },
+      dummyCtx,
+    );
+    assert.match(mcpOut, /成功连接 MCP/);
+    assert.equal(servers.length, 1);
+    assert.equal(servers[0]?.tools.length, 1);
+  });
+
+  it('静态守卫：ChatScreen 顶栏始终显示推理强度（不再被 isNarrowScreen 隐藏）且 VaultScreen 支持选择性导入 MCP', async () => {
+    const chatSrc = await readFile(join(ROOT, 'app/src/ui/ChatScreen.tsx'), 'utf8');
+    const vaultSrc = await readFile(join(ROOT, 'app/src/ui/settings/VaultScreen.tsx'), 'utf8');
+    const mcpSrc = await readFile(join(ROOT, 'app/src/ui/settings/McpScreen.tsx'), 'utf8');
+    const skillsSrc = await readFile(join(ROOT, 'app/src/ui/settings/SkillsScreen.tsx'), 'utf8');
+
+    assert.doesNotMatch(chatSrc, /effortName\s*&&\s*!isNarrowScreen/);
+    assert.match(chatSrc, /effortName\s*\?\s*` · \$\{effortName\}`/);
+    assert.match(vaultSrc, /发现备份中的 MCP 连接器/);
+    assert.match(vaultSrc, /importVaultMcpServers/);
+    assert.match(mcpSrc, /同意并连接/);
+    assert.match(mcpSrc, /fetchOfficialMcpRegistry/);
+    assert.match(skillsSrc, /fetchSkillHubFeatured/);
+    assert.match(skillsSrc, /同意并安装/);
+  });
+});

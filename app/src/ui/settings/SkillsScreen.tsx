@@ -1,5 +1,13 @@
 import React from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 
 import {
   draftSkillFromNaturalLanguage,
@@ -11,16 +19,24 @@ import {
   type SkillCategory,
   type SkillRuntimeMode,
 } from '../../lib/skillsCore';
+import {
+  fetchSkillFromUrl,
+  fetchSkillHubFeatured,
+  fetchSkillHubSkill,
+  searchSkillHub,
+  type SkillMarketItem,
+} from '../../lib/extensionMarketCore';
 import { showToast } from '../../lib/uiDialog';
 import { hapticConfirm, hapticTap } from '../../lib/haptics';
 import { store, useStore } from '../useStore';
+import { BottomSheet } from '../components';
 import { BrandIcon, type BrandIconName } from '../components/BrandIcon';
 import { Btn, IconButton } from '../parts';
 import { SmoothKeyboardAvoid } from '../SmoothKeyboardAvoid';
 import { font, radius, space, topInset, useTheme, useThemedStyles, type Theme } from '../theme';
 
 type PageMode = 'hub' | 'mine';
-type HubSection = 'recommended' | 'catalog';
+type HubSection = 'recommended' | 'skillhub';
 type CategoryFilter = 'all' | SkillCategory;
 
 const CATEGORY_TABS: Array<{ id: CategoryFilter; label: string }> = [
@@ -64,6 +80,26 @@ export function SkillsScreen({ onClose }: { onClose: () => void }): React.ReactE
 
   const [nlPrompt, setNlPrompt] = React.useState('');
   const [nlPython, setNlPython] = React.useState(false);
+
+  // SkillHub 实时在线市场状态
+  const [skillHubItems, setSkillHubItems] = React.useState<SkillMarketItem[]>([]);
+  const [skillHubLoading, setSkillHubLoading] = React.useState(false);
+  const [skillHubError, setSkillHubError] = React.useState<string | null>(null);
+  const skillHubLoadedRef = React.useRef(false);
+
+  // 技能详情与安装抽屉（SkillHub / GitHub 直装）
+  const [detailMarketSkill, setDetailMarketSkill] = React.useState<SkillMarketItem | null>(null);
+  const [detailPreviewMd, setDetailPreviewMd] = React.useState<string | null>(null);
+  const [detailPreviewSkill, setDetailPreviewSkill] = React.useState<PersonalSkill | null>(null);
+  const [detailLoading, setDetailLoading] = React.useState(false);
+  const [detailError, setDetailError] = React.useState<string | null>(null);
+  const [detailInstalling, setDetailInstalling] = React.useState(false);
+
+  // GitHub 链接快速导入抽屉
+  const [urlImportOpen, setUrlImportOpen] = React.useState(false);
+  const [urlInput, setUrlInput] = React.useState('');
+  const [urlImporting, setUrlImporting] = React.useState(false);
+  const [urlImportError, setUrlImportError] = React.useState<string | null>(null);
   const [editor, setEditor] = React.useState<{
     slug: string;
     title: string;
@@ -193,20 +229,132 @@ export function SkillsScreen({ onClose }: { onClose: () => void }): React.ReactE
     [],
   );
 
+  const loadSkillHub = React.useCallback(async (searchText: string) => {
+    setSkillHubLoading(true);
+    setSkillHubError(null);
+    try {
+      const items = searchText.trim()
+        ? await searchSkillHub(searchText.trim(), { limit: 24 })
+        : await fetchSkillHubFeatured({ pageSize: 24 });
+      setSkillHubItems(items);
+      skillHubLoadedRef.current = true;
+    } catch (err) {
+      setSkillHubError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSkillHubLoading(false);
+    }
+  }, []);
+
+  React.useEffect(() => {
+    if (hubSection !== 'skillhub') return;
+    if (!skillHubLoadedRef.current && !query.trim()) {
+      void loadSkillHub('');
+      return;
+    }
+    const timer = setTimeout(() => {
+      void loadSkillHub(query);
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [hubSection, loadSkillHub, query]);
+
+  const openSkillHubDetail = React.useCallback(async (item: SkillMarketItem) => {
+    hapticTap();
+    setDetailMarketSkill(item);
+    setDetailPreviewMd(null);
+    setDetailPreviewSkill(null);
+    setDetailError(null);
+    setDetailLoading(true);
+    try {
+      const fetched = await fetchSkillHubSkill(item.slug, {
+        fallbackMeta: {
+          name: item.name,
+          description: item.description,
+          category: item.category,
+          tags: item.tags,
+        },
+      });
+      setDetailPreviewMd(fetched.markdown);
+      setDetailPreviewSkill(fetched.skill);
+    } catch (err) {
+      setDetailError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDetailLoading(false);
+    }
+  }, []);
+
+  const handleInstallSkillHubDetail = async (): Promise<void> => {
+    if (!detailMarketSkill || detailInstalling) return;
+    setDetailInstalling(true);
+    try {
+      const skillToSave =
+        detailPreviewSkill ??
+        (
+          await fetchSkillHubSkill(detailMarketSkill.slug, {
+            fallbackMeta: {
+              name: detailMarketSkill.name,
+              description: detailMarketSkill.description,
+              category: detailMarketSkill.category,
+              tags: detailMarketSkill.tags,
+            },
+          })
+        ).skill;
+      await store.savePersonalSkill(skillToSave);
+      hapticConfirm();
+      setDetailMarketSkill(null);
+      showToast(`已安装技能「${skillToSave.title}」`, { tone: 'success' });
+      setNotice(`✅ 已从 SkillHub 安装「${skillToSave.title}」，现在可在 + → 技能 中直接选用。`);
+    } catch (err) {
+      setDetailError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDetailInstalling(false);
+    }
+  };
+
+  const handleInstallFromUrl = async (): Promise<void> => {
+    const clean = urlInput.trim();
+    if (!clean || urlImporting) return;
+    setUrlImporting(true);
+    setUrlImportError(null);
+    try {
+      const fetched = await fetchSkillFromUrl(clean);
+      await store.savePersonalSkill(fetched.skill);
+      hapticConfirm();
+      setUrlImportOpen(false);
+      setUrlInput('');
+      showToast(`已安装技能「${fetched.skill.title}」`, { tone: 'success' });
+      setNotice(`✅ 已从远程链接安装「${fetched.skill.title}」（${fetched.resolvedUrl}）`);
+    } catch (err) {
+      setUrlImportError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setUrlImporting(false);
+    }
+  };
+
+  const handleLaunchAiSkillInstall = (item?: SkillMarketItem): void => {
+    hapticTap();
+    setDetailMarketSkill(null);
+    setUrlImportOpen(false);
+    const prompt = item
+      ? `请帮我安装 SkillHub 技能「${item.name}」（slug: ${item.slug}），如它包含本地脚本或需要结合我的使用习惯做微调，请先说明再调用 install_skill 安装。`
+      : '请帮我从 SkillHub 或 GitHub 查找并安装一个好用的技能（你可以先问我想要哪方面的能力，或者推荐 3 个最热门的办公/调研技能）。';
+    void store.launchAiExtensionInstall(prompt);
+  };
+
   const q = query.trim().toLowerCase();
   const hubItems = React.useMemo(() => {
-    const base =
-      hubSection === 'recommended'
-        ? SKILL_MARKETPLACE_TEMPLATES
-        : [...state.skills, ...SKILL_MARKETPLACE_TEMPLATES.filter((t) => !installedSlugs.has(t.slug))];
-    return base.filter((item) => {
+    return SKILL_MARKETPLACE_TEMPLATES.filter((item) => {
       if (category !== 'all' && item.category !== category) return false;
       if (!q) return true;
       return `${item.title} ${item.slug} ${item.description} ${(item.keywords ?? []).join(' ')}`
         .toLowerCase()
         .includes(q);
     });
-  }, [hubSection, state.skills, installedSlugs, category, q]);
+  }, [category, q]);
+
+  const filteredSkillHub = React.useMemo(() => {
+    if (category === 'all') return skillHubItems;
+    return skillHubItems.filter((item) => item.category === category);
+  }, [category, skillHubItems]);
 
   const myFilteredSkills = React.useMemo(() => {
     if (!q) return state.skills;
@@ -336,11 +484,35 @@ export function SkillsScreen({ onClose }: { onClose: () => void }): React.ReactE
                 </ScrollView>
               ) : null}
 
-              {/* 推荐 | 场景库 切换（对齐 推荐 / SkillHub） */}
+              {/* AI 一句话安装 & GitHub 直装快捷入口 */}
+              <View style={styles.quickActionRow}>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => handleLaunchAiSkillInstall()}
+                  style={({ pressed }) => [styles.quickActionPill, styles.quickActionPillPrimary, pressed && styles.pressed]}
+                >
+                  <BrandIcon name="sparkles" size={14} color={palette.blue} />
+                  <Text style={styles.quickActionPrimaryText}>让 AI 帮我找并安装</Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => {
+                    hapticTap();
+                    setUrlImportError(null);
+                    setUrlImportOpen(true);
+                  }}
+                  style={({ pressed }) => [styles.quickActionPill, pressed && styles.pressed]}
+                >
+                  <BrandIcon name="plus" size={14} color={palette.textDim} />
+                  <Text style={styles.quickActionText}>GitHub 链接直装</Text>
+                </Pressable>
+              </View>
+
+              {/* 推荐 | SkillHub 切换（接入真实在线 SkillHub 市场） */}
               <View style={styles.sectionTabs}>
                 {([
                   { id: 'recommended' as const, label: '推荐' },
-                  { id: 'catalog' as const, label: '场景库' },
+                  { id: 'skillhub' as const, label: 'SkillHub' },
                 ]).map((t) => {
                   const active = hubSection === t.id;
                   return (
@@ -364,7 +536,7 @@ export function SkillsScreen({ onClose }: { onClose: () => void }): React.ReactE
                   accessibilityRole="button"
                   onPress={() => store.openSettingsPage('mcp')}
                 >
-                  <Text style={styles.linkText}>外部 MCP ›</Text>
+                  <Text style={styles.linkText}>连接器 / MCP ›</Text>
                 </Pressable>
               </View>
 
@@ -394,7 +566,87 @@ export function SkillsScreen({ onClose }: { onClose: () => void }): React.ReactE
                 })}
               </ScrollView>
 
-              {/* 技能卡片列表 */}
+              {/* 技能卡片列表（本地推荐 vs 实时在线 SkillHub 市场） */}
+              {hubSection === 'skillhub' ? (
+                <View style={styles.listCol}>
+                  {skillHubLoading ? (
+                    <View style={styles.loadingWrap}>
+                      <ActivityIndicator color={palette.blue} />
+                      <Text style={styles.loadingText}>正在连接 SkillHub 国内高速市场…</Text>
+                    </View>
+                  ) : skillHubError ? (
+                    <View style={styles.errorCard}>
+                      <Text style={styles.skillTitle}>SkillHub 暂时无法连接</Text>
+                      <Text style={styles.skillDesc}>{skillHubError}</Text>
+                      <View style={styles.quickActionRow}>
+                        <Btn label="重试" kind="ghost" onPress={() => void loadSkillHub(query)} />
+                        <Btn label="改用 GitHub 直装" kind="primary" onPress={() => setUrlImportOpen(true)} />
+                      </View>
+                    </View>
+                  ) : filteredSkillHub.length === 0 ? (
+                    <Text style={styles.emptyText}>
+                      SkillHub 暂未匹配到相关技能，可切换「全部」分类、换关键词或让 AI 现场为你定制。
+                    </Text>
+                  ) : (
+                    filteredSkillHub.map((item) => {
+                      const slugKey = sanitizeSkillSlug(item.slug);
+                      const installed = installedBySlug.get(slugKey);
+                      return (
+                        <Pressable
+                          key={`sh-${item.slug}`}
+                          accessibilityRole="button"
+                          onPress={() => void openSkillHubDetail(item)}
+                          style={({ pressed }) => [styles.hubRowCard, pressed && styles.pressed]}
+                        >
+                          <View style={[styles.iconTile, { backgroundColor: palette.blueSoft }]}>
+                            <BrandIcon name="sparkles" size={20} color={palette.blue} strokeWidth={1.9} />
+                          </View>
+                          <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
+                            <View style={styles.titleRow}>
+                              <Text style={styles.skillTitle} numberOfLines={1}>
+                                {item.name}
+                              </Text>
+                              {item.verified ? (
+                                <View style={[styles.capBadge, styles.capBadgeBlue]}>
+                                  <Text style={[styles.capBadgeText, { color: palette.blue }]}>认证</Text>
+                                </View>
+                              ) : null}
+                            </View>
+                            <Text style={styles.skillDesc} numberOfLines={2}>
+                              {item.description}
+                            </Text>
+                            <Text style={styles.marketMeta}>
+                              {item.publisherName ? `${item.publisherName} · ` : ''}
+                              {item.downloads >= 10000
+                                ? `${(item.downloads / 10000).toFixed(1)}万次下载`
+                                : `${item.downloads} 次下载`}
+                            </Text>
+                          </View>
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={installed ? `使用 ${item.name}` : `查看并安装 ${item.name}`}
+                            onPress={() =>
+                              installed ? handleUseInComposer(installed) : void openSkillHubDetail(item)
+                            }
+                            style={({ pressed }) => [
+                              styles.squareActionBtn,
+                              installed && styles.squareActionBtnInstalled,
+                              pressed && styles.pressed,
+                            ]}
+                          >
+                            <BrandIcon
+                              name={installed ? 'cornerDownLeft' : 'plus'}
+                              size={16}
+                              color={installed ? palette.blue : palette.text}
+                              strokeWidth={2}
+                            />
+                          </Pressable>
+                        </Pressable>
+                      );
+                    })
+                  )}
+                </View>
+              ) : (
               <View style={styles.listCol}>
                 {hubItems.length === 0 ? (
                   <Text style={styles.emptyText}>没有匹配的技能，可进入「我的技能」一句话自建。</Text>
@@ -476,6 +728,7 @@ export function SkillsScreen({ onClose }: { onClose: () => void }): React.ReactE
                   })
                 )}
               </View>
+              )}
             </>
           ) : (
             <>
@@ -744,6 +997,132 @@ export function SkillsScreen({ onClose }: { onClose: () => void }): React.ReactE
           )}
         </ScrollView>
       </SmoothKeyboardAvoid>
+
+      {/* SkillHub 技能详情预览与安装抽屉 */}
+      <BottomSheet
+        visible={Boolean(detailMarketSkill)}
+        onClose={() => {
+          if (!detailInstalling) setDetailMarketSkill(null);
+        }}
+      >
+        {detailMarketSkill ? (
+          <ScrollView
+            style={styles.sheetScroll}
+            contentContainerStyle={styles.sheetBody}
+            keyboardShouldPersistTaps="handled"
+          >
+            <View style={styles.rowTop}>
+              <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                <Text style={styles.sheetTitle}>{detailMarketSkill.name}</Text>
+                <Text style={styles.marketMeta}>
+                  SkillHub · {detailMarketSkill.publisherName || detailMarketSkill.slug}
+                  {detailMarketSkill.version ? ` · v${detailMarketSkill.version}` : ''}
+                </Text>
+              </View>
+              <Pressable
+                onPress={() => !detailInstalling && setDetailMarketSkill(null)}
+                hitSlop={8}
+              >
+                <BrandIcon name="close" size={16} color={palette.textDim} />
+              </Pressable>
+            </View>
+
+            <Text style={styles.hint}>{detailMarketSkill.description}</Text>
+
+            <View style={styles.previewBox}>
+              <Text style={styles.label}>SKILL.md 规范预览</Text>
+              {detailLoading ? (
+                <View style={styles.loadingWrapSm}>
+                  <ActivityIndicator size="small" color={palette.blue} />
+                  <Text style={styles.loadingText}>正在加载 SKILL.md 原文…</Text>
+                </View>
+              ) : detailError ? (
+                <Text style={[styles.hint, { color: palette.danger }]}>{detailError}</Text>
+              ) : (
+                <ScrollView style={styles.previewScroll} nestedScrollEnabled>
+                  <Text style={styles.previewCode} selectable>
+                    {(detailPreviewMd ?? '').slice(0, 2600)}
+                  </Text>
+                </ScrollView>
+              )}
+            </View>
+
+            <Text style={styles.marketMeta}>
+              安装后将写入工作区 `/workspace/skills/{sanitizeSkillSlug(detailMarketSkill.slug)}/SKILL.md`，随 Vault 备份带走。
+            </Text>
+
+            <View style={{ gap: 8 }}>
+              <Btn
+                label={detailInstalling ? '正在安装…' : '同意并安装到我的技能'}
+                kind="primary"
+                disabled={detailInstalling || detailLoading}
+                onPress={() => void handleInstallSkillHubDetail()}
+              />
+              <Btn
+                label="交给 AI 定制安装"
+                kind="ghost"
+                disabled={detailInstalling}
+                onPress={() => handleLaunchAiSkillInstall(detailMarketSkill)}
+              />
+            </View>
+          </ScrollView>
+        ) : null}
+      </BottomSheet>
+
+      {/* GitHub / 任意 SKILL.md 链接快速直装抽屉 */}
+      <BottomSheet
+        visible={urlImportOpen}
+        onClose={() => {
+          if (!urlImporting) setUrlImportOpen(false);
+        }}
+      >
+        <View style={styles.sheetBody}>
+          <View style={styles.rowTop}>
+            <Text style={styles.sheetTitle}>从 GitHub 链接安装技能</Text>
+            <Pressable onPress={() => !urlImporting && setUrlImportOpen(false)} hitSlop={8}>
+              <BrandIcon name="close" size={16} color={palette.textDim} />
+            </Pressable>
+          </View>
+          <Text style={styles.hint}>
+            粘贴 GitHub 仓库地址（如 `https://github.com/owner/repo`）、`owner/repo` 或 `SKILL.md` 文件链接，自动解析安装到工作区。
+          </Text>
+          <TextInput
+            style={styles.input}
+            value={urlInput}
+            onChangeText={setUrlInput}
+            placeholder="https://github.com/owner/repo/blob/main/SKILL.md"
+            placeholderTextColor={palette.textFaint}
+            autoCapitalize="none"
+            autoCorrect={false}
+            autoFocus
+          />
+          {urlImportError ? (
+            <Text style={[styles.hint, { color: palette.danger }]}>{urlImportError}</Text>
+          ) : null}
+          <View style={{ gap: 8 }}>
+            <Btn
+              label={urlImporting ? '正在拉取解析…' : '同意并安装'}
+              kind="primary"
+              disabled={urlImporting || !urlInput.trim()}
+              onPress={() => void handleInstallFromUrl()}
+            />
+            <Btn
+              label="交给 AI 自动调研并安装"
+              kind="ghost"
+              disabled={urlImporting}
+              onPress={() => {
+                const target = urlInput.trim();
+                setUrlImportOpen(false);
+                void store.launchAiExtensionInstall(
+                  target
+                    ? `请帮我把 ${target} 安装成个人技能（自动读取 SKILL.md，整理后调用 install_skill 安装）。`
+                    : '请帮我从 GitHub 或 SkillHub 找一个实用的技能安装到手机里。',
+                );
+              }}
+            />
+          </View>
+        </View>
+      </BottomSheet>
     </View>
   );
 }
@@ -1007,5 +1386,48 @@ const createStyles = (t: Theme) =>
       backgroundColor: t.palette.glass,
     },
     actionBtnText: { fontSize: 11.5, fontWeight: '600', color: t.palette.textDim },
+    quickActionRow: { flexDirection: 'row', gap: 8 },
+    quickActionPill: {
+      flex: 1,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 6,
+      paddingVertical: 9,
+      paddingHorizontal: 10,
+      borderRadius: radius.md,
+      backgroundColor: t.palette.bgElevated,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: t.palette.border,
+    },
+    quickActionPillPrimary: {
+      backgroundColor: t.palette.blueSoft,
+      borderColor: t.palette.blue,
+    },
+    quickActionPrimaryText: { fontSize: 12.5, fontWeight: '600', color: t.palette.blue },
+    quickActionText: { fontSize: 12.5, fontWeight: '600', color: t.palette.text },
+    loadingWrap: { alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 28 },
+    loadingWrapSm: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 10 },
+    loadingText: { fontSize: 12.5, color: t.palette.textDim },
+    errorCard: {
+      backgroundColor: t.palette.bgElevated,
+      borderRadius: radius.lg,
+      padding: space.md,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: t.palette.border,
+      gap: 10,
+    },
+    marketMeta: { fontSize: 11, color: t.palette.textFaint },
+    sheetScroll: { maxHeight: 520 },
+    sheetBody: { padding: space.md, gap: 12, paddingBottom: 24 },
+    sheetTitle: { fontSize: 16.5, fontWeight: '700', color: t.palette.text },
+    previewBox: {
+      backgroundColor: t.palette.glassStrong,
+      borderRadius: radius.md,
+      padding: 10,
+      gap: 6,
+    },
+    previewScroll: { maxHeight: 200 },
+    previewCode: { fontSize: 11.5, color: t.palette.textDim, fontFamily: font.mono, lineHeight: 17 },
     pressed: { opacity: 0.72 },
   });

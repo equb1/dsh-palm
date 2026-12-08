@@ -269,7 +269,7 @@ export function parseSkillMarkdown(
       const key = line.slice(0, colon).trim();
       const val = line.slice(colon + 1).trim();
       if (key === 'slug' && val) slug = sanitizeSkillSlug(unquote(val));
-      else if (key === 'title' && val) title = unquote(val);
+      else if ((key === 'title' || key === 'name') && val) title = unquote(val);
       else if (key === 'description') description = unquote(val);
       else if (key === 'mode') mode = unquote(val) === 'local' ? 'local' : 'auto';
       else if (key === 'category') {

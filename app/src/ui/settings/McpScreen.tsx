@@ -1,23 +1,85 @@
 import React from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 
 import {
+  computeMcpToolBudget,
   isReadOnlyMcpTool,
-  MCP_PRESET_TEMPLATES,
+  MCP_SOFT_TOOL_WARN_LIMIT,
   validateMcpUrl,
   type McpServerConfig,
   type McpTransport,
 } from '../../lib/mcpCore';
+import {
+  CURATED_MCP_CONNECTORS,
+  fetchOfficialMcpRegistry,
+  type McpMarketItem,
+} from '../../lib/extensionMarketCore';
+import { hapticConfirm, hapticTap } from '../../lib/haptics';
+import { showToast } from '../../lib/uiDialog';
 import { store, useStore } from '../useStore';
+import { BottomSheet, BrandIcon } from '../components';
 import { Btn, IconButton, Pill } from '../parts';
 import { SmoothKeyboardAvoid } from '../SmoothKeyboardAvoid';
 import { font, radius, space, topInset, useTheme, useThemedStyles, type Theme } from '../theme';
+
+type PageMode = 'market' | 'mine';
+type MarketTab = 'curated' | 'registry' | 'manual';
+
+function toneColors(
+  tone: McpMarketItem['badgeTone'],
+  palette: Theme['palette'],
+): { bg: string; fg: string } {
+  switch (tone) {
+    case 'ok':
+      return { bg: palette.okSoft, fg: palette.ok };
+    case 'violet':
+      return { bg: palette.violetSoft, fg: palette.violet };
+    case 'warn':
+      return { bg: palette.warnSoft, fg: palette.warn };
+    case 'gold':
+      return { bg: palette.goldSoft, fg: palette.gold };
+    case 'blue':
+    default:
+      return { bg: palette.blueSoft, fg: palette.blue };
+  }
+}
 
 export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElement {
   const state = useStore();
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
 
+  const [pageMode, setPageMode] = React.useState<PageMode>('market');
+  const [marketTab, setMarketTab] = React.useState<MarketTab>('curated');
+  const [searchOpen, setSearchOpen] = React.useState(false);
+  const [query, setQuery] = React.useState('');
+
+  // 官方 MCP Registry 在线数据
+  const [registryItems, setRegistryItems] = React.useState<McpMarketItem[]>([]);
+  const [registryLoading, setRegistryLoading] = React.useState(false);
+  const [registryError, setRegistryError] = React.useState<string | null>(null);
+  const [hiddenDesktopCount, setHiddenDesktopCount] = React.useState(0);
+  const [showDesktopOnly, setShowDesktopOnly] = React.useState(false);
+  const registryLoadedRef = React.useRef(false);
+
+  // WorkBuddy 风格详情与授权确认抽屉
+  const [selectedItem, setSelectedItem] = React.useState<McpMarketItem | null>(null);
+  const [sheetUrl, setSheetUrl] = React.useState('');
+  const [sheetToken, setSheetToken] = React.useState('');
+  const [sheetTransport, setSheetTransport] = React.useState<McpTransport>('streamable-http');
+  const [sheetSaveDisabled, setSheetSaveDisabled] = React.useState(false);
+  const [sheetConnecting, setSheetConnecting] = React.useState(false);
+  const [sheetFeedback, setSheetFeedback] = React.useState<string | null>(null);
+
+  // 手动接入 / 编辑表单
   const [editingId, setEditingId] = React.useState<string | null>(null);
   const [name, setName] = React.useState('');
   const [url, setUrl] = React.useState('');
@@ -32,16 +94,138 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
     void store.refreshMcpServers();
   }, []);
 
-  const enabledServers = state.mcpServers.filter((s) => s.enabled);
-  const totalTools = enabledServers.reduce((acc, s) => acc + s.tools.length, 0);
+  const loadRegistry = React.useCallback(
+    async (searchText: string, includeDesktop: boolean) => {
+      setRegistryLoading(true);
+      setRegistryError(null);
+      try {
+        const res = await fetchOfficialMcpRegistry({
+          search: searchText.trim() || undefined,
+          limit: 50,
+          includeDesktopOnly: includeDesktop,
+        });
+        setRegistryItems(res.items);
+        setHiddenDesktopCount(res.hiddenDesktopCount);
+        registryLoadedRef.current = true;
+      } catch (err) {
+        setRegistryError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setRegistryLoading(false);
+      }
+    },
+    [],
+  );
 
-  const applyTemplate = (tpl: (typeof MCP_PRESET_TEMPLATES)[number]): void => {
-    setEditingId(null);
-    setName(tpl.name);
-    setUrl(tpl.urlPlaceholder);
-    setTransport(tpl.transport);
-    setToken('');
-    setNotice(`已填入「${tpl.name}」模板，请替换为你的真实端点与 Token 后点击保存并连接。`);
+  React.useEffect(() => {
+    if (marketTab !== 'registry') return;
+    if (!registryLoadedRef.current && !query.trim()) {
+      void loadRegistry('', showDesktopOnly);
+      return;
+    }
+    const timer = setTimeout(() => {
+      void loadRegistry(query, showDesktopOnly);
+    }, 360);
+    return () => clearTimeout(timer);
+  }, [loadRegistry, marketTab, query, showDesktopOnly]);
+
+  const budget = React.useMemo(() => computeMcpToolBudget(state.mcpServers), [state.mcpServers]);
+
+  const isConnectorInstalled = React.useCallback(
+    (item: McpMarketItem): McpServerConfig | undefined => {
+      const targetUrl = validateMcpUrl(item.url)?.toLowerCase();
+      return state.mcpServers.find(
+        (s) =>
+          (targetUrl && validateMcpUrl(s.url)?.toLowerCase() === targetUrl) ||
+          s.name.trim().toLowerCase() === item.name.trim().toLowerCase(),
+      );
+    },
+    [state.mcpServers],
+  );
+
+  const openConnectorSheet = (item: McpMarketItem): void => {
+    hapticTap();
+    const existing = isConnectorInstalled(item);
+    setSelectedItem(item);
+    setSheetUrl(existing?.url || item.url);
+    setSheetToken('');
+    setSheetTransport(existing?.transport || item.transport);
+    setSheetSaveDisabled(budget.totalTools >= MCP_SOFT_TOOL_WARN_LIMIT && !existing?.enabled);
+    setSheetFeedback(null);
+  };
+
+  const handleSheetConnect = async (): Promise<void> => {
+    if (!selectedItem || sheetConnecting) return;
+    if (selectedItem.mobileCompat === 'desktop-only') {
+      setSheetFeedback('该 MCP 仅支持电脑命令行（stdio）运行，手机端无法直连。');
+      return;
+    }
+    const validUrl = validateMcpUrl(sheetUrl);
+    if (!validUrl) {
+      setSheetFeedback('请先填写有效的 http:// 或 https:// MCP 服务地址。');
+      return;
+    }
+    if (selectedItem.requiresAuth && !sheetToken.trim() && !isConnectorInstalled(selectedItem)?.hasToken) {
+      setSheetFeedback('该连接器需要填写 Token / API Key 才能完成握手连接。');
+      return;
+    }
+    const existing = isConnectorInstalled(selectedItem);
+    const id = existing?.id ?? `mcp_${Date.now().toString(36)}`;
+    const nextEnabled = !sheetSaveDisabled;
+    const server: McpServerConfig = {
+      id,
+      name: selectedItem.name,
+      url: validUrl,
+      transport: sheetTransport,
+      enabled: nextEnabled,
+      ...(sheetToken.trim()
+        ? { token: sheetToken.trim(), hasToken: true }
+        : existing?.hasToken
+          ? { hasToken: true }
+          : {}),
+      tools: existing?.tools ?? [],
+    };
+    setSheetConnecting(true);
+    setSheetFeedback('正在与远程 MCP 服务握手并发现可用工具…');
+    try {
+      await store.upsertMcpServer(server);
+      const sync = await store.syncMcpServerTools(id);
+      if (sync.ok) {
+        hapticConfirm();
+        setSelectedItem(null);
+        showToast(
+          nextEnabled
+            ? `已连接「${selectedItem.name}」，挂载 ${sync.count} 个工具`
+            : `已保存「${selectedItem.name}」（发现 ${sync.count} 个工具，当前暂未启用）`,
+          { tone: 'success' },
+        );
+        setNotice(
+          `✅ 已接入「${selectedItem.name}」（${sync.count} 个工具）${nextEnabled ? '，对话中可直接调用。' : '，可在「我的连接」随时开启。'}`,
+        );
+      } else {
+        // 预握手失败：自动置为停用以免拖慢后续对话
+        await store.upsertMcpServer({
+          ...server,
+          enabled: false,
+          lastStatus: 'error',
+          lastError: sync.error ?? '握手失败',
+          lastSyncedAt: Date.now(),
+        });
+        setSheetFeedback(
+          `握手失败（已暂存配置并停用）：${sync.error ?? '未知错误'}。\n请检查 Token、网络连通性，或切换传输协议重试。`,
+        );
+      }
+    } finally {
+      setSheetConnecting(false);
+    }
+  };
+
+  const handleAiInstallFromItem = (item?: McpMarketItem): void => {
+    hapticTap();
+    setSelectedItem(null);
+    const prompt = item
+      ? `请帮我接入 MCP 连接器「${item.name}」${item.url ? `（端点：${item.url}，协议：${item.transport}）` : ''}。${item.requiresAuth ? '如果需要我提供 Token 或私有网关地址，请先告诉我获取方式并向我收集后再安装。' : '请直接调用 install_mcp_server 完成连接并验证可用工具。'}`
+      : '请帮我从 MCP 市场找一个适合手机端使用的远程 MCP 连接器并安装配置好（先问我想接入什么能力，或者推荐 3 个免密即用的常用服务）。';
+    void store.launchAiExtensionInstall(prompt);
   };
 
   const resetForm = (): void => {
@@ -56,11 +240,11 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
     const cleanName = name.trim();
     const validUrl = validateMcpUrl(url);
     if (!cleanName) {
-      setNotice('请填写服务名称。');
+      showToast('请填写连接器名称', { tone: 'warn' });
       return;
     }
     if (!validUrl) {
-      setNotice('请输入有效的 http:// 或 https:// MCP 服务地址。');
+      showToast('请输入有效的 http:// 或 https:// 地址', { tone: 'warn' });
       return;
     }
     const id = editingId ?? `mcp_${Date.now().toString(36)}`;
@@ -79,16 +263,25 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
       tools: existing?.tools ?? [],
     };
     setBusyId(id);
-    setNotice('正在保存配置并连接远程 MCP Server 发现工具…');
+    setNotice('正在保存配置并连接远程 MCP Server 握手验证…');
     try {
       await store.upsertMcpServer(server);
       const sync = await store.syncMcpServerTools(id);
       if (sync.ok) {
-        setNotice(`✅ 已连接「${cleanName}」，成功挂载 ${sync.count} 个外部工具！对话中可直接调用。`);
+        hapticConfirm();
+        setNotice(`✅ 已连接「${cleanName}」，成功挂载 ${sync.count} 个外部工具！`);
         resetForm();
         setExpandedId(id);
+        setPageMode('mine');
       } else {
-        setNotice(`配置已保存，但连接发现失败：${sync.error ?? '未知错误'}（请核对 URL、协议与 Token）`);
+        await store.upsertMcpServer({
+          ...server,
+          enabled: false,
+          lastStatus: 'error',
+          lastError: sync.error ?? '握手失败',
+          lastSyncedAt: Date.now(),
+        });
+        setNotice(`配置已保存（已暂置停用），握手失败：${sync.error ?? '未知错误'}`);
       }
     } finally {
       setBusyId(null);
@@ -122,292 +315,701 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
     }
   };
 
+  const qLower = query.trim().toLowerCase();
+  const filteredCurated = qLower
+    ? CURATED_MCP_CONNECTORS.filter((c) =>
+        `${c.name} ${c.description} ${c.category} ${c.url}`.toLowerCase().includes(qLower),
+      )
+    : CURATED_MCP_CONNECTORS;
+
+  const renderConnectorCard = (item: McpMarketItem): React.ReactElement => {
+    const installed = isConnectorInstalled(item);
+    const tone = toneColors(item.badgeTone, palette);
+    const compatLabel =
+      item.mobileCompat === 'ready'
+        ? '免密即用'
+        : item.mobileCompat === 'needs-config'
+          ? '需配 Token'
+          : '仅电脑端';
+
+    return (
+      <Pressable
+        key={item.id}
+        accessibilityRole="button"
+        accessibilityLabel={`查看连接器 ${item.name}`}
+        onPress={() => openConnectorSheet(item)}
+        style={({ pressed }) => [styles.connectorCard, pressed && { opacity: 0.78 }]}
+      >
+        <View style={[styles.connectorIcon, { backgroundColor: tone.bg }]}>
+          <Text style={[styles.connectorGlyph, { color: tone.fg }]}>{item.iconGlyph}</Text>
+        </View>
+        <View style={styles.connectorInfo}>
+          <View style={styles.connectorTitleRow}>
+            <Text style={styles.connectorName} numberOfLines={1}>
+              {item.name}
+            </Text>
+            <View
+              style={[
+                styles.compatTag,
+                item.mobileCompat === 'ready'
+                  ? { backgroundColor: palette.okSoft }
+                  : item.mobileCompat === 'desktop-only'
+                    ? { backgroundColor: palette.warnSoft }
+                    : { backgroundColor: palette.blueSoft },
+              ]}
+            >
+              <Text
+                style={[
+                  styles.compatTagText,
+                  item.mobileCompat === 'ready'
+                    ? { color: palette.ok }
+                    : item.mobileCompat === 'desktop-only'
+                      ? { color: palette.warn }
+                      : { color: palette.blue },
+                ]}
+              >
+                {compatLabel}
+              </Text>
+            </View>
+          </View>
+          <Text style={styles.connectorDesc} numberOfLines={2}>
+            {item.description}
+          </Text>
+        </View>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={installed ? `管理 ${item.name}` : `添加 ${item.name}`}
+          onPress={() => openConnectorSheet(item)}
+          style={[
+            styles.connectorPlusBtn,
+            installed?.enabled && { backgroundColor: palette.okSoft, borderColor: palette.ok },
+          ]}
+        >
+          <BrandIcon
+            name={installed ? 'check' : 'plus'}
+            size={16}
+            color={installed?.enabled ? palette.ok : palette.text}
+            strokeWidth={2.2}
+          />
+        </Pressable>
+      </Pressable>
+    );
+  };
+
   return (
     <View style={styles.root}>
       <View style={styles.header}>
-        <IconButton icon="back" label="返回" onPress={onClose} />
-        <Text style={styles.title}>MCP 工具服务</Text>
-        <View style={{ width: 36 }} />
+        <IconButton
+          icon="back"
+          label="返回"
+          onPress={() => {
+            if (pageMode === 'mine') {
+              setPageMode('market');
+              return;
+            }
+            onClose();
+          }}
+        />
+        <Text style={styles.title}>{pageMode === 'mine' ? '我的连接' : '连接器'}</Text>
+        <IconButton
+          icon="search"
+          label="搜索连接器"
+          onPress={() => {
+            hapticTap();
+            setSearchOpen((v) => !v);
+            if (pageMode === 'mine') setPageMode('market');
+          }}
+        />
       </View>
 
       <SmoothKeyboardAvoid style={styles.body}>
         <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
+          {searchOpen && pageMode === 'market' ? (
+            <View style={styles.searchBar}>
+              <BrandIcon name="search" size={16} color={palette.textFaint} />
+              <TextInput
+                style={styles.searchInput}
+                value={query}
+                onChangeText={setQuery}
+                placeholder={
+                  marketTab === 'registry'
+                    ? '搜索官方 MCP 市场（英文关键词效果最佳，如 github / docs / search）…'
+                    : '搜索推荐连接器…'
+                }
+                placeholderTextColor={palette.textFaint}
+                autoCapitalize="none"
+                autoCorrect={false}
+                autoFocus
+              />
+              {query ? (
+                <Pressable onPress={() => setQuery('')}>
+                  <BrandIcon name="close" size={15} color={palette.textFaint} />
+                </Pressable>
+              ) : null}
+            </View>
+          ) : null}
+
           {notice ? (
             <View style={styles.noticeBox}>
               <Text style={styles.noticeText}>{notice}</Text>
             </View>
           ) : null}
 
-          <View style={styles.card}>
-            <View style={styles.rowTop}>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.cardTitle}>移动端 MCP Client</Text>
-                <Text style={styles.cardSub}>
-                  {totalTools > 0
-                    ? `已启用 ${enabledServers.length} 个服务 · 挂载 ${totalTools} 个外部工具`
-                    : '支持 Streamable HTTP 与 SSE · Token 加密存储于本机'}
+          {budget.hint ? (
+            <View
+              style={[
+                styles.budgetWarnBox,
+                budget.level === 'over-limit' && {
+                  backgroundColor: palette.dangerSoft,
+                  borderColor: palette.danger,
+                },
+              ]}
+            >
+              <Text
+                style={[
+                  styles.budgetWarnText,
+                  budget.level === 'over-limit' && { color: palette.danger },
+                ]}
+              >
+                {budget.hint}
+              </Text>
+            </View>
+          ) : null}
+
+          {pageMode === 'market' ? (
+            <>
+              {/* 顶部「我的连接」入口卡（对标 WorkBuddy 管理技能页顶部） */}
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  hapticTap();
+                  setPageMode('mine');
+                }}
+                style={({ pressed }) => [styles.mineEntryCard, pressed && { opacity: 0.78 }]}
+              >
+                <View style={styles.mineEntryIcon}>
+                  <BrandIcon name="layers" size={18} color={palette.blue} />
+                </View>
+                <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                  <Text style={styles.mineEntryTitle}>我的连接 ({state.mcpServers.length})</Text>
+                  <Text style={styles.mineEntrySub} numberOfLines={1}>
+                    {budget.totalTools > 0
+                      ? `已启用 ${budget.enabledServerCount} 个 · ${budget.injectedTools} 个工具 · 约 ~${(budget.estimatedTokensPerTurn / 1000).toFixed(1)}k tok/轮`
+                      : '查看已接入服务、按需开关与单工具试跑'}
+                  </Text>
+                </View>
+                <Text style={styles.chevronText}>›</Text>
+              </Pressable>
+
+              {/* AI 一句话安装横幅 */}
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => handleAiInstallFromItem()}
+                style={({ pressed }) => [styles.aiBanner, pressed && { opacity: 0.8 }]}
+              >
+                <BrandIcon name="sparkles" size={16} color={palette.blue} />
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Text style={styles.aiBannerTitle}>让 AI 帮我找并接入 MCP</Text>
+                  <Text style={styles.aiBannerSub} numberOfLines={1}>
+                    也可以直接在聊天框说「帮我接入 xxx MCP」，AI 自动检索并弹审批卡确认
+                  </Text>
+                </View>
+                <Text style={[styles.chevronText, { color: palette.blue }]}>›</Text>
+              </Pressable>
+
+              {/* 市场分段标签 */}
+              <View style={styles.tabRow}>
+                {(
+                  [
+                    { id: 'curated', label: '推荐连接器' },
+                    { id: 'registry', label: 'MCP 市场' },
+                    { id: 'manual', label: '手动接入' },
+                  ] as const
+                ).map((t) => {
+                  const active = marketTab === t.id;
+                  return (
+                    <Pressable
+                      key={t.id}
+                      accessibilityRole="tab"
+                      accessibilityState={{ selected: active }}
+                      onPress={() => {
+                        hapticTap();
+                        setMarketTab(t.id);
+                      }}
+                      style={[styles.tabPill, active && styles.tabPillActive]}
+                    >
+                      <Text style={[styles.tabPillText, active && styles.tabPillTextActive]}>
+                        {t.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
+              {marketTab === 'curated' ? (
+                <View style={styles.listWrap}>
+                  {filteredCurated.length === 0 ? (
+                    <Text style={styles.emptyText}>
+                      推荐列表里没找到「{query}」，可以切到「MCP 市场」在线搜索，或让 AI 帮你查找接入。
+                    </Text>
+                  ) : (
+                    filteredCurated.map(renderConnectorCard)
+                  )}
+                </View>
+              ) : marketTab === 'registry' ? (
+                <View style={styles.listWrap}>
+                  <View style={styles.registryMetaRow}>
+                    <Text style={styles.registryMetaText}>
+                      官方开放市场 · 默认仅展示手机可直连的远程 HTTP/SSE 服务
+                    </Text>
+                    {hiddenDesktopCount > 0 || showDesktopOnly ? (
+                      <Pressable
+                        onPress={() => {
+                          hapticTap();
+                          setShowDesktopOnly((v) => !v);
+                        }}
+                      >
+                        <Text style={styles.registryFilterLink}>
+                          {showDesktopOnly
+                            ? '隐藏仅电脑端'
+                            : `显示已过滤的 ${hiddenDesktopCount} 项`}
+                        </Text>
+                      </Pressable>
+                    ) : null}
+                  </View>
+
+                  {registryLoading ? (
+                    <View style={styles.loadingWrap}>
+                      <ActivityIndicator color={palette.blue} />
+                      <Text style={styles.loadingText}>正在从官方 MCP Registry 加载…</Text>
+                    </View>
+                  ) : registryError ? (
+                    <View style={styles.card}>
+                      <Text style={styles.cardTitle}>官方市场暂时不可达</Text>
+                      <Text style={styles.hint}>{registryError}</Text>
+                      <View style={styles.actionRow}>
+                        <Btn
+                          label="重试"
+                          kind="ghost"
+                          onPress={() => void loadRegistry(query, showDesktopOnly)}
+                        />
+                        <Btn
+                          label="让 AI 联网查找安装"
+                          kind="primary"
+                          onPress={() => handleAiInstallFromItem()}
+                        />
+                      </View>
+                    </View>
+                  ) : registryItems.length === 0 ? (
+                    <Text style={styles.emptyText}>
+                      没有匹配到手机可直接连接的远程 MCP 服务，建议换英文关键词搜索或切到「手动接入」。
+                    </Text>
+                  ) : (
+                    registryItems.map(renderConnectorCard)
+                  )}
+                </View>
+              ) : (
+                <View style={styles.card}>
+                  <View style={styles.rowTop}>
+                    <Text style={styles.cardTitle}>{editingId ? '编辑连接器' : '手动添加 MCP 服务'}</Text>
+                    {editingId ? (
+                      <Pressable onPress={resetForm}>
+                        <Text style={styles.clearLink}>取消编辑</Text>
+                      </Pressable>
+                    ) : null}
+                  </View>
+                  <Text style={styles.hint}>
+                    支持任意 Streamable HTTP 或 SSE 远程 MCP 服务。保存时会自动握手校验，不通则暂置停用以免影响对话。
+                  </Text>
+                  <TextInput
+                    style={styles.input}
+                    value={name}
+                    onChangeText={setName}
+                    placeholder="连接器名称，例如：公司内部知识库 / 飞书"
+                    placeholderTextColor={palette.textFaint}
+                  />
+                  <TextInput
+                    style={styles.input}
+                    value={url}
+                    onChangeText={setUrl}
+                    placeholder="MCP URL，例如：https://mcp.example.com/mcp"
+                    placeholderTextColor={palette.textFaint}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                  />
+                  <View style={styles.rowTop}>
+                    <Text style={styles.label}>传输协议</Text>
+                    <View style={styles.inlineRow}>
+                      {(['streamable-http', 'sse'] as const).map((tr) => (
+                        <Pressable
+                          key={tr}
+                          accessibilityRole="button"
+                          onPress={() => setTransport(tr)}
+                          style={[
+                            styles.modeChip,
+                            transport === tr && {
+                              backgroundColor: palette.blueSoft,
+                              borderColor: palette.blue,
+                            },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.modeChipText,
+                              transport === tr && { color: palette.blue },
+                            ]}
+                          >
+                            {tr === 'streamable-http' ? 'Streamable HTTP' : 'SSE'}
+                          </Text>
+                        </Pressable>
+                      ))}
+                    </View>
+                  </View>
+                  <TextInput
+                    style={styles.input}
+                    value={token}
+                    onChangeText={setToken}
+                    placeholder={
+                      editingId
+                        ? 'Bearer Token（留空则保留已加密保存的旧 Token）'
+                        : 'Bearer Token / API Key（可选，加密存入手机安全区）'
+                    }
+                    placeholderTextColor={palette.textFaint}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    secureTextEntry
+                  />
+                  <Btn
+                    label={busyId ? '正在握手连接…' : editingId ? '保存并重新同步工具' : '连接并同步工具'}
+                    kind="primary"
+                    disabled={Boolean(busyId)}
+                    onPress={() => void handleSaveAndSync()}
+                  />
+                </View>
+              )}
+            </>
+          ) : (
+            <View style={styles.card}>
+              <View style={styles.rowTop}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.cardTitle}>已配置的连接器</Text>
+                  <Text style={styles.cardSub}>
+                    已启用 {budget.enabledServerCount} 个 · 挂载 {budget.injectedTools} 个工具
+                    {budget.estimatedTokensPerTurn > 0
+                      ? ` · 约 ~${(budget.estimatedTokensPerTurn / 1000).toFixed(1)}k tok/轮`
+                      : ''}
+                  </Text>
+                </View>
+                <Pill>
+                  <Text style={styles.pillText}>{state.mcpServers.length} 个</Text>
+                </Pill>
+              </View>
+              <Text style={styles.hint}>
+                建议安装多个但平时只开启最常用的 2–3 个，既省每轮 Token，也能避免模型选错工具。
+              </Text>
+
+              {state.mcpServers.length === 0 ? (
+                <View style={{ gap: 10, paddingTop: 4 }}>
+                  <Text style={styles.hint}>还没有接入任何外部连接器；返回市场挑选一个免密服务试试吧。</Text>
+                  <Btn
+                    label="去逛连接器市场"
+                    kind="primary"
+                    onPress={() => setPageMode('market')}
+                  />
+                </View>
+              ) : (
+                state.mcpServers.map((server) => {
+                  const expanded = expandedId === server.id;
+                  const statusColor =
+                    server.lastStatus === 'ok'
+                      ? palette.ok
+                      : server.lastStatus === 'error'
+                        ? palette.danger
+                        : palette.textFaint;
+                  return (
+                    <View key={server.id} style={styles.serverItem}>
+                      <View style={styles.rowTop}>
+                        <View style={{ flex: 1, gap: 2 }}>
+                          <Text style={styles.serverName}>{server.name}</Text>
+                          <Text style={styles.serverUrl} numberOfLines={1}>
+                            {server.url}
+                          </Text>
+                          <Text style={[styles.serverMeta, { color: statusColor }]}>
+                            {server.transport === 'sse' ? 'SSE' : 'HTTP'} · {server.tools.length} 个工具
+                            {server.hasToken ? ' · 已配 Token' : ''}
+                            {server.lastError ? ` · ${server.lastError.slice(0, 60)}` : ''}
+                          </Text>
+                        </View>
+                        <Pressable
+                          accessibilityRole="switch"
+                          accessibilityState={{ checked: server.enabled }}
+                          onPress={() => {
+                            hapticTap();
+                            void store.toggleMcpServer(server.id, !server.enabled);
+                          }}
+                          style={[
+                            styles.modeChip,
+                            server.enabled && {
+                              backgroundColor: palette.blueSoft,
+                              borderColor: palette.blue,
+                            },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.modeChipText,
+                              server.enabled && { color: palette.blue },
+                            ]}
+                          >
+                            {server.enabled ? '已启用' : '已停用'}
+                          </Text>
+                        </Pressable>
+                      </View>
+
+                      <View style={styles.actionRow}>
+                        <Pressable
+                          accessibilityRole="button"
+                          disabled={Boolean(busyId)}
+                          onPress={() => void handleSync(server)}
+                          style={styles.actionBtn}
+                        >
+                          <Text style={styles.actionBtnText}>
+                            {busyId === server.id ? '同步中…' : '同步工具'}
+                          </Text>
+                        </Pressable>
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() => setExpandedId(expanded ? null : server.id)}
+                          style={styles.actionBtn}
+                        >
+                          <Text style={styles.actionBtnText}>
+                            {expanded ? '收起工具' : `工具 (${server.tools.length})`}
+                          </Text>
+                        </Pressable>
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() => {
+                            setEditingId(server.id);
+                            setName(server.name);
+                            setUrl(server.url);
+                            setTransport(server.transport);
+                            setToken('');
+                            setPageMode('market');
+                            setMarketTab('manual');
+                          }}
+                          style={styles.actionBtn}
+                        >
+                          <Text style={styles.actionBtnText}>编辑/Token</Text>
+                        </Pressable>
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() => void store.removeMcpServer(server.id)}
+                          style={styles.actionBtn}
+                        >
+                          <Text style={[styles.actionBtnText, { color: palette.danger }]}>删除</Text>
+                        </Pressable>
+                      </View>
+
+                      {expanded ? (
+                        <View style={styles.toolsWrap}>
+                          {server.tools.length === 0 ? (
+                            <Text style={styles.hint}>暂无缓存工具；请先点击「同步工具」。</Text>
+                          ) : (
+                            server.tools.map((tool) => {
+                              const key = `${server.id}:${tool.name}`;
+                              const readOnly = isReadOnlyMcpTool(tool.name);
+                              const testing = busyId === key;
+                              return (
+                                <View key={tool.name} style={styles.toolRow}>
+                                  <View style={{ flex: 1, gap: 2 }}>
+                                    <View style={styles.inlineRow}>
+                                      <Text style={styles.toolName}>{tool.name}</Text>
+                                      <Text style={styles.toolBadge}>
+                                        {readOnly ? '只读' : '需审批'}
+                                      </Text>
+                                    </View>
+                                    {tool.description ? (
+                                      <Text style={styles.toolDesc} numberOfLines={2}>
+                                        {tool.description}
+                                      </Text>
+                                    ) : null}
+                                  </View>
+                                  <Pressable
+                                    accessibilityRole="button"
+                                    disabled={Boolean(busyId)}
+                                    onPress={() => void handleTestTool(server, tool.name)}
+                                    style={styles.testBtn}
+                                  >
+                                    <Text style={styles.testBtnText}>
+                                      {testing ? '调用中…' : '试跑'}
+                                    </Text>
+                                  </Pressable>
+                                </View>
+                              );
+                            })
+                          )}
+                          {testResult && testResult.key.startsWith(`${server.id}:`) ? (
+                            <View style={styles.testBox}>
+                              <Text
+                                style={[
+                                  styles.testTitle,
+                                  { color: testResult.ok ? palette.ok : palette.danger },
+                                ]}
+                              >
+                                {testResult.ok ? '试跑返回：' : '试跑出错：'}
+                              </Text>
+                              <Text style={styles.testText} selectable>
+                                {testResult.text}
+                              </Text>
+                            </View>
+                          ) : null}
+                        </View>
+                      ) : null}
+                    </View>
+                  );
+                })
+              )}
+            </View>
+          )}
+        </ScrollView>
+      </SmoothKeyboardAvoid>
+
+      {/* WorkBuddy 风格连接器详情与授权确认抽屉 */}
+      <BottomSheet
+        visible={Boolean(selectedItem)}
+        onClose={() => {
+          if (!sheetConnecting) setSelectedItem(null);
+        }}
+      >
+        {selectedItem ? (
+          <ScrollView
+            style={styles.sheetScroll}
+            contentContainerStyle={styles.sheetBody}
+            keyboardShouldPersistTaps="handled"
+          >
+            <View style={styles.sheetHeader}>
+              <View
+                style={[
+                  styles.connectorIcon,
+                  { backgroundColor: toneColors(selectedItem.badgeTone, palette).bg },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.connectorGlyph,
+                    { color: toneColors(selectedItem.badgeTone, palette).fg },
+                  ]}
+                >
+                  {selectedItem.iconGlyph}
                 </Text>
               </View>
-              <Pill>
-                <Text style={[styles.pillText, totalTools > 0 && { color: palette.ok }]}>
-                  {totalTools > 0 ? `${totalTools} 工具就绪` : '未连接'}
+              <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                <Text style={styles.sheetTitle}>{selectedItem.name}</Text>
+                <Text style={styles.sheetSub}>
+                  {selectedItem.category}
+                  {selectedItem.version ? ` · v${selectedItem.version}` : ''} ·{' '}
+                  {selectedItem.mobileCompat === 'ready'
+                    ? '手机免密即用'
+                    : selectedItem.mobileCompat === 'needs-config'
+                      ? '需配置端点或 Token'
+                      : '仅电脑端命令行'}
                 </Text>
-              </Pill>
+              </View>
+              <Pressable
+                onPress={() => !sheetConnecting && setSelectedItem(null)}
+                hitSlop={8}
+                style={styles.sheetCloseBtn}
+              >
+                <BrandIcon name="close" size={16} color={palette.textDim} />
+              </Pressable>
             </View>
-            <Text style={styles.hint}>
-              连接任意支持 MCP 协议的远程服务（飞书、Notion、GitHub、Home Assistant 或私有 API）。
-              只读查询自动执行，写入/变更类外部调用会按当前权限提示你确认。
-            </Text>
 
-            <Text style={styles.label}>快速填入模板</Text>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tplRow}>
-              {MCP_PRESET_TEMPLATES.map((tpl) => (
-                <Pressable
-                  key={tpl.id}
-                  accessibilityRole="button"
-                  onPress={() => applyTemplate(tpl)}
-                  style={({ pressed }) => [styles.tplChip, pressed && { opacity: 0.7 }]}
-                >
-                  <Text style={styles.tplChipText}>{tpl.name}</Text>
-                </Pressable>
-              ))}
-            </ScrollView>
-          </View>
+            <Text style={styles.sheetDesc}>{selectedItem.description}</Text>
 
-          <View style={styles.card}>
-            <View style={styles.rowTop}>
-              <Text style={styles.cardTitle}>{editingId ? '编辑 MCP 服务' : '添加 MCP 服务'}</Text>
-              {editingId ? (
-                <Pressable onPress={resetForm}>
-                  <Text style={styles.clearLink}>取消编辑</Text>
-                </Pressable>
+            <View style={styles.consentBox}>
+              <Text style={styles.consentTitle}>连接权限与安全说明</Text>
+              <Text style={styles.consentText}>{selectedItem.permissionNote}</Text>
+              {selectedItem.url ? (
+                <Text style={styles.consentUrl} numberOfLines={2}>
+                  端点：{selectedItem.url}（{selectedItem.transport === 'sse' ? 'SSE' : 'Streamable HTTP'}）
+                </Text>
               ) : null}
             </View>
 
-            <TextInput
-              style={styles.input}
-              value={name}
-              onChangeText={setName}
-              placeholder="服务名称，例如：飞书文档 / Notion / 家里 HA"
-              placeholderTextColor={palette.textFaint}
-            />
-            <TextInput
-              style={styles.input}
-              value={url}
-              onChangeText={setUrl}
-              placeholder="MCP URL，例如：https://mcp.example.com/mcp"
-              placeholderTextColor={palette.textFaint}
-              autoCapitalize="none"
-              autoCorrect={false}
-            />
-
-            <View style={styles.rowTop}>
-              <Text style={styles.label}>传输协议</Text>
-              <View style={styles.inlineRow}>
-                {(['streamable-http', 'sse'] as const).map((tr) => (
-                  <Pressable
-                    key={tr}
-                    accessibilityRole="button"
-                    onPress={() => setTransport(tr)}
-                    style={[
-                      styles.modeChip,
-                      transport === tr && { backgroundColor: palette.blueSoft, borderColor: palette.blue },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.modeChipText,
-                        transport === tr && { color: palette.blue },
-                      ]}
-                    >
-                      {tr === 'streamable-http' ? 'Streamable HTTP' : 'SSE'}
-                    </Text>
-                  </Pressable>
-                ))}
+            {selectedItem.mobileCompat !== 'desktop-only' &&
+            (selectedItem.mobileCompat === 'needs-config' || !selectedItem.url) ? (
+              <View style={{ gap: 8 }}>
+                <Text style={styles.label}>服务地址与鉴权配置</Text>
+                <TextInput
+                  style={styles.input}
+                  value={sheetUrl}
+                  onChangeText={setSheetUrl}
+                  placeholder="https://your-mcp-server.example.com/mcp"
+                  placeholderTextColor={palette.textFaint}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                />
+                <TextInput
+                  style={styles.input}
+                  value={sheetToken}
+                  onChangeText={setSheetToken}
+                  placeholder={selectedItem.tokenHint || 'Bearer Token / API Key（可选，加密存储）'}
+                  placeholderTextColor={palette.textFaint}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  secureTextEntry
+                />
               </View>
+            ) : null}
+
+            {selectedItem.mobileCompat !== 'desktop-only' &&
+            budget.totalTools >= MCP_SOFT_TOOL_WARN_LIMIT ? (
+              <Pressable
+                onPress={() => setSheetSaveDisabled((v) => !v)}
+                style={styles.saveDisabledRow}
+              >
+                <BrandIcon
+                  name={sheetSaveDisabled ? 'check' : 'plus'}
+                  size={14}
+                  color={sheetSaveDisabled ? palette.blue : palette.textFaint}
+                />
+                <Text style={styles.saveDisabledText}>
+                  当前已开启 {budget.totalTools} 个工具，仅保存配置暂不启用（推荐）
+                </Text>
+              </Pressable>
+            ) : null}
+
+            {sheetFeedback ? (
+              <View style={styles.noticeBox}>
+                <Text style={styles.noticeText}>{sheetFeedback}</Text>
+              </View>
+            ) : null}
+
+            <View style={{ gap: 8, paddingTop: 4 }}>
+              {selectedItem.mobileCompat !== 'desktop-only' ? (
+                <Btn
+                  label={
+                    sheetConnecting
+                      ? '正在握手验证…'
+                      : sheetSaveDisabled
+                        ? '同意并仅保存配置'
+                        : '同意并连接'
+                  }
+                  kind="primary"
+                  disabled={sheetConnecting}
+                  onPress={() => void handleSheetConnect()}
+                />
+              ) : null}
+              <Btn
+                label="交给 AI 自动安装与排查"
+                kind="ghost"
+                disabled={sheetConnecting}
+                onPress={() => handleAiInstallFromItem(selectedItem)}
+              />
             </View>
-
-            <TextInput
-              style={styles.input}
-              value={token}
-              onChangeText={setToken}
-              placeholder={
-                editingId
-                  ? 'Bearer Token（留空则保持已加密保存的旧 Token）'
-                  : 'Bearer Token / API Key（可选，加密存入 SecureStore）'
-              }
-              placeholderTextColor={palette.textFaint}
-              autoCapitalize="none"
-              autoCorrect={false}
-              secureTextEntry
-            />
-
-            <Btn
-              label={busyId ? '正在连接同步…' : editingId ? '保存并重新同步工具' : '添加并连接同步'}
-              kind="primary"
-              disabled={Boolean(busyId)}
-              onPress={() => void handleSaveAndSync()}
-            />
-          </View>
-
-          <View style={styles.card}>
-            <View style={styles.rowTop}>
-              <Text style={styles.cardTitle}>已配置服务</Text>
-              <Pill>
-                <Text style={styles.pillText}>{state.mcpServers.length} 个</Text>
-              </Pill>
-            </View>
-
-            {state.mcpServers.length === 0 ? (
-              <Text style={styles.hint}>还没有添加远程 MCP 服务；点上方模板或直接填写地址即可接入。</Text>
-            ) : (
-              state.mcpServers.map((server) => {
-                const expanded = expandedId === server.id;
-                const statusColor =
-                  server.lastStatus === 'ok'
-                    ? palette.ok
-                    : server.lastStatus === 'error'
-                      ? palette.danger
-                      : palette.textFaint;
-                return (
-                  <View key={server.id} style={styles.serverItem}>
-                    <View style={styles.rowTop}>
-                      <View style={{ flex: 1, gap: 2 }}>
-                        <Text style={styles.serverName}>{server.name}</Text>
-                        <Text style={styles.serverUrl} numberOfLines={1}>
-                          {server.url}
-                        </Text>
-                        <Text style={[styles.serverMeta, { color: statusColor }]}>
-                          {server.transport === 'sse' ? 'SSE' : 'HTTP'} ·{' '}
-                          {server.tools.length} 个工具
-                          {server.hasToken ? ' · 已配 Token' : ''}
-                          {server.lastError ? ` · ${server.lastError.slice(0, 60)}` : ''}
-                        </Text>
-                      </View>
-                      <Pressable
-                        accessibilityRole="switch"
-                        accessibilityState={{ checked: server.enabled }}
-                        onPress={() => void store.toggleMcpServer(server.id, !server.enabled)}
-                        style={[
-                          styles.modeChip,
-                          server.enabled && { backgroundColor: palette.blueSoft, borderColor: palette.blue },
-                        ]}
-                      >
-                        <Text
-                          style={[
-                            styles.modeChipText,
-                            server.enabled && { color: palette.blue },
-                          ]}
-                        >
-                          {server.enabled ? '已启用' : '已停用'}
-                        </Text>
-                      </Pressable>
-                    </View>
-
-                    <View style={styles.actionRow}>
-                      <Pressable
-                        accessibilityRole="button"
-                        disabled={Boolean(busyId)}
-                        onPress={() => void handleSync(server)}
-                        style={styles.actionBtn}
-                      >
-                        <Text style={styles.actionBtnText}>
-                          {busyId === server.id ? '同步中…' : '同步工具'}
-                        </Text>
-                      </Pressable>
-                      <Pressable
-                        accessibilityRole="button"
-                        onPress={() => setExpandedId(expanded ? null : server.id)}
-                        style={styles.actionBtn}
-                      >
-                        <Text style={styles.actionBtnText}>
-                          {expanded ? '收起工具' : `查看工具 (${server.tools.length})`}
-                        </Text>
-                      </Pressable>
-                      <Pressable
-                        accessibilityRole="button"
-                        onPress={() => {
-                          setEditingId(server.id);
-                          setName(server.name);
-                          setUrl(server.url);
-                          setTransport(server.transport);
-                          setToken('');
-                        }}
-                        style={styles.actionBtn}
-                      >
-                        <Text style={styles.actionBtnText}>编辑</Text>
-                      </Pressable>
-                      <Pressable
-                        accessibilityRole="button"
-                        onPress={() => void store.removeMcpServer(server.id)}
-                        style={styles.actionBtn}
-                      >
-                        <Text style={[styles.actionBtnText, { color: palette.danger }]}>删除</Text>
-                      </Pressable>
-                    </View>
-
-                    {expanded ? (
-                      <View style={styles.toolsWrap}>
-                        {server.tools.length === 0 ? (
-                          <Text style={styles.hint}>暂无缓存工具；请先点击「同步工具」。</Text>
-                        ) : (
-                          server.tools.map((tool) => {
-                            const key = `${server.id}:${tool.name}`;
-                            const readOnly = isReadOnlyMcpTool(tool.name);
-                            const testing = busyId === key;
-                            return (
-                              <View key={tool.name} style={styles.toolRow}>
-                                <View style={{ flex: 1, gap: 2 }}>
-                                  <View style={styles.inlineRow}>
-                                    <Text style={styles.toolName}>{tool.name}</Text>
-                                    <Text style={styles.toolBadge}>
-                                      {readOnly ? '只读' : '需审批'}
-                                    </Text>
-                                  </View>
-                                  {tool.description ? (
-                                    <Text style={styles.toolDesc} numberOfLines={2}>
-                                      {tool.description}
-                                    </Text>
-                                  ) : null}
-                                </View>
-                                <Pressable
-                                  accessibilityRole="button"
-                                  disabled={Boolean(busyId)}
-                                  onPress={() => void handleTestTool(server, tool.name)}
-                                  style={styles.testBtn}
-                                >
-                                  <Text style={styles.testBtnText}>
-                                    {testing ? '调用中…' : '试跑'}
-                                  </Text>
-                                </Pressable>
-                              </View>
-                            );
-                          })
-                        )}
-                        {testResult && testResult.key.startsWith(`${server.id}:`) ? (
-                          <View style={styles.testBox}>
-                            <Text
-                              style={[
-                                styles.testTitle,
-                                { color: testResult.ok ? palette.ok : palette.danger },
-                              ]}
-                            >
-                              {testResult.ok ? '试跑返回：' : '试跑出错：'}
-                            </Text>
-                            <Text style={styles.testText} selectable>
-                              {testResult.text}
-                            </Text>
-                          </View>
-                        ) : null}
-                      </View>
-                    ) : null}
-                  </View>
-                );
-              })
-            )}
-          </View>
-        </ScrollView>
-      </SmoothKeyboardAvoid>
+          </ScrollView>
+        ) : null}
+      </BottomSheet>
     </View>
   );
 }
@@ -419,54 +1021,170 @@ const createStyles = (t: Theme) =>
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
+      paddingTop: topInset + 6,
+      paddingBottom: 8,
       paddingHorizontal: space.md,
-      paddingTop: topInset + space.sm,
-      paddingBottom: space.sm,
       borderBottomWidth: StyleSheet.hairlineWidth,
       borderBottomColor: t.palette.border,
     },
-    title: { fontSize: 17, fontWeight: '700', color: t.palette.text },
+    title: { color: t.palette.text, fontSize: 17, fontWeight: '700' },
     body: { flex: 1 },
-    scroll: { padding: space.md, gap: space.md, paddingBottom: space.xxl },
+    scroll: { padding: space.md, gap: 12, paddingBottom: 40 },
+    searchBar: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      backgroundColor: t.palette.bgElevated,
+      borderRadius: radius.pill,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: t.palette.border,
+      paddingHorizontal: 14,
+      paddingVertical: 8,
+    },
+    searchInput: { flex: 1, color: t.palette.text, fontSize: 13.5, padding: 0 },
     noticeBox: {
-      backgroundColor: t.palette.glassStrong,
+      backgroundColor: t.palette.blueSoft,
       borderRadius: radius.md,
-      padding: space.sm,
+      padding: 10,
+    },
+    noticeText: { color: t.palette.blue, fontSize: 12.5, lineHeight: 18 },
+    budgetWarnBox: {
+      backgroundColor: t.palette.warnSoft,
+      borderRadius: radius.md,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: t.palette.warn,
+      padding: 10,
+    },
+    budgetWarnText: { color: t.palette.warn, fontSize: 12, lineHeight: 17 },
+    mineEntryCard: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 12,
+      backgroundColor: t.palette.bgElevated,
+      borderRadius: radius.lg,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: t.palette.border,
+      padding: 14,
+    },
+    mineEntryIcon: {
+      width: 38,
+      height: 38,
+      borderRadius: radius.md,
+      backgroundColor: t.palette.blueSoft,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    mineEntryTitle: { color: t.palette.text, fontSize: 15, fontWeight: '700' },
+    mineEntrySub: { color: t.palette.textDim, fontSize: 12 },
+    aiBanner: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
+      backgroundColor: t.palette.blueSoft,
+      borderRadius: radius.lg,
+      paddingHorizontal: 14,
+      paddingVertical: 11,
+    },
+    aiBannerTitle: { color: t.palette.blue, fontSize: 13.5, fontWeight: '700' },
+    aiBannerSub: { color: t.palette.textDim, fontSize: 11.5, marginTop: 1 },
+    tabRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+    tabPill: {
+      paddingHorizontal: 14,
+      paddingVertical: 7,
+      borderRadius: radius.pill,
+      backgroundColor: t.palette.bgElevated,
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: t.palette.border,
     },
-    noticeText: { fontSize: 12.5, color: t.palette.text, lineHeight: 18 },
+    tabPillActive: {
+      backgroundColor: t.palette.text,
+      borderColor: t.palette.text,
+    },
+    tabPillText: { color: t.palette.textDim, fontSize: 13, fontWeight: '600' },
+    tabPillTextActive: { color: t.palette.bg },
+    listWrap: { gap: 10 },
+    connectorCard: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 12,
+      backgroundColor: t.palette.bgElevated,
+      borderRadius: radius.lg,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: t.palette.border,
+      padding: 13,
+    },
+    connectorIcon: {
+      width: 44,
+      height: 44,
+      borderRadius: radius.md,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    connectorGlyph: { fontSize: 16, fontWeight: '800' },
+    connectorInfo: { flex: 1, minWidth: 0, gap: 4 },
+    connectorTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+    connectorName: { color: t.palette.text, fontSize: 15, fontWeight: '700', flexShrink: 1 },
+    compatTag: {
+      paddingHorizontal: 6,
+      paddingVertical: 2,
+      borderRadius: radius.sm,
+    },
+    compatTagText: { fontSize: 10.5, fontWeight: '600' },
+    connectorDesc: { color: t.palette.textDim, fontSize: 12.5, lineHeight: 17.5 },
+    connectorPlusBtn: {
+      width: 34,
+      height: 34,
+      borderRadius: radius.md,
+      backgroundColor: t.palette.glassStrong,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: t.palette.border,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    registryMetaRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 8,
+      paddingHorizontal: 2,
+    },
+    registryMetaText: { color: t.palette.textFaint, fontSize: 11.5, flex: 1 },
+    registryFilterLink: { color: t.palette.blue, fontSize: 11.5, fontWeight: '600' },
+    loadingWrap: {
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 10,
+      paddingVertical: 32,
+    },
+    loadingText: { color: t.palette.textDim, fontSize: 13 },
+    emptyText: {
+      color: t.palette.textFaint,
+      fontSize: 13,
+      textAlign: 'center',
+      paddingVertical: 24,
+      lineHeight: 20,
+    },
     card: {
       backgroundColor: t.palette.bgElevated,
       borderRadius: radius.lg,
-      padding: space.md,
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: t.palette.border,
-      gap: space.sm,
+      padding: 14,
+      gap: 10,
     },
-    rowTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: space.sm },
+    rowTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
     inlineRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-    cardTitle: { fontSize: 15, fontWeight: '600', color: t.palette.text },
-    cardSub: { fontSize: 12, color: t.palette.textFaint, marginTop: 2 },
-    hint: { fontSize: 12.5, color: t.palette.textDim, lineHeight: 18 },
-    label: { fontSize: 12, fontWeight: '600', color: t.palette.textDim },
-    pillText: { fontSize: 11.5, fontWeight: '600', color: t.palette.textDim },
-    clearLink: { fontSize: 12, color: t.palette.blue, fontWeight: '600' },
-    tplRow: { gap: 6, paddingVertical: 2 },
-    tplChip: {
-      paddingHorizontal: 10,
-      paddingVertical: 6,
-      borderRadius: radius.pill,
-      backgroundColor: t.palette.glass,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: t.palette.border,
-    },
-    tplChipText: { fontSize: 12, fontWeight: '600', color: t.palette.text },
+    cardTitle: { color: t.palette.text, fontSize: 15, fontWeight: '700' },
+    cardSub: { color: t.palette.textDim, fontSize: 12, marginTop: 2 },
+    pillText: { color: t.palette.textDim, fontSize: 11.5, fontWeight: '600' },
+    hint: { color: t.palette.textDim, fontSize: 12.5, lineHeight: 18 },
+    label: { color: t.palette.textDim, fontSize: 12.5, fontWeight: '600' },
+    clearLink: { color: t.palette.blue, fontSize: 12.5, fontWeight: '600' },
     input: {
       backgroundColor: t.palette.glassStrong,
       borderRadius: radius.md,
       borderWidth: StyleSheet.hairlineWidth,
-      borderColor: t.palette.borderStrong,
+      borderColor: t.palette.border,
       paddingHorizontal: 12,
       paddingVertical: 10,
       color: t.palette.text,
@@ -478,56 +1196,96 @@ const createStyles = (t: Theme) =>
       borderRadius: radius.pill,
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: t.palette.border,
-      backgroundColor: t.palette.glass,
+      backgroundColor: t.palette.glassStrong,
     },
-    modeChipText: { fontSize: 11.5, fontWeight: '600', color: t.palette.textDim },
+    modeChipText: { color: t.palette.textDim, fontSize: 12, fontWeight: '600' },
     serverItem: {
-      paddingTop: 10,
       borderTopWidth: StyleSheet.hairlineWidth,
       borderTopColor: t.palette.border,
+      paddingTop: 10,
       gap: 8,
     },
-    serverName: { fontSize: 14, fontWeight: '600', color: t.palette.text },
-    serverUrl: { fontSize: 11.5, fontFamily: font.mono, color: t.palette.textFaint },
-    serverMeta: { fontSize: 11.5, lineHeight: 16 },
-    actionRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+    serverName: { color: t.palette.text, fontSize: 14.5, fontWeight: '700' },
+    serverUrl: { color: t.palette.textFaint, fontSize: 11.5, fontFamily: font.mono },
+    serverMeta: { fontSize: 11.5 },
+    actionRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
     actionBtn: {
       paddingHorizontal: 10,
       paddingVertical: 5,
       borderRadius: radius.pill,
-      backgroundColor: t.palette.glass,
+      backgroundColor: t.palette.glassStrong,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: t.palette.border,
     },
-    actionBtnText: { fontSize: 11.5, fontWeight: '600', color: t.palette.textDim },
+    actionBtnText: { color: t.palette.text, fontSize: 12, fontWeight: '500' },
     toolsWrap: {
-      backgroundColor: t.palette.glass,
+      backgroundColor: t.palette.glassStrong,
       borderRadius: radius.md,
-      padding: space.sm,
+      padding: 10,
       gap: 8,
     },
     toolRow: {
       flexDirection: 'row',
       alignItems: 'center',
       gap: 8,
-      paddingVertical: 4,
       borderBottomWidth: StyleSheet.hairlineWidth,
       borderBottomColor: t.palette.border,
+      paddingBottom: 6,
     },
-    toolName: { fontSize: 12.5, fontFamily: font.mono, fontWeight: '600', color: t.palette.text },
-    toolBadge: { fontSize: 10, color: t.palette.textFaint },
-    toolDesc: { fontSize: 11.5, color: t.palette.textDim, lineHeight: 16 },
+    toolName: { color: t.palette.text, fontSize: 12.5, fontFamily: font.mono, fontWeight: '600' },
+    toolBadge: {
+      color: t.palette.textFaint,
+      fontSize: 10.5,
+      paddingHorizontal: 6,
+      paddingVertical: 1,
+      borderRadius: radius.pill,
+      backgroundColor: t.palette.bgElevated,
+    },
+    toolDesc: { color: t.palette.textDim, fontSize: 11.5, lineHeight: 16 },
     testBtn: {
-      paddingHorizontal: 8,
-      paddingVertical: 4,
-      borderRadius: radius.sm,
+      paddingHorizontal: 10,
+      paddingVertical: 5,
+      borderRadius: radius.pill,
       backgroundColor: t.palette.blueSoft,
     },
-    testBtnText: { fontSize: 11, fontWeight: '600', color: t.palette.blue },
+    testBtnText: { color: t.palette.blue, fontSize: 11.5, fontWeight: '600' },
     testBox: {
       backgroundColor: t.palette.bgElevated,
       borderRadius: radius.sm,
       padding: 8,
       gap: 4,
     },
-    testTitle: { fontSize: 11.5, fontWeight: '600' },
-    testText: { fontSize: 11, fontFamily: font.mono, color: t.palette.textDim, lineHeight: 16 },
+    testTitle: { fontSize: 12, fontWeight: '700' },
+    testText: { color: t.palette.text, fontSize: 11.5, fontFamily: font.mono, lineHeight: 16 },
+    sheetScroll: { maxHeight: 540 },
+    sheetBody: { padding: space.md, gap: 12, paddingBottom: 24 },
+    sheetHeader: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+    sheetTitle: { color: t.palette.text, fontSize: 16.5, fontWeight: '700' },
+    sheetSub: { color: t.palette.textDim, fontSize: 12 },
+    sheetCloseBtn: {
+      width: 30,
+      height: 30,
+      borderRadius: 15,
+      backgroundColor: t.palette.glassStrong,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    sheetDesc: { color: t.palette.text, fontSize: 13.5, lineHeight: 20 },
+    consentBox: {
+      backgroundColor: t.palette.glassStrong,
+      borderRadius: radius.md,
+      padding: 12,
+      gap: 6,
+    },
+    consentTitle: { color: t.palette.text, fontSize: 12.5, fontWeight: '700' },
+    consentText: { color: t.palette.textDim, fontSize: 12, lineHeight: 18 },
+    consentUrl: { color: t.palette.textFaint, fontSize: 11, fontFamily: font.mono },
+    saveDisabledRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      paddingVertical: 4,
+    },
+    saveDisabledText: { color: t.palette.textDim, fontSize: 12.5, flex: 1 },
+    chevronText: { color: t.palette.textFaint, fontSize: 20, fontWeight: '500' },
   });

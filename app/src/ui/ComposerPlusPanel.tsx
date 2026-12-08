@@ -48,10 +48,12 @@ export function ComposerPlusPanel({
   canExecuteCommands = true,
   skills = [],
   activeSkillSlug = null,
+  enabledMcpCount = 0,
   onPickAttachment,
   onSelectCommand,
   onSelectSkill,
   onManageSkills,
+  onOpenConnectors,
   onClose,
 }: {
   visible?: boolean;
@@ -64,10 +66,12 @@ export function ComposerPlusPanel({
   maxHeight?: number;
   skills?: PersonalSkill[];
   activeSkillSlug?: string | null;
+  enabledMcpCount?: number;
   onPickAttachment: (kind: AttachmentKind) => void;
   onSelectCommand: (command: CommandDef) => void;
   onSelectSkill?: (skill: PersonalSkill) => void;
   onManageSkills?: () => void;
+  onOpenConnectors?: () => void;
   onClose: () => void;
 }): React.ReactElement {
   const { palette } = useTheme();
@@ -301,8 +305,33 @@ export function ComposerPlusPanel({
                 <Text style={styles.skillEntryTitle}>技能</Text>
                 <Text style={styles.skillEntrySub} numberOfLines={1}>
                   {skills.length > 0
-                    ? `已准备 ${skills.length} 个技能 · 点击选用或管理技能`
-                    : '管理并选用个人技能与场景模板'}
+                    ? `已准备 ${skills.length} 个技能 · 点击选用或逛 SkillHub`
+                    : '选用个人技能或逛 SkillHub 市场'}
+                </Text>
+              </View>
+              <Text style={styles.skillEntryChevron}>›</Text>
+            </Pressable>
+          ) : null}
+
+          {onOpenConnectors ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="打开连接器与 MCP 市场"
+              onPress={() => {
+                hapticTap();
+                onOpenConnectors();
+              }}
+              style={({ pressed }) => [styles.skillEntryBanner, pressed && styles.pressed]}
+            >
+              <View style={[styles.skillIconTileSm, { backgroundColor: palette.okSoft }]}>
+                <BrandIcon name="layers" size={17} color={palette.ok} strokeWidth={1.9} />
+              </View>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={styles.skillEntryTitle}>连接器 / MCP</Text>
+                <Text style={styles.skillEntrySub} numberOfLines={1}>
+                  {enabledMcpCount > 0
+                    ? `已连接 ${enabledMcpCount} 个外部服务 · 管理或逛市场`
+                    : '接入外部知识库、文档与远程 MCP 工具'}
                 </Text>
               </View>
               <Text style={styles.skillEntryChevron}>›</Text>

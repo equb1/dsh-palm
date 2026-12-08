@@ -249,6 +249,9 @@ export function Composer({
   const styles = useThemedStyles(createStyles);
   const skills = useStoreSelector((s) => s.skills);
   const activeSkill = useStoreSelector((s) => s.activeSkill);
+  const enabledMcpCount = useStoreSelector(
+    (s) => s.mcpServers.filter((m) => m.enabled).length,
+  );
   const storeView = useStoreSelector((s) => s.view);
   const storeCurrentId = useStoreSelector((s) => s.currentId);
   const { keyboardVisible, availableHeight } = useKeyboardAvoid();
@@ -677,6 +680,7 @@ export function Composer({
           canExecuteCommands={Boolean(onCommand)}
           skills={skills}
           activeSkillSlug={activeSkill?.slug ?? null}
+          enabledMcpCount={enabledMcpCount}
           onPickAttachment={(kind) => {
             setPlusOpen(false);
             onPickAttachment(kind);
@@ -691,6 +695,11 @@ export function Composer({
             setPlusOpen(false);
             Keyboard.dismiss();
             store.openSettingsPage('skills');
+          }}
+          onOpenConnectors={() => {
+            setPlusOpen(false);
+            Keyboard.dismiss();
+            store.openSettingsPage('mcp');
           }}
           onClose={() => setPlusOpen(false)}
           onSelectCommand={(command) => {

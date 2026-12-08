@@ -1259,6 +1259,7 @@ export const TOOL_CONTEXT_HELP: string = [
   '- 生成 Word 用 create_docx（blocks 结构化，不用手写 XML）；生成 Excel 用 create_xlsx（sheets.rows 二维数组）。',
   '- 读用户已有的 docx/xlsx 用 read_docx / read_xlsx。生成完可以读回来核对。',
   '- 需要配图时用 generate_image；没配置渠道时它会报错，别假装生成了。',
+  '- 需要帮用户搜索或安装 Skill（技能）与 MCP 外部连接器时，优先调用 search_skill_market / install_skill / search_mcp_market / install_mcp_server（安装会自动弹出审批卡由用户确认；若某 MCP 需要 Token 而用户未提供，先简明询问再调用）。',
   '- 不要臆造工具；需要用户做选择时用 ask_user_question。',
 ].join('\n');
 

@@ -6,12 +6,15 @@ export interface VaultStats {
 }
 
 import type { WorkspaceMetaState } from './workspaceList';
+import type { VaultMcpServerBackup } from './mcpCore';
 
 export interface VaultUiMeta {
   sessionPins?: Record<string, 'light' | 'full'>;
   sessionFolders?: Record<string, string>;
   workspaceMeta?: WorkspaceMetaState;
   links?: unknown[];
+  /** 脱敏后的 MCP 连接器列表（严禁含明文 Token / 敏感 Header），供还原时由用户勾选导入 */
+  mcpServers?: VaultMcpServerBackup[];
   exportedAt?: number;
 }
 

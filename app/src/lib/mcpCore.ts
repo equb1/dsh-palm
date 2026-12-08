@@ -614,21 +614,223 @@ export async function mcpCallTool(
   }
 }
 
+export const MCP_SOFT_TOOL_WARN_LIMIT = 24;
+export const MCP_HARD_ACTIVE_TOOL_LIMIT = 48;
+export const MCP_TOOL_DESC_MAX_CHARS = 240;
+
+const SENSITIVE_HEADER_RE = /(?:authorization|token|secret|api[-_]?key|cookie|password|credential)/i;
+
+export interface McpToolBudget {
+  enabledServerCount: number;
+  totalTools: number;
+  injectedTools: number;
+  truncatedTools: number;
+  estimatedTokensPerTurn: number;
+  level: 'healthy' | 'warn' | 'over-limit';
+  hint?: string;
+}
+
+export interface VaultMcpServerBackup {
+  id: string;
+  name: string;
+  url: string;
+  transport: McpTransport;
+  enabled: boolean;
+  hasToken: boolean;
+  headers?: Record<string, string>;
+  toolCount?: number;
+}
+
+function compactToolDescription(raw: string | undefined, fallback: string): string {
+  const cleaned = String(raw ?? '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const base = cleaned || fallback;
+  return base.length > MCP_TOOL_DESC_MAX_CHARS
+    ? `${base.slice(0, MCP_TOOL_DESC_MAX_CHARS - 1).trimEnd()}…`
+    : base;
+}
+
+/** 计算当前已启用 MCP 工具的上下文预算与健康档位（防止多开烧 Token / 选错工具 / 触发模型上限） */
+export function computeMcpToolBudget(servers: McpServerConfig[]): McpToolBudget {
+  let enabledServerCount = 0;
+  let totalTools = 0;
+  let estimatedTokens = 0;
+
+  for (const server of servers) {
+    if (!server.enabled) continue;
+    enabledServerCount += 1;
+    const tools = Array.isArray(server.tools) ? server.tools : [];
+    for (const def of tools) {
+      totalTools += 1;
+      if (totalTools <= MCP_HARD_ACTIVE_TOOL_LIMIT) {
+        const descLen = compactToolDescription(def.description, def.name).length;
+        const schemaLen = def.inputSchema ? JSON.stringify(def.inputSchema).length : 48;
+        // 粗略估算 OpenAI/DeepSeek tool schema 每轮额外占用的 input tokens
+        estimatedTokens += Math.max(90, Math.round((descLen + schemaLen + 96) / 3.2));
+      }
+    }
+  }
+
+  const injectedTools = Math.min(totalTools, MCP_HARD_ACTIVE_TOOL_LIMIT);
+  const truncatedTools = Math.max(0, totalTools - MCP_HARD_ACTIVE_TOOL_LIMIT);
+  const level: McpToolBudget['level'] =
+    truncatedTools > 0
+      ? 'over-limit'
+      : totalTools > MCP_SOFT_TOOL_WARN_LIMIT
+        ? 'warn'
+        : 'healthy';
+
+  const hint =
+    level === 'over-limit'
+      ? `已启用 ${totalTools} 个工具，超出单轮 ${MCP_HARD_ACTIVE_TOOL_LIMIT} 个上限（已自动截断 ${truncatedTools} 个），建议停用暂不使用的连接器。`
+      : level === 'warn'
+        ? `当前已开启 ${totalTools} 个外部工具（约 ~${(estimatedTokens / 1000).toFixed(1)}k tok/轮），建议仅开启常用连接器以保持响应速度与准确率。`
+        : undefined;
+
+  return {
+    enabledServerCount,
+    totalTools,
+    injectedTools,
+    truncatedTools,
+    estimatedTokensPerTurn: estimatedTokens,
+    level,
+    ...(hint ? { hint } : {}),
+  };
+}
+
+/** 导出给 Vault 备份的脱敏 MCP 列表：严格剥离 Token 明文与敏感 Header */
+export function exportMcpServersForVault(servers: McpServerConfig[]): VaultMcpServerBackup[] {
+  const out: VaultMcpServerBackup[] = [];
+  for (const server of servers) {
+    const cleanUrl = validateMcpUrl(server.url);
+    if (!cleanUrl || !server.name?.trim()) continue;
+    let safeHeaders: Record<string, string> | undefined;
+    if (server.headers && typeof server.headers === 'object') {
+      const filtered: Record<string, string> = {};
+      for (const [k, v] of Object.entries(server.headers)) {
+        if (!k || SENSITIVE_HEADER_RE.test(k)) continue;
+        if (typeof v === 'string' && v.trim()) filtered[k] = v.trim();
+      }
+      if (Object.keys(filtered).length > 0) safeHeaders = filtered;
+    }
+    const hadAuthHeader = Boolean(
+      server.headers && Object.keys(server.headers).some((k) => SENSITIVE_HEADER_RE.test(k)),
+    );
+    out.push({
+      id: server.id,
+      name: server.name.trim(),
+      url: cleanUrl,
+      transport: server.transport === 'sse' ? 'sse' : 'streamable-http',
+      enabled: Boolean(server.enabled),
+      hasToken: Boolean(server.hasToken || server.token?.trim() || hadAuthHeader),
+      ...(safeHeaders ? { headers: safeHeaders } : {}),
+      toolCount: Array.isArray(server.tools) ? server.tools.length : 0,
+    });
+  }
+  return out;
+}
+
+/** 将用户勾选的备份 MCP 列表安全合入本机配置（需 Token 项强制暂不启用并提示补填） */
+export function mergeImportedMcpServers(
+  existing: McpServerConfig[],
+  backups: VaultMcpServerBackup[],
+  selectedIds: Iterable<string>,
+): {
+  merged: McpServerConfig[];
+  importedCount: number;
+  needsTokenCount: number;
+  autoSyncIds: string[];
+} {
+  const wanted = new Set(selectedIds);
+  const byId = new Map<string, McpServerConfig>();
+  const ordered: McpServerConfig[] = existing.map((item) => {
+    byId.set(item.id, item);
+    return item;
+  });
+
+  let importedCount = 0;
+  let needsTokenCount = 0;
+  const autoSyncIds: string[] = [];
+
+  for (const raw of backups) {
+    if (!wanted.has(raw.id)) continue;
+    const cleanUrl = validateMcpUrl(raw.url);
+    const cleanName = String(raw.name ?? '').trim();
+    if (!cleanUrl || !cleanName) continue;
+
+    const prev =
+      byId.get(raw.id) ??
+      ordered.find((item) => validateMcpUrl(item.url)?.toLowerCase() === cleanUrl.toLowerCase());
+
+    const safeHeaders = raw.headers
+      ? Object.fromEntries(
+          Object.entries(raw.headers).filter(
+            ([k, v]) => k && !SENSITIVE_HEADER_RE.test(k) && typeof v === 'string' && v.trim(),
+          ),
+        )
+      : undefined;
+
+    const alreadyHasLocalToken = Boolean(prev?.hasToken || prev?.token?.trim());
+    const missingRequiredToken = Boolean(raw.hasToken && !alreadyHasLocalToken);
+    const targetId = prev?.id ?? raw.id;
+
+    const nextConfig: McpServerConfig = {
+      id: targetId,
+      name: cleanName,
+      url: cleanUrl,
+      transport: raw.transport === 'sse' ? 'sse' : 'streamable-http',
+      enabled: missingRequiredToken ? false : Boolean(raw.enabled),
+      ...(safeHeaders && Object.keys(safeHeaders).length > 0 ? { headers: safeHeaders } : {}),
+      ...(prev?.token ? { token: prev.token } : {}),
+      ...(alreadyHasLocalToken ? { hasToken: true } : {}),
+      tools: prev?.tools ?? [],
+      lastStatus: missingRequiredToken ? 'idle' : prev?.lastStatus ?? 'idle',
+      ...(missingRequiredToken
+        ? { lastError: '从备份导入：请补填 Token 后再启用' }
+        : prev?.lastError
+          ? { lastError: prev.lastError }
+          : {}),
+      ...(prev?.lastSyncedAt ? { lastSyncedAt: prev.lastSyncedAt } : {}),
+    };
+
+    const idx = ordered.findIndex((item) => item.id === targetId);
+    if (idx >= 0) {
+      ordered[idx] = nextConfig;
+    } else {
+      ordered.unshift(nextConfig);
+    }
+    byId.set(targetId, nextConfig);
+    importedCount += 1;
+    if (missingRequiredToken) {
+      needsTokenCount += 1;
+    } else if (nextConfig.enabled) {
+      autoSyncIds.push(targetId);
+    }
+  }
+
+  return { merged: ordered, importedCount, needsTokenCount, autoSyncIds };
+}
+
 /**
  * 将已启用的 MCP Server 工具清单适配为 Crabstack `AgentTool[]`：
  * - 工具名：`mcp__<server>__<tool>`，保证 OpenAI/DeepSeek function calling 命名合法且不撞内置工具；
- * - 读操作自动免打扰，写操作在 `workspace-write` 模式下触发用户审批卡。
+ * - 读操作自动免打扰，写操作在 `workspace-write` 模式下触发用户审批卡；
+ * - 自动裁剪冗长工具描述并强制 `MCP_HARD_ACTIVE_TOOL_LIMIT` 硬上限，防止多开撑爆上下文或触发模型 400。
  */
 export function buildMcpAgentTools(
   servers: McpServerConfig[],
-  options: { fetchImpl?: typeof fetch } = {},
+  options: { fetchImpl?: typeof fetch; maxTools?: number } = {},
 ): AgentTool[] {
   const tools: AgentTool[] = [];
   const usedNames = new Set<string>();
+  const cap = Math.max(1, options.maxTools ?? MCP_HARD_ACTIVE_TOOL_LIMIT);
 
   for (const server of servers) {
+    if (tools.length >= cap) break;
     if (!server.enabled || !server.tools || server.tools.length === 0) continue;
     for (const def of server.tools) {
+      if (tools.length >= cap) break;
       let qualified = mcpQualifiedToolName(server, def.name);
       if (usedNames.has(qualified)) {
         qualified = `${qualified.slice(0, 58)}_${usedNames.size}`;
@@ -648,7 +850,7 @@ export function buildMcpAgentTools(
 
       tools.push({
         name: qualified,
-        description: `[MCP·${server.name}] ${def.description || def.name}`,
+        description: `[MCP·${server.name}] ${compactToolDescription(def.description, def.name)}`,
         parameters: schema,
         needsApproval: !readOnly,
         describeApproval: (rawArgs: Record<string, unknown>) => {
