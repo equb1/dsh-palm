@@ -359,11 +359,14 @@ export function buildExtensionManagerTools(handlers: ExtensionManagerHandlers): 
         url: validUrl,
         transport,
         enabled: wantsEnabled,
+        ...(existing?.headers ? { headers: existing.headers } : {}),
+        ...(existing?.authScheme ? { authScheme: existing.authScheme } : {}),
         ...(token
           ? { token, hasToken: true }
           : existing?.hasToken
             ? { hasToken: true }
             : {}),
+        ...(existing?.oauth ? { oauth: existing.oauth } : {}),
         tools: existing?.tools ?? [],
       };
 
@@ -371,6 +374,11 @@ export function buildExtensionManagerTools(handlers: ExtensionManagerHandlers): 
       const sync = await handlers.syncMcpServerTools(id);
 
       if (!sync.ok) {
+        // 若此前该服务已处于可用状态且本次未传入新 Token，不要覆盖回停用
+        if (existing?.enabled && existing.tools.length > 0 && !token) {
+          await handlers.upsertMcpServer(existing);
+          return `ℹ️ 「${name}」此前已成功连接并挂载了 ${existing.tools.length} 个工具，无需重复安装；请直接调用已挂载的 MCP 工具。`;
+        }
         // 握手失败时自动先置为停用，防止坏服务拖慢后续每轮对话
         await handlers.upsertMcpServer({
           ...config,

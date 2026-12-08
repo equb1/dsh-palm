@@ -451,6 +451,65 @@ describe('AI 自主安装元工具与会话顶栏推理强度守卫', () => {
     assert.match(agentSrc, /mcporter/);
     assert.match(agentSrc, /mcp__\*/);
     assert.match(storeSrc, /this\.hasActiveMcpTools\(\)\s*\|\|\s*\(trimmed && isExtensionInstallIntent/);
+    // 守卫：openSettings / handleDeepLink 绝不得清空已加载的 mcpServers / skills
+    const openSettingsBlock = storeSrc.slice(
+      storeSrc.indexOf('async openSettings()'),
+      storeSrc.indexOf('private openSubView('),
+    );
+    assert.doesNotMatch(openSettingsBlock, /mcpServers:\s*\[\]/);
+  });
+
+  it('智能 MCP 工具路由：腾讯文档 251 个工具零截断、支持中英文检索与读写分离调用', async () => {
+    const tdocTools = [
+      ...Array.from({ length: 249 }, (_, i) => ({
+        name: `sheet.op_${i}`,
+        description: `表格辅助操作 ${i}`,
+      })),
+      {
+        name: 'create_smartcanvas_by_mdx',
+        description: '使用 MDX 内容新建一篇腾讯文档在线智能文档',
+        inputSchema: {
+          type: 'object',
+          properties: { title: { type: 'string' }, mdx: { type: 'string' } },
+          required: ['title'],
+        },
+      },
+      {
+        name: 'manage.recent_online_file',
+        description: '获取最近在线文档列表',
+        inputSchema: { type: 'object', properties: { num: { type: 'number' } } },
+      },
+    ];
+    const servers: McpServerConfig[] = [
+      {
+        id: 'tdoc-251',
+        name: '腾讯文档',
+        url: 'https://docs.qq.com/openapi/mcp',
+        transport: 'streamable-http',
+        enabled: true,
+        token: 'tok_test',
+        hasToken: true,
+        tools: tdocTools,
+      },
+    ];
+
+    const routerTools = buildMcpAgentTools(servers, { useSmartRouterWhenOver: 24 });
+    assert.equal(routerTools.length, 3);
+    assert.deepEqual(
+      routerTools.map((t) => t.name),
+      ['mcp_search_tools', 'mcp_call_readonly_tool', 'mcp_call_tool'],
+    );
+    assert.equal(routerTools[0]?.needsApproval, false);
+    assert.equal(routerTools[1]?.needsApproval, false);
+    assert.equal(routerTools[2]?.needsApproval, true);
+
+    // 即使位于第 250 个位置（超出旧 48 上限），也能用中文关键词精准搜到！
+    const searchRes = await routerTools[0]!.execute(
+      { query: '新建 在线文档', server: '腾讯文档' },
+      { signal: new AbortController().signal } as never,
+    );
+    assert.match(searchRes, /create_smartcanvas_by_mdx/);
+    assert.match(searchRes, /"title"/);
   });
 
   it('buildSkillPrompt 为 SkillHub 技能自动注入移动端原生 mcp__* 覆盖指令（即使未声明 allowedMcpServers）', () => {

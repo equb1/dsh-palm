@@ -30,8 +30,22 @@ function refreshKey(id: string): string {
   return `${MCP_REFRESH_PREFIX}${safe}`;
 }
 
+const SECURE_CHUNK_SIZE = 1600;
+
 async function loadSecret(key: string): Promise<string | undefined> {
   try {
+    const countRaw = await SecureStore.getItemAsync(`${key}.chunks`);
+    const count = countRaw ? Number.parseInt(countRaw, 10) : 0;
+    if (Number.isFinite(count) && count > 0 && count <= 32) {
+      const parts: string[] = [];
+      for (let i = 0; i < count; i += 1) {
+        const piece = await SecureStore.getItemAsync(`${key}.p${i}`);
+        if (piece === null) return undefined;
+        parts.push(piece);
+      }
+      const joined = parts.join('').trim();
+      if (joined) return joined;
+    }
     const val = await SecureStore.getItemAsync(key);
     return val?.trim() || undefined;
   } catch {
@@ -39,13 +53,41 @@ async function loadSecret(key: string): Promise<string | undefined> {
   }
 }
 
+async function deleteSecretChunks(key: string): Promise<void> {
+  try {
+    const countRaw = await SecureStore.getItemAsync(`${key}.chunks`);
+    const count = countRaw ? Number.parseInt(countRaw, 10) : 0;
+    if (Number.isFinite(count) && count > 0 && count <= 32) {
+      for (let i = 0; i < count; i += 1) {
+        await SecureStore.deleteItemAsync(`${key}.p${i}`).catch(() => undefined);
+      }
+    }
+    await SecureStore.deleteItemAsync(`${key}.chunks`).catch(() => undefined);
+  } catch {
+    // ignore
+  }
+}
+
 async function saveSecret(key: string, value: string | undefined): Promise<void> {
   try {
-    if (value?.trim()) {
-      await SecureStore.setItemAsync(key, value.trim());
-    } else {
-      await SecureStore.deleteItemAsync(key);
+    const trimmed = value?.trim() ?? '';
+    await deleteSecretChunks(key);
+    if (!trimmed) {
+      await SecureStore.deleteItemAsync(key).catch(() => undefined);
+      return;
     }
+    if (trimmed.length <= SECURE_CHUNK_SIZE) {
+      await SecureStore.setItemAsync(key, trimmed);
+      return;
+    }
+    // Android expo-secure-store 单条值上限 2048 字节，超长 OAuth/JWT Token 自动分片加密存储
+    await SecureStore.deleteItemAsync(key).catch(() => undefined);
+    const chunkCount = Math.ceil(trimmed.length / SECURE_CHUNK_SIZE);
+    for (let i = 0; i < chunkCount; i += 1) {
+      const slice = trimmed.slice(i * SECURE_CHUNK_SIZE, (i + 1) * SECURE_CHUNK_SIZE);
+      await SecureStore.setItemAsync(`${key}.p${i}`, slice);
+    }
+    await SecureStore.setItemAsync(`${key}.chunks`, String(chunkCount));
   } catch {
     // ignore
   }

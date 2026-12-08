@@ -577,21 +577,33 @@ export function buildSkillPrompt(
     seenServerIds.add(srv.id);
     mergedMcpServers.push(srv);
   }
+  const totalMergedTools = mergedMcpServers.reduce((acc, s) => acc + s.tools.length, 0);
+  const usingSmartRouter = totalMergedTools > 24;
   const mcpHint =
     mergedMcpServers.length > 0
       ? [
           '',
           '## 移动端原生 MCP 运行时说明（最高优先级，务必遵守）',
-          '当前运行在 Crabstack 手机端，App 已内置原生远程 MCP 客户端并完成鉴权，工具已直接挂载为可调用函数（由手机宿主原生联网执行，不受 bash 沙盒无 node / 无 mcporter / 无外网限制）。',
-          '即使上方 SKILL.md 是按电脑端编写的（包含 `mcporter`、`bash ./setup.sh`、`npx`、`curl` 等命令），也**严禁**尝试在本地 bash 沙盒里运行这些电脑端命令，更**不要**声称缺少 mcporter/node/外网而拒绝执行——请**直接调用下方已挂载的 `mcp__*` 工具函数**完成任务：',
-          ...mergedMcpServers.map((srv) => {
-            const toolNames = srv.tools
-              .slice(0, 16)
-              .map((t) => mcpQualifiedToolName(srv, t.name))
-              .join(', ');
-            const suffix = srv.tools.length > 16 ? ` 等共 ${srv.tools.length} 个` : '';
-            return `- ${srv.name}（${srv.url}）：${toolNames}${suffix}`;
-          }),
+          '当前运行在 Crabstack 手机端，App 已内置原生远程 MCP 客户端并完成鉴权，工具由手机宿主原生联网执行（完全不受 bash 沙盒无 node / 无 mcporter / 无外网限制）。',
+          '即使上方 SKILL.md 是按电脑端编写的（包含 `mcporter`、`bash ./setup.sh`、`npx`、`curl` 等命令），也**严禁**尝试在本地 bash 沙盒里运行这些电脑端命令，更**不要**声称缺少 mcporter/node/外网而拒绝执行！',
+          ...(usingSmartRouter
+            ? [
+                `当前已自动开启【智能 MCP 工具路由】（覆盖全部 ${totalMergedTools} 个远程工具，零截断）：`,
+                '1. 先调用 `mcp_search_tools({ query: "关键词", server: "服务名" })` 查出所需操作的精确工具名与参数 schema；',
+                '2. 查询类调用 `mcp_call_readonly_tool({ server, tool, arguments })`，新建/修改类调用 `mcp_call_tool({ server, tool, arguments })` 直接执行！',
+                ...mergedMcpServers.map((srv) => `- 已连接服务：「${srv.name}」（共 ${srv.tools.length} 个工具，端点 ${srv.url}）`),
+              ]
+            : [
+                '请**直接调用下方已挂载的 `mcp__*` 工具函数**完成任务：',
+                ...mergedMcpServers.map((srv) => {
+                  const toolNames = srv.tools
+                    .slice(0, 16)
+                    .map((t) => mcpQualifiedToolName(srv, t.name))
+                    .join(', ');
+                  const suffix = srv.tools.length > 16 ? ` 等共 ${srv.tools.length} 个` : '';
+                  return `- ${srv.name}（${srv.url}）：${toolNames}${suffix}`;
+                }),
+              ]),
         ].join('\n')
       : '';
   const body = [

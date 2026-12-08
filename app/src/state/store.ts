@@ -4036,10 +4036,6 @@ export class Store {
       view: 'settings',
       viewReturn: null,
       settingsRoute: null,
-    memory: { enabled: true, entries: [] },
-    skills: [...BUILTIN_STARTER_SKILLS],
-    activeSkill: null,
-    mcpServers: [],
       settingsDirectEntry: false,
       error: null,
     });
@@ -4403,10 +4399,6 @@ export class Store {
     this.patch({
       view: 'main',
       settingsRoute: null,
-    memory: { enabled: true, entries: [] },
-    skills: [...BUILTIN_STARTER_SKILLS],
-    activeSkill: null,
-    mcpServers: [],
       lightSetupOpen: false,
       connectModalOpen: false,
     });
@@ -8860,6 +8852,7 @@ export class Store {
   private buildDynamicAgentTools(): import('../engine/light/types').AgentTool[] {
     return [
       ...buildMcpAgentTools(this.state.mcpServers, {
+        useSmartRouterWhenOver: 24,
         resolveServer: (server) => this.ensureFreshMcpServerToken(server),
       }),
       ...buildExtensionManagerTools({

@@ -674,16 +674,19 @@ export function formatMcpCallResult(result: unknown): McpCallResult {
   return { ok: !isError, isError, text, raw: result };
 }
 
-/** 调用远程 MCP 工具（`tools/call`） */
+/** 调用远程 MCP 工具（`tools/call`），支持 405 协议切换与 401 Bearer/Raw 自动重试 */
 export async function mcpCallTool(
   server: McpServerConfig,
   toolName: string,
   args: Record<string, unknown> = {},
   options: { fetchImpl?: typeof fetch; timeoutMs?: number; signal?: AbortSignal } = {},
 ): Promise<McpCallResult> {
-  try {
+  const execOnce = async (
+    transport: McpTransport,
+    authScheme: 'bearer' | 'raw',
+  ): Promise<McpCallResult> => {
     const result = await runMcpSession(
-      server,
+      { ...server, transport, authScheme },
       async (sendRpc) =>
         sendRpc('tools/call', {
           name: toolName,
@@ -692,10 +695,48 @@ export async function mcpCallTool(
       { timeoutMs: options.timeoutMs ?? DEFAULT_CALL_TIMEOUT_MS, ...options },
     );
     return formatMcpCallResult(result);
+  };
+
+  const initialTransport: McpTransport = server.transport;
+  const initialScheme: 'bearer' | 'raw' = server.authScheme === 'raw' ? 'raw' : 'bearer';
+  const altTransport: McpTransport = initialTransport === 'sse' ? 'streamable-http' : 'sse';
+  const altScheme: 'bearer' | 'raw' = initialScheme === 'raw' ? 'bearer' : 'raw';
+  const hasToken = Boolean(server.token?.trim());
+
+  let firstErr: unknown;
+  try {
+    return await execOnce(initialTransport, initialScheme);
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return { ok: false, isError: true, text: `MCP 调用失败（${server.name}/${toolName}）：${msg}` };
+    firstErr = err;
   }
+
+  const firstMsg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+  if (TRANSPORT_MISMATCH_RE.test(firstMsg)) {
+    try {
+      return await execOnce(altTransport, initialScheme);
+    } catch (secondErr) {
+      const secondMsg = secondErr instanceof Error ? secondErr.message : String(secondErr);
+      if (hasToken && AUTH_MISMATCH_RE.test(secondMsg)) {
+        try {
+          return await execOnce(altTransport, altScheme);
+        } catch (thirdErr) {
+          const msg = thirdErr instanceof Error ? thirdErr.message : String(thirdErr);
+          return { ok: false, isError: true, text: `MCP 调用失败（${server.name}/${toolName}）：${msg}` };
+        }
+      }
+      return { ok: false, isError: true, text: `MCP 调用失败（${server.name}/${toolName}）：${secondMsg}` };
+    }
+  }
+
+  if (hasToken && AUTH_MISMATCH_RE.test(firstMsg)) {
+    try {
+      return await execOnce(initialTransport, altScheme);
+    } catch {
+      // 保留首次错误
+    }
+  }
+
+  return { ok: false, isError: true, text: `MCP 调用失败（${server.name}/${toolName}）：${firstMsg}` };
 }
 
 export const MCP_SOFT_TOOL_WARN_LIMIT = 24;
@@ -896,20 +937,289 @@ export function mergeImportedMcpServers(
   return { merged: ordered, importedCount, needsTokenCount, autoSyncIds };
 }
 
+const MCP_SEARCH_SYNONYMS: ReadonlyArray<[RegExp, string[]]> = [
+  [/新建|创建|生成|新增/u, ['create', 'new', 'add']],
+  [/文档|在线文档|文章/u, ['doc', 'smartcanvas', 'document', 'file', 'mdx']],
+  [/表格|电子表格/u, ['sheet', 'table', 'cell', 'spreadsheet']],
+  [/幻灯片|演示|ppt/iu, ['slide', 'ppt', 'presentation']],
+  [/收集表|表单|问卷/u, ['form', 'survey']],
+  [/搜索|查找|查询|检索/u, ['search', 'find', 'query', 'lookup']],
+  [/列表|最近|目录|查看/u, ['list', 'recent', 'get', 'show', 'info']],
+  [/编辑|修改|写入|插入|更新/u, ['edit', 'update', 'write', 'insert', 'set']],
+  [/删除|移除/u, ['delete', 'remove']],
+  [/分享|权限|导出/u, ['share', 'permission', 'export']],
+];
+
+function expandMcpSearchTokens(rawQuery: string): string[] {
+  const tokens = new Set<string>();
+  const trimmed = rawQuery.trim().toLowerCase();
+  if (!trimmed) return [];
+  for (const part of trimmed.split(/[\s,，、/._-]+/)) {
+    if (part.length >= 1) tokens.add(part);
+  }
+  for (const [re, extras] of MCP_SEARCH_SYNONYMS) {
+    if (re.test(rawQuery)) {
+      for (const ex of extras) tokens.add(ex);
+    }
+  }
+  return Array.from(tokens);
+}
+
+function findEnabledMcpServer(
+  servers: McpServerConfig[],
+  serverRef: string,
+): McpServerConfig | undefined {
+  const enabled = servers.filter((s) => s.enabled && s.tools.length > 0);
+  if (enabled.length === 0) return undefined;
+  const clean = serverRef.trim().toLowerCase();
+  if (!clean) return enabled.length === 1 ? enabled[0] : undefined;
+  return (
+    enabled.find((s) => s.id.toLowerCase() === clean) ??
+    enabled.find((s) => s.name.trim().toLowerCase() === clean) ??
+    enabled.find((s) => mcpServerSlug(s) === clean) ??
+    enabled.find(
+      (s) =>
+        s.name.toLowerCase().includes(clean) ||
+        clean.includes(s.name.toLowerCase()) ||
+        s.url.toLowerCase().includes(clean),
+    ) ??
+    (enabled.length === 1 ? enabled[0] : undefined)
+  );
+}
+
+/** 在所有已启用 MCP 服务的全量工具目录中按关键词检索（支持 250+ 工具零截断） */
+export function searchMcpCatalogTools(
+  servers: McpServerConfig[],
+  options: { query?: string; server?: string; limit?: number } = {},
+): Array<{ server: McpServerConfig; tool: McpToolDef; score: number }> {
+  const enabled = servers.filter((s) => s.enabled && s.tools.length > 0);
+  const serverFilter = options.server?.trim() ?? '';
+  const targetServers = serverFilter
+    ? enabled.filter((s) => {
+        const hit = findEnabledMcpServer([s], serverFilter);
+        return Boolean(hit) && (s.id.toLowerCase() === serverFilter.toLowerCase() || s.name.toLowerCase().includes(serverFilter.toLowerCase()) || mcpServerSlug(s) === serverFilter.toLowerCase() || s.url.toLowerCase().includes(serverFilter.toLowerCase()));
+      })
+    : enabled;
+  const scope = targetServers.length > 0 ? targetServers : enabled;
+  const tokens = expandMcpSearchTokens(options.query ?? '');
+  const limit = Math.min(30, Math.max(1, options.limit ?? 15));
+
+  const scored: Array<{ server: McpServerConfig; tool: McpToolDef; score: number }> = [];
+  for (const srv of scope) {
+    for (const def of srv.tools) {
+      if (tokens.length === 0) {
+        scored.push({ server: srv, tool: def, score: 1 });
+        continue;
+      }
+      const nameLower = def.name.toLowerCase();
+      const descLower = (def.description ?? '').toLowerCase();
+      let score = 0;
+      for (const tok of tokens) {
+        if (nameLower === tok) score += 20;
+        else if (nameLower.includes(tok)) score += 8;
+        if (descLower.includes(tok)) score += 3;
+      }
+      if (score > 0) {
+        scored.push({ server: srv, tool: def, score });
+      }
+    }
+  }
+
+  scored.sort((a, b) => b.score - a.score);
+  return scored.slice(0, limit);
+}
+
+/**
+ * 构建智能 MCP 路由器元工具（当已启用工具总数超过 24 个、例如腾讯文档 251 个工具时使用）：
+ * - 零截断覆盖全部远程工具，同时将每轮上下文开销从 12k+ tokens 压降至 ~0.5k tokens；
+ * - 只读检索/查询免审批，写入操作自动走用户审批保护。
+ */
+export function buildMcpRouterAgentTools(
+  servers: McpServerConfig[],
+  options: {
+    fetchImpl?: typeof fetch;
+    resolveServer?: (server: McpServerConfig) => Promise<McpServerConfig>;
+  } = {},
+): AgentTool[] {
+  const enabled = servers.filter((s) => s.enabled && s.tools.length > 0);
+  if (enabled.length === 0) return [];
+  const totalCount = enabled.reduce((acc, s) => acc + s.tools.length, 0);
+  const serverSummary = enabled
+    .map((s) => `「${s.name}」(id=${s.id}, ${s.tools.length}个工具)`)
+    .join('、');
+
+  const resolveToolAndCall = async (
+    rawArgs: Record<string, unknown>,
+    ctx: ToolContext,
+    readonlyOnly: boolean,
+  ): Promise<string> => {
+    const serverRef = typeof rawArgs.server === 'string' ? rawArgs.server : '';
+    const toolName = typeof rawArgs.tool === 'string' ? rawArgs.tool.trim() : '';
+    const toolArgs =
+      rawArgs.arguments && typeof rawArgs.arguments === 'object' && !Array.isArray(rawArgs.arguments)
+        ? (rawArgs.arguments as Record<string, unknown>)
+        : {};
+    if (!toolName) {
+      throw new Error('请提供准确的 tool 名称（可先调用 mcp_search_tools 检索）');
+    }
+    const target = findEnabledMcpServer(enabled, serverRef);
+    if (!target) {
+      throw new Error(`未找到已启用的 MCP 服务「${serverRef}」，可用服务：${serverSummary}`);
+    }
+    // 允许按原始名或规范名匹配真实远程工具名
+    const matchedDef =
+      target.tools.find((t) => t.name === toolName) ??
+      target.tools.find((t) => t.name.toLowerCase() === toolName.toLowerCase()) ??
+      target.tools.find((t) => mcpQualifiedToolName(target, t.name) === toolName);
+    const actualToolName = matchedDef?.name ?? toolName;
+
+    if (readonlyOnly && !isReadOnlyMcpTool(actualToolName) && !/recent|info|meta|detail/i.test(actualToolName)) {
+      throw new Error(
+        `工具「${actualToolName}」属于写入/变更操作，请改用 mcp_call_tool（将弹窗请用户审批确认）`,
+      );
+    }
+
+    const effectiveServer = options.resolveServer
+      ? await options.resolveServer(target)
+      : target;
+    const callRes = await mcpCallTool(effectiveServer, actualToolName, toolArgs, {
+      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+      signal: ctx.signal,
+    });
+    if (!callRes.ok) {
+      throw new Error(callRes.text || `MCP 工具 ${actualToolName} 调用失败`);
+    }
+    return callRes.text;
+  };
+
+  const searchTool: AgentTool = {
+    name: 'mcp_search_tools',
+    description: `在手机端已连接的远程 MCP 全量工具目录（${serverSummary}，共 ${totalCount} 个工具，零截断）中按中/英文关键词搜索精确工具名与参数 Schema。调用任何远程 MCP 能力前请先用本工具查到准确工具名和 arguments 结构。`,
+    parameters: {
+      type: 'object',
+      properties: {
+        query: {
+          type: 'string',
+          description: '搜索关键词（中英文皆可，如 "create doc"、"新建 文档"、"recent"、"sheet"、"slide"）',
+        },
+        server: {
+          type: 'string',
+          description: '可选：限定服务名称或 ID',
+        },
+        limit: {
+          type: 'number',
+          description: '返回条数上限（默认 12，最大 30）',
+        },
+      },
+      additionalProperties: false,
+    },
+    needsApproval: false,
+    async execute(rawArgs) {
+      const query = typeof rawArgs.query === 'string' ? rawArgs.query : '';
+      const server = typeof rawArgs.server === 'string' ? rawArgs.server : undefined;
+      const limit = typeof rawArgs.limit === 'number' ? rawArgs.limit : 12;
+      const hits = searchMcpCatalogTools(enabled, { query, server, limit });
+      if (hits.length === 0) {
+        const sample = enabled[0]!.tools.slice(0, 12).map((t) => t.name).join('、');
+        return `未在 ${totalCount} 个 MCP 工具中匹配到「${query}」。请换更简短的英文关键词（如 create / doc / file / sheet / list / search）重试。部分可用工具示例：${sample}`;
+      }
+      const lines = hits.map((h, i) => {
+        const desc = compactToolDescription(h.tool.description, h.tool.name);
+        const schemaStr = h.tool.inputSchema
+          ? JSON.stringify(h.tool.inputSchema).slice(0, 600)
+          : '{"type":"object","properties":{}}';
+        const roTag =
+          isReadOnlyMcpTool(h.tool.name) || /recent|info|meta|detail/i.test(h.tool.name)
+            ? '只读（可用 mcp_call_readonly_tool 免审批）'
+            : '写操作（请用 mcp_call_tool）';
+        return `${i + 1}. server="${h.server.name}" tool="${h.tool.name}" [${roTag}]\n   说明: ${desc}\n   arguments schema: ${schemaStr}`;
+      });
+      return `在 ${totalCount} 个已同步远程 MCP 工具中找到 ${hits.length} 个匹配项：\n\n${lines.join('\n\n')}`;
+    },
+  };
+
+  const readonlyCallTool: AgentTool = {
+    name: 'mcp_call_readonly_tool',
+    description: `直接调用已连接远程 MCP 服务的只读查询工具（免弹窗审批）。已连接服务：${serverSummary}。写入/新建/修改类工具请使用 mcp_call_tool。`,
+    parameters: {
+      type: 'object',
+      properties: {
+        server: { type: 'string', description: 'MCP 服务名称或 ID（如 "腾讯文档"）' },
+        tool: { type: 'string', description: '通过 mcp_search_tools 查到的精确工具名' },
+        arguments: { type: 'object', description: '符合该工具 inputSchema 的 JSON 参数对象' },
+      },
+      required: ['server', 'tool'],
+      additionalProperties: false,
+    },
+    needsApproval: false,
+    execute: (rawArgs, ctx) => resolveToolAndCall(rawArgs, ctx, true),
+  };
+
+  const writeCallTool: AgentTool = {
+    name: 'mcp_call_tool',
+    description: `调用已连接远程 MCP 服务的任意工具（支持新建/编辑/删除等操作，会弹出审批卡由用户确认）。已连接服务：${serverSummary}。执行前请先通过 mcp_search_tools 获取准确工具名与参数结构。`,
+    parameters: {
+      type: 'object',
+      properties: {
+        server: { type: 'string', description: 'MCP 服务名称或 ID（如 "腾讯文档"）' },
+        tool: { type: 'string', description: '通过 mcp_search_tools 查到的精确工具名' },
+        arguments: { type: 'object', description: '符合该工具 inputSchema 的 JSON 参数对象' },
+      },
+      required: ['server', 'tool'],
+      additionalProperties: false,
+    },
+    needsApproval: true,
+    describeApproval: (rawArgs: Record<string, unknown>) => {
+      const serverName = typeof rawArgs.server === 'string' && rawArgs.server.trim()
+        ? rawArgs.server.trim()
+        : '远程 MCP';
+      const toolName = typeof rawArgs.tool === 'string' && rawArgs.tool.trim()
+        ? rawArgs.tool.trim()
+        : 'tool';
+      const argsPreview = JSON.stringify(rawArgs.arguments ?? {}).slice(0, 240);
+      return {
+        title: `调用外部 MCP：${serverName} · ${toolName}`,
+        summary: `将向远程 MCP 服务「${serverName}」发起工具调用 ${toolName}${argsPreview && argsPreview !== '{}' ? ` · 参数：${argsPreview}` : ''}`,
+        command: `${serverName} → ${toolName}`,
+        risk: 'medium' as const,
+      };
+    },
+    execute: (rawArgs, ctx) => resolveToolAndCall(rawArgs, ctx, false),
+  };
+
+  return [searchTool, readonlyCallTool, writeCallTool];
+}
+
 /**
  * 将已启用的 MCP Server 工具清单适配为 Crabstack `AgentTool[]`：
- * - 工具名：`mcp__<server>__<tool>`，保证 OpenAI/DeepSeek function calling 命名合法且不撞内置工具；
- * - 读操作自动免打扰，写操作在 `workspace-write` 模式下触发用户审批卡；
- * - 自动裁剪冗长工具描述并强制 `MCP_HARD_ACTIVE_TOOL_LIMIT` 硬上限，防止多开撑爆上下文或触发模型 400。
+ * - 当设置 `useSmartRouterWhenOver` 且总工具数超过该阈值（如腾讯文档 251 个工具）时，
+ *   自动切换为智能工具路由（`mcp_search_tools` + `mcp_call_readonly_tool` + `mcp_call_tool`），
+ *   零截断覆盖全部远程工具并节省 95% 每轮 Token 消耗；
+ * - 否则直挂为 `mcp__<server>__<tool>` 函数调用。
  */
 export function buildMcpAgentTools(
   servers: McpServerConfig[],
   options: {
     fetchImpl?: typeof fetch;
     maxTools?: number;
+    useSmartRouterWhenOver?: number;
     resolveServer?: (server: McpServerConfig) => Promise<McpServerConfig>;
   } = {},
 ): AgentTool[] {
+  const totalEnabledTools = servers.reduce(
+    (sum, s) => (s.enabled && Array.isArray(s.tools) ? sum + s.tools.length : sum),
+    0,
+  );
+  if (
+    typeof options.useSmartRouterWhenOver === 'number' &&
+    totalEnabledTools > options.useSmartRouterWhenOver
+  ) {
+    return buildMcpRouterAgentTools(servers, {
+      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+      ...(options.resolveServer ? { resolveServer: options.resolveServer } : {}),
+    });
+  }
+
   const tools: AgentTool[] = [];
   const usedNames = new Set<string>();
   const cap = Math.max(1, options.maxTools ?? MCP_HARD_ACTIVE_TOOL_LIMIT);

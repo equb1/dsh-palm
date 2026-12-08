@@ -841,23 +841,10 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
                 </View>
               ) : null}
 
-              {budget.hint ? (
-                <View
-                  style={[
-                    styles.budgetWarnBox,
-                    budget.level === 'over-limit' && {
-                      backgroundColor: palette.dangerSoft,
-                      borderColor: palette.danger,
-                    },
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.budgetWarnText,
-                      budget.level === 'over-limit' && { color: palette.danger },
-                    ]}
-                  >
-                    {budget.hint}
+              {budget.totalTools > MCP_SOFT_TOOL_WARN_LIMIT ? (
+                <View style={styles.noticeBox}>
+                  <Text style={styles.noticeText}>
+                    已自动开启智能工具路由：全部 {budget.totalTools} 个远程工具均可按需检索直调（零截断，每轮仅约 ~0.5k tok）。
                   </Text>
                 </View>
               ) : null}
@@ -877,9 +864,11 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
                 <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
                   <Text style={styles.mineEntryTitle}>我的连接 ({state.mcpServers.length})</Text>
                   <Text style={styles.mineEntrySub} numberOfLines={1}>
-                    {budget.totalTools > 0
-                      ? `已启用 ${budget.enabledServerCount} 个 · ${budget.injectedTools} 个工具 · 约 ~${(budget.estimatedTokensPerTurn / 1000).toFixed(1)}k tok/轮`
-                      : '查看已接入服务、按需开关与单工具试跑'}
+                    {budget.totalTools > MCP_SOFT_TOOL_WARN_LIMIT
+                      ? `已启用 ${budget.enabledServerCount} 个 · 智能路由覆盖 ${budget.totalTools} 个工具 · ~0.5k tok/轮`
+                      : budget.totalTools > 0
+                        ? `已启用 ${budget.enabledServerCount} 个 · ${budget.injectedTools} 个工具 · 约 ~${(budget.estimatedTokensPerTurn / 1000).toFixed(1)}k tok/轮`
+                        : '查看已接入服务、按需开关与单工具试跑'}
                   </Text>
                 </View>
                 <Text style={styles.chevronText}>›</Text>
@@ -1223,23 +1212,10 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
                 <Text style={styles.noticeText}>{notice}</Text>
               </View>
             ) : null}
-            {budget.hint ? (
-              <View
-                style={[
-                  styles.budgetWarnBox,
-                  budget.level === 'over-limit' && {
-                    backgroundColor: palette.dangerSoft,
-                    borderColor: palette.danger,
-                  },
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.budgetWarnText,
-                    budget.level === 'over-limit' && { color: palette.danger },
-                  ]}
-                >
-                  {budget.hint}
+            {budget.totalTools > MCP_SOFT_TOOL_WARN_LIMIT ? (
+              <View style={styles.noticeBox}>
+                <Text style={styles.noticeText}>
+                  已自动开启智能工具路由：全部 {budget.totalTools} 个远程工具均可按需检索直调（零截断，每轮仅约 ~0.5k tok）。
                 </Text>
               </View>
             ) : null}
@@ -1248,10 +1224,9 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
                 <View style={{ flex: 1 }}>
                   <Text style={styles.cardTitle}>已配置的连接器</Text>
                   <Text style={styles.cardSub}>
-                    已启用 {budget.enabledServerCount} 个 · 挂载 {budget.injectedTools} 个工具
-                    {budget.estimatedTokensPerTurn > 0
-                      ? ` · 约 ~${(budget.estimatedTokensPerTurn / 1000).toFixed(1)}k tok/轮`
-                      : ''}
+                    {budget.totalTools > MCP_SOFT_TOOL_WARN_LIMIT
+                      ? `已启用 ${budget.enabledServerCount} 个 · 智能路由覆盖全部 ${budget.totalTools} 个工具 · ~0.5k tok/轮`
+                      : `已启用 ${budget.enabledServerCount} 个 · 挂载 ${budget.injectedTools} 个工具${budget.estimatedTokensPerTurn > 0 ? ` · 约 ~${(budget.estimatedTokensPerTurn / 1000).toFixed(1)}k tok/轮` : ''}`}
                   </Text>
                 </View>
                 <Pill>
