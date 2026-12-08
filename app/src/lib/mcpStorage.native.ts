@@ -12,6 +12,7 @@ import type { McpServerConfig } from './mcpCore';
 export type { McpServerConfig };
 
 const MCP_TOKEN_PREFIX = 'dsh-palm.mcp.token.';
+const MCP_REFRESH_PREFIX = 'dsh-palm.mcp.refresh.';
 
 function mcpConfigFile(): File {
   const dir = new Directory(Paths.document, '.dsh-light');
@@ -24,26 +25,46 @@ function tokenKey(id: string): string {
   return `${MCP_TOKEN_PREFIX}${safe}`;
 }
 
-async function loadToken(id: string): Promise<string | undefined> {
+function refreshKey(id: string): string {
+  const safe = id.replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 64);
+  return `${MCP_REFRESH_PREFIX}${safe}`;
+}
+
+async function loadSecret(key: string): Promise<string | undefined> {
   try {
-    const val = await SecureStore.getItemAsync(tokenKey(id));
+    const val = await SecureStore.getItemAsync(key);
     return val?.trim() || undefined;
   } catch {
     return undefined;
   }
 }
 
-async function saveToken(id: string, token: string | undefined): Promise<void> {
+async function saveSecret(key: string, value: string | undefined): Promise<void> {
   try {
-    const k = tokenKey(id);
-    if (token?.trim()) {
-      await SecureStore.setItemAsync(k, token.trim());
+    if (value?.trim()) {
+      await SecureStore.setItemAsync(key, value.trim());
     } else {
-      await SecureStore.deleteItemAsync(k);
+      await SecureStore.deleteItemAsync(key);
     }
   } catch {
     // ignore
   }
+}
+
+async function loadToken(id: string): Promise<string | undefined> {
+  return loadSecret(tokenKey(id));
+}
+
+async function saveToken(id: string, token: string | undefined): Promise<void> {
+  return saveSecret(tokenKey(id), token);
+}
+
+async function loadRefreshToken(id: string): Promise<string | undefined> {
+  return loadSecret(refreshKey(id));
+}
+
+async function saveRefreshToken(id: string, token: string | undefined): Promise<void> {
+  return saveSecret(refreshKey(id), token);
 }
 
 export async function loadMcpServers(): Promise<McpServerConfig[]> {
@@ -59,6 +80,11 @@ export async function loadMcpServers(): Promise<McpServerConfig[]> {
       const s = item as Partial<McpServerConfig>;
       if (!s.id || !s.name || !s.url) continue;
       const token = await loadToken(s.id);
+      const refreshToken = await loadRefreshToken(s.id);
+      const oauth =
+        s.oauth && typeof s.oauth === 'object'
+          ? { ...s.oauth, hasRefreshToken: Boolean(refreshToken || s.oauth.hasRefreshToken) }
+          : undefined;
       out.push({
         id: s.id,
         name: s.name,
@@ -66,7 +92,10 @@ export async function loadMcpServers(): Promise<McpServerConfig[]> {
         transport: s.transport === 'sse' ? 'sse' : 'streamable-http',
         enabled: s.enabled !== false,
         ...(s.headers && typeof s.headers === 'object' ? { headers: s.headers } : {}),
+        ...(s.authScheme === 'raw' || s.authScheme === 'bearer' ? { authScheme: s.authScheme } : {}),
         ...(token ? { token, hasToken: true } : { hasToken: false }),
+        ...(refreshToken ? { refreshToken } : {}),
+        ...(oauth ? { oauth } : {}),
         tools: Array.isArray(s.tools) ? s.tools : [],
         ...(s.lastStatus ? { lastStatus: s.lastStatus } : {}),
         ...(s.lastError ? { lastError: s.lastError } : {}),
@@ -80,15 +109,26 @@ export async function loadMcpServers(): Promise<McpServerConfig[]> {
 }
 
 export async function saveMcpServers(next: McpServerConfig[]): Promise<McpServerConfig[]> {
-  const sanitizedForDisk: Array<Omit<McpServerConfig, 'token'>> = [];
+  const sanitizedForDisk: Array<Omit<McpServerConfig, 'token' | 'refreshToken'>> = [];
   for (const s of next) {
     if (s.token !== undefined) {
       await saveToken(s.id, s.token);
     }
-    const { token: _secret, ...rest } = s;
+    if (s.refreshToken !== undefined) {
+      await saveRefreshToken(s.id, s.refreshToken);
+    }
+    const { token: _secret, refreshToken: _refreshSecret, ...rest } = s;
     sanitizedForDisk.push({
       ...rest,
       hasToken: Boolean(s.token?.trim() || s.hasToken),
+      ...(rest.oauth
+        ? {
+            oauth: {
+              ...rest.oauth,
+              hasRefreshToken: Boolean(s.refreshToken?.trim() || rest.oauth.hasRefreshToken),
+            },
+          }
+        : {}),
     });
   }
   try {
@@ -103,6 +143,7 @@ export async function saveMcpServers(next: McpServerConfig[]): Promise<McpServer
 export async function removeMcpServer(id: string): Promise<McpServerConfig[]> {
   const current = await loadMcpServers();
   await saveToken(id, undefined);
+  await saveRefreshToken(id, undefined);
   const filtered = current.filter((s) => s.id !== id);
   return saveMcpServers(filtered);
 }

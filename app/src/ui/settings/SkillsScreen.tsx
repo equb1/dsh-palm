@@ -32,6 +32,7 @@ import {
 } from '../../lib/extensionMarketCore';
 import { showToast } from '../../lib/uiDialog';
 import { hapticConfirm, hapticTap } from '../../lib/haptics';
+import { isTencentDocsMcpUrl } from '../../lib/mcpOAuthCore';
 import { store, useStore } from '../useStore';
 import { BottomSheet } from '../components';
 import { BrandIcon, type BrandIconName } from '../components/BrandIcon';
@@ -39,6 +40,11 @@ import { MarkdownView } from '../MarkdownView';
 import { Btn, IconButton } from '../parts';
 import { SmoothKeyboardAvoid } from '../SmoothKeyboardAvoid';
 import { font, radius, space, topInset, useTheme, useThemedStyles, type Theme } from '../theme';
+import {
+  computeStickyListMinHeight,
+  computeTabSwitchTargetScrollY,
+  shouldPinStickyHeader,
+} from './stickyTabLayout';
 
 type PageMode = 'hub' | 'mine';
 type HubSection = 'recommended' | 'skillhub';
@@ -163,6 +169,176 @@ export function SkillsScreen({ onClose }: { onClose: () => void }): React.ReactE
     pinnedHome: boolean;
   } | null>(null);
   const [notice, setNotice] = React.useState<string | null>(null);
+
+  // 独立固定浮层吸顶状态（避免 Android Fabric ScrollView stickyHeaderIndices 触摸错位与切分类掉吸顶）
+  const hubScrollRef = React.useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const inlineCatScrollRef = React.useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const pinnedCatScrollRef = React.useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const catScrollXRef = React.useRef(0);
+  const scrollYRef = React.useRef(0);
+  const topGroupHRef = React.useRef(0);
+  const isStickyRef = React.useRef(false);
+  const [isSticky, setIsSticky] = React.useState(false);
+  const [viewportH, setViewportH] = React.useState(0);
+  const [stickyBarH, setStickyBarH] = React.useState(0);
+
+  const listMinHeight = React.useMemo(
+    () => computeStickyListMinHeight(viewportH, stickyBarH),
+    [viewportH, stickyBarH],
+  );
+
+  React.useEffect(() => {
+    if (pageMode !== 'hub') {
+      isStickyRef.current = false;
+      setIsSticky(false);
+      return;
+    }
+    const targetRef = isSticky ? pinnedCatScrollRef : inlineCatScrollRef;
+    const x = catScrollXRef.current;
+    if (x > 0) {
+      requestAnimationFrame(() => {
+        targetRef.current?.scrollTo({ x, animated: false });
+      });
+    }
+  }, [isSticky, pageMode]);
+
+  const snapStickyOnTabSwitch = React.useCallback(() => {
+    const targetY = computeTabSwitchTargetScrollY(
+      isStickyRef.current,
+      topGroupHRef.current,
+      scrollYRef.current,
+    );
+    if (targetY !== null) {
+      scrollYRef.current = targetY;
+      hubScrollRef.current?.scrollTo({ y: targetY, animated: false });
+    }
+  }, []);
+
+  const handleSelectHubSection = React.useCallback(
+    (next: HubSection) => {
+      hapticTap();
+      setHubSection(next);
+      catScrollXRef.current = 0;
+      inlineCatScrollRef.current?.scrollTo({ x: 0, animated: false });
+      pinnedCatScrollRef.current?.scrollTo({ x: 0, animated: false });
+      snapStickyOnTabSwitch();
+    },
+    [snapStickyOnTabSwitch],
+  );
+
+  const handleSelectSkillHubCategory = React.useCallback(
+    (catId: string) => {
+      hapticTap();
+      setSkillHubCategory(catId);
+      snapStickyOnTabSwitch();
+    },
+    [snapStickyOnTabSwitch],
+  );
+
+  const handleSelectLocalCategory = React.useCallback(
+    (catId: CategoryFilter) => {
+      hapticTap();
+      setCategory(catId);
+      snapStickyOnTabSwitch();
+    },
+    [snapStickyOnTabSwitch],
+  );
+
+  const renderStickyTabsBar = (pinned: boolean) => (
+    <View
+      onLayout={
+        pinned
+          ? undefined
+          : (e) => {
+              const h = e.nativeEvent.layout.height;
+              if (h > 0 && Math.abs(h - stickyBarH) > 1) setStickyBarH(h);
+            }
+      }
+      pointerEvents={!pinned && isSticky ? 'none' : 'auto'}
+      style={[
+        styles.stickyTabsWrap,
+        pinned && styles.stickyTabsWrapPinned,
+        !pinned && isSticky && styles.stickyTabsHiddenSlot,
+      ]}
+    >
+      <View style={styles.sectionTabs}>
+        {(
+          [
+            { id: 'recommended' as const, label: '推荐' },
+            { id: 'skillhub' as const, label: 'SkillHub' },
+          ] as const
+        ).map((t) => {
+          const active = hubSection === t.id;
+          return (
+            <Pressable
+              key={t.id}
+              accessibilityRole="tab"
+              accessibilityState={{ selected: active }}
+              onPress={() => handleSelectHubSection(t.id)}
+              hitSlop={6}
+            >
+              <Text style={[styles.sectionTabText, active && styles.sectionTabTextActive]}>
+                {t.label}
+              </Text>
+            </Pressable>
+          );
+        })}
+        <View style={{ flex: 1 }} />
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => store.openSettingsPage('mcp')}
+          hitSlop={6}
+        >
+          <Text style={styles.linkText}>连接器 / MCP ›</Text>
+        </Pressable>
+      </View>
+
+      {/* 分类胶囊筛选（SkillHub 使用服务端真实全库分类，推荐页使用本地分类） */}
+      <ScrollView
+        ref={pinned ? pinnedCatScrollRef : inlineCatScrollRef}
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+        scrollEventThrottle={16}
+        onScroll={(e) => {
+          catScrollXRef.current = e.nativeEvent.contentOffset.x;
+        }}
+        contentContainerStyle={styles.catRow}
+      >
+        {hubSection === 'skillhub'
+          ? SKILLHUB_SERVER_CATEGORIES.map((cat) => {
+              const active = skillHubCategory === cat.id;
+              return (
+                <Pressable
+                  key={`shcat-${cat.id}`}
+                  accessibilityRole="button"
+                  onPress={() => handleSelectSkillHubCategory(cat.id)}
+                  style={[styles.catPill, active && styles.catPillActive]}
+                >
+                  <Text style={[styles.catText, active && styles.catTextActive]}>
+                    {cat.label}
+                  </Text>
+                </Pressable>
+              );
+            })
+          : CATEGORY_TABS.map((cat) => {
+              const active = category === cat.id;
+              return (
+                <Pressable
+                  key={cat.id}
+                  accessibilityRole="button"
+                  onPress={() => handleSelectLocalCategory(cat.id)}
+                  style={[styles.catPill, active && styles.catPillActive]}
+                >
+                  <Text style={[styles.catText, active && styles.catTextActive]}>
+                    {cat.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+      </ScrollView>
+    </View>
+  );
 
   React.useEffect(() => {
     void store.refreshPersonalSkills();
@@ -477,13 +653,43 @@ export function SkillsScreen({ onClose }: { onClose: () => void }): React.ReactE
 
       <SmoothKeyboardAvoid style={styles.body}>
         {pageMode === 'hub' ? (
-          <ScrollView
-            stickyHeaderIndices={[1]}
-            contentContainerStyle={styles.scrollHub}
-            keyboardShouldPersistTaps="handled"
+          <View
+            style={styles.hubStage}
+            onLayout={(e) => {
+              const h = e.nativeEvent.layout.height;
+              if (h > 0 && Math.abs(h - viewportH) > 1) setViewportH(h);
+            }}
           >
-            {/* Child 0: 顶部区（通知、我的技能入口、横滑精选、AI/GitHub 快捷操作） */}
-            <View style={styles.topGroup}>
+            <ScrollView
+              ref={hubScrollRef}
+              contentContainerStyle={styles.scrollHub}
+              keyboardShouldPersistTaps="handled"
+              scrollEventThrottle={16}
+              onScroll={(e) => {
+                const y = e.nativeEvent.contentOffset.y;
+                scrollYRef.current = y;
+                const nextPinned = shouldPinStickyHeader(y, topGroupHRef.current);
+                if (nextPinned !== isStickyRef.current) {
+                  isStickyRef.current = nextPinned;
+                  setIsSticky(nextPinned);
+                }
+              }}
+            >
+              {/* Child 0: 顶部区（通知、我的技能入口、横滑精选、AI/GitHub 快捷操作） */}
+              <View
+                style={styles.topGroup}
+                onLayout={(e) => {
+                  const h = e.nativeEvent.layout.height;
+                  if (h > 0) {
+                    topGroupHRef.current = h;
+                    const nextPinned = shouldPinStickyHeader(scrollYRef.current, h);
+                    if (nextPinned !== isStickyRef.current) {
+                      isStickyRef.current = nextPinned;
+                      setIsSticky(nextPinned);
+                    }
+                  }
+                }}
+              >
               {notice ? (
                 <View style={styles.noticeBox}>
                   <Text style={styles.noticeText}>{notice}</Text>
@@ -581,87 +787,11 @@ export function SkillsScreen({ onClose }: { onClose: () => void }): React.ReactE
               </View>
             </View>
 
-            {/* Child 1: 吸顶区（推荐 | SkillHub 主切换 + 下方分类子 Tab 整体吸顶） */}
-            <View style={styles.stickyTabsWrap}>
-              <View style={styles.sectionTabs}>
-                {([
-                  { id: 'recommended' as const, label: '推荐' },
-                  { id: 'skillhub' as const, label: 'SkillHub' },
-                ]).map((t) => {
-                  const active = hubSection === t.id;
-                  return (
-                    <Pressable
-                      key={t.id}
-                      accessibilityRole="tab"
-                      accessibilityState={{ selected: active }}
-                      onPress={() => {
-                        hapticTap();
-                        setHubSection(t.id);
-                      }}
-                    >
-                      <Text style={[styles.sectionTabText, active && styles.sectionTabTextActive]}>
-                        {t.label}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-                <View style={{ flex: 1 }} />
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => store.openSettingsPage('mcp')}
-                >
-                  <Text style={styles.linkText}>连接器 / MCP ›</Text>
-                </Pressable>
-              </View>
+            {/* Child 1: 流内 Tab 占位（未吸顶时正常交互；吸顶时交由独立浮层接管，零触摸错位） */}
+            {renderStickyTabsBar(false)}
 
-              {/* 分类胶囊筛选（SkillHub 使用服务端真实全库分类，推荐页使用本地分类） */}
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={styles.catRow}
-              >
-                {hubSection === 'skillhub'
-                  ? SKILLHUB_SERVER_CATEGORIES.map((cat) => {
-                      const active = skillHubCategory === cat.id;
-                      return (
-                        <Pressable
-                          key={`shcat-${cat.id}`}
-                          accessibilityRole="button"
-                          onPress={() => {
-                            hapticTap();
-                            setSkillHubCategory(cat.id);
-                          }}
-                          style={[styles.catPill, active && styles.catPillActive]}
-                        >
-                          <Text style={[styles.catText, active && styles.catTextActive]}>
-                            {cat.label}
-                          </Text>
-                        </Pressable>
-                      );
-                    })
-                  : CATEGORY_TABS.map((cat) => {
-                      const active = category === cat.id;
-                      return (
-                        <Pressable
-                          key={cat.id}
-                          accessibilityRole="button"
-                          onPress={() => {
-                            hapticTap();
-                            setCategory(cat.id);
-                          }}
-                          style={[styles.catPill, active && styles.catPillActive]}
-                        >
-                          <Text style={[styles.catText, active && styles.catTextActive]}>
-                            {cat.label}
-                          </Text>
-                        </Pressable>
-                      );
-                    })}
-              </ScrollView>
-            </View>
-
-            {/* Child 2: 技能卡片列表区（本地推荐 vs 实时在线 SkillHub 市场） */}
-            <View style={styles.listSection}>
+            {/* Child 2: 技能卡片列表区（带 minHeight 锁定，切分类/加载中绝不掉吸顶） */}
+            <View style={[styles.listSection, { minHeight: listMinHeight }]}>
               {hubSection === 'skillhub' ? (
                 <View style={styles.listCol}>
                   {/* 引用源声明栏 */}
@@ -896,6 +1026,12 @@ export function SkillsScreen({ onClose }: { onClose: () => void }): React.ReactE
               )}
             </View>
           </ScrollView>
+          {isSticky ? (
+            <View style={styles.stickyOverlayHost} pointerEvents="box-none">
+              {renderStickyTabsBar(true)}
+            </View>
+          ) : null}
+          </View>
         ) : (
           <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
             {notice ? (
@@ -1263,7 +1399,26 @@ export function SkillsScreen({ onClose }: { onClose: () => void }): React.ReactE
                 </Text>
                 <Text style={styles.mcpNoticeText}>{mcpReq.summary}</Text>
                 <View style={styles.mcpNoticeBtnRow}>
-                  {mcpReq.tokenUrl ? (
+                  {mcpReq.endpoints[0] && isTencentDocsMcpUrl(mcpReq.endpoints[0]) ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => {
+                        hapticTap();
+                        const endpoint = mcpReq.endpoints[0]!;
+                        setDetailMarketSkill(null);
+                        void store.startMcpOAuth({
+                          serverName: detailMarketSkill.name || '腾讯文档',
+                          serverUrl: endpoint,
+                          transport: 'streamable-http',
+                          enableOnSuccess: true,
+                          preferTencentPoll: true,
+                        });
+                      }}
+                      style={styles.authActionBtn}
+                    >
+                      <Text style={styles.authActionText}>一键微信授权并连接 MCP（免复制）</Text>
+                    </Pressable>
+                  ) : mcpReq.tokenUrl ? (
                     <Pressable
                       accessibilityRole="link"
                       onPress={() => {
@@ -1825,18 +1980,35 @@ const createStyles = (t: Theme) =>
     },
     authActionText: { fontSize: 11.5, fontWeight: '700', color: '#fff' },
     mcpNoticeLink: { alignSelf: 'flex-start', paddingVertical: 4 },
+    hubStage: { flex: 1, position: 'relative' },
     scrollHub: { paddingBottom: 40 },
-    topGroup: { paddingHorizontal: space.md, paddingTop: space.md, paddingBottom: 8, gap: 12 },
+    topGroup: { paddingHorizontal: space.md, paddingTop: space.md, paddingBottom: 4, gap: 12 },
+    stickyOverlayHost: {
+      position: 'absolute',
+      top: 0,
+      left: 0,
+      right: 0,
+      zIndex: 20,
+      elevation: 6,
+    },
     stickyTabsWrap: {
       backgroundColor: t.palette.bg,
       paddingHorizontal: space.md,
-      paddingTop: 8,
-      paddingBottom: 10,
-      gap: 10,
+      paddingTop: 12,
+      paddingBottom: 12,
+      gap: 14,
+    },
+    stickyTabsWrapPinned: {
       borderBottomWidth: StyleSheet.hairlineWidth,
       borderBottomColor: t.palette.border,
+      shadowColor: '#000',
+      shadowOpacity: 0.06,
+      shadowRadius: 6,
+      shadowOffset: { width: 0, height: 2 },
+      elevation: 6,
     },
-    listSection: { paddingHorizontal: space.md, paddingTop: 10 },
+    stickyTabsHiddenSlot: { opacity: 0 },
+    listSection: { paddingHorizontal: space.md, paddingTop: 6 },
     installedActionRow: { flexDirection: 'row', gap: 8 },
     installedSubBtn: {
       flex: 1,

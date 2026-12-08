@@ -208,6 +208,7 @@ export interface SkillHubPageResult {
 }
 
 export type McpMobileCompat = 'ready' | 'needs-config' | 'desktop-only';
+export type McpAuthMode = 'none' | 'oauth' | 'tencent-docs-poll' | 'token';
 
 export interface McpMarketItem {
   id: string;
@@ -219,6 +220,8 @@ export interface McpMarketItem {
   /** 远程端点 URL（desktop-only 或需自填私有地址时可能为空或占位模板） */
   url: string;
   requiresAuth: boolean;
+  /** 推荐鉴权方式：none=免密直连；oauth=标准 MCP OAuth 2.1；tencent-docs-poll=标准 OAuth + 微信跨 App 自动轮询；token=静态 API Key */
+  authMode?: McpAuthMode;
   tokenHint?: string;
   /** 官方授权 / 获取 Token 的网页地址（应用内一键打开） */
   tokenUrl?: string;
@@ -247,6 +250,7 @@ export const CURATED_MCP_CONNECTORS: readonly McpMarketItem[] = [
     transport: 'streamable-http',
     url: 'https://mcp.deepwiki.com/mcp',
     requiresAuth: false,
+    authMode: 'none',
     iconUrl: 'https://api.faviconkit.com/deepwiki.com/128',
     iconUrls: [
       'https://api.faviconkit.com/deepwiki.com/128',
@@ -270,6 +274,7 @@ export const CURATED_MCP_CONNECTORS: readonly McpMarketItem[] = [
     transport: 'streamable-http',
     url: 'https://mcp.context7.com/mcp',
     requiresAuth: false,
+    authMode: 'none',
     iconUrl: 'https://api.faviconkit.com/context7.com/128',
     iconUrls: [
       'https://api.faviconkit.com/context7.com/128',
@@ -293,6 +298,7 @@ export const CURATED_MCP_CONNECTORS: readonly McpMarketItem[] = [
     transport: 'sse',
     url: 'https://docs.mcp.cloudflare.com/sse',
     requiresAuth: false,
+    authMode: 'none',
     iconUrl: 'https://github.com/cloudflare.png?size=96',
     iconUrls: [
       'https://github.com/cloudflare.png?size=96',
@@ -316,6 +322,7 @@ export const CURATED_MCP_CONNECTORS: readonly McpMarketItem[] = [
     transport: 'streamable-http',
     url: 'https://mcp.semgrep.ai/mcp',
     requiresAuth: false,
+    authMode: 'none',
     iconUrl: 'https://github.com/semgrep.png?size=96',
     iconUrls: [
       'https://github.com/semgrep.png?size=96',
@@ -339,8 +346,9 @@ export const CURATED_MCP_CONNECTORS: readonly McpMarketItem[] = [
     transport: 'streamable-http',
     url: 'https://docs.qq.com/openapi/mcp',
     requiresAuth: true,
+    authMode: 'tencent-docs-poll',
     tokenUrl: 'https://docs.qq.com/scenario/open-claw.html?nlc=1',
-    tokenHint: '点击上方「去官方授权页获取 Token」登录后复制粘贴',
+    tokenHint: '支持一键 OAuth 或跳转微信授权切回自动同步（免复制 Token）',
     iconUrl: 'https://api.faviconkit.com/docs.qq.com/128',
     iconUrls: [
       'https://api.faviconkit.com/docs.qq.com/128',
@@ -364,6 +372,7 @@ export const CURATED_MCP_CONNECTORS: readonly McpMarketItem[] = [
     transport: 'streamable-http',
     url: '',
     requiresAuth: true,
+    authMode: 'token',
     tokenUrl: 'https://open.feishu.cn/app',
     tokenHint: '飞书 MCP 服务地址 + Bearer Token / User Access Token',
     iconUrl: 'https://api.faviconkit.com/feishu.cn/128',
@@ -389,8 +398,9 @@ export const CURATED_MCP_CONNECTORS: readonly McpMarketItem[] = [
     transport: 'streamable-http',
     url: 'https://mcp.notion.com/mcp',
     requiresAuth: true,
+    authMode: 'oauth',
     tokenUrl: 'https://www.notion.so/my-integrations',
-    tokenHint: 'Notion Integration Token (ntn_...)',
+    tokenHint: '支持一键 OAuth 授权，或手动填写 Notion Integration Token (ntn_...)',
     iconUrl: 'https://api.faviconkit.com/notion.so/128',
     iconUrls: [
       'https://api.faviconkit.com/notion.so/128',
@@ -414,8 +424,9 @@ export const CURATED_MCP_CONNECTORS: readonly McpMarketItem[] = [
     transport: 'streamable-http',
     url: 'https://api.githubcopilot.com/mcp/',
     requiresAuth: true,
+    authMode: 'oauth',
     tokenUrl: 'https://github.com/settings/tokens',
-    tokenHint: 'GitHub Personal Access Token (ghp_... / github_pat_...)',
+    tokenHint: '支持一键 OAuth 授权，或手动填写 GitHub PAT (ghp_... / github_pat_...)',
     iconUrl: 'https://github.com/github.png?size=96',
     iconUrls: [
       'https://github.com/github.png?size=96',
@@ -439,8 +450,9 @@ export const CURATED_MCP_CONNECTORS: readonly McpMarketItem[] = [
     transport: 'streamable-http',
     url: 'https://mcp.linear.app/mcp',
     requiresAuth: true,
+    authMode: 'oauth',
     tokenUrl: 'https://linear.app/settings/api',
-    tokenHint: 'Linear Personal API Key (lin_api_...)',
+    tokenHint: '支持一键 OAuth 授权，或手动填写 Linear API Key (lin_api_...)',
     iconUrl: 'https://github.com/linear.png?size=96',
     iconUrls: [
       'https://github.com/linear.png?size=96',
@@ -464,8 +476,9 @@ export const CURATED_MCP_CONNECTORS: readonly McpMarketItem[] = [
     transport: 'streamable-http',
     url: 'https://mcp.sentry.dev/mcp',
     requiresAuth: true,
+    authMode: 'oauth',
     tokenUrl: 'https://sentry.io/settings/account/api/auth-tokens/',
-    tokenHint: 'Sentry Auth Token',
+    tokenHint: '支持一键 OAuth 授权，或手动填写 Sentry Auth Token',
     iconUrl: 'https://github.com/getsentry.png?size=96',
     iconUrls: [
       'https://github.com/getsentry.png?size=96',
@@ -489,8 +502,9 @@ export const CURATED_MCP_CONNECTORS: readonly McpMarketItem[] = [
     transport: 'streamable-http',
     url: 'https://mcp.supabase.com/mcp',
     requiresAuth: true,
+    authMode: 'oauth',
     tokenUrl: 'https://supabase.com/dashboard/account/tokens',
-    tokenHint: 'Supabase Personal Access Token (sbp_...)',
+    tokenHint: '支持一键 OAuth 授权，或手动填写 Supabase PAT (sbp_...)',
     iconUrl: 'https://github.com/supabase.png?size=96',
     iconUrls: [
       'https://github.com/supabase.png?size=96',
@@ -514,8 +528,9 @@ export const CURATED_MCP_CONNECTORS: readonly McpMarketItem[] = [
     transport: 'streamable-http',
     url: 'https://mcp.figma.com/mcp',
     requiresAuth: true,
+    authMode: 'oauth',
     tokenUrl: 'https://www.figma.com/developers/api#access-tokens',
-    tokenHint: 'Figma Personal Access Token',
+    tokenHint: '支持一键 OAuth 授权，或手动填写 Figma Personal Access Token',
     iconUrl: 'https://github.com/figma.png?size=96',
     iconUrls: [
       'https://github.com/figma.png?size=96',
@@ -539,6 +554,7 @@ export const CURATED_MCP_CONNECTORS: readonly McpMarketItem[] = [
     transport: 'sse',
     url: 'http://homeassistant.local:8123/mcp_server/sse',
     requiresAuth: true,
+    authMode: 'token',
     tokenUrl: 'https://www.home-assistant.io/docs/authentication/#your-account-profile',
     tokenHint: 'Home Assistant 长期访问令牌（Long-Lived Access Token）',
     iconUrl: 'https://github.com/home-assistant.png?size=96',
@@ -755,13 +771,14 @@ export async function searchSkillHub(
 /** 根据远程 MCP 端点 URL 自动匹配已知官方授权 / Token 获取页（兼容 AI 自动添加的 MCP） */
 export function findMcpAuthGuideByUrl(
   rawUrl: string,
-): { label: string; tokenUrl: string } | null {
+): { label: string; tokenUrl: string; authMode?: McpAuthMode } | null {
   const lower = String(rawUrl ?? '').toLowerCase();
   if (!lower) return null;
   if (lower.includes('docs.qq.com')) {
     return {
       label: '腾讯文档官方授权页',
       tokenUrl: 'https://docs.qq.com/scenario/open-claw.html?nlc=1',
+      authMode: 'tencent-docs-poll',
     };
   }
   for (const item of CURATED_MCP_CONNECTORS) {
@@ -770,7 +787,11 @@ export function findMcpAuthGuideByUrl(
       if (item.url) {
         const host = new URL(item.url).hostname.toLowerCase();
         if (host && lower.includes(host)) {
-          return { label: `${item.name} 授权页`, tokenUrl: item.tokenUrl };
+          return {
+            label: `${item.name} 授权页`,
+            tokenUrl: item.tokenUrl,
+            ...(item.authMode ? { authMode: item.authMode } : {}),
+          };
         }
       }
     } catch {
@@ -778,7 +799,7 @@ export function findMcpAuthGuideByUrl(
     }
   }
   if (lower.includes('feishu.cn') || lower.includes('larksuite.com')) {
-    return { label: '飞书开放平台', tokenUrl: 'https://open.feishu.cn/app' };
+    return { label: '飞书开放平台', tokenUrl: 'https://open.feishu.cn/app', authMode: 'token' };
   }
   return null;
 }

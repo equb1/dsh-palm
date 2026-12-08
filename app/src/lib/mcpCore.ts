@@ -17,6 +17,15 @@ export interface McpToolDef {
   inputSchema?: Record<string, unknown>;
 }
 
+export interface McpOAuthMetadata {
+  issuer: string;
+  tokenEndpoint: string;
+  clientId: string;
+  scope?: string;
+  expiresAt?: number;
+  hasRefreshToken?: boolean;
+}
+
 export interface McpServerConfig {
   id: string;
   name: string;
@@ -25,9 +34,15 @@ export interface McpServerConfig {
   enabled: boolean;
   /** 非敏感附加请求头 */
   headers?: Record<string, string>;
-  /** 运行时鉴权 Bearer Token（落盘 JSON 前剥离，真机加密存入 SecureStore） */
+  /** 鉴权头格式：默认 bearer（Authorization: Bearer <token>）；raw 为裸 Authorization: <token> */
+  authScheme?: 'bearer' | 'raw';
+  /** 运行时鉴权 Token（落盘 JSON 前剥离，真机加密存入 SecureStore） */
   token?: string;
   hasToken?: boolean;
+  /** 运行时 OAuth Refresh Token（落盘 JSON 前剥离，真机加密存入 SecureStore） */
+  refreshToken?: string;
+  /** OAuth 2.1 非敏感续期元数据 */
+  oauth?: McpOAuthMetadata;
   /** 最近一次同步发现的远程工具列表 */
   tools: McpToolDef[];
   lastStatus?: 'idle' | 'ok' | 'error';
@@ -182,7 +197,11 @@ function buildAuthHeaders(
   };
   if (server.token?.trim() && !Object.keys(headers).some((k) => k.toLowerCase() === 'authorization')) {
     const t = server.token.trim();
-    headers.Authorization = /^bearer\s+/i.test(t) ? t : `Bearer ${t}`;
+    if (server.authScheme === 'raw') {
+      headers.Authorization = t;
+    } else {
+      headers.Authorization = /^bearer\s+/i.test(t) ? t : `Bearer ${t}`;
+    }
   }
   return headers;
 }
@@ -820,7 +839,11 @@ export function mergeImportedMcpServers(
  */
 export function buildMcpAgentTools(
   servers: McpServerConfig[],
-  options: { fetchImpl?: typeof fetch; maxTools?: number } = {},
+  options: {
+    fetchImpl?: typeof fetch;
+    maxTools?: number;
+    resolveServer?: (server: McpServerConfig) => Promise<McpServerConfig>;
+  } = {},
 ): AgentTool[] {
   const tools: AgentTool[] = [];
   const usedNames = new Set<string>();
@@ -863,7 +886,10 @@ export function buildMcpAgentTools(
           };
         },
         execute: async (rawArgs: Record<string, unknown>, ctx: ToolContext) => {
-          const callRes = await mcpCallTool(server, def.name, rawArgs ?? {}, {
+          const effectiveServer = options.resolveServer
+            ? await options.resolveServer(server)
+            : server;
+          const callRes = await mcpCallTool(effectiveServer, def.name, rawArgs ?? {}, {
             ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
             signal: ctx.signal,
           });

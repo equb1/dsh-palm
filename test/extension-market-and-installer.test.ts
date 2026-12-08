@@ -431,10 +431,16 @@ describe('AI 自主安装元工具与会话顶栏推理强度守卫', () => {
     assert.doesNotMatch(skillsSrc, /Linking\.openURL/);
     assert.match(skillsSrc, /<MarkdownView/);
     assert.match(skillsSrc, /detectSkillMcpRequirement/);
-    assert.match(skillsSrc, /stickyHeaderIndices=\{\[1\]\}/);
+    assert.doesNotMatch(skillsSrc, /stickyHeaderIndices=/);
+    assert.match(skillsSrc, /stickyOverlayHost/);
+    assert.match(skillsSrc, /computeStickyListMinHeight/);
     assert.match(skillsSrc, /去对话使用/);
     assert.match(skillsSrc, /同意并安装/);
-    assert.match(mcpSrc, /stickyHeaderIndices=\{\[1\]\}/);
+    assert.doesNotMatch(mcpSrc, /stickyHeaderIndices=/);
+    assert.match(mcpSrc, /stickyOverlayHost/);
+    assert.match(mcpSrc, /computeStickyListMinHeight/);
+    assert.match(mcpSrc, /startMcpOAuth/);
+    assert.match(mcpSrc, /handlePasteToField/);
     assert.match(mcpSrc, /findMcpAuthGuideByUrl/);
     assert.match(mcpSrc, /去管理与试跑工具/);
   });

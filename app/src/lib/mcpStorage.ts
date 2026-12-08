@@ -12,6 +12,14 @@ export async function saveMcpServers(next: McpServerConfig[]): Promise<McpServer
   servers = next.map((s) => ({
     ...s,
     hasToken: Boolean(s.token?.trim() || s.hasToken),
+    ...(s.oauth
+      ? {
+          oauth: {
+            ...s.oauth,
+            hasRefreshToken: Boolean(s.refreshToken?.trim() || s.oauth.hasRefreshToken),
+          },
+        }
+      : {}),
     tools: s.tools.slice(),
   }));
   return loadMcpServers();

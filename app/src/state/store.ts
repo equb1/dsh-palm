@@ -249,8 +249,21 @@ import {
   mergeImportedMcpServers,
   type McpCallResult,
   type McpServerConfig,
+  type McpTransport,
   type VaultMcpServerBackup,
 } from '../lib/mcpCore';
+import {
+  buildMcpOAuthAuthorizeUrl,
+  createMcpOAuthPkce,
+  createTencentDocsPollSession,
+  discoverMcpOAuthMetadata,
+  exchangeMcpOAuthCode,
+  isTencentDocsMcpUrl,
+  MCP_OAUTH_REDIRECT_URI,
+  parseMcpOAuthCallback,
+  refreshMcpOAuthToken,
+  registerMcpOAuthClient,
+} from '../lib/mcpOAuthCore';
 import {
   buildExtensionManagerTools,
   isExtensionInstallIntent,
@@ -527,6 +540,29 @@ export interface AppState {
     state: string;
     redirectUri: string;
     expiresAt: number;
+  } | null;
+  /** 远程 MCP 一键 OAuth 2.1 / 腾讯文档微信自动轮询授权会话 */
+  mcpOAuth: {
+    mode: 'oauth-webview' | 'tencent-docs-poll';
+    serverId: string;
+    serverName: string;
+    serverUrl: string;
+    transport: McpTransport;
+    enableOnSuccess: boolean;
+    authorizeUrl: string;
+    redirectUri?: string;
+    state?: string;
+    codeVerifier?: string;
+    issuer?: string;
+    tokenEndpoint?: string;
+    clientId?: string;
+    clientSecret?: string;
+    scope?: string;
+    resource?: string;
+    pollCode?: string;
+    exchanging?: boolean;
+    statusMessage?: string | null;
+    error?: string | null;
   } | null;
   /** 宿主上配置的模型提供商（自定义渠道） */
   providers: ProviderRow[];
@@ -873,6 +909,7 @@ export class Store {
     htmlPreview: null,
     account: null,
     accountAuth: null,
+    mcpOAuth: null,
     providers: [],
     providerCatalog: [],
     pendingShare: null,
@@ -8815,7 +8852,9 @@ export class Store {
 
   private buildDynamicAgentTools(): import('../engine/light/types').AgentTool[] {
     return [
-      ...buildMcpAgentTools(this.state.mcpServers),
+      ...buildMcpAgentTools(this.state.mcpServers, {
+        resolveServer: (server) => this.ensureFreshMcpServerToken(server),
+      }),
       ...buildExtensionManagerTools({
         getSkills: () => this.state.skills,
         saveSkill: (skill) => this.savePersonalSkill(skill),
@@ -8924,11 +8963,308 @@ export class Store {
     await this.upsertMcpServer({ ...target, enabled });
   }
 
+  /** 缓存各 OAuth issuer 动态注册后的 client_id，避免重复注册 */
+  private mcpOAuthClientCache = new Map<string, { clientId: string; clientSecret?: string }>();
+
+  /** 若 MCP OAuth 令牌临近过期且有 refreshToken，自动无感刷新并加密落盘 */
+  async ensureFreshMcpServerToken(server: McpServerConfig): Promise<McpServerConfig> {
+    const latest = this.state.mcpServers.find((s) => s.id === server.id) ?? server;
+    const oauth = latest.oauth;
+    if (
+      !oauth?.expiresAt ||
+      !oauth.tokenEndpoint ||
+      !oauth.clientId ||
+      !latest.refreshToken?.trim()
+    ) {
+      return latest;
+    }
+    if (this.now() < oauth.expiresAt - 120_000) {
+      return latest;
+    }
+    try {
+      const refreshed = await refreshMcpOAuthToken({
+        tokenEndpoint: oauth.tokenEndpoint,
+        refreshToken: latest.refreshToken,
+        clientId: oauth.clientId,
+        ...(oauth.scope ? { scope: oauth.scope } : {}),
+      });
+      const updated: McpServerConfig = {
+        ...latest,
+        token: refreshed.accessToken,
+        hasToken: true,
+        refreshToken: refreshed.refreshToken ?? latest.refreshToken,
+        oauth: {
+          ...oauth,
+          ...(refreshed.expiresAt ? { expiresAt: refreshed.expiresAt } : {}),
+          ...(refreshed.scope ? { scope: refreshed.scope } : {}),
+          hasRefreshToken: Boolean(refreshed.refreshToken ?? latest.refreshToken),
+        },
+      };
+      await this.upsertMcpServer(updated);
+      return this.state.mcpServers.find((s) => s.id === updated.id) ?? updated;
+    } catch {
+      return latest;
+    }
+  }
+
+  /**
+   * 发起远程 MCP 一键授权：
+   * - `preferTencentPoll = true` 且为腾讯文档地址时，走微信/浏览器跨 App 授权自动轮询模式（免复制 Token）；
+   * - 其余远程 MCP（含腾讯文档、GitHub、Supabase、Notion、Linear、Sentry 及任意官方市场服务）
+   *   自动发现 RFC 9728 / RFC 8414 元数据并执行标准 OAuth 2.1 + PKCE 流程。
+   */
+  async startMcpOAuth(params: {
+    serverId?: string;
+    serverName: string;
+    serverUrl: string;
+    transport: McpTransport;
+    enableOnSuccess?: boolean;
+    preferTencentPoll?: boolean;
+  }): Promise<{ ok: boolean; unsupported?: boolean; error?: string }> {
+    const url = params.serverUrl.trim();
+    if (!/^https?:\/\//i.test(url)) {
+      return { ok: false, error: '请先填写有效的 http:// 或 https:// MCP 服务地址' };
+    }
+    const existing =
+      (params.serverId
+        ? this.state.mcpServers.find((s) => s.id === params.serverId)
+        : undefined) ??
+      this.state.mcpServers.find((s) => s.url.trim().toLowerCase() === url.toLowerCase());
+    const serverId = existing?.id ?? params.serverId ?? `mcp-${Date.now()}`;
+    const serverName = params.serverName.trim() || existing?.name || 'MCP 服务';
+    const enableOnSuccess = params.enableOnSuccess !== false;
+
+    if (params.preferTencentPoll && isTencentDocsMcpUrl(url)) {
+      const session = await createTencentDocsPollSession();
+      this.patch({
+        mcpOAuth: {
+          mode: 'tencent-docs-poll',
+          serverId,
+          serverName,
+          serverUrl: url,
+          transport: params.transport,
+          enableOnSuccess,
+          authorizeUrl: session.authUrl,
+          pollCode: session.code,
+          statusMessage: '等待你在微信或浏览器中完成授权，切回后将自动拉取 Token…',
+          error: null,
+        },
+      });
+      return { ok: true };
+    }
+
+    try {
+      const discovery = await discoverMcpOAuthMetadata(url);
+      if (!discovery) {
+        return {
+          ok: false,
+          unsupported: true,
+          error: '该 MCP 服务暂未开放标准 OAuth 2.1 授权，请改用官方密钥页获取 Token 并粘贴。',
+        };
+      }
+
+      let clientId = existing?.oauth?.issuer === discovery.issuer ? existing.oauth.clientId : '';
+      let clientSecret: string | undefined;
+      const cached = this.mcpOAuthClientCache.get(discovery.issuer);
+      if (!clientId && cached) {
+        clientId = cached.clientId;
+        clientSecret = cached.clientSecret;
+      }
+      if (!clientId) {
+        if (!discovery.registrationEndpoint) {
+          return {
+            ok: false,
+            unsupported: true,
+            error:
+              '该服务的 OAuth 暂未开放动态客户端注册（RFC 7591），请改用官方密钥页获取 Access Token 并粘贴连接。',
+          };
+        }
+        const scopeStr = discovery.scopesSupported.slice(0, 8).join(' ') || undefined;
+        const reg = await registerMcpOAuthClient(discovery.registrationEndpoint, {
+          clientName: 'Crabstack',
+          redirectUri: MCP_OAUTH_REDIRECT_URI,
+          scope: scopeStr,
+        });
+        clientId = reg.clientId;
+        clientSecret = reg.clientSecret;
+        this.mcpOAuthClientCache.set(discovery.issuer, reg);
+      }
+
+      const pkce = await createMcpOAuthPkce();
+      const scope = discovery.scopesSupported.slice(0, 8).join(' ') || undefined;
+      const authorizeUrl = buildMcpOAuthAuthorizeUrl({
+        authorizationEndpoint: discovery.authorizationEndpoint,
+        clientId,
+        redirectUri: MCP_OAUTH_REDIRECT_URI,
+        codeChallenge: pkce.codeChallenge,
+        state: pkce.state,
+        scope,
+        resource: discovery.resource,
+      });
+
+      this.patch({
+        mcpOAuth: {
+          mode: 'oauth-webview',
+          serverId,
+          serverName,
+          serverUrl: url,
+          transport: params.transport,
+          enableOnSuccess,
+          authorizeUrl,
+          redirectUri: MCP_OAUTH_REDIRECT_URI,
+          state: pkce.state,
+          codeVerifier: pkce.codeVerifier,
+          issuer: discovery.issuer,
+          tokenEndpoint: discovery.tokenEndpoint,
+          clientId,
+          ...(clientSecret ? { clientSecret } : {}),
+          ...(scope ? { scope } : {}),
+          resource: discovery.resource,
+          exchanging: false,
+          statusMessage: null,
+          error: null,
+        },
+      });
+      return { ok: true };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { ok: false, error: msg };
+    }
+  }
+
+  /** 将已拿到的授权 Token 加密保存并自动握手同步工具（支持 401 自动切换 bearer/raw 格式） */
+  private async finalizeMcpOAuthToken(params: {
+    token: string;
+    refreshToken?: string;
+    oauth?: McpServerConfig['oauth'];
+    preferredScheme?: 'bearer' | 'raw';
+  }): Promise<{ ok: boolean; count: number; error?: string }> {
+    const session = this.state.mcpOAuth;
+    if (!session) return { ok: false, count: 0, error: '授权会话已关闭' };
+    this.patch({
+      mcpOAuth: {
+        ...session,
+        exchanging: true,
+        statusMessage: '已拿到访问令牌，正在握手同步 MCP 工具…',
+        error: null,
+      },
+    });
+    const existing = this.state.mcpServers.find((s) => s.id === session.serverId);
+    const nextConfig: McpServerConfig = {
+      id: session.serverId,
+      name: session.serverName,
+      url: session.serverUrl,
+      transport: session.transport,
+      enabled: session.enableOnSuccess,
+      ...(existing?.headers ? { headers: existing.headers } : {}),
+      authScheme: params.preferredScheme ?? existing?.authScheme ?? 'bearer',
+      token: params.token.trim(),
+      hasToken: true,
+      ...(params.refreshToken ? { refreshToken: params.refreshToken } : {}),
+      ...(params.oauth ? { oauth: params.oauth } : existing?.oauth ? { oauth: existing.oauth } : {}),
+      tools: existing?.tools ?? [],
+    };
+    await this.upsertMcpServer(nextConfig);
+    const syncRes = await this.syncMcpServerTools(nextConfig.id);
+    if (syncRes.ok) {
+      this.patch({ mcpOAuth: null });
+      showToast(
+        `「${nextConfig.name}」授权成功，已同步 ${syncRes.count} 个工具${nextConfig.enabled ? '' : '（已先保存为关闭状态）'}`,
+        { tone: 'success', durationMs: 3200 },
+      );
+      return syncRes;
+    }
+    this.patch({
+      mcpOAuth: {
+        ...session,
+        exchanging: false,
+        statusMessage: null,
+        error: `令牌已保存，但握手失败：${syncRes.error || '请检查网络或权限'}`,
+      },
+    });
+    return syncRes;
+  }
+
+  /** 由 McpOAuthModal 在拦截到 redirectUri 时调用 */
+  async completeMcpOAuthCallback(callbackUrl: string): Promise<void> {
+    const session = this.state.mcpOAuth;
+    if (!session || session.mode !== 'oauth-webview' || session.exchanging) return;
+    const parsed = parseMcpOAuthCallback(
+      callbackUrl,
+      session.redirectUri ?? MCP_OAUTH_REDIRECT_URI,
+      session.state ?? '',
+    );
+    if (!parsed.ok) {
+      this.patch({
+        mcpOAuth: { ...session, exchanging: false, error: parsed.error },
+      });
+      return;
+    }
+    if (!session.tokenEndpoint || !session.clientId || !session.codeVerifier) {
+      this.patch({
+        mcpOAuth: { ...session, exchanging: false, error: '授权参数不完整，请重新发起' },
+      });
+      return;
+    }
+    this.patch({
+      mcpOAuth: {
+        ...session,
+        exchanging: true,
+        statusMessage: '授权成功，正在换取访问令牌…',
+        error: null,
+      },
+    });
+    try {
+      const tokenRes = await exchangeMcpOAuthCode({
+        tokenEndpoint: session.tokenEndpoint,
+        code: parsed.code,
+        codeVerifier: session.codeVerifier,
+        clientId: session.clientId,
+        ...(session.clientSecret ? { clientSecret: session.clientSecret } : {}),
+        redirectUri: session.redirectUri ?? MCP_OAUTH_REDIRECT_URI,
+        ...(session.resource ? { resource: session.resource } : {}),
+      });
+      await this.finalizeMcpOAuthToken({
+        token: tokenRes.accessToken,
+        refreshToken: tokenRes.refreshToken,
+        preferredScheme: 'bearer',
+        oauth: {
+          issuer: session.issuer ?? session.tokenEndpoint,
+          tokenEndpoint: session.tokenEndpoint,
+          clientId: session.clientId,
+          ...(tokenRes.scope ?? session.scope ? { scope: tokenRes.scope ?? session.scope } : {}),
+          ...(tokenRes.expiresAt ? { expiresAt: tokenRes.expiresAt } : {}),
+          hasRefreshToken: Boolean(tokenRes.refreshToken),
+        },
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.patch({
+        mcpOAuth: { ...session, exchanging: false, statusMessage: null, error: msg },
+      });
+    }
+  }
+
+  /** 由 McpOAuthModal 在腾讯文档轮询拿到 Token 后调用 */
+  async completeTencentDocsPollToken(token: string): Promise<void> {
+    const session = this.state.mcpOAuth;
+    if (!session || session.exchanging) return;
+    await this.finalizeMcpOAuthToken({
+      token,
+      preferredScheme: 'raw',
+    });
+  }
+
+  cancelMcpOAuth(): void {
+    this.patch({ mcpOAuth: null });
+  }
+
   async syncMcpServerTools(
     id: string,
   ): Promise<{ ok: boolean; count: number; error?: string }> {
-    const target = this.state.mcpServers.find((s) => s.id === id);
-    if (!target) return { ok: false, count: 0, error: '未找到该 MCP 服务' };
+    const rawTarget = this.state.mcpServers.find((s) => s.id === id);
+    if (!rawTarget) return { ok: false, count: 0, error: '未找到该 MCP 服务' };
+    const target = await this.ensureFreshMcpServerToken(rawTarget);
     try {
       const tools = await mcpDiscoverTools(target);
       const updated: McpServerConfig = {
@@ -8941,14 +9277,33 @@ export class Store {
       await this.upsertMcpServer(updated);
       return { ok: true, count: tools.length };
     } catch (err) {
-      const error = err instanceof Error ? err.message : String(err);
+      const firstError = err instanceof Error ? err.message : String(err);
+      // 若带 Token 报 401/403，自动切换一次 bearer / raw 鉴权格式重试，兼容不同 MCP 服务规范
+      if (target.token?.trim() && /\b(?:401|403)\b/.test(firstError)) {
+        const altScheme: 'bearer' | 'raw' = target.authScheme === 'raw' ? 'bearer' : 'raw';
+        try {
+          const altTarget: McpServerConfig = { ...target, authScheme: altScheme };
+          const tools = await mcpDiscoverTools(altTarget);
+          const updated: McpServerConfig = {
+            ...altTarget,
+            tools,
+            lastStatus: 'ok',
+            lastSyncedAt: this.now(),
+          };
+          delete updated.lastError;
+          await this.upsertMcpServer(updated);
+          return { ok: true, count: tools.length };
+        } catch {
+          // 仍失败则返回原始错误
+        }
+      }
       await this.upsertMcpServer({
         ...target,
         lastStatus: 'error',
-        lastError: error,
+        lastError: firstError,
         lastSyncedAt: this.now(),
       });
-      return { ok: false, count: target.tools.length, error };
+      return { ok: false, count: target.tools.length, error: firstError };
     }
   }
 
@@ -8957,8 +9312,9 @@ export class Store {
     toolName: string,
     args: Record<string, unknown>,
   ): Promise<McpCallResult> {
-    const target = this.state.mcpServers.find((s) => s.id === serverId);
-    if (!target) return { ok: false, isError: true, text: '未找到该 MCP 服务' };
+    const rawTarget = this.state.mcpServers.find((s) => s.id === serverId);
+    if (!rawTarget) return { ok: false, isError: true, text: '未找到该 MCP 服务' };
+    const target = await this.ensureFreshMcpServerToken(rawTarget);
     return mcpCallTool(target, toolName, args);
   }
 
@@ -8972,10 +9328,6 @@ export class Store {
         view: 'main',
         viewReturn: null,
         settingsRoute: null,
-    memory: { enabled: true, entries: [] },
-    skills: [...BUILTIN_STARTER_SKILLS],
-    activeSkill: null,
-    mcpServers: [],
         settingsDirectEntry: false,
         lightSetupOpen: false,
       });

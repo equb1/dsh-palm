@@ -37,5 +37,6 @@ export { InAppBrowserModal } from './InAppBrowserModal';
 export { InAppHtmlModal } from './InAppHtmlModal';
 export { ImageLightboxModal } from './ImageLightboxModal';
 export { AccountAuthModal } from './AccountAuthModal';
+export { McpOAuthModal } from './McpOAuthModal';
 export { WebViewSearchBridge } from './WebViewSearchBridge';
 export { VoiceHoldWaveform } from './VoiceHoldWaveform';

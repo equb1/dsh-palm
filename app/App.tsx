@@ -18,6 +18,7 @@ import {
   InAppBrowserModal,
   InAppHtmlModal,
   AccountAuthModal,
+  McpOAuthModal,
   WebViewSearchBridge,
   PopoverOverlayProvider,
 } from './src/ui/components';
@@ -287,6 +288,7 @@ function AppShell(): React.ReactElement {
         <InAppBrowserModal />
         <InAppHtmlModal />
         <AccountAuthModal />
+        <McpOAuthModal />
         <GlobalUpdateModalHost />
         <GlobalDialogHost />
         <InAppFileViewerHost />
