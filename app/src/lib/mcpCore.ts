@@ -566,6 +566,71 @@ export async function mcpDiscoverTools(
   );
 }
 
+const TRANSPORT_MISMATCH_RE =
+  /\b405\b|method not allowed|SSE 连接失败|不支持流式 SSE|MCP SSE 响应中未包含/i;
+const AUTH_MISMATCH_RE = /\b(?:401|403)\b|invalid_token|unauthorized|bearer token required/i;
+
+/**
+ * 带自动协议与鉴权格式自愈的 MCP 握手：
+ * - 若保存为 `sse` 但远端只支持 Streamable HTTP（返回 405 等），自动切到 `streamable-http`（反之亦然）；
+ * - 若带 Token 返回 401/403，自动切换 `bearer` / `raw` 鉴权头格式重试；
+ * - 任一兜底成功即返回最终生效的 `{ tools, transport, authScheme }` 供持久化纠偏。
+ */
+export async function mcpDiscoverToolsWithFallback(
+  server: McpServerConfig,
+  options: { fetchImpl?: typeof fetch; timeoutMs?: number; signal?: AbortSignal } = {},
+): Promise<{ tools: McpToolDef[]; transport: McpTransport; authScheme: 'bearer' | 'raw' }> {
+  const initialTransport: McpTransport = server.transport;
+  const initialScheme: 'bearer' | 'raw' = server.authScheme === 'raw' ? 'raw' : 'bearer';
+  const altTransport: McpTransport = initialTransport === 'sse' ? 'streamable-http' : 'sse';
+  const altScheme: 'bearer' | 'raw' = initialScheme === 'raw' ? 'bearer' : 'raw';
+  const hasToken = Boolean(server.token?.trim());
+
+  const runOnce = async (
+    transport: McpTransport,
+    authScheme: 'bearer' | 'raw',
+  ): Promise<{ tools: McpToolDef[]; transport: McpTransport; authScheme: 'bearer' | 'raw' }> => {
+    const tools = await mcpDiscoverTools({ ...server, transport, authScheme }, options);
+    return { tools, transport, authScheme };
+  };
+
+  let firstErr: unknown;
+  try {
+    return await runOnce(initialTransport, initialScheme);
+  } catch (err) {
+    firstErr = err;
+  }
+
+  const firstMsg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+  const triedTransportFlip = TRANSPORT_MISMATCH_RE.test(firstMsg);
+
+  if (triedTransportFlip) {
+    try {
+      return await runOnce(altTransport, initialScheme);
+    } catch (secondErr) {
+      const secondMsg = secondErr instanceof Error ? secondErr.message : String(secondErr);
+      if (hasToken && AUTH_MISMATCH_RE.test(secondMsg)) {
+        try {
+          return await runOnce(altTransport, altScheme);
+        } catch {
+          throw secondErr;
+        }
+      }
+      throw secondErr;
+    }
+  }
+
+  if (hasToken && AUTH_MISMATCH_RE.test(firstMsg)) {
+    try {
+      return await runOnce(initialTransport, altScheme);
+    } catch {
+      // 保持原错误
+    }
+  }
+
+  throw firstErr;
+}
+
 /** 将 MCP `tools/call` 的 content 数组整理为模型与用户可读文本 */
 export function formatMcpCallResult(result: unknown): McpCallResult {
   if (!result || typeof result !== 'object') {

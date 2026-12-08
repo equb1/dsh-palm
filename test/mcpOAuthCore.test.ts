@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import test from 'node:test';
 
+import { mcpDiscoverToolsWithFallback, type McpServerConfig } from '../app/src/lib/mcpCore';
 import {
   buildMcpOAuthAuthorizeUrl,
   createMcpOAuthPkce,
@@ -225,4 +226,67 @@ test('shouldOpenExternalAuthScheme 识别微信/QQ/飞书授权 Scheme，放行�
   assert.equal(shouldOpenExternalAuthScheme('feishu://open'), true);
   assert.equal(shouldOpenExternalAuthScheme('https://docs.qq.com/scenario/open-claw.html'), false);
   assert.equal(shouldOpenExternalAuthScheme('http://127.0.0.1:43891/mcp-oauth/callback'), false);
+});
+
+test('mcpDiscoverToolsWithFallback 遇 SSE 405 自动切 Streamable HTTP 并自愈 Bearer/Raw 鉴权头', async () => {
+  const seenCalls: Array<{ method: string; auth: string }> = [];
+  const fakeFetch: typeof fetch = async (_input, init) => {
+    const method = (init?.method ?? 'GET').toUpperCase();
+    const headers = new Headers(init?.headers);
+    const auth = headers.get('authorization') ?? '';
+    seenCalls.push({ method, auth });
+
+    // 模拟腾讯文档：GET(SSE) 直接 405，POST(Streamable HTTP) 要求 Bearer Token
+    if (method === 'GET') {
+      return new Response('HTTP Status: 405 Service Error', { status: 405 });
+    }
+    if (!auth.startsWith('Bearer ')) {
+      return new Response('{"error":"invalid_token","error_description":"Bearer token required"}', {
+        status: 401,
+      });
+    }
+    const body = JSON.parse(String(init?.body ?? '{}')) as { id?: number; method?: string };
+    if (body.method === 'initialize') {
+      return new Response(
+        JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { protocolVersion: '2025-03-26' } }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    if (body.method === 'notifications/initialized') {
+      return new Response('', { status: 202 });
+    }
+    if (body.method === 'tools/list') {
+      return new Response(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: body.id,
+          result: { tools: [{ name: 'manage.recent_online_file', description: '获取最近在线文档' }] },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    return new Response('{}', { status: 200 });
+  };
+
+  const misconfigured: McpServerConfig = {
+    id: 'tdoc-1',
+    name: '腾讯文档',
+    url: 'https://docs.qq.com/openapi/mcp',
+    transport: 'sse',
+    authScheme: 'raw',
+    enabled: true,
+    token: 'tok_abc123',
+    hasToken: true,
+    tools: [],
+  };
+
+  const res = await mcpDiscoverToolsWithFallback(misconfigured, { fetchImpl: fakeFetch });
+  assert.equal(res.transport, 'streamable-http');
+  assert.equal(res.authScheme, 'bearer');
+  assert.equal(res.tools.length, 1);
+  assert.equal(res.tools[0]?.name, 'manage.recent_online_file');
+  assert.equal(seenCalls[0]?.method, 'GET');
+  assert.equal(seenCalls[1]?.method, 'POST');
+  assert.equal(seenCalls[1]?.auth, 'tok_abc123');
+  assert.equal(seenCalls[2]?.auth, 'Bearer tok_abc123');
 });

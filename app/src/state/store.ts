@@ -245,7 +245,7 @@ import {
   buildMcpAgentTools,
   exportMcpServersForVault,
   mcpCallTool,
-  mcpDiscoverTools,
+  mcpDiscoverToolsWithFallback,
   mergeImportedMcpServers,
   type McpCallResult,
   type McpServerConfig,
@@ -9033,6 +9033,9 @@ export class Store {
     const serverId = existing?.id ?? params.serverId ?? `mcp-${Date.now()}`;
     const serverName = params.serverName.trim() || existing?.name || 'MCP 服务';
     const enableOnSuccess = params.enableOnSuccess !== false;
+    const effectiveTransport: McpTransport = isTencentDocsMcpUrl(url)
+      ? 'streamable-http'
+      : params.transport;
 
     if (params.preferTencentPoll && isTencentDocsMcpUrl(url)) {
       const session = await createTencentDocsPollSession();
@@ -9042,7 +9045,7 @@ export class Store {
           serverId,
           serverName,
           serverUrl: url,
-          transport: params.transport,
+          transport: effectiveTransport,
           enableOnSuccess,
           authorizeUrl: session.authUrl,
           pollCode: session.code,
@@ -9108,7 +9111,7 @@ export class Store {
           serverId,
           serverName,
           serverUrl: url,
-          transport: params.transport,
+          transport: effectiveTransport,
           enableOnSuccess,
           authorizeUrl,
           redirectUri: MCP_OAUTH_REDIRECT_URI,
@@ -9251,7 +9254,7 @@ export class Store {
     if (!session || session.exchanging) return;
     await this.finalizeMcpOAuthToken({
       token,
-      preferredScheme: 'raw',
+      preferredScheme: 'bearer',
     });
   }
 
@@ -9266,44 +9269,27 @@ export class Store {
     if (!rawTarget) return { ok: false, count: 0, error: '未找到该 MCP 服务' };
     const target = await this.ensureFreshMcpServerToken(rawTarget);
     try {
-      const tools = await mcpDiscoverTools(target);
+      const res = await mcpDiscoverToolsWithFallback(target);
       const updated: McpServerConfig = {
         ...target,
-        tools,
+        transport: res.transport,
+        authScheme: res.authScheme,
+        tools: res.tools,
         lastStatus: 'ok',
         lastSyncedAt: this.now(),
       };
       delete updated.lastError;
       await this.upsertMcpServer(updated);
-      return { ok: true, count: tools.length };
+      return { ok: true, count: res.tools.length };
     } catch (err) {
-      const firstError = err instanceof Error ? err.message : String(err);
-      // 若带 Token 报 401/403，自动切换一次 bearer / raw 鉴权格式重试，兼容不同 MCP 服务规范
-      if (target.token?.trim() && /\b(?:401|403)\b/.test(firstError)) {
-        const altScheme: 'bearer' | 'raw' = target.authScheme === 'raw' ? 'bearer' : 'raw';
-        try {
-          const altTarget: McpServerConfig = { ...target, authScheme: altScheme };
-          const tools = await mcpDiscoverTools(altTarget);
-          const updated: McpServerConfig = {
-            ...altTarget,
-            tools,
-            lastStatus: 'ok',
-            lastSyncedAt: this.now(),
-          };
-          delete updated.lastError;
-          await this.upsertMcpServer(updated);
-          return { ok: true, count: tools.length };
-        } catch {
-          // 仍失败则返回原始错误
-        }
-      }
+      const error = err instanceof Error ? err.message : String(err);
       await this.upsertMcpServer({
         ...target,
         lastStatus: 'error',
-        lastError: firstError,
+        lastError: error,
         lastSyncedAt: this.now(),
       });
-      return { ok: false, count: target.tools.length, error: firstError };
+      return { ok: false, count: target.tools.length, error };
     }
   }
 
