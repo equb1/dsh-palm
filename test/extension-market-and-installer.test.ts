@@ -29,14 +29,15 @@ import {
   resolveSkillUrlsFromInput,
   stripSkillFrontmatter,
 } from '../app/src/lib/extensionMarketCore';
-import { buildSkillPrompt } from '../app/src/lib/skillsCore';
 import {
   buildExtensionManagerTools,
   isExtensionInstallIntent,
 } from '../app/src/lib/extensionAgentTools';
 import {
+  buildSkillPrompt,
   parseSkillMarkdown,
   serializeSkillMarkdown,
+  skillCapabilityBadges,
   type PersonalSkill,
 } from '../app/src/lib/skillsCore';
 import type { ToolContext } from '../app/src/engine/light/types';
@@ -587,6 +588,60 @@ export VISION_API_KEY=sk-xxx
     assert.equal(explicitKeyReq.usesMcp, false);
     assert.equal(explicitKeyReq.requiresAuth, true);
     assert.equal(explicitKeyReq.primaryEnv, 'VISION_API_KEY');
+
+    // allowed-tools 中的 Claude/Agent 内置工具名绝不可误判为 MCP 连接器
+    const allowedToolsMd = `---
+name: dev-expert
+description: 全栈代码专家
+allowed-tools: [Read, Grep, Glob, Bash, Edit, Write, Agent, WebSearch]
+---
+# Dev Expert
+审查代码架构与测试覆盖率。`;
+    const allowedToolsReq = detectSkillMcpRequirement(allowedToolsMd);
+    assert.equal(allowedToolsReq.usesMcp, false);
+    assert.equal(allowedToolsReq.requiresAuth, false);
+    const parsedAllowed = parseSkillMarkdown('dev-expert', allowedToolsMd);
+    assert.ok(parsedAllowed);
+    assert.equal(parsedAllowed.allowedMcpServers, undefined);
+
+    // 旧版本已落盘的虚假 requiresApiKey: true 与 allowedMcpServers: ["Read", "Bash"] 在「我的技能」加载时自动自愈清除
+    const legacyFalsePositiveMd = `---
+slug: dev-expert
+title: "编程专家"
+description: "全栈代码审查"
+mode: auto
+allowedMcpServers: ["Read", "Grep", "Glob", "Bash"]
+requiresApiKey: true
+updatedAt: 1796700000000
+---
+
+审查代码中的安全风险与 token 泄露问题。`;
+    const healed = parseSkillMarkdown('dev-expert', legacyFalsePositiveMd);
+    assert.ok(healed);
+    assert.equal(healed.requiresApiKey, undefined, '旧版误写入的 requiresApiKey: true 应自动清除');
+    assert.equal(healed.allowedMcpServers, undefined, '旧版误写入的内置工具名应自动清除');
+    const healedBadges = skillCapabilityBadges(healed, []);
+    assert.deepEqual(
+      healedBadges.map((b) => b.label),
+      ['纯提示词'],
+    );
+
+    // SkillHub 市场显式标注 requiresApiKeySource: market 的真实鉴权技能仍准确保留
+    const marketAuthMd = serializeSkillMarkdown({
+      slug: 'aigccerts',
+      title: 'AIGC过程存证服务',
+      description: '存证服务',
+      mode: 'auto',
+      requiresApiKey: true,
+      requiresApiKeySource: 'market',
+      instructions: '提供过程存证服务。',
+      updatedAt: Date.now(),
+    });
+    const parsedMarketAuth = parseSkillMarkdown('aigccerts', marketAuthMd);
+    assert.ok(parsedMarketAuth);
+    assert.equal(parsedMarketAuth.requiresApiKey, true);
+    assert.equal(parsedMarketAuth.requiresApiKeySource, 'market');
+    assert.ok(skillCapabilityBadges(parsedMarketAuth, []).some((b) => b.label === '需 API Key/Token'));
   });
 
   it('normalizeSkillHubWebUrl 自动剥离 api.skillhub.cn / lightmake.site，生成可打开的 skillhub.cn 原页链接', () => {

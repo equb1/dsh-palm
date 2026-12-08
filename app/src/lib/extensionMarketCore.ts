@@ -11,6 +11,7 @@
  */
 import { validateMcpUrl, type McpTransport } from './mcpCore';
 import {
+  hasExplicitSkillAuthEvidence,
   parseSkillMarkdown,
   sanitizeSkillSlug,
   type PersonalSkill,
@@ -903,11 +904,7 @@ export function detectSkillMcpRequirement(
 
   const hasExplicitAuthSetup =
     Boolean(matchedGuide && matchedGuide.authMode !== 'none') ||
-    Boolean(explicitEnvMatch) ||
-    /--header\s+["']?Authorization\s*[=:]/i.test(raw) ||
-    /(?:请|需要|必须|先)\s*(?:配置|填写|提供|设置|获取)\s*(?:你的\s*)?(?:Bearer\s+Token|API\s*Key|Access\s*Token|授权\s*Token)/i.test(
-      raw,
-    );
+    hasExplicitSkillAuthEvidence(raw);
 
   const requiresAuth =
     explicitMetadataAuth || (!explicitNoKeyDisclaimer && hasExplicitAuthSetup);
@@ -978,7 +975,16 @@ export async function fetchSkillHubSkill(
     ...(options.fallbackMeta?.tags?.length && !parsed.keywords?.length
       ? { keywords: options.fallbackMeta.tags }
       : {}),
-    ...(req.requiresAuth || options.fallbackMeta?.requiresApiKey ? { requiresApiKey: true } : {}),
+    ...(req.requiresAuth || options.fallbackMeta?.requiresApiKey
+      ? {
+          requiresApiKey: true,
+          requiresApiKeySource: options.fallbackMeta?.requiresApiKey
+            ? ('market' as const)
+            : parsed.tokenUrl || parsed.primaryEnv
+              ? ('frontmatter' as const)
+              : ('detected' as const),
+        }
+      : {}),
     ...(req.tokenUrl && !parsed.tokenUrl ? { tokenUrl: req.tokenUrl } : {}),
     ...(req.primaryEnv && !parsed.primaryEnv ? { primaryEnv: req.primaryEnv } : {}),
     ...(resolvedIconUrl ? { iconUrl: resolvedIconUrl } : {}),

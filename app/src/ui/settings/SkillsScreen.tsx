@@ -371,20 +371,36 @@ export function SkillsScreen({ onClose }: { onClose: () => void }): React.ReactE
     return () => clearTimeout(timer);
   }, [loadSkillHub, query, skillHubCategory]);
 
-  // 为此前已安装但未落盘 iconUrl 的旧 SkillHub 技能静默补图，使「+ → 技能」和「我的技能」立刻展示真实图标
+  // 为此前已安装的旧 SkillHub 技能静默补齐 iconUrl 并同步校准 requiresApiKey 元信息
   React.useEffect(() => {
     if (skillHubItems.length === 0 || state.skills.length === 0) return;
     for (const item of skillHubItems) {
-      if (!item.iconUrl) continue;
       const slugKey = sanitizeSkillSlug(item.slug);
       if (backfilledIconSlugsRef.current.has(slugKey)) continue;
       const existing = installedBySlug.get(slugKey);
-      if (existing && !existing.builtin && !existing.iconUrl) {
+      if (!existing || existing.builtin) continue;
+      const needIcon = Boolean(item.iconUrl && !existing.iconUrl);
+      const needMarketAuth = Boolean(item.requiresApiKey && !existing.requiresApiKey);
+      const needClearStaleAuth = Boolean(
+        !item.requiresApiKey &&
+          existing.requiresApiKey &&
+          !existing.tokenUrl &&
+          !existing.primaryEnv,
+      );
+      if (needIcon || needMarketAuth || needClearStaleAuth) {
         backfilledIconSlugsRef.current.add(slugKey);
-        void store.savePersonalSkill({
+        const nextSkill: PersonalSkill = {
           ...existing,
-          iconUrl: item.iconUrl,
-        });
+          ...(item.iconUrl && !existing.iconUrl ? { iconUrl: item.iconUrl } : {}),
+        };
+        if (needMarketAuth) {
+          nextSkill.requiresApiKey = true;
+          nextSkill.requiresApiKeySource = 'market';
+        } else if (needClearStaleAuth) {
+          delete nextSkill.requiresApiKey;
+          delete nextSkill.requiresApiKeySource;
+        }
+        void store.savePersonalSkill(nextSkill);
       }
     }
   }, [installedBySlug, skillHubItems, state.skills.length]);

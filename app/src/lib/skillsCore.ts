@@ -38,6 +38,8 @@ export interface PersonalSkill {
   allowedMcpServers?: string[];
   /** 是否需要用户配置外部 API Key / Token 授权 */
   requiresApiKey?: boolean;
+  /** 鉴权需求来源（market=SkillHub 官方标签；frontmatter=OpenClaw 元数据；detected=正文显式命令） */
+  requiresApiKeySource?: 'market' | 'frontmatter' | 'detected';
   /** 官方授权 / 获取 Token 页面链接（如 OpenClaw metadata.tokenUrl） */
   tokenUrl?: string;
   /** 对应的环境变量/令牌名（如 TENCENT_DOCS_TOKEN） */
@@ -228,6 +230,9 @@ export function serializeSkillMarkdown(skill: PersonalSkill): string {
       ? [`allowedMcpServers: [${skill.allowedMcpServers.map((s) => `"${esc(s)}"`).join(', ')}]`]
       : []),
     ...(skill.requiresApiKey ? ['requiresApiKey: true'] : []),
+    ...(skill.requiresApiKey && skill.requiresApiKeySource
+      ? [`requiresApiKeySource: ${skill.requiresApiKeySource}`]
+      : []),
     ...(skill.tokenUrl ? [`tokenUrl: "${esc(skill.tokenUrl)}"`] : []),
     ...(skill.primaryEnv ? [`primaryEnv: "${esc(skill.primaryEnv)}"`] : []),
     ...(skill.iconUrl ? [`iconUrl: "${esc(skill.iconUrl)}"`] : []),
@@ -238,6 +243,50 @@ export function serializeSkillMarkdown(skill: PersonalSkill): string {
     '',
   ];
   return lines.join('\n');
+}
+
+/** 常见 Agent / Claude Code 内置工具名，绝不可误当成外部 MCP 连接器 */
+const BUILTIN_AGENT_TOOL_NAMES = new Set([
+  'read',
+  'write',
+  'edit',
+  'multiedit',
+  'bash',
+  'grep',
+  'glob',
+  'ls',
+  'agent',
+  'task',
+  'websearch',
+  'webfetch',
+  'todowrite',
+  'todoread',
+  'notebookedit',
+  'notebookread',
+  'askuserquestion',
+  'skill',
+  'computer',
+  'shell',
+]);
+
+/** 判断技能正文是否存在显式、高置信度的外部 API Key / Token 配置指令（排除否定语境与泛泛讨论） */
+export function hasExplicitSkillAuthEvidence(text: string): boolean {
+  const raw = String(text ?? '');
+  if (!raw.trim()) return false;
+  const explicitNoKeyDisclaimer =
+    /(?:无需|不需要|免)\s*(?:api[\s_-]?key|token|密钥|令牌|鉴权)|(?:no|without)\s+api[\s_-]?key(?:\s+required)?/i.test(
+      raw,
+    );
+  if (explicitNoKeyDisclaimer) return false;
+  return (
+    /(?:^|\n)\s*(?:export|set)\s+[A-Z][A-Z0-9_]*(?:API_KEY|ACCESS_TOKEN|AUTH_TOKEN|SECRET_KEY|TOKEN)\s*=/m.test(
+      raw,
+    ) ||
+    /--header\s+["']?Authorization\s*[=:]/i.test(raw) ||
+    /(?:请|需要|必须|先)\s*(?:配置|填写|提供|设置|获取)\s*(?:你的\s*)?(?:Bearer\s+Token|API\s*Key|Access\s*Token|授权\s*Token)/i.test(
+      raw,
+    )
+  );
 }
 
 /** 解析 `SKILL.md` 为 `PersonalSkill`；容错手写无 frontmatter 的 Markdown */
@@ -258,6 +307,7 @@ export function parseSkillMarkdown(
   let keywords: string[] = [];
   let allowedMcpServers: string[] = [];
   let requiresApiKey = false;
+  let requiresApiKeySource: 'market' | 'frontmatter' | 'detected' | undefined;
   let tokenUrl: string | undefined;
   let primaryEnv: string | undefined;
   let iconUrl: string | undefined;
@@ -297,16 +347,31 @@ export function parseSkillMarkdown(
         if (Number.isFinite(n) && n > 0) updatedAt = n;
       } else if (key === 'keywords') {
         keywords = parseArray(val);
-      } else if (key === 'allowedMcpServers' || key === 'allowed-tools') {
-        allowedMcpServers = parseArray(val);
+      } else if (key === 'allowedMcpServers') {
+        allowedMcpServers = parseArray(val).filter(
+          (id) => !BUILTIN_AGENT_TOOL_NAMES.has(id.trim().toLowerCase()),
+        );
       } else if (key === 'requiresApiKey' || key === 'requires_api_key') {
         requiresApiKey = unquote(val) === 'true';
+      } else if (key === 'requiresApiKeySource') {
+        const src = unquote(val);
+        if (src === 'market' || src === 'frontmatter' || src === 'detected') {
+          requiresApiKeySource = src;
+        }
       } else if (key === 'tokenUrl' || key === 'token_url') {
         const cleanUrl = unquote(val);
-        if (/^https?:\/\//i.test(cleanUrl)) tokenUrl = cleanUrl;
+        if (/^https?:\/\//i.test(cleanUrl)) {
+          tokenUrl = cleanUrl;
+          requiresApiKey = true;
+          requiresApiKeySource = requiresApiKeySource ?? 'frontmatter';
+        }
       } else if (key === 'primaryEnv' || key === 'primary_env') {
         const env = unquote(val);
-        if (env) primaryEnv = env;
+        if (env) {
+          primaryEnv = env;
+          requiresApiKey = true;
+          requiresApiKeySource = requiresApiKeySource ?? 'frontmatter';
+        }
       } else if (key === 'iconUrl' || key === 'icon_url') {
         const cleanIcon = unquote(val);
         if (/^https?:\/\//i.test(cleanIcon)) iconUrl = cleanIcon;
@@ -320,10 +385,12 @@ export function parseSkillMarkdown(
           if (typeof oc.tokenUrl === 'string' && /^https?:\/\//i.test(oc.tokenUrl.trim())) {
             tokenUrl = oc.tokenUrl.trim();
             requiresApiKey = true;
+            requiresApiKeySource = 'frontmatter';
           }
           if (typeof oc.primaryEnv === 'string' && oc.primaryEnv.trim()) {
             primaryEnv = oc.primaryEnv.trim();
             requiresApiKey = true;
+            requiresApiKeySource = 'frontmatter';
           }
         } catch {
           // 忽略非标准 JSON metadata
@@ -339,6 +406,17 @@ export function parseSkillMarkdown(
   if (!description) {
     description = body.replace(/\s+/g, ' ').slice(0, 64);
   }
+  // 自动自愈旧版本误写入本地 SKILL.md 的虚假 requiresApiKey: true（无 tokenUrl/primaryEnv、非市场显式标注且正文无明确鉴权配置命令）
+  if (
+    requiresApiKey &&
+    !tokenUrl &&
+    !primaryEnv &&
+    requiresApiKeySource !== 'market' &&
+    !hasExplicitSkillAuthEvidence(body)
+  ) {
+    requiresApiKey = false;
+    requiresApiKeySource = undefined;
+  }
   const script = options.script?.trim() || undefined;
   return {
     slug,
@@ -350,6 +428,7 @@ export function parseSkillMarkdown(
     ...(script ? { script } : {}),
     ...(allowedMcpServers.length > 0 ? { allowedMcpServers } : {}),
     ...(requiresApiKey ? { requiresApiKey: true } : {}),
+    ...(requiresApiKey && requiresApiKeySource ? { requiresApiKeySource } : {}),
     ...(tokenUrl ? { tokenUrl } : {}),
     ...(primaryEnv ? { primaryEnv } : {}),
     ...(iconUrl ? { iconUrl } : {}),
