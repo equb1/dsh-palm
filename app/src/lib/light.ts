@@ -31,6 +31,7 @@ export async function createLightHost(
   _extra?: {
     getExtraTools?: () => import('../engine/light/types').AgentTool[];
     getExtraSystemPrompt?: () => string;
+    resolveActiveSkillDirective?: (slug: string) => string | null;
   },
 ): Promise<LightHost> {
   throw new Error('快速模式需要 Android / iOS 原生构建（Expo Go 和 web 上没有真实工作区）');

@@ -14,6 +14,7 @@ import {
 } from './mcpCore';
 import {
   buildSkillMobileExecutionRules,
+  compactSkillInstructions,
   findMatchingSkill,
   sanitizeSkillSlug,
   type PersonalSkill,
@@ -70,6 +71,10 @@ export function buildExtensionManagerTools(handlers: ExtensionManagerHandlers): 
           type: 'string',
           description: '技能 slug 或标题关键词（如 "multi-search-engine"、"dev-god"）',
         },
+        full: {
+          type: 'boolean',
+          description: '可选：默认 false 返回精简核心规范（省 Token）；仅需查阅长对照表时传 true',
+        },
       },
       required: ['slug'],
       additionalProperties: false,
@@ -77,6 +82,7 @@ export function buildExtensionManagerTools(handlers: ExtensionManagerHandlers): 
     needsApproval: false,
     async execute(args) {
       const q = asStr(args.slug);
+      const wantFull = args.full === true;
       const allSkills = handlers.getSkills();
       if (!q) {
         const list = allSkills.map((s) => `- \`${s.slug}\`（${s.title}）：${s.description}`).join('\n');
@@ -87,11 +93,14 @@ export function buildExtensionManagerTools(handlers: ExtensionManagerHandlers): 
         const available = allSkills.map((s) => `\`${s.slug}\`(${s.title})`).join('、');
         return `未找到已安装技能「${q}」。当前已安装：${available || '（暂无）'}。如需安装新技能，请调用 search_skill_market。`;
       }
+      const bodyText = wantFull
+        ? hit.instructions.trim()
+        : compactSkillInstructions(hit.instructions).text;
       return [
         `# 已加载本机技能：${hit.title} (\`${hit.slug}\`)`,
         '',
         '## 技能规范',
-        hit.instructions.trim(),
+        bodyText,
         '',
         buildSkillMobileExecutionRules(hit.title),
       ].join('\n');

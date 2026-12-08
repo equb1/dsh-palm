@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 
@@ -36,18 +37,33 @@ import {
   isExtensionInstallIntent,
 } from '../app/src/lib/extensionAgentTools';
 import {
+  buildActiveSkillSystemDirective,
   buildInstalledSkillsSystemCatalog,
   buildSkillPrompt,
+  buildSkillWireTag,
+  compactSkillInstructions,
   parseSkillMarkdown,
   serializeSkillMarkdown,
   skillCapabilityBadges,
+  SKILL_COMPACT_MAX_CHARS,
+  stripSkillPrefixFromText,
   type PersonalSkill,
 } from '../app/src/lib/skillsCore';
 import {
   isExclusiveQuestionOption,
   toggleMultiSelectOption,
 } from '../app/src/ui/chat/questionSelectLogic';
-import type { ToolContext } from '../app/src/engine/light/types';
+import { isPrematureToolNarration } from '../app/src/engine/light/prematureStopGuard';
+import { Agent } from '../app/src/engine/light/agent';
+import { NodeBackend } from '../app/src/engine/fs/nodeBackend';
+import { createWorkspaceMount } from '../app/src/engine/fs/mount';
+import { ShellRunner } from '../app/src/engine/shell/bash';
+import type { StreamHandlers, StreamOptions, StreamResult } from '../app/src/engine/light/provider';
+import type {
+  LightRun,
+  StoredSession,
+  ToolContext,
+} from '../app/src/engine/light/types';
 
 const ROOT = join(import.meta.dirname, '..');
 
@@ -898,5 +914,160 @@ updatedAt: 1796700000000
     assert.doesNotMatch(skillsSrc, /const \[notice, setNotice\]/);
     assert.match(approvalSrc, /toggleMultiSelectOption/);
     assert.match(approvalSrc, /isExclusiveQuestionOption/);
+  });
+
+  it('空口预告早停自愈（isPrematureToolNarration + LightAgent 自动续推）与 SKILL.md 剥离用户输入改走临时精简 system 注入', async () => {
+    // 1. 精准识别空口预告早停（含用户截图原文），同时不误伤提问或完整回答
+    assert.equal(
+      isPrematureToolNarration(
+        '> 已按技能「多引擎搜索」执行\n\n我先做多视角检索（中文原名、可能的异体字/日文罗马音、社交平台）。',
+      ),
+      true,
+    );
+    assert.equal(isPrematureToolNarration('接下来我先去查一下这个 GitHub 仓库的源码架构。'), true);
+    assert.equal(isPrematureToolNarration('请告诉我你需要查询的具体仓库名称？'), false);
+    assert.equal(
+      isPrematureToolNarration('根据检索结果：\n1. 来源 https://github.com/acme/demo\n2. 结论已完成。'),
+      false,
+    );
+
+    // 2. 12,000 字长 SKILL.md 走 buildSkillWireTag 不进入用户输入，且 compactSkillInstructions 精准压缩
+    const hugeBody =
+      '# 多引擎搜索\n核心流程：使用多视角检索与交叉核验。\n\n' +
+      '```python\n' +
+      'print("long script template")\n'.repeat(80) +
+      '```\n\n' +
+      '## 引擎参考表\n' +
+      '- 必应 / 百度 / Google / DuckDuckGo 详细操作符说明。\n'.repeat(300);
+    assert.ok(hugeBody.length > 10_000);
+    const hugeSkill: PersonalSkill = {
+      slug: 'multi-search-engine',
+      title: '多引擎搜索',
+      description: '跨引擎检索与交叉验证',
+      instructions: hugeBody,
+      mode: 'auto',
+      builtin: false,
+      updatedAt: Date.now(),
+    };
+    const tag = buildSkillWireTag(hugeSkill, '搜索一下黑川瑾的信息');
+    assert.ok(tag.wireText.length < 80, '轻引擎用户输入绝不可携带 12k 字 SKILL.md');
+    assert.equal(tag.displayText, '[技能：多引擎搜索] 搜索一下黑川瑾的信息');
+    const stripped = stripSkillPrefixFromText(tag.wireText);
+    assert.ok(stripped);
+    assert.equal(stripped.slug, 'multi-search-engine');
+    assert.equal(stripped.userText, '搜索一下黑川瑾的信息');
+
+    const compacted = compactSkillInstructions(hugeBody);
+    assert.equal(compacted.truncated, true);
+    assert.ok(compacted.text.length <= SKILL_COMPACT_MAX_CHARS + 160);
+
+    // 3. LightAgent 端到端验证：user 消息纯净 + 临时 system 注入 + Step 1 空口预告自动续推执行真实工具
+    const wsDir = await mkdtemp(join(tmpdir(), 'dsh-skill-clean-'));
+    try {
+      const mount = await createWorkspaceMount({ backend: new NodeBackend({ root: wsDir }) });
+      const shell = new ShellRunner({ fs: mount.fs });
+      const seenRequests: Array<{ messages: StreamOptions['messages'] }> = [];
+      let callCount = 0;
+
+      const fakeStream = async (
+        _cfg: unknown,
+        options: StreamOptions,
+        handlers: StreamHandlers,
+      ): Promise<StreamResult> => {
+        seenRequests.push({ messages: options.messages });
+        callCount += 1;
+        if (callCount === 1) {
+          // Step 1：模拟 V4.1-Flash 空口预告但漏发 tool_calls
+          const premature =
+            '> 已按技能「多引擎搜索」执行\n\n我先做多视角检索（中文原名、可能的异体字/日文罗马音、社交平台）。';
+          handlers.onText?.(premature);
+          return { text: premature, thinking: '', toolCalls: [] };
+        }
+        if (callCount === 2) {
+          // Step 2：收到引擎自动续推后，发起真实工具调用
+          return {
+            text: '',
+            thinking: '',
+            toolCalls: [
+              {
+                id: 'tc_1',
+                type: 'function',
+                function: { name: 'list_dir', arguments: '{"path":"."}' },
+              },
+            ],
+          };
+        }
+        // Step 3：拿到工具结果输出最终答复
+        const finalText = '> 已按技能「多引擎搜索」执行\n\n已完成多源核验并汇总结果。';
+        handlers.onText?.(finalText);
+        return { text: finalText, thinking: '', toolCalls: [] };
+      };
+
+      const agent = new Agent({
+        model: { baseURL: 'https://example.com/v1', apiKey: 'test', model: 'deepseek-flash' },
+        workspace: mount.workspace,
+        bash: shell,
+        stream: fakeStream as never,
+        resolveActiveSkillDirective: (slug) =>
+          slug === hugeSkill.slug ? buildActiveSkillSystemDirective(hugeSkill, []) : null,
+      });
+
+      const session: StoredSession = {
+        id: 's_clean',
+        title: '技能纯净测试',
+        presetId: 'standard',
+        workspaceId: 'ws',
+        permission: 'workspace-write',
+        pinned: false,
+        archived: false,
+        createdAt: 1,
+        updatedAt: 1,
+        turns: [],
+        history: [{ role: 'user', content: tag.wireText }],
+      };
+      const run: LightRun = {
+        runId: 'r_clean',
+        sessionId: session.id,
+        step: new AbortController(),
+        abortKind: null,
+        finished: false,
+      };
+      const outcome = await agent.run(session, run, {
+        emit() {},
+        async requestApproval() {
+          return 'approve';
+        },
+        async askUser(q) {
+          return { id: q.id ?? 'q1', selected: [] };
+        },
+        setStatus() {},
+        async persist() {},
+      });
+
+      assert.equal(outcome.reason, 'done');
+      assert.equal(callCount, 3, '应在空口预告后自动续推并执行真实工具后结束');
+
+      // 验证发给模型的 user 消息完全纯净，不含 SKILL.md；技能规范在独立 system 消息且已压缩
+      const firstReqMsgs = seenRequests[0]!.messages;
+      const userMsgs = firstReqMsgs.filter((m) => m.role === 'user');
+      assert.equal(userMsgs.length, 1);
+      assert.equal(userMsgs[0]?.content, '搜索一下黑川瑾的信息');
+
+      const sysMsgs = firstReqMsgs.filter((m) => m.role === 'system');
+      assert.equal(sysMsgs.length, 2, '应由基础 systemPrompt + 临时激活技能 system 组成');
+      assert.match(String(sysMsgs[1]?.content ?? ''), /本轮已激活个人技能：多引擎搜索/);
+      assert.ok(String(sysMsgs[1]?.content ?? '').length < 4800, '临时技能指令应已压缩控量');
+
+      // 验证持久化 session.history 不残留系统续推脏消息
+      assert.equal(
+        session.history.some(
+          (m) => typeof m.content === 'string' && m.content.includes('【系统续推】'),
+        ),
+        false,
+        '临时续推消息不得污染持久化历史',
+      );
+    } finally {
+      await rm(wsDir, { recursive: true, force: true });
+    }
   });
 });

@@ -62,6 +62,8 @@ import {
   PLAN_PROMPT_INSTRUCTION,
   stripPlanPromptPrefix,
 } from '../../lib/planMode';
+import { SKILL_CONTEXT_MARKER_PREFIX, stripSkillPrefixFromText } from '../../lib/skillsCore';
+import { isPrematureToolNarration, PREMATURE_NARRATION_NUDGE } from './prematureStopGuard';
 import type {
   AgentTool,
   AskAnswer,
@@ -107,6 +109,8 @@ export interface AgentDeps {
   getExtraTools?: () => AgentTool[];
   /** 动态追加到 systemPrompt 的外部能力目录（如已启用 MCP 连接器清单与主动调用策略） */
   getExtraSystemPrompt?: () => string;
+  /** 按 slug 解析当轮已激活个人技能的精简系统指令（通过临时 system 消息下发，不塞进用户输入） */
+  resolveActiveSkillDirective?: (slug: string) => string | null;
 }
 
 export interface RunOutcome {
@@ -379,6 +383,9 @@ export class Agent {
     const MAX_BG_RESUMES = 8;
     let lastErrorCallKey = '';
     let consecutiveSameErrorCount = 0;
+    let prematureNudgeCount = 0;
+    const MAX_PREMATURE_NUDGES = 2;
+    let ephemeralNudgeMessages: ChatMessage[] = [];
     let executedSteps = 0;
     // 对齐完整模式（DSH）：整轮 run() 始终复用同一个 assistant Turn，保持 turn.id 稳定不闪烁重建。
     let turn: Turn | null = null;
@@ -437,20 +444,39 @@ export class Agent {
           this.visionEnabled(modelConfig),
           visionCache,
         );
-        // 执行阶段剥离早期用户消息上残留的「只出计划不调工具」前缀，防止小模型被历史第 1 句误导连续出计划
-        const history = planOnly
-          ? rawHistory
-          : rawHistory.map((msg) =>
-              msg.role === 'user' && typeof msg.content === 'string'
-                ? { ...msg, content: stripPlanPromptPrefix(msg.content) }
-                : msg,
-            );
+        // 执行阶段剥离早期用户消息上残留的「只出计划不调工具」前缀与 `[dsh-skill:...]` 技能标记，
+        // 保持发给模型的 user 消息纯净，仅把当前轮次激活的技能规范作为临时 system 消息下发（不入 user 历史）
+        let activeSkillSlug: string | null = null;
+        const lastRawUserIdx = (() => {
+          for (let i = rawHistory.length - 1; i >= 0; i -= 1) {
+            if (rawHistory[i]?.role === 'user') return i;
+          }
+          return -1;
+        })();
+        const history = rawHistory.map((msg, idx) => {
+          if (msg.role !== 'user' || typeof msg.content !== 'string') return msg;
+          let text = planOnly ? msg.content : stripPlanPromptPrefix(msg.content);
+          const skillParsed = stripSkillPrefixFromText(text);
+          if (skillParsed) {
+            if (idx === lastRawUserIdx) {
+              activeSkillSlug = skillParsed.slug;
+            }
+            const markerIdx = text.indexOf(SKILL_CONTEXT_MARKER_PREFIX);
+            const beforeMarker = markerIdx > 0 ? text.slice(0, markerIdx) : '';
+            text = `${beforeMarker}${skillParsed.userText}`.trim();
+          }
+          return text === msg.content ? msg : { ...msg, content: text };
+        });
         const lastUser = [...history].reverse().find((msg) => msg.role === 'user');
         const executingApprovedPlan =
           !planOnly &&
           typeof lastUser?.content === 'string' &&
           isPlanExecutionPromptText(lastUser.content);
-        const messages = [
+        const activeSkillDirective =
+          !planOnly && activeSkillSlug
+            ? this.deps.resolveActiveSkillDirective?.(activeSkillSlug)?.trim() || ''
+            : '';
+        const messages: ChatMessage[] = [
           {
             role: 'system' as const,
             content: planOnly
@@ -459,7 +485,11 @@ export class Agent {
                 ? [this.systemPrompt(session), '', PLAN_EXECUTE_SYSTEM_HINT].join('\n')
                 : this.systemPrompt(session),
           },
+          ...(activeSkillDirective
+            ? [{ role: 'system' as const, content: activeSkillDirective }]
+            : []),
           ...sanitizeToolHistory(history),
+          ...ephemeralNudgeMessages,
         ];
 
         let result;
@@ -838,6 +868,32 @@ export class Agent {
         }
 
         const toolCalls = result.toolCalls;
+
+        // 空口预告早停自愈：当模型在有工具可用时只输出“我先做多视角检索……”却漏发 tool_calls，
+        // 绝不直接结束回合，而是通过内存态续推提示促使模型立刻发起真实工具调用（不污染持久化历史）
+        if (
+          !signal.aborted &&
+          !planOnly &&
+          tools.length > 0 &&
+          toolCalls.length === 0 &&
+          prematureNudgeCount < MAX_PREMATURE_NUDGES &&
+          isPrematureToolNarration(result.text)
+        ) {
+          prematureNudgeCount += 1;
+          this.log?.(
+            `[premature-stop-guard] nudging model to invoke tools (attempt=${prematureNudgeCount}) run=${run.runId}`,
+          );
+          ephemeralNudgeMessages = [
+            ...ephemeralNudgeMessages,
+            { role: 'assistant', content: result.text },
+            { role: 'user', content: PREMATURE_NARRATION_NUDGE },
+          ];
+          activeTurn.status = 'streaming';
+          continue;
+        }
+
+        // 本步已产出真实工具调用或最终完整答复：清空临时续推消息，正常落入会话历史
+        ephemeralNudgeMessages = [];
         if (result.text.length > 0 || toolCalls.length > 0) {
           session.history.push({
             role: 'assistant',

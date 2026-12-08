@@ -183,6 +183,8 @@ export interface LightHostOptions {
   getExtraTools?: () => import('./types').AgentTool[];
   /** 动态系统提示词提供器（如已启用 MCP 连接器能力目录） */
   getExtraSystemPrompt?: () => string;
+  /** 当轮激活个人技能的系统指令解析器（精简版，通过 system 角色临时注入） */
+  resolveActiveSkillDirective?: (slug: string) => string | null;
 }
 
 type Listener = (event: EngineEvent) => void;
@@ -209,12 +211,14 @@ export class LightHost {
   private readonly eventBuffer: EngineEvent[] = [];
   private extraToolsProvider: (() => import('./types').AgentTool[]) | null = null;
   private extraSystemPromptProvider: (() => string) | null = null;
+  private activeSkillDirectiveResolver: ((slug: string) => string | null) | null = null;
   private closed = false;
 
   constructor(options: LightHostOptions) {
     this.options = options;
     this.extraToolsProvider = options.getExtraTools ?? null;
     this.extraSystemPromptProvider = options.getExtraSystemPrompt ?? null;
+    this.activeSkillDirectiveResolver = options.resolveActiveSkillDirective ?? null;
     this.now = options.now ?? (() => Date.now());
     this.repo = new SessionRepo(options.dataFs, '/sessions', options.onWarn);
     this.agent = new Agent({
@@ -228,6 +232,7 @@ export class LightHost {
       ...(options.onLog ? { log: options.onLog } : {}),
       getExtraTools: () => this.extraToolsProvider?.() ?? [],
       getExtraSystemPrompt: () => this.extraSystemPromptProvider?.() ?? '',
+      resolveActiveSkillDirective: (slug) => this.activeSkillDirectiveResolver?.(slug) ?? null,
     });
     this.workspace = {
       id: LIGHT_WORKSPACE_ID,
@@ -274,6 +279,11 @@ export class LightHost {
   /** 动态更新系统提示词扩展提供器（同步已启用 MCP 能力目录） */
   setExtraSystemPromptProvider(provider: (() => string) | null): void {
     this.extraSystemPromptProvider = provider;
+  }
+
+  /** 动态更新当轮激活技能的系统指令解析器 */
+  setActiveSkillDirectiveResolver(resolver: ((slug: string) => string | null) | null): void {
+    this.activeSkillDirectiveResolver = resolver;
   }
 
   ready(): Promise<void> {

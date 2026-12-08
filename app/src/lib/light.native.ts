@@ -37,6 +37,7 @@ export async function createLightHost(
   extra?: {
     getExtraTools?: () => import('../engine/light/types').AgentTool[];
     getExtraSystemPrompt?: () => string;
+    resolveActiveSkillDirective?: (slug: string) => string | null;
   },
 ): Promise<LightHost> {
   const startedAt = Date.now();
@@ -80,6 +81,9 @@ export async function createLightHost(
     ...(extra?.getExtraTools ? { getExtraTools: extra.getExtraTools } : {}),
     ...(extra?.getExtraSystemPrompt
       ? { getExtraSystemPrompt: extra.getExtraSystemPrompt }
+      : {}),
+    ...(extra?.resolveActiveSkillDirective
+      ? { resolveActiveSkillDirective: extra.resolveActiveSkillDirective }
       : {}),
     hostName: 'Crabstack 快速模式（本机）',
     onWarn: (message) => console.warn('[light]', message),

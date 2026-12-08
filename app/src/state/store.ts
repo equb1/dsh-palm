@@ -231,8 +231,10 @@ import {
 } from '../lib/memoryStorage';
 import {
   BUILTIN_STARTER_SKILLS,
+  buildActiveSkillSystemDirective,
   buildInstalledSkillsSystemCatalog,
   buildSkillPrompt,
+  buildSkillWireTag,
   distillSkillFromSession,
   stripSkillPrefixFromText,
   type PersonalSkill,
@@ -2652,6 +2654,7 @@ export class Store {
       host = await createLightHost(setup, {
         getExtraTools: () => this.buildDynamicAgentTools(),
         getExtraSystemPrompt: () => this.buildDynamicSystemPrompt(),
+        resolveActiveSkillDirective: (slug) => this.resolveActiveSkillDirective(slug),
       });
       const localClient = new LocalEngineClient(host);
       client = localClient;
@@ -8713,6 +8716,14 @@ export class Store {
       .join('\n\n');
   }
 
+  private resolveActiveSkillDirective(slug: string): string | null {
+    const clean = slug.trim().toLowerCase();
+    if (!clean) return null;
+    const hit = this.state.skills.find((s) => s.slug.toLowerCase() === clean);
+    if (!hit) return null;
+    return buildActiveSkillSystemDirective(hit, this.state.mcpServers);
+  }
+
   /** 启动或 Vault 还原后并行加载 MEMORY.md、技能目录与 MCP 服务配置 */
   async loadAgentExtensions(): Promise<void> {
     try {
@@ -8882,16 +8893,22 @@ export class Store {
     if (this.state.mcpServers.length === 0) {
       await this.refreshMcpServers().catch(() => undefined);
     }
-    const { wireText, requiresLocal, missingMcp } = buildSkillPrompt(
-      skill,
-      userInput,
-      this.state.mcpServers,
-    );
+    const requiresLocal = skill.mode === 'local' || Boolean(skill.script?.trim());
+    // 手机快速模式下仅在用户消息附带 1 行极简标签（约 25 字），绝不把上万字 SKILL.md 塞进用户输入；
+    // 技能规范改由 LightAgent 按需通过当轮临时 system 消息精简注入；仅在必须路由至完整引擎/proot 时附带压缩版上下文。
+    const willRunInFull =
+      requiresLocal || (Boolean(this.state.currentId) && this.state.engine.mode === 'full');
+    const { wireText, missingMcp } = willRunInFull
+      ? buildSkillPrompt(skill, userInput, this.state.mcpServers)
+      : buildSkillWireTag(skill, userInput, this.state.mcpServers);
     if (missingMcp.length > 0) {
       showToast(
         `「${skill.title}」关联的 MCP（${missingMcp.join('、')}）未启用，可在设置 → 外部工具开启`,
         { title: 'MCP 未启用', tone: 'warn', durationMs: 3600 },
       );
+    }
+    if (!willRunInFull && this.state.engineKind === 'light') {
+      await this.ensureInProcessLightHostForExtensionTools();
     }
     if (!this.state.currentId) {
       return this.startWith(wireText, {
@@ -8934,6 +8951,9 @@ export class Store {
     if (this.lightHost && !this.lightDaemonWsUrl) {
       this.lightHost.setExtraToolsProvider(() => this.buildDynamicAgentTools());
       this.lightHost.setExtraSystemPromptProvider(() => this.buildDynamicSystemPrompt());
+      this.lightHost.setActiveSkillDirectiveResolver((slug) =>
+        this.resolveActiveSkillDirective(slug),
+      );
       return;
     }
     if (this.state.engineKind === 'light' && !this.state.busy) {
@@ -8969,6 +8989,9 @@ export class Store {
     if (this.lightHost && !this.lightDaemonWsUrl) {
       this.lightHost.setExtraToolsProvider(() => this.buildDynamicAgentTools());
       this.lightHost.setExtraSystemPromptProvider(() => this.buildDynamicSystemPrompt());
+      this.lightHost.setActiveSkillDirectiveResolver((slug) =>
+        this.resolveActiveSkillDirective(slug),
+      );
       return;
     }
     // 当前挂在 APK 内置 daemon 上（或尚未建进程内 LightHost）且用户已启用 MCP 工具或已安装自定义技能：立即热切至 OTA 进程内 LightHost

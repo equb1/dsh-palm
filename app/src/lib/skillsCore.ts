@@ -644,13 +644,47 @@ export function skillCapabilityBadges(
   return badges;
 }
 
-/** 移动端技能执行铁律（与 read_skill 和 buildSkillPrompt 共用，确保模型绝不偷懒退化为单次普通 web_search） */
+export const SKILL_COMPACT_MAX_CHARS = 3200;
+
+/**
+ * 智能压缩冗长 SKILL.md 正文（如 12k+ 字的参考表 / 桌面脚本安装说明），
+ * 保留核心目标、执行流程与输出结构，避免单次激活技能把上万字塞进上下文烧 Token。
+ */
+export function compactSkillInstructions(
+  raw: string,
+  maxChars = SKILL_COMPACT_MAX_CHARS,
+): { text: string; truncated: boolean } {
+  const normalized = String(raw ?? '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  if (normalized.length <= maxChars) {
+    return { text: normalized, truncated: false };
+  }
+  // 优先裁掉冗长的代码块样例（如长 bash/python 模板），保留核心章节结构与规则
+  const trimmedCode = normalized.replace(/```[\s\S]*?```/g, (block) =>
+    block.length > 420 ? '```text\n[长代码示例已精简，按需调用 read_skill({ full: true }) 查看]\n```' : block,
+  );
+  const candidate = trimmedCode.length <= maxChars ? trimmedCode : trimmedCode;
+  if (candidate.length <= maxChars) {
+    return { text: candidate, truncated: true };
+  }
+  const slice = candidate.slice(0, maxChars);
+  const lastBreak = Math.max(slice.lastIndexOf('\n## '), slice.lastIndexOf('\n\n'));
+  const cleanCut = lastBreak > maxChars * 0.65 ? slice.slice(0, lastBreak).trimEnd() : slice.trimEnd();
+  return {
+    text: `${cleanCut}\n\n[注：以上为精简核心规范（原文 ${normalized.length} 字），如需查阅完整对照表可调用 read_skill({ slug, full: true })]`,
+    truncated: true,
+  };
+}
+
+/** 移动端技能执行铁律（与 read_skill 和 buildActiveSkillSystemDirective 共用，确保模型绝不偷懒退化为单次普通 web_search） */
 export function buildSkillMobileExecutionRules(skillTitle: string): string {
   return [
     '## 移动端技能执行铁律（最高优先级，覆盖通用工具建议）',
     `1. 本次任务已激活技能「${skillTitle}」：必须**严格落实**技能规范中的核心方法论、多步执行流程与结构化输出格式（例如搜索类/多引擎技能必须执行多视角/多关键词检索如中英双语 + \`site:github.com\` 等专项查询、交叉核验来源并输出带来源链接与可信度标注的结构化汇总；**严禁偷懒只做 1 次普通 \`web_search\` 就草草回复**）。`,
     '2. 若技能文档提到电脑端本地脚本（如 `scripts/xxx.py`、`python`、`curl`）或直接抓搜索引擎 URL，在手机快速模式下请将技能策略无缝映射到手机可用工具（多轮精准 `web_search` + `web_fetch` 抓取真实目标页面 + 已启用的 DeepWiki / Context7 / 腾讯文档等 MCP 工具），完整达成技能目标，不要因缺本地脚本而跳过技能步骤。',
-    `3. 回答开头第一行请用简短引用块注明：\`> 已按技能「${skillTitle}」执行\`，让用户一眼确认技能已生效。`,
+    `3. **先直接调工具，绝不空口预告**：调用工具前不要输出“我先做多视角检索 / 我先去查一下”之类的过渡句，直接发起工具调用；拿到真实结果后的**最终答复**第一行再注明：\`> 已按技能「${skillTitle}」执行\`。`,
   ].join('\n');
 }
 
@@ -664,7 +698,7 @@ export function buildInstalledSkillsSystemCatalog(skills: PersonalSkill[]): stri
   const shown = custom.slice(0, 16);
   const lines: string[] = [
     '## 已安装的个人技能目录（按意图自动调用，无需用户每次手动点选）',
-    '用户已在本机安装了以下专用技能（若当前消息已带 `[dsh-skill:...]` 前缀则已直接注入规范；否则命中下方任一技能的适用场景时，请**先调用 `read_skill({ slug })` 读取完整规范并严格按其执行**，不要直接偷懒跳过）：',
+    '用户已在本机安装了以下专用技能（若本轮系统消息已直接注入某项技能规范则直接执行；否则命中下方任一技能的适用场景时，请**先调用 `read_skill({ slug })` 读取精简规范并严格按其执行**，不要直接偷懒跳过）：',
   ];
   for (const sk of shown) {
     const desc = sk.description.replace(/\s+/g, ' ').trim().slice(0, 96);
@@ -676,17 +710,10 @@ export function buildInstalledSkillsSystemCatalog(skills: PersonalSkill[]): stri
   return lines.join('\n');
 }
 
-/** 构造带技能上下文的发送文本（气泡层自动剥离前置指令，仅显示简洁触发内容） */
-export function buildSkillPrompt(
+function buildSkillMcpRuntimeHint(
   skill: PersonalSkill,
-  userInput: string,
   allServers: McpServerConfig[] = [],
-): { wireText: string; requiresLocal: boolean; displayText: string; missingMcp: string[] } {
-  const trimmedInput = userInput.trim();
-  const marker = `${SKILL_CONTEXT_MARKER_PREFIX}${skill.slug}:${skill.title}]`;
-  const scriptHint = skill.script?.trim()
-    ? `\n配套本地脚本路径：/root/work/${SKILLS_WORKSPACE_DIR}/${skill.slug}/run.py（可直接运行或按需修改）。`
-    : '';
+): { mcpHint: string; missing: string[] } {
   const { bound, missing } = resolveBoundMcpServers(skill, allServers);
   const activeServers = allServers.filter((srv) => srv.enabled && srv.tools.length > 0);
   const mergedMcpServers: McpServerConfig[] = [];
@@ -725,12 +752,76 @@ export function buildSkillPrompt(
               ]),
         ].join('\n')
       : '';
+  return { mcpHint, missing };
+}
+
+/**
+ * 手机快速模式专用：仅在用户消息附带极简 1 行技能标记（约 25 字，绝不把整篇 SKILL.md 塞进用户输入！）。
+ * `LightAgent` 发给模型前会剥离此标记还原纯用户输入，并把精简后的技能规范作为当轮临时 `system` 消息注入。
+ */
+export function buildSkillWireTag(
+  skill: PersonalSkill,
+  userInput: string,
+  allServers: McpServerConfig[] = [],
+): { wireText: string; requiresLocal: boolean; displayText: string; missingMcp: string[] } {
+  const trimmedInput = userInput.trim();
+  const marker = `${SKILL_CONTEXT_MARKER_PREFIX}${skill.slug}:${skill.title}]`;
+  const { missing } = resolveBoundMcpServers(skill, allServers);
+  const actualInput = trimmedInput || `请按照「${skill.title}」技能说明直接开始或询问我所需材料。`;
+  return {
+    wireText: `${marker}\n${actualInput}`,
+    requiresLocal: skill.mode === 'local' || Boolean(skill.script?.trim()),
+    displayText: trimmedInput ? `[技能：${skill.title}] ${trimmedInput}` : `[技能：${skill.title}]`,
+    missingMcp: missing,
+  };
+}
+
+/**
+ * 为 `LightAgent` 生成当轮临时 `system` 技能指令（不写入 `user` 历史，经过智能压缩控制 Token 体积）。
+ */
+export function buildActiveSkillSystemDirective(
+  skill: PersonalSkill,
+  allServers: McpServerConfig[] = [],
+): string {
+  const compacted = compactSkillInstructions(skill.instructions);
+  const scriptHint = skill.script?.trim()
+    ? `\n配套本地脚本路径：/root/work/${SKILLS_WORKSPACE_DIR}/${skill.slug}/run.py（可直接运行或按需修改）。`
+    : '';
+  const { mcpHint } = buildSkillMcpRuntimeHint(skill, allServers);
+  return [
+    `# 本轮已激活个人技能：${skill.title} (\`${skill.slug}\`)`,
+    '',
+    '## 核心技能规范',
+    compacted.text,
+    scriptHint,
+    '',
+    buildSkillMobileExecutionRules(skill.title),
+    mcpHint,
+  ]
+    .filter((line) => line !== undefined && line !== '')
+    .join('\n')
+    .trim();
+}
+
+/** 构造带技能上下文的发送文本（完整模式 / proot 兜底用，正文自动压缩防止撑爆用户输入 Token） */
+export function buildSkillPrompt(
+  skill: PersonalSkill,
+  userInput: string,
+  allServers: McpServerConfig[] = [],
+): { wireText: string; requiresLocal: boolean; displayText: string; missingMcp: string[] } {
+  const trimmedInput = userInput.trim();
+  const marker = `${SKILL_CONTEXT_MARKER_PREFIX}${skill.slug}:${skill.title}]`;
+  const scriptHint = skill.script?.trim()
+    ? `\n配套本地脚本路径：/root/work/${SKILLS_WORKSPACE_DIR}/${skill.slug}/run.py（可直接运行或按需修改）。`
+    : '';
+  const { mcpHint, missing } = buildSkillMcpRuntimeHint(skill, allServers);
+  const compacted = compactSkillInstructions(skill.instructions);
   const body = [
     marker,
-    `请严格启用个人技能「${skill.title}」处理本次请求。`,
+    `请严格启用个人技能「${skill.title}」处理本次请求（完整规范位于 /root/work/${SKILLS_WORKSPACE_DIR}/${skill.slug}/SKILL.md）。`,
     '',
     '## 技能规范',
-    skill.instructions.trim(),
+    compacted.text,
     scriptHint,
     '',
     buildSkillMobileExecutionRules(skill.title),
@@ -749,22 +840,34 @@ export function buildSkillPrompt(
   };
 }
 
-/** 从带技能前缀的文本中提取简洁展示文本（不暴露冗长 SKILL.md 正文） */
+/**
+ * 从带技能前缀的文本中提取简洁展示文本与纯用户输入：
+ * 同时兼容新版极简 1 行标记 `[dsh-skill:slug:title]\n<userText>` 与旧版 `SKILL_USER_DELIMITER` 格式。
+ */
 export function stripSkillPrefixFromText(
   raw: string,
 ): { slug: string; title: string; userText: string; displayText: string } | null {
   const headerMatch = /\[dsh-skill:([a-z0-9_-]+):([^\]]+)\]/i.exec(raw);
   if (!headerMatch) return null;
-  const delimIdx = raw.indexOf(SKILL_USER_DELIMITER);
-  if (delimIdx < 0) return null;
   const slug = headerMatch[1] ?? '';
   const title = headerMatch[2] ?? slug;
-  const userText = raw.slice(delimIdx + SKILL_USER_DELIMITER.length).trim();
+  const delimIdx = raw.indexOf(SKILL_USER_DELIMITER);
+  if (delimIdx >= 0) {
+    const userText = raw.slice(delimIdx + SKILL_USER_DELIMITER.length).trim();
+    return {
+      slug,
+      title,
+      userText,
+      displayText: userText ? `[技能：${title}] ${userText}` : `[技能：${title}]`,
+    };
+  }
+  // 新版轻量 1 行标记：`[dsh-skill:slug:title]\n<纯用户输入>`
+  const afterMarker = raw.slice(headerMatch.index + headerMatch[0].length).replace(/^\r?\n/, '').trim();
   return {
     slug,
     title,
-    userText,
-    displayText: userText ? `[技能：${title}] ${userText}` : `[技能：${title}]`,
+    userText: afterMarker,
+    displayText: afterMarker ? `[技能：${title}] ${afterMarker}` : `[技能：${title}]`,
   };
 }
 
