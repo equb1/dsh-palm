@@ -36,6 +36,12 @@ export interface PersonalSkill {
   script?: string;
   /** 可选：WorkBuddy 风格绑定的外部 MCP 服务（填服务 id 或名称） */
   allowedMcpServers?: string[];
+  /** 是否需要用户配置外部 API Key / Token 授权 */
+  requiresApiKey?: boolean;
+  /** 官方授权 / 获取 Token 页面链接（如 OpenClaw metadata.tokenUrl） */
+  tokenUrl?: string;
+  /** 对应的环境变量/令牌名（如 TENCENT_DOCS_TOKEN） */
+  primaryEnv?: string;
   keywords?: string[];
   pinnedHome?: boolean;
   builtin?: boolean;
@@ -219,6 +225,9 @@ export function serializeSkillMarkdown(skill: PersonalSkill): string {
     ...(skill.allowedMcpServers && skill.allowedMcpServers.length > 0
       ? [`allowedMcpServers: [${skill.allowedMcpServers.map((s) => `"${esc(s)}"`).join(', ')}]`]
       : []),
+    ...(skill.requiresApiKey ? ['requiresApiKey: true'] : []),
+    ...(skill.tokenUrl ? [`tokenUrl: "${esc(skill.tokenUrl)}"`] : []),
+    ...(skill.primaryEnv ? [`primaryEnv: "${esc(skill.primaryEnv)}"`] : []),
     `updatedAt: ${Number.isFinite(skill.updatedAt) ? skill.updatedAt : Date.now()}`,
     '---',
     '',
@@ -245,6 +254,9 @@ export function parseSkillMarkdown(
   let pinnedHome = false;
   let keywords: string[] = [];
   let allowedMcpServers: string[] = [];
+  let requiresApiKey = false;
+  let tokenUrl: string | undefined;
+  let primaryEnv: string | undefined;
   let updatedAt = options.updatedAt ?? Date.now();
   let body = raw;
 
@@ -283,6 +295,32 @@ export function parseSkillMarkdown(
         keywords = parseArray(val);
       } else if (key === 'allowedMcpServers' || key === 'allowed-tools') {
         allowedMcpServers = parseArray(val);
+      } else if (key === 'requiresApiKey' || key === 'requires_api_key') {
+        requiresApiKey = unquote(val) === 'true';
+      } else if (key === 'tokenUrl' || key === 'token_url') {
+        const cleanUrl = unquote(val);
+        if (/^https?:\/\//i.test(cleanUrl)) tokenUrl = cleanUrl;
+      } else if (key === 'primaryEnv' || key === 'primary_env') {
+        const env = unquote(val);
+        if (env) primaryEnv = env;
+      } else if (key === 'metadata' && val.startsWith('{')) {
+        try {
+          const metaObj = JSON.parse(val) as Record<string, unknown>;
+          const oc =
+            metaObj.openclaw && typeof metaObj.openclaw === 'object'
+              ? (metaObj.openclaw as Record<string, unknown>)
+              : metaObj;
+          if (typeof oc.tokenUrl === 'string' && /^https?:\/\//i.test(oc.tokenUrl.trim())) {
+            tokenUrl = oc.tokenUrl.trim();
+            requiresApiKey = true;
+          }
+          if (typeof oc.primaryEnv === 'string' && oc.primaryEnv.trim()) {
+            primaryEnv = oc.primaryEnv.trim();
+            requiresApiKey = true;
+          }
+        } catch {
+          // 忽略非标准 JSON metadata
+        }
       }
     }
   } else {
@@ -304,6 +342,9 @@ export function parseSkillMarkdown(
     ...(category ? { category } : {}),
     ...(script ? { script } : {}),
     ...(allowedMcpServers.length > 0 ? { allowedMcpServers } : {}),
+    ...(requiresApiKey ? { requiresApiKey: true } : {}),
+    ...(tokenUrl ? { tokenUrl } : {}),
+    ...(primaryEnv ? { primaryEnv } : {}),
     ...(keywords.length > 0 ? { keywords } : {}),
     pinnedHome,
     ...(options.builtin ? { builtin: true } : {}),
@@ -506,6 +547,9 @@ export function skillCapabilityBadges(
   }
   if (hasWriteTools) {
     badges.push({ label: '写操作需审批', tone: 'gold' });
+  }
+  if (skill.requiresApiKey) {
+    badges.push({ label: '需 API Key/Token', tone: 'gold' });
   }
   if (badges.length === 0) {
     badges.push({ label: '纯提示词', tone: 'neutral' });

@@ -339,6 +339,7 @@ export function SkillsScreen({ onClose }: { onClose: () => void }): React.ReactE
           description: item.description,
           category: item.category,
           tags: item.tags,
+          requiresApiKey: item.requiresApiKey,
         },
       });
       setDetailPreviewMd(fetched.markdown);
@@ -363,6 +364,7 @@ export function SkillsScreen({ onClose }: { onClose: () => void }): React.ReactE
               description: detailMarketSkill.description,
               category: detailMarketSkill.category,
               tags: detailMarketSkill.tags,
+              requiresApiKey: detailMarketSkill.requiresApiKey,
             },
           })
         ).skill;
@@ -474,15 +476,20 @@ export function SkillsScreen({ onClose }: { onClose: () => void }): React.ReactE
       ) : null}
 
       <SmoothKeyboardAvoid style={styles.body}>
-        <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
-          {notice ? (
-            <View style={styles.noticeBox}>
-              <Text style={styles.noticeText}>{notice}</Text>
-            </View>
-          ) : null}
+        {pageMode === 'hub' ? (
+          <ScrollView
+            stickyHeaderIndices={[1]}
+            contentContainerStyle={styles.scrollHub}
+            keyboardShouldPersistTaps="handled"
+          >
+            {/* Child 0: 顶部区（通知、我的技能入口、横滑精选、AI/GitHub 快捷操作） */}
+            <View style={styles.topGroup}>
+              {notice ? (
+                <View style={styles.noticeBox}>
+                  <Text style={styles.noticeText}>{notice}</Text>
+                </View>
+              ) : null}
 
-          {pageMode === 'hub' ? (
-            <>
               {/* WorkBuddy 截图 3 顶部入口：+ 我的技能 */}
               <Pressable
                 accessibilityRole="button"
@@ -572,8 +579,10 @@ export function SkillsScreen({ onClose }: { onClose: () => void }): React.ReactE
                   <Text style={styles.quickActionText}>GitHub 链接直装</Text>
                 </Pressable>
               </View>
+            </View>
 
-              {/* 推荐 | SkillHub 切换（接入真实在线 SkillHub 市场） */}
+            {/* Child 1: 吸顶区（推荐 | SkillHub 主切换 + 下方分类子 Tab 整体吸顶） */}
+            <View style={styles.stickyTabsWrap}>
               <View style={styles.sectionTabs}>
                 {([
                   { id: 'recommended' as const, label: '推荐' },
@@ -649,8 +658,10 @@ export function SkillsScreen({ onClose }: { onClose: () => void }): React.ReactE
                       );
                     })}
               </ScrollView>
+            </View>
 
-              {/* 技能卡片列表（本地推荐 vs 实时在线 SkillHub 市场） */}
+            {/* Child 2: 技能卡片列表区（本地推荐 vs 实时在线 SkillHub 市场） */}
+            <View style={styles.listSection}>
               {hubSection === 'skillhub' ? (
                 <View style={styles.listCol}>
                   {/* 引用源声明栏 */}
@@ -883,9 +894,15 @@ export function SkillsScreen({ onClose }: { onClose: () => void }): React.ReactE
                 )}
               </View>
               )}
-            </>
-          ) : (
-            <>
+            </View>
+          </ScrollView>
+        ) : (
+          <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
+            {notice ? (
+              <View style={styles.noticeBox}>
+                <Text style={styles.noticeText}>{notice}</Text>
+              </View>
+            ) : null}
               {/* 我的技能视图：新建 / 沉淀 / 编辑器 / 个人列表 */}
               {editor ? (
                 <View style={styles.card}>
@@ -1117,6 +1134,20 @@ export function SkillsScreen({ onClose }: { onClose: () => void }): React.ReactE
                         >
                           <Text style={[styles.actionBtnText, { color: palette.blue }]}>去使用</Text>
                         </Pressable>
+                        {skill.tokenUrl ? (
+                          <Pressable
+                            accessibilityRole="link"
+                            onPress={() => {
+                              hapticTap();
+                              store.openInAppBrowser(skill.tokenUrl!);
+                            }}
+                            style={[styles.actionBtn, { backgroundColor: palette.warnSoft }]}
+                          >
+                            <Text style={[styles.actionBtnText, { color: palette.warn }]}>
+                              获取 Token
+                            </Text>
+                          </Pressable>
+                        ) : null}
                         <Pressable
                           accessibilityRole="button"
                           onPress={() => void store.toggleSkillPinnedHome(skill.slug)}
@@ -1147,9 +1178,8 @@ export function SkillsScreen({ onClose }: { onClose: () => void }): React.ReactE
                   );
                 })}
               </View>
-            </>
-          )}
-        </ScrollView>
+          </ScrollView>
+        )}
       </SmoothKeyboardAvoid>
 
       {/* SkillHub 技能详情预览与安装抽屉 */}
@@ -1232,18 +1262,34 @@ export function SkillsScreen({ onClose }: { onClose: () => void }): React.ReactE
                   {mcpReq.usesMcp ? '技能 × MCP 联动说明' : '授权提示'}
                 </Text>
                 <Text style={styles.mcpNoticeText}>{mcpReq.summary}</Text>
-                {mcpReq.usesMcp ? (
-                  <Pressable
-                    onPress={() => {
-                      hapticTap();
-                      setDetailMarketSkill(null);
-                      store.openSettingsPage('mcp');
-                    }}
-                    style={styles.mcpNoticeLink}
-                  >
-                    <Text style={styles.sourceLinkText}>前往「连接器与 MCP」查看/配置 Token ›</Text>
-                  </Pressable>
-                ) : null}
+                <View style={styles.mcpNoticeBtnRow}>
+                  {mcpReq.tokenUrl ? (
+                    <Pressable
+                      accessibilityRole="link"
+                      onPress={() => {
+                        hapticTap();
+                        const target = mcpReq.tokenUrl!;
+                        setDetailMarketSkill(null);
+                        store.openInAppBrowser(target);
+                      }}
+                      style={styles.authActionBtn}
+                    >
+                      <Text style={styles.authActionText}>应用内打开官方授权页获取 Token</Text>
+                    </Pressable>
+                  ) : null}
+                  {mcpReq.usesMcp ? (
+                    <Pressable
+                      onPress={() => {
+                        hapticTap();
+                        setDetailMarketSkill(null);
+                        store.openSettingsPage('mcp');
+                      }}
+                      style={styles.mcpNoticeLink}
+                    >
+                      <Text style={styles.sourceLinkText}>前往「连接器与 MCP」配置 ›</Text>
+                    </Pressable>
+                  ) : null}
+                </View>
               </View>
             ) : null}
 
@@ -1770,7 +1816,27 @@ const createStyles = (t: Theme) =>
     },
     mcpNoticeTitle: { fontSize: 12, fontWeight: '700', color: t.palette.warn },
     mcpNoticeText: { fontSize: 12, lineHeight: 17.5, color: t.palette.text },
-    mcpNoticeLink: { alignSelf: 'flex-start', paddingTop: 2 },
+    mcpNoticeBtnRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, paddingTop: 4 },
+    authActionBtn: {
+      paddingHorizontal: 10,
+      paddingVertical: 6,
+      borderRadius: radius.pill,
+      backgroundColor: t.palette.blue,
+    },
+    authActionText: { fontSize: 11.5, fontWeight: '700', color: '#fff' },
+    mcpNoticeLink: { alignSelf: 'flex-start', paddingVertical: 4 },
+    scrollHub: { paddingBottom: 40 },
+    topGroup: { paddingHorizontal: space.md, paddingTop: space.md, paddingBottom: 8, gap: 12 },
+    stickyTabsWrap: {
+      backgroundColor: t.palette.bg,
+      paddingHorizontal: space.md,
+      paddingTop: 8,
+      paddingBottom: 10,
+      gap: 10,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: t.palette.border,
+    },
+    listSection: { paddingHorizontal: space.md, paddingTop: 10 },
     installedActionRow: { flexDirection: 'row', gap: 8 },
     installedSubBtn: {
       flex: 1,

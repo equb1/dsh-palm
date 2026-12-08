@@ -220,6 +220,8 @@ export interface McpMarketItem {
   url: string;
   requiresAuth: boolean;
   tokenHint?: string;
+  /** 官方授权 / 获取 Token 的网页地址（应用内一键打开） */
+  tokenUrl?: string;
   iconUrl?: string;
   /** 多源 PNG 图标兜底链（Android Fresco 遇失败自动顺延下一候选） */
   iconUrls?: string[];
@@ -329,6 +331,31 @@ export const CURATED_MCP_CONNECTORS: readonly McpMarketItem[] = [
     source: 'curated',
   },
   {
+    id: 'curated-tencent-docs',
+    name: '腾讯文档',
+    description: '连接腾讯文档官方 MCP，直接创建、搜索、阅读与编辑在线文档、表格、幻灯片与收集表。',
+    category: '办公协同',
+    mobileCompat: 'needs-config',
+    transport: 'streamable-http',
+    url: 'https://docs.qq.com/openapi/mcp',
+    requiresAuth: true,
+    tokenUrl: 'https://docs.qq.com/scenario/open-claw.html?nlc=1',
+    tokenHint: '点击上方「去官方授权页获取 Token」登录后复制粘贴',
+    iconUrl: 'https://api.faviconkit.com/docs.qq.com/128',
+    iconUrls: [
+      'https://api.faviconkit.com/docs.qq.com/128',
+      'https://www.google.com/s2/favicons?domain=docs.qq.com&sz=128',
+      'https://docs.qq.com/apple-touch-icon.png',
+    ],
+    websiteUrl: 'https://docs.qq.com/home',
+    sourceLabel: '腾讯文档官方 MCP',
+    sourceUrl: 'https://docs.qq.com/scenario/open-claw.html?nlc=1',
+    permissionNote: 'Token 仅加密保存在手机安全区；只读查询自动执行，新建/修改文档将弹窗确认。',
+    badgeTone: 'blue',
+    iconGlyph: '腾',
+    source: 'curated',
+  },
+  {
     id: 'curated-feishu',
     name: '飞书 / Lark 协作',
     description: '连接你的飞书 MCP 网关，读写云文档、多维表格、日程与群消息，适合移动办公。',
@@ -337,6 +364,7 @@ export const CURATED_MCP_CONNECTORS: readonly McpMarketItem[] = [
     transport: 'streamable-http',
     url: '',
     requiresAuth: true,
+    tokenUrl: 'https://open.feishu.cn/app',
     tokenHint: '飞书 MCP 服务地址 + Bearer Token / User Access Token',
     iconUrl: 'https://api.faviconkit.com/feishu.cn/128',
     iconUrls: [
@@ -361,6 +389,7 @@ export const CURATED_MCP_CONNECTORS: readonly McpMarketItem[] = [
     transport: 'streamable-http',
     url: 'https://mcp.notion.com/mcp',
     requiresAuth: true,
+    tokenUrl: 'https://www.notion.so/my-integrations',
     tokenHint: 'Notion Integration Token (ntn_...)',
     iconUrl: 'https://api.faviconkit.com/notion.so/128',
     iconUrls: [
@@ -385,6 +414,7 @@ export const CURATED_MCP_CONNECTORS: readonly McpMarketItem[] = [
     transport: 'streamable-http',
     url: 'https://api.githubcopilot.com/mcp/',
     requiresAuth: true,
+    tokenUrl: 'https://github.com/settings/tokens',
     tokenHint: 'GitHub Personal Access Token (ghp_... / github_pat_...)',
     iconUrl: 'https://github.com/github.png?size=96',
     iconUrls: [
@@ -409,6 +439,7 @@ export const CURATED_MCP_CONNECTORS: readonly McpMarketItem[] = [
     transport: 'streamable-http',
     url: 'https://mcp.linear.app/mcp',
     requiresAuth: true,
+    tokenUrl: 'https://linear.app/settings/api',
     tokenHint: 'Linear Personal API Key (lin_api_...)',
     iconUrl: 'https://github.com/linear.png?size=96',
     iconUrls: [
@@ -433,6 +464,7 @@ export const CURATED_MCP_CONNECTORS: readonly McpMarketItem[] = [
     transport: 'streamable-http',
     url: 'https://mcp.sentry.dev/mcp',
     requiresAuth: true,
+    tokenUrl: 'https://sentry.io/settings/account/api/auth-tokens/',
     tokenHint: 'Sentry Auth Token',
     iconUrl: 'https://github.com/getsentry.png?size=96',
     iconUrls: [
@@ -457,6 +489,7 @@ export const CURATED_MCP_CONNECTORS: readonly McpMarketItem[] = [
     transport: 'streamable-http',
     url: 'https://mcp.supabase.com/mcp',
     requiresAuth: true,
+    tokenUrl: 'https://supabase.com/dashboard/account/tokens',
     tokenHint: 'Supabase Personal Access Token (sbp_...)',
     iconUrl: 'https://github.com/supabase.png?size=96',
     iconUrls: [
@@ -481,6 +514,7 @@ export const CURATED_MCP_CONNECTORS: readonly McpMarketItem[] = [
     transport: 'streamable-http',
     url: 'https://mcp.figma.com/mcp',
     requiresAuth: true,
+    tokenUrl: 'https://www.figma.com/developers/api#access-tokens',
     tokenHint: 'Figma Personal Access Token',
     iconUrl: 'https://github.com/figma.png?size=96',
     iconUrls: [
@@ -505,6 +539,7 @@ export const CURATED_MCP_CONNECTORS: readonly McpMarketItem[] = [
     transport: 'sse',
     url: 'http://homeassistant.local:8123/mcp_server/sse',
     requiresAuth: true,
+    tokenUrl: 'https://www.home-assistant.io/docs/authentication/#your-account-profile',
     tokenHint: 'Home Assistant 长期访问令牌（Long-Lived Access Token）',
     iconUrl: 'https://github.com/home-assistant.png?size=96',
     iconUrls: [
@@ -717,10 +752,43 @@ export async function searchSkillHub(
   return res.items;
 }
 
+/** 根据远程 MCP 端点 URL 自动匹配已知官方授权 / Token 获取页（兼容 AI 自动添加的 MCP） */
+export function findMcpAuthGuideByUrl(
+  rawUrl: string,
+): { label: string; tokenUrl: string } | null {
+  const lower = String(rawUrl ?? '').toLowerCase();
+  if (!lower) return null;
+  if (lower.includes('docs.qq.com')) {
+    return {
+      label: '腾讯文档官方授权页',
+      tokenUrl: 'https://docs.qq.com/scenario/open-claw.html?nlc=1',
+    };
+  }
+  for (const item of CURATED_MCP_CONNECTORS) {
+    if (!item.tokenUrl) continue;
+    try {
+      if (item.url) {
+        const host = new URL(item.url).hostname.toLowerCase();
+        if (host && lower.includes(host)) {
+          return { label: `${item.name} 授权页`, tokenUrl: item.tokenUrl };
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+  if (lower.includes('feishu.cn') || lower.includes('larksuite.com')) {
+    return { label: '飞书开放平台', tokenUrl: 'https://open.feishu.cn/app' };
+  }
+  return null;
+}
+
 export interface SkillMcpRequirement {
   usesMcp: boolean;
   requiresAuth: boolean;
   endpoints: string[];
+  tokenUrl?: string;
+  primaryEnv?: string;
   summary?: string;
 }
 
@@ -732,8 +800,8 @@ export function stripSkillFrontmatter(markdown: string): string {
 }
 
 /**
- * 识别 Skill 的 SKILL.md 是否依赖外部 MCP 连接器或需要 Token/API Key：
- * - 让用户在安装前就清楚「Skill 负责步骤编排，MCP 负责调用外部账号接口」，避免使用时突然被要求配 Token 感到困惑。
+ * 识别 Skill 的 SKILL.md 是否依赖外部 MCP 连接器、API Key 及官方授权页（含 OpenClaw metadata.tokenUrl）：
+ * - 让用户在安装前就能看到是否需要 API Key/Token，并可一键在 App 内打开官方授权页获取。
  */
 export function detectSkillMcpRequirement(
   markdown: string,
@@ -750,6 +818,27 @@ export function detectSkillMcpRequirement(
     if (valid && !endpoints.includes(valid)) endpoints.push(valid);
   }
 
+  // 解析 frontmatter 中的 metadata.openclaw.tokenUrl / primaryEnv
+  let tokenUrl: string | undefined;
+  let primaryEnv: string | undefined;
+  const parsed = parseSkillMarkdown('_probe', raw);
+  if (parsed?.tokenUrl) tokenUrl = parsed.tokenUrl;
+  if (parsed?.primaryEnv) primaryEnv = parsed.primaryEnv;
+
+  if (!tokenUrl) {
+    const authLinkMatch =
+      /https?:\/\/[^\s"'`<>)\]]*(?:open-claw|oauth|token|api[-_]?key|integrations)[^\s"'`<>)\]]*/i.exec(
+        raw,
+      );
+    if (authLinkMatch?.[0]) {
+      const cleaned = authLinkMatch[0].replace(/[.,;。，；]+$/, '');
+      if (validateMcpUrl(cleaned)) tokenUrl = cleaned;
+    }
+  }
+  if (!tokenUrl && endpoints[0]) {
+    tokenUrl = findMcpAuthGuideByUrl(endpoints[0])?.tokenUrl;
+  }
+
   const usesMcp =
     endpoints.length > 0 ||
     /\bmcpServers\b|\bmcp__|\bstreamable[-_ ]?http\b|mcp\s*(?:服务|连接器|server|端点|endpoint|工具)/i.test(
@@ -757,6 +846,9 @@ export function detectSkillMcpRequirement(
     );
   const requiresAuth =
     Boolean(meta?.requiresApiKey) ||
+    Boolean(parsed?.requiresApiKey) ||
+    Boolean(tokenUrl) ||
+    Boolean(primaryEnv) ||
     /(?:bearer\s+token|api[_ -]?key|access[_ -]?token|authorization|令牌|密钥|授权\s*token)/i.test(
       raw,
     );
@@ -766,18 +858,28 @@ export function detectSkillMcpRequirement(
   }
 
   const endpointPart = endpoints[0] ? `（检测到端点 ${endpoints[0]}）` : '';
+  const envPart = primaryEnv ? `（令牌字段：${primaryEnv}）` : '';
   const summary = usesMcp
-    ? `该技能需要联动外部 MCP 连接器${endpointPart}${requiresAuth ? '，且需配置对应服务的 Token/授权' : ''}。Skill 负责指导 AI 执行步骤，MCP 负责读写你在该平台的真实数据。`
-    : '该技能可能需要配置对应服务的 API Key / 授权 Token 才能完整运行。';
+    ? `该技能需要联动外部 MCP 连接器${endpointPart}${requiresAuth ? `，且需要配置授权 Token${envPart}` : ''}。Skill 负责指导 AI 执行步骤，MCP 负责读写你在该平台的真实数据。`
+    : `该技能需要配置对应服务的 API Key / 授权 Token${envPart}才能完整运行。`;
 
-  return { usesMcp, requiresAuth, endpoints, summary };
+  return {
+    usesMcp,
+    requiresAuth,
+    endpoints,
+    ...(tokenUrl ? { tokenUrl } : {}),
+    ...(primaryEnv ? { primaryEnv } : {}),
+    summary,
+  };
 }
 
-/** 从 SkillHub 免解压直拉 SKILL.md 并转为本地 PersonalSkill */
+/** 从 SkillHub 免解压直拉 SKILL.md 并转为本地 PersonalSkill（完整保留 requiresApiKey / tokenUrl / primaryEnv） */
 export async function fetchSkillHubSkill(
   slug: string,
   options: {
-    fallbackMeta?: Partial<Pick<SkillMarketItem, 'name' | 'description' | 'category' | 'tags'>>;
+    fallbackMeta?: Partial<
+      Pick<SkillMarketItem, 'name' | 'description' | 'category' | 'tags' | 'requiresApiKey'>
+    >;
     fetchImpl?: typeof fetch;
     baseUrl?: string;
   } = {},
@@ -797,6 +899,10 @@ export async function fetchSkillHubSkill(
   const parsed = parseSkillMarkdown(normalizedSlug, res.text, { updatedAt: Date.now() });
   if (!parsed) throw new Error(`技能「${safeSlug}」内容为空`);
 
+  const req = detectSkillMcpRequirement(res.text, {
+    requiresApiKey: options.fallbackMeta?.requiresApiKey,
+  });
+
   const skill: PersonalSkill = {
     ...parsed,
     title:
@@ -811,6 +917,9 @@ export async function fetchSkillHubSkill(
     ...(options.fallbackMeta?.tags?.length && !parsed.keywords?.length
       ? { keywords: options.fallbackMeta.tags }
       : {}),
+    ...(req.requiresAuth || options.fallbackMeta?.requiresApiKey ? { requiresApiKey: true } : {}),
+    ...(req.tokenUrl && !parsed.tokenUrl ? { tokenUrl: req.tokenUrl } : {}),
+    ...(req.primaryEnv && !parsed.primaryEnv ? { primaryEnv: req.primaryEnv } : {}),
     builtin: false,
     updatedAt: Date.now(),
   };

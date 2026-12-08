@@ -21,6 +21,7 @@ import {
 import {
   CURATED_MCP_CONNECTORS,
   fetchOfficialMcpRegistry,
+  findMcpAuthGuideByUrl,
   MCP_REGISTRY_TOPICS,
   OFFICIAL_MCP_REGISTRY_SITE_URL,
   type McpMarketItem,
@@ -501,61 +502,66 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
       </View>
 
       <SmoothKeyboardAvoid style={styles.body}>
-        <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
-          {searchOpen && pageMode === 'market' ? (
-            <View style={styles.searchBar}>
-              <BrandIcon name="search" size={16} color={palette.textFaint} />
-              <TextInput
-                style={styles.searchInput}
-                value={query}
-                onChangeText={setQuery}
-                placeholder={
-                  marketTab === 'registry'
-                    ? '搜索官方 MCP 市场（英文关键词效果最佳，如 github / docs / search）…'
-                    : '搜索推荐连接器…'
-                }
-                placeholderTextColor={palette.textFaint}
-                autoCapitalize="none"
-                autoCorrect={false}
-                autoFocus
-              />
-              {query ? (
-                <Pressable onPress={() => setQuery('')}>
-                  <BrandIcon name="close" size={15} color={palette.textFaint} />
-                </Pressable>
+        {pageMode === 'market' ? (
+          <ScrollView
+            stickyHeaderIndices={[1]}
+            contentContainerStyle={styles.scrollMarket}
+            keyboardShouldPersistTaps="handled"
+          >
+            {/* Child 0: 顶部区（搜索栏、提示、预算预警、我的连接、AI 接入横幅） */}
+            <View style={styles.topGroup}>
+              {searchOpen ? (
+                <View style={styles.searchBar}>
+                  <BrandIcon name="search" size={16} color={palette.textFaint} />
+                  <TextInput
+                    style={styles.searchInput}
+                    value={query}
+                    onChangeText={setQuery}
+                    placeholder={
+                      marketTab === 'registry'
+                        ? '搜索官方 MCP 市场（英文关键词效果最佳，如 github / docs / search）…'
+                        : '搜索推荐连接器…'
+                    }
+                    placeholderTextColor={palette.textFaint}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    autoFocus
+                  />
+                  {query ? (
+                    <Pressable onPress={() => setQuery('')}>
+                      <BrandIcon name="close" size={15} color={palette.textFaint} />
+                    </Pressable>
+                  ) : null}
+                </View>
               ) : null}
-            </View>
-          ) : null}
 
-          {notice ? (
-            <View style={styles.noticeBox}>
-              <Text style={styles.noticeText}>{notice}</Text>
-            </View>
-          ) : null}
+              {notice ? (
+                <View style={styles.noticeBox}>
+                  <Text style={styles.noticeText}>{notice}</Text>
+                </View>
+              ) : null}
 
-          {budget.hint ? (
-            <View
-              style={[
-                styles.budgetWarnBox,
-                budget.level === 'over-limit' && {
-                  backgroundColor: palette.dangerSoft,
-                  borderColor: palette.danger,
-                },
-              ]}
-            >
-              <Text
-                style={[
-                  styles.budgetWarnText,
-                  budget.level === 'over-limit' && { color: palette.danger },
-                ]}
-              >
-                {budget.hint}
-              </Text>
-            </View>
-          ) : null}
+              {budget.hint ? (
+                <View
+                  style={[
+                    styles.budgetWarnBox,
+                    budget.level === 'over-limit' && {
+                      backgroundColor: palette.dangerSoft,
+                      borderColor: palette.danger,
+                    },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.budgetWarnText,
+                      budget.level === 'over-limit' && { color: palette.danger },
+                    ]}
+                  >
+                    {budget.hint}
+                  </Text>
+                </View>
+              ) : null}
 
-          {pageMode === 'market' ? (
-            <>
               {/* 顶部「我的连接」入口卡（对标 WorkBuddy 管理技能页顶部） */}
               <Pressable
                 accessibilityRole="button"
@@ -594,8 +600,10 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
                 </View>
                 <Text style={[styles.chevronText, { color: palette.blue }]}>›</Text>
               </Pressable>
+            </View>
 
-              {/* 市场分段标签 */}
+            {/* Child 1: 吸顶区（推荐连接器 | MCP 市场 | 手动接入 + 热门话题子 Tab 整体吸顶） */}
+            <View style={styles.stickyTabsWrap}>
               <View style={styles.tabRow}>
                 {(
                   [
@@ -623,6 +631,37 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
                   );
                 })}
               </View>
+
+              {marketTab === 'registry' ? (
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.topicRow}
+                >
+                  {MCP_REGISTRY_TOPICS.map((topic) => {
+                    const active = !query.trim() && registryTopic === topic.id;
+                    return (
+                      <Pressable
+                        key={`topic-${topic.id || 'all'}`}
+                        onPress={() => {
+                          hapticTap();
+                          if (query.trim()) setQuery('');
+                          setRegistryTopic(topic.id);
+                        }}
+                        style={[styles.topicPill, active && styles.topicPillActive]}
+                      >
+                        <Text style={[styles.topicText, active && styles.topicTextActive]}>
+                          {topic.label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </ScrollView>
+              ) : null}
+            </View>
+
+            {/* Child 2: 列表与手动接入主体区 */}
+            <View style={styles.listSection}>
 
               {marketTab === 'curated' ? (
                 <View style={styles.listWrap}>
@@ -676,32 +715,6 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
                       <Text style={styles.sourceLinkText}>访问官网</Text>
                     </Pressable>
                   </View>
-
-                  {/* 热门话题快捷筛选（摆脱默认字母排序，直达常用领域） */}
-                  <ScrollView
-                    horizontal
-                    showsHorizontalScrollIndicator={false}
-                    contentContainerStyle={styles.topicRow}
-                  >
-                    {MCP_REGISTRY_TOPICS.map((topic) => {
-                      const active = !query.trim() && registryTopic === topic.id;
-                      return (
-                        <Pressable
-                          key={`topic-${topic.id || 'all'}`}
-                          onPress={() => {
-                            hapticTap();
-                            if (query.trim()) setQuery('');
-                            setRegistryTopic(topic.id);
-                          }}
-                          style={[styles.topicPill, active && styles.topicPillActive]}
-                        >
-                          <Text style={[styles.topicText, active && styles.topicTextActive]}>
-                            {topic.label}
-                          </Text>
-                        </Pressable>
-                      );
-                    })}
-                  </ScrollView>
 
                   <View style={styles.registryMetaRow}>
                     <Text style={styles.registryMetaText}>
@@ -837,6 +850,25 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
                       ))}
                     </View>
                   </View>
+                  {(() => {
+                    const guide = findMcpAuthGuideByUrl(url);
+                    if (!guide) return null;
+                    return (
+                      <View style={styles.rowTop}>
+                        <Text style={styles.label}>鉴权令牌（Token）</Text>
+                        <Pressable
+                          accessibilityRole="link"
+                          onPress={() => {
+                            hapticTap();
+                            store.openInAppBrowser(guide.tokenUrl);
+                          }}
+                          style={styles.authGuidePill}
+                        >
+                          <Text style={styles.authGuideText}>打开{guide.label} ›</Text>
+                        </Pressable>
+                      </View>
+                    );
+                  })()}
                   <TextInput
                     style={styles.input}
                     value={token}
@@ -859,8 +891,35 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
                   />
                 </View>
               )}
-            </>
-          ) : (
+            </View>
+          </ScrollView>
+        ) : (
+          <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
+            {notice ? (
+              <View style={styles.noticeBox}>
+                <Text style={styles.noticeText}>{notice}</Text>
+              </View>
+            ) : null}
+            {budget.hint ? (
+              <View
+                style={[
+                  styles.budgetWarnBox,
+                  budget.level === 'over-limit' && {
+                    backgroundColor: palette.dangerSoft,
+                    borderColor: palette.danger,
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.budgetWarnText,
+                    budget.level === 'over-limit' && { color: palette.danger },
+                  ]}
+                >
+                  {budget.hint}
+                </Text>
+              </View>
+            ) : null}
             <View style={styles.card}>
               <View style={styles.rowTop}>
                 <View style={{ flex: 1 }}>
@@ -973,6 +1032,24 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
                         >
                           <Text style={styles.actionBtnText}>编辑/Token</Text>
                         </Pressable>
+                        {(() => {
+                          const guide = findMcpAuthGuideByUrl(server.url);
+                          if (!guide) return null;
+                          return (
+                            <Pressable
+                              accessibilityRole="link"
+                              onPress={() => {
+                                hapticTap();
+                                store.openInAppBrowser(guide.tokenUrl);
+                              }}
+                              style={[styles.actionBtn, { backgroundColor: palette.blueSoft, borderColor: palette.blue }]}
+                            >
+                              <Text style={[styles.actionBtnText, { color: palette.blue }]}>
+                                获取 Token
+                              </Text>
+                            </Pressable>
+                          );
+                        })()}
                         <Pressable
                           accessibilityRole="button"
                           onPress={() => void store.removeMcpServer(server.id)}
@@ -1042,8 +1119,8 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
                 })
               )}
             </View>
-          )}
-        </ScrollView>
+          </ScrollView>
+        )}
       </SmoothKeyboardAvoid>
 
       {/* WorkBuddy 风格连接器详情与授权确认抽屉 */}
@@ -1165,7 +1242,29 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
             {selectedItem.mobileCompat !== 'desktop-only' &&
             (selectedItem.mobileCompat === 'needs-config' || !selectedItem.url) ? (
               <View style={{ gap: 8 }}>
-                <Text style={styles.label}>服务地址与鉴权配置</Text>
+                <View style={styles.rowTop}>
+                  <Text style={styles.label}>服务地址与鉴权配置</Text>
+                  {(() => {
+                    const authUrl =
+                      selectedItem.tokenUrl ||
+                      findMcpAuthGuideByUrl(sheetUrl)?.tokenUrl ||
+                      selectedItem.websiteUrl;
+                    if (!authUrl) return null;
+                    return (
+                      <Pressable
+                        accessibilityRole="link"
+                        onPress={() => {
+                          hapticTap();
+                          setSelectedItem(null);
+                          store.openInAppBrowser(authUrl);
+                        }}
+                        style={styles.authGuidePill}
+                      >
+                        <Text style={styles.authGuideText}>去官方授权页获取 Token ›</Text>
+                      </Pressable>
+                    );
+                  })()}
+                </View>
                 <TextInput
                   style={styles.input}
                   value={sheetUrl}
@@ -1630,4 +1729,23 @@ const createStyles = (t: Theme) =>
       borderColor: t.palette.border,
     },
     installedSubText: { color: t.palette.text, fontSize: 13, fontWeight: '600' },
+    scrollMarket: { paddingBottom: 40 },
+    topGroup: { paddingHorizontal: space.md, paddingTop: space.md, paddingBottom: 8, gap: 12 },
+    stickyTabsWrap: {
+      backgroundColor: t.palette.bg,
+      paddingHorizontal: space.md,
+      paddingTop: 8,
+      paddingBottom: 10,
+      gap: 8,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: t.palette.border,
+    },
+    listSection: { paddingHorizontal: space.md, paddingTop: 10 },
+    authGuidePill: {
+      paddingHorizontal: 9,
+      paddingVertical: 4,
+      borderRadius: radius.pill,
+      backgroundColor: t.palette.blueSoft,
+    },
+    authGuideText: { color: t.palette.blue, fontSize: 11.5, fontWeight: '600' },
   });

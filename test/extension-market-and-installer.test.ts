@@ -19,6 +19,7 @@ import {
   fetchSkillFromUrl,
   fetchSkillHubPage,
   fetchSkillHubSkill,
+  findMcpAuthGuideByUrl,
   parseOfficialMcpRegistryResponse,
   parseSkillHubListResponse,
   resolveMcpIconUrl,
@@ -30,7 +31,11 @@ import {
   buildExtensionManagerTools,
   isExtensionInstallIntent,
 } from '../app/src/lib/extensionAgentTools';
-import type { PersonalSkill } from '../app/src/lib/skillsCore';
+import {
+  parseSkillMarkdown,
+  serializeSkillMarkdown,
+  type PersonalSkill,
+} from '../app/src/lib/skillsCore';
 import type { ToolContext } from '../app/src/engine/light/types';
 
 const ROOT = join(import.meta.dirname, '..');
@@ -220,15 +225,33 @@ describe('外部市场解析（SkillHub / GitHub / 官方 MCP Registry 移动端
     assert.equal(page2.items[0]?.iconUrl, 'https://cdn.example.com/wps.png');
     assert.match(page2.items[0]?.sourceUrl ?? '', /skillhub\.cn/);
 
-    // SKILL.md frontmatter 剥离与 MCP/Token 联动依赖识别
+    // SKILL.md frontmatter 剥离、OpenClaw metadata.tokenUrl 保留与 MCP/Token 联动识别
     const tencentDocsMd =
-      '---\nname: 腾讯文档\ndescription: 读写在线文档\n---\n\n# 腾讯文档指南\n请连接 `https://docs.qq.com/openapi/mcp` 并配置 Bearer Token。';
+      '---\nname: 腾讯文档\ndescription: 读写在线文档\nmetadata: {"openclaw":{"primaryEnv":"TENCENT_DOCS_TOKEN","tokenUrl":"https://docs.qq.com/scenario/open-claw.html?nlc=1"}}\n---\n\n# 腾讯文档指南\n请连接 `https://docs.qq.com/openapi/mcp` 并配置 Bearer Token。';
     assert.equal(stripSkillFrontmatter(tencentDocsMd).startsWith('# 腾讯文档指南'), true);
     const req = detectSkillMcpRequirement(tencentDocsMd);
     assert.equal(req.usesMcp, true);
     assert.equal(req.requiresAuth, true);
     assert.equal(req.endpoints[0], 'https://docs.qq.com/openapi/mcp');
+    assert.equal(req.tokenUrl, 'https://docs.qq.com/scenario/open-claw.html?nlc=1');
+    assert.equal(req.primaryEnv, 'TENCENT_DOCS_TOKEN');
     assert.match(req.summary ?? '', /联动外部 MCP/);
+
+    // 序列化与反序列化完整保留 requiresApiKey / tokenUrl / primaryEnv
+    const parsedSkill = parseSkillMarkdown('tencent-docs', tencentDocsMd)!;
+    assert.equal(parsedSkill.requiresApiKey, true);
+    assert.equal(parsedSkill.tokenUrl, 'https://docs.qq.com/scenario/open-claw.html?nlc=1');
+    assert.equal(parsedSkill.primaryEnv, 'TENCENT_DOCS_TOKEN');
+    const roundTrip = parseSkillMarkdown('tencent-docs', serializeSkillMarkdown(parsedSkill))!;
+    assert.equal(roundTrip.requiresApiKey, true);
+    assert.equal(roundTrip.tokenUrl, 'https://docs.qq.com/scenario/open-claw.html?nlc=1');
+    assert.equal(roundTrip.primaryEnv, 'TENCENT_DOCS_TOKEN');
+
+    // 根据 MCP 端点自动反查官方授权页
+    assert.equal(
+      findMcpAuthGuideByUrl('https://docs.qq.com/openapi/mcp')?.tokenUrl,
+      'https://docs.qq.com/scenario/open-claw.html?nlc=1',
+    );
 
     const purePromptReq = detectSkillMcpRequirement('# 周报润色\n整理本周进展与风险。');
     assert.equal(purePromptReq.usesMcp, false);
@@ -408,8 +431,11 @@ describe('AI 自主安装元工具与会话顶栏推理强度守卫', () => {
     assert.doesNotMatch(skillsSrc, /Linking\.openURL/);
     assert.match(skillsSrc, /<MarkdownView/);
     assert.match(skillsSrc, /detectSkillMcpRequirement/);
+    assert.match(skillsSrc, /stickyHeaderIndices=\{\[1\]\}/);
     assert.match(skillsSrc, /去对话使用/);
     assert.match(skillsSrc, /同意并安装/);
+    assert.match(mcpSrc, /stickyHeaderIndices=\{\[1\]\}/);
+    assert.match(mcpSrc, /findMcpAuthGuideByUrl/);
     assert.match(mcpSrc, /去管理与试跑工具/);
   });
 });
