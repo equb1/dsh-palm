@@ -20,6 +20,7 @@ export { BottomSheet } from './BottomSheet';
 
 export { BrandIcon, BrandMark } from './BrandIcon';
 export type { BrandIconName } from './BrandIcon';
+export { SkillAvatar } from './SkillAvatar';
 
 export { TypewriterText, RotatingHint } from './TypewriterText';
 

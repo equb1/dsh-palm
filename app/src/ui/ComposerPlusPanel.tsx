@@ -7,6 +7,7 @@ import type { PersonalSkill } from '../lib/skillsCore';
 import { hapticTap } from '../lib/haptics';
 import { BottomSheet } from './components/BottomSheet';
 import { BrandIcon, type BrandIconName } from './components/BrandIcon';
+import { SkillAvatar } from './components/SkillAvatar';
 import { radius, space, useTheme, useThemedStyles, type Theme } from './theme';
 
 const ATTACHMENT_ITEMS: Array<{
@@ -180,14 +181,15 @@ export function ComposerPlusPanel({
                       pressed && styles.pressed,
                     ]}
                   >
-                    <View style={styles.skillIconTile}>
-                      <BrandIcon
-                        name={skillTileIcon(sk)}
-                        size={19}
-                        color={palette.blue}
-                        strokeWidth={1.9}
-                      />
-                    </View>
+                    <SkillAvatar
+                      uri={sk.iconUrl}
+                      fallbackIcon={skillTileIcon(sk)}
+                      bg={palette.blueSoft}
+                      fg={palette.blue}
+                      size={38}
+                      borderRadius={10}
+                      iconSize={19}
+                    />
                     <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
                       <View style={styles.skillTitleRow}>
                         <Text style={styles.skillRowTitle} numberOfLines={1}>

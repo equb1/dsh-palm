@@ -980,6 +980,7 @@ export class Store {
   private readonly pendingFullSeeds = new Map<string, string>();
   /** 已注入过长期记忆前缀的逻辑会话 id，避免同一会话每轮重复注入 */
   private readonly memoryInjectedSessions = new Set<string>();
+  private mcpServersLoadedOnce = false;
   /** 从聊天页一键沉淀技能跳转 SkillsScreen 时暂存的草稿 */
   private pendingSkillDraft: PersonalSkill | null = null;
   private autoBackupTimer: ReturnType<typeof setTimeout> | null = null;
@@ -5114,7 +5115,7 @@ export class Store {
     const hasAttachments = this.state.pendingAttachments.length > 0;
     if (!trimmed && !hasAttachments) return false;
     this.noteUserActivity();
-    if (this.state.mcpServers.length === 0) {
+    if (!this.mcpServersLoadedOnce && !options?.skipRoute && this.state.mcpServers.length === 0) {
       await this.refreshMcpServers().catch(() => undefined);
     }
     const strippedSkill = stripSkillPrefixFromText(trimmed);
@@ -5322,7 +5323,7 @@ export class Store {
       return false;
     }
     this.noteUserActivity();
-    if (this.state.mcpServers.length === 0) {
+    if (!this.mcpServersLoadedOnce && !options.skipRoute && this.state.mcpServers.length === 0) {
       await this.refreshMcpServers().catch(() => undefined);
     }
     const strippedSkill = stripSkillPrefixFromText(trimmed);
@@ -8936,6 +8937,7 @@ export class Store {
 
   async refreshMcpServers(): Promise<McpServerConfig[]> {
     const mcpServers = await loadMcpServers().catch(() => this.state.mcpServers);
+    this.mcpServersLoadedOnce = true;
     this.patch({ mcpServers });
     await this.ensureMcpToolsAttached();
     return mcpServers;

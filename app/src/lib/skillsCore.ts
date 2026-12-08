@@ -42,6 +42,8 @@ export interface PersonalSkill {
   tokenUrl?: string;
   /** 对应的环境变量/令牌名（如 TENCENT_DOCS_TOKEN） */
   primaryEnv?: string;
+  /** 技能市场真实图标 URL（在「更多操作 → 技能」与「我的技能」中持久化展示） */
+  iconUrl?: string;
   keywords?: string[];
   pinnedHome?: boolean;
   builtin?: boolean;
@@ -228,6 +230,7 @@ export function serializeSkillMarkdown(skill: PersonalSkill): string {
     ...(skill.requiresApiKey ? ['requiresApiKey: true'] : []),
     ...(skill.tokenUrl ? [`tokenUrl: "${esc(skill.tokenUrl)}"`] : []),
     ...(skill.primaryEnv ? [`primaryEnv: "${esc(skill.primaryEnv)}"`] : []),
+    ...(skill.iconUrl ? [`iconUrl: "${esc(skill.iconUrl)}"`] : []),
     `updatedAt: ${Number.isFinite(skill.updatedAt) ? skill.updatedAt : Date.now()}`,
     '---',
     '',
@@ -257,6 +260,7 @@ export function parseSkillMarkdown(
   let requiresApiKey = false;
   let tokenUrl: string | undefined;
   let primaryEnv: string | undefined;
+  let iconUrl: string | undefined;
   let updatedAt = options.updatedAt ?? Date.now();
   let body = raw;
 
@@ -303,6 +307,9 @@ export function parseSkillMarkdown(
       } else if (key === 'primaryEnv' || key === 'primary_env') {
         const env = unquote(val);
         if (env) primaryEnv = env;
+      } else if (key === 'iconUrl' || key === 'icon_url') {
+        const cleanIcon = unquote(val);
+        if (/^https?:\/\//i.test(cleanIcon)) iconUrl = cleanIcon;
       } else if (key === 'metadata' && val.startsWith('{')) {
         try {
           const metaObj = JSON.parse(val) as Record<string, unknown>;
@@ -345,6 +352,7 @@ export function parseSkillMarkdown(
     ...(requiresApiKey ? { requiresApiKey: true } : {}),
     ...(tokenUrl ? { tokenUrl } : {}),
     ...(primaryEnv ? { primaryEnv } : {}),
+    ...(iconUrl ? { iconUrl } : {}),
     ...(keywords.length > 0 ? { keywords } : {}),
     pinnedHome,
     ...(options.builtin ? { builtin: true } : {}),

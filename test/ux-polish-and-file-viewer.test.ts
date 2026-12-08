@@ -109,7 +109,7 @@ describe('WorkBuddy 风格 Skill × MCP 协同与模板库', () => {
     assert.ok(badges.some((b) => b.label.includes('写操作需审批')));
 
     const built = buildSkillPrompt(parsed, '整理今天的进度', servers);
-    assert.match(built.wireText, /优先调用关联的外部 MCP 工具/);
+    assert.match(built.wireText, /移动端原生 MCP 运行时说明/);
     assert.equal(built.missingMcp.length, 1);
     assert.ok(SKILL_MARKETPLACE_TEMPLATES.length >= 6);
   });

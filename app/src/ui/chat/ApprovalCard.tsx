@@ -11,8 +11,9 @@ import {
 
 import type { Approval } from '../../protocol';
 import type { QaView } from '../../protocol/qa';
-import { hapticConfirm, hapticWarn } from '../../lib/haptics';
+import { hapticConfirm, hapticTap, hapticWarn } from '../../lib/haptics';
 import { store } from '../useStore';
+import { BrandIcon } from '../components/BrandIcon';
 import { Btn } from '../parts';
 import { font, radius, riskTone, useTheme, useThemedStyles, type Theme } from '../theme';
 import { ChatCard, ChatCardCodeBox, type ChatCardTone } from './ChatCard';
@@ -33,17 +34,27 @@ function QuestionActions({
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
   const [draft, setDraft] = React.useState('');
+  const [selectedLabels, setSelectedLabels] = React.useState<string[]>([]);
   const [submitting, setSubmitting] = React.useState(false);
   const locked = disabled || submitting;
   const options = approval.options ?? [];
   const questionId = approval.questionId ?? '';
+  const isMultiSelect =
+    approval.multiSelect === true ||
+    /可以多选|支持多选|可多选|multi[- ]?select/i.test(approval.summary ?? '');
   // 只有"确认型"提问才有推荐项：引擎用 intent.approve 指明了哪个选项是批准。
   // 普通提问不标推荐——引擎不排优先级，标了就是编的。
   const recommended = approval.intent?.approve ?? null;
 
+  React.useEffect(() => {
+    setSelectedLabels([]);
+    setDraft('');
+  }, [approval.id]);
+
   const submitAnswer = React.useCallback(
     (selected: string[], custom?: string): void => {
       if (locked) return;
+      hapticConfirm();
       setSubmitting(true);
       void store.answerQuestion(approval.id, questionId, selected, custom).finally(() => {
         setSubmitting(false);
@@ -52,29 +63,60 @@ function QuestionActions({
     [approval.id, locked, questionId],
   );
 
+  const toggleMultiOption = React.useCallback(
+    (label: string): void => {
+      if (locked) return;
+      hapticTap();
+      setSelectedLabels((prev) =>
+        prev.includes(label) ? prev.filter((item) => item !== label) : [...prev, label],
+      );
+    },
+    [locked],
+  );
+
+  const canSubmitMulti = selectedLabels.length > 0 || draft.trim().length > 0;
+
   return (
     <View style={styles.qWrap}>
-      {options.map((opt) => (
-        <Pressable
-          key={opt.label}
-          accessibilityRole="button"
-          disabled={locked}
-          onPress={() => submitAnswer([opt.label])}
-          style={({ pressed }) => [
-            styles.qOption,
-            locked && { opacity: 0.52 },
-            pressed && !locked && styles.qOptionPressed,
-          ]}
-        >
-          <View style={styles.qOptionHead}>
-            <Text style={styles.qOptionLabel}>{opt.label}</Text>
-            {recommended !== null && opt.label === recommended ? (
-              <Text style={styles.qRecommend}>推荐</Text>
+      {options.map((opt) => {
+        const checked = isMultiSelect && selectedLabels.includes(opt.label);
+        return (
+          <Pressable
+            key={opt.label}
+            accessibilityRole={isMultiSelect ? 'checkbox' : 'button'}
+            accessibilityState={isMultiSelect ? { checked } : undefined}
+            disabled={locked}
+            onPress={() =>
+              isMultiSelect ? toggleMultiOption(opt.label) : submitAnswer([opt.label])
+            }
+            style={({ pressed }) => [
+              styles.qOption,
+              checked && styles.qOptionSelected,
+              locked && { opacity: 0.52 },
+              pressed && !locked && styles.qOptionPressed,
+            ]}
+          >
+            <View style={styles.qOptionHead}>
+              {isMultiSelect ? (
+                <View style={[styles.qCheckBox, checked && styles.qCheckBoxChecked]}>
+                  {checked ? (
+                    <BrandIcon name="check" size={12} color={palette.onAccent} strokeWidth={2.6} />
+                  ) : null}
+                </View>
+              ) : null}
+              <Text style={[styles.qOptionLabel, { flex: 1 }]}>{opt.label}</Text>
+              {recommended !== null && opt.label === recommended ? (
+                <Text style={styles.qRecommend}>推荐</Text>
+              ) : null}
+            </View>
+            {opt.description ? (
+              <Text style={[styles.qOptionDesc, isMultiSelect && { paddingLeft: 26 }]}>
+                {opt.description}
+              </Text>
             ) : null}
-          </View>
-          {opt.description ? <Text style={styles.qOptionDesc}>{opt.description}</Text> : null}
-        </Pressable>
-      ))}
+          </Pressable>
+        );
+      })}
 
       <View style={styles.qInputRow}>
         <TextInput
@@ -82,29 +124,56 @@ function QuestionActions({
           editable={!locked}
           value={draft}
           onChangeText={setDraft}
-          placeholder={disabled ? '切回所属引擎后可继续作答…' : '或者直接说你的需求…'}
+          placeholder={
+            disabled
+              ? '切回所属引擎后可继续作答…'
+              : isMultiSelect
+                ? '可选补充说明…'
+                : '或者直接说你的需求…'
+          }
           placeholderTextColor={palette.textFaint}
           multiline
           numberOfLines={2}
         />
-        <Pressable
-          accessibilityRole="button"
-          disabled={locked}
-          onPress={() => {
-            const text = draft.trim();
-            if (!text || locked) return;
-            setDraft('');
-            submitAnswer([], text);
-          }}
-          style={({ pressed }) => [
-            styles.qSend,
-            locked && { opacity: 0.5 },
-            pressed && !locked && { opacity: 0.7 },
-          ]}
-        >
-          <Text style={styles.qSendText}>发送</Text>
-        </Pressable>
+        {!isMultiSelect ? (
+          <Pressable
+            accessibilityRole="button"
+            disabled={locked}
+            onPress={() => {
+              const text = draft.trim();
+              if (!text || locked) return;
+              setDraft('');
+              submitAnswer([], text);
+            }}
+            style={({ pressed }) => [
+              styles.qSend,
+              locked && { opacity: 0.5 },
+              pressed && !locked && { opacity: 0.7 },
+            ]}
+          >
+            <Text style={styles.qSendText}>发送</Text>
+          </Pressable>
+        ) : null}
       </View>
+
+      {isMultiSelect ? (
+        <Btn
+          label={
+            submitting
+              ? '正在提交…'
+              : selectedLabels.length > 0
+                ? `确认提交（已选 ${selectedLabels.length} 项）`
+                : '请勾选至少一项或输入补充'
+          }
+          kind="primary"
+          disabled={locked || !canSubmitMulti}
+          onPress={() => {
+            if (!canSubmitMulti || locked) return;
+            const custom = draft.trim() || undefined;
+            submitAnswer(selectedLabels, custom);
+          }}
+        />
+      ) : null}
 
       <Pressable
         accessibilityRole="button"
@@ -471,7 +540,25 @@ const createStyles = ({ palette: c }: Theme) =>
     gap: 3,
   },
   qOptionPressed: { backgroundColor: c.glassStrong },
+  qOptionSelected: {
+    backgroundColor: c.blueSoft,
+    borderColor: c.blue,
+  },
   qOptionHead: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  qCheckBox: {
+    width: 18,
+    height: 18,
+    borderRadius: 5,
+    borderWidth: 1.5,
+    borderColor: c.borderStrong,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: c.bgElevated,
+  },
+  qCheckBoxChecked: {
+    backgroundColor: c.blue,
+    borderColor: c.blue,
+  },
   qOptionLabel: { color: c.text, fontSize: 14, fontWeight: '600' },
   qRecommend: {
     color: c.blue,

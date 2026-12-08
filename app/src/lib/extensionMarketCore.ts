@@ -616,6 +616,27 @@ async function fetchTextWithTimeout(
   }
 }
 
+/**
+ * 规范化 SkillHub 网页链接：
+ * SkillHub 接口返回的 homepage 常带 `api.skillhub.cn`（API 域名，浏览器直接打开为空白），
+ * 统一转换为真实可访问的官网域名 `https://skillhub.cn/...`。
+ */
+export function normalizeSkillHubWebUrl(rawUrl: string | undefined, slug: string): string {
+  const fallback = `${SKILLHUB_SITE_URL}/skills/${encodeURIComponent(slug)}`;
+  const raw = String(rawUrl ?? '').trim();
+  if (!raw || !/^https?:\/\//i.test(raw)) return fallback;
+  try {
+    const parsed = new URL(raw);
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'api.skillhub.cn' || host === 'lightmake.site' || host === 'www.skillhub.cn') {
+      return `${SKILLHUB_SITE_URL}${parsed.pathname}${parsed.search}${parsed.hash}`;
+    }
+    return parsed.toString();
+  } catch {
+    return fallback;
+  }
+}
+
 /** 解析 SkillHub `/api/skills` 与 `/api/v1/search` 两种响应格式 */
 export function parseSkillHubListResponse(payload: unknown): SkillMarketItem[] {
   if (!payload || typeof payload !== 'object') return [];
@@ -663,9 +684,10 @@ export function parseSkillHubListResponse(payload: unknown): SkillMarketItem[] {
           : typeof publisher?.logoUrl === 'string' && publisher.logoUrl.startsWith('http')
             ? publisher.logoUrl
             : undefined;
-    const homepage =
+    const rawHomepage =
       typeof rec.homepage === 'string' && rec.homepage.startsWith('http') ? rec.homepage : undefined;
-    const sourceUrl = homepage || `${SKILLHUB_SITE_URL}/skills/${encodeURIComponent(slug)}`;
+    const sourceUrl = normalizeSkillHubWebUrl(rawHomepage, slug);
+    const homepage = rawHomepage ? sourceUrl : undefined;
 
     out.push({
       slug,
@@ -821,8 +843,10 @@ export function stripSkillFrontmatter(markdown: string): string {
 }
 
 /**
- * 识别 Skill 的 SKILL.md 是否依赖外部 MCP 连接器、API Key 及官方授权页（含 OpenClaw metadata.tokenUrl）：
- * - 让用户在安装前就能看到是否需要 API Key/Token，并可一键在 App 内打开官方授权页获取。
+ * 精准识别 Skill 的 SKILL.md 是否真正依赖外部 MCP 连接器与 API Key/Token：
+ * - 严格避免正文泛泛提到 "token" / "API Key" / "MCP"（如代码审计规范、找技能指南、安全文档）导致误报；
+ * - 仅采信高置信度信号：显式 MCP 端点 URL、frontmatter 声明、mcporter/mcpServers 真实配置指令、
+ *   SkillHub 官方 `requires_api_key=true` 标签或明确的环境变量/Authorization 配置命令。
  */
 export function detectSkillMcpRequirement(
   markdown: string,
@@ -839,50 +863,64 @@ export function detectSkillMcpRequirement(
     if (valid && !endpoints.includes(valid)) endpoints.push(valid);
   }
 
-  // 解析 frontmatter 中的 metadata.openclaw.tokenUrl / primaryEnv
+  // 1. 解析 YAML frontmatter 显式声明（metadata.openclaw.tokenUrl / primaryEnv / requiresApiKey / allowedMcpServers）
   let tokenUrl: string | undefined;
   let primaryEnv: string | undefined;
   const parsed = parseSkillMarkdown('_probe', raw);
   if (parsed?.tokenUrl) tokenUrl = parsed.tokenUrl;
   if (parsed?.primaryEnv) primaryEnv = parsed.primaryEnv;
 
-  if (!tokenUrl) {
-    const authLinkMatch =
-      /https?:\/\/[^\s"'`<>)\]]*(?:open-claw|oauth|token|api[-_]?key|integrations)[^\s"'`<>)\]]*/i.exec(
-        raw,
-      );
-    if (authLinkMatch?.[0]) {
-      const cleaned = authLinkMatch[0].replace(/[.,;。，；]+$/, '');
-      if (validateMcpUrl(cleaned)) tokenUrl = cleaned;
-    }
-  }
-  if (!tokenUrl && endpoints[0]) {
-    tokenUrl = findMcpAuthGuideByUrl(endpoints[0])?.tokenUrl;
+  const matchedGuide = endpoints[0] ? findMcpAuthGuideByUrl(endpoints[0]) : null;
+  if (!tokenUrl && matchedGuide?.tokenUrl) {
+    tokenUrl = matchedGuide.tokenUrl;
   }
 
-  const usesMcp =
-    endpoints.length > 0 ||
-    /\bmcpServers\b|\bmcp__|\bstreamable[-_ ]?http\b|mcp\s*(?:服务|连接器|server|端点|endpoint|工具)/i.test(
+  // 2. 高置信度 MCP 依赖判定（不再因正文中泛泛提及 "MCP 工具/概念" 误报）
+  const hasExplicitMcpConfig =
+    Boolean(parsed?.allowedMcpServers && parsed.allowedMcpServers.length > 0) ||
+    /"mcpServers"\s*:\s*\{/i.test(raw) ||
+    /\bmcporter\s+(?:call|config\s+add)\b/i.test(raw);
+  const usesMcp = endpoints.length > 0 || hasExplicitMcpConfig;
+
+  // 3. 高置信度 API Key / Token 依赖判定（严格排除否定语境与泛泛讨论）
+  const explicitMetadataAuth =
+    meta?.requiresApiKey === true ||
+    parsed?.requiresApiKey === true ||
+    Boolean(parsed?.tokenUrl) ||
+    Boolean(primaryEnv);
+
+  const explicitNoKeyDisclaimer =
+    /(?:无需|不需要|免)\s*(?:api[\s_-]?key|token|密钥|令牌|鉴权)|(?:no|without)\s+api[\s_-]?key(?:\s+required)?/i.test(
       raw,
     );
+
+  const explicitEnvMatch = raw.match(
+    /(?:^|\n)\s*(?:export|set)\s+([A-Z][A-Z0-9_]*(?:API_KEY|ACCESS_TOKEN|AUTH_TOKEN|SECRET_KEY|TOKEN))\s*=/m,
+  );
+  if (!primaryEnv && !explicitNoKeyDisclaimer && explicitEnvMatch?.[1]) {
+    primaryEnv = explicitEnvMatch[1];
+  }
+
+  const hasExplicitAuthSetup =
+    Boolean(matchedGuide && matchedGuide.authMode !== 'none') ||
+    Boolean(explicitEnvMatch) ||
+    /--header\s+["']?Authorization\s*[=:]/i.test(raw) ||
+    /(?:请|需要|必须|先)\s*(?:配置|填写|提供|设置|获取)\s*(?:你的\s*)?(?:Bearer\s+Token|API\s*Key|Access\s*Token|授权\s*Token)/i.test(
+      raw,
+    );
+
   const requiresAuth =
-    Boolean(meta?.requiresApiKey) ||
-    Boolean(parsed?.requiresApiKey) ||
-    Boolean(tokenUrl) ||
-    Boolean(primaryEnv) ||
-    /(?:bearer\s+token|api[_ -]?key|access[_ -]?token|authorization|令牌|密钥|授权\s*token)/i.test(
-      raw,
-    );
+    explicitMetadataAuth || (!explicitNoKeyDisclaimer && hasExplicitAuthSetup);
 
   if (!usesMcp && !requiresAuth) {
     return { usesMcp: false, requiresAuth: false, endpoints: [] };
   }
 
-  const endpointPart = endpoints[0] ? `（检测到端点 ${endpoints[0]}）` : '';
+  const endpointPart = endpoints[0] ? `（端点 ${endpoints[0]}）` : '';
   const envPart = primaryEnv ? `（令牌字段：${primaryEnv}）` : '';
   const summary = usesMcp
-    ? `该技能需要联动外部 MCP 连接器${endpointPart}${requiresAuth ? `，且需要配置授权 Token${envPart}` : ''}。Skill 负责指导 AI 执行步骤，MCP 负责读写你在该平台的真实数据。`
-    : `该技能需要配置对应服务的 API Key / 授权 Token${envPart}才能完整运行。`;
+    ? `需联动外部 MCP${endpointPart}${requiresAuth ? `，并完成授权${envPart}` : ''}。`
+    : `需配置对应服务的 API Key / 授权 Token${envPart}。`;
 
   return {
     usesMcp,
@@ -894,12 +932,12 @@ export function detectSkillMcpRequirement(
   };
 }
 
-/** 从 SkillHub 免解压直拉 SKILL.md 并转为本地 PersonalSkill（完整保留 requiresApiKey / tokenUrl / primaryEnv） */
+/** 从 SkillHub 免解压直拉 SKILL.md 并转为本地 PersonalSkill（完整保留 iconUrl / requiresApiKey / tokenUrl / primaryEnv） */
 export async function fetchSkillHubSkill(
   slug: string,
   options: {
     fallbackMeta?: Partial<
-      Pick<SkillMarketItem, 'name' | 'description' | 'category' | 'tags' | 'requiresApiKey'>
+      Pick<SkillMarketItem, 'name' | 'description' | 'category' | 'tags' | 'requiresApiKey' | 'iconUrl'>
     >;
     fetchImpl?: typeof fetch;
     baseUrl?: string;
@@ -924,6 +962,8 @@ export async function fetchSkillHubSkill(
     requiresApiKey: options.fallbackMeta?.requiresApiKey,
   });
 
+  const resolvedIconUrl = parsed.iconUrl || options.fallbackMeta?.iconUrl;
+
   const skill: PersonalSkill = {
     ...parsed,
     title:
@@ -941,6 +981,7 @@ export async function fetchSkillHubSkill(
     ...(req.requiresAuth || options.fallbackMeta?.requiresApiKey ? { requiresApiKey: true } : {}),
     ...(req.tokenUrl && !parsed.tokenUrl ? { tokenUrl: req.tokenUrl } : {}),
     ...(req.primaryEnv && !parsed.primaryEnv ? { primaryEnv: req.primaryEnv } : {}),
+    ...(resolvedIconUrl ? { iconUrl: resolvedIconUrl } : {}),
     builtin: false,
     updatedAt: Date.now(),
   };

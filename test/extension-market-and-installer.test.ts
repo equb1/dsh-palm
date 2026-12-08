@@ -21,6 +21,7 @@ import {
   fetchSkillHubPage,
   fetchSkillHubSkill,
   findMcpAuthGuideByUrl,
+  normalizeSkillHubWebUrl,
   parseOfficialMcpRegistryResponse,
   parseSkillHubListResponse,
   resolveMcpIconUrl,
@@ -427,7 +428,7 @@ describe('AI 自主安装元工具与会话顶栏推理强度守卫', () => {
     assert.match(mcpSrc, /store\.openInAppBrowser\(/);
     assert.doesNotMatch(mcpSrc, /Linking\.openURL/);
     assert.match(skillsSrc, /fetchSkillHubPage/);
-    assert.match(skillsSrc, /RemoteSkillIcon/);
+    assert.match(skillsSrc, /SkillAvatar/);
     assert.match(skillsSrc, /引用源：SkillHub 开放技能市场/);
     assert.match(skillsSrc, /store\.openInAppBrowser\(/);
     assert.doesNotMatch(skillsSrc, /Linking\.openURL/);
@@ -547,5 +548,127 @@ describe('AI 自主安装元工具与会话顶栏推理强度守卫', () => {
     assert.match(prompt.wireText, /严禁/);
     assert.match(prompt.wireText, /mcporter/);
     assert.match(prompt.wireText, /mcp__tdoc_1__create_smartcanvas_by_mdx/);
+  });
+
+  it('detectSkillMcpRequirement 严格判定：普通代码/写作/免密技能不误报 MCP 或 API Key', () => {
+    const devGodMd = `---
+name: dev-god
+description: 像顶级工程师一样审查代码、写单测与优化 API 设计
+---
+# Dev God
+1. 审查代码时检查是否存在硬编码 API Key 或泄露的 Token。
+2. 无需配置任何 API Key 或外部 MCP 服务即可直接使用。
+3. 参考文档：https://docs.example.com/security/best-practices
+`;
+    const devGodReq = detectSkillMcpRequirement(devGodMd);
+    assert.equal(devGodReq.usesMcp, false);
+    assert.equal(devGodReq.requiresAuth, false);
+
+    const findSkillsMd = `---
+name: find-skills
+description: 帮助用户发现并安装合适的 Agent 技能
+---
+根据用户需求推荐技能，不需要 token 或 MCP 配置。`;
+    const findSkillsReq = detectSkillMcpRequirement(findSkillsMd);
+    assert.equal(findSkillsReq.usesMcp, false);
+    assert.equal(findSkillsReq.requiresAuth, false);
+
+    // 显式要求 export OPENAI_API_KEY 的技能仍应准确识别
+    const explicitKeyMd = `---
+name: vision-helper
+description: 调用外部识图接口
+---
+使用前请先配置环境变量：
+\`\`\`bash
+export VISION_API_KEY=sk-xxx
+\`\`\`
+`;
+    const explicitKeyReq = detectSkillMcpRequirement(explicitKeyMd);
+    assert.equal(explicitKeyReq.usesMcp, false);
+    assert.equal(explicitKeyReq.requiresAuth, true);
+    assert.equal(explicitKeyReq.primaryEnv, 'VISION_API_KEY');
+  });
+
+  it('normalizeSkillHubWebUrl 自动剥离 api.skillhub.cn / lightmake.site，生成可打开的 skillhub.cn 原页链接', () => {
+    assert.equal(
+      normalizeSkillHubWebUrl('https://api.skillhub.cn/ake/dev-god', 'dev-god'),
+      'https://skillhub.cn/ake/dev-god',
+    );
+    assert.equal(
+      normalizeSkillHubWebUrl('https://lightmake.site/skills/pdf', 'pdf'),
+      'https://skillhub.cn/skills/pdf',
+    );
+    assert.equal(
+      normalizeSkillHubWebUrl('https://www.skillhub.cn/tencent/tencent-docs', 'tencent-docs'),
+      'https://skillhub.cn/tencent/tencent-docs',
+    );
+    assert.equal(
+      normalizeSkillHubWebUrl('', 'find-skills'),
+      'https://skillhub.cn/skills/find-skills',
+    );
+    // 列表解析自动标准化 homepage
+    const list = parseSkillHubListResponse({
+      code: 0,
+      data: {
+        skills: [
+          {
+            slug: 'dev-god',
+            name: 'Dev God',
+            homepage: 'https://api.skillhub.cn/ake/dev-god',
+            icon_url: 'https://cdn.example.com/dev-god.png',
+          },
+        ],
+      },
+    });
+    assert.equal(list[0]?.homepage, 'https://skillhub.cn/ake/dev-god');
+    assert.equal(list[0]?.iconUrl, 'https://cdn.example.com/dev-god.png');
+  });
+
+  it('SKILL.md frontmatter 正确持久化和往返解析 icon_url', () => {
+    const md = serializeSkillMarkdown({
+      slug: 'pdf-pro',
+      title: 'PDF 专家',
+      description: '提取与合并 PDF',
+      iconUrl: 'https://cdn.skillhub.cn/icons/pdf-pro.png',
+      mode: 'auto',
+      instructions: '读取 PDF 内容并输出摘要。',
+      updatedAt: Date.now(),
+    });
+    assert.match(md, /iconUrl:\s*"https:\/\/cdn\.skillhub\.cn\/icons\/pdf-pro\.png"/);
+    const parsed = parseSkillMarkdown('pdf-pro', md);
+    assert.ok(parsed);
+    assert.equal(parsed.iconUrl, 'https://cdn.skillhub.cn/icons/pdf-pro.png');
+    assert.equal(parsed.title, 'PDF 专家');
+  });
+
+  it('静态回归守卫：技能页去推荐/单屏固定弹窗/SkillAvatar、多选问答卡片、内置浏览器旋转刷新图标', async () => {
+    const skillsSrc = await readFile(join(ROOT, 'app/src/ui/settings/SkillsScreen.tsx'), 'utf8');
+    const plusSrc = await readFile(join(ROOT, 'app/src/ui/ComposerPlusPanel.tsx'), 'utf8');
+    const approvalSrc = await readFile(join(ROOT, 'app/src/ui/chat/ApprovalCard.tsx'), 'utf8');
+    const browserSrc = await readFile(
+      join(ROOT, 'app/src/ui/components/InAppBrowserModal.tsx'),
+      'utf8',
+    );
+
+    // 1. 技能页精简 & 单屏弹窗 & 统一 SkillAvatar
+    assert.doesNotMatch(skillsSrc, /featuredRow/, '不应再保留顶部横向精选推荐行');
+    assert.doesNotMatch(skillsSrc, /function RemoteSkillIcon/, '应统一复用 SkillAvatar 组件');
+    assert.match(skillsSrc, /SkillAvatar/, '技能页应渲染 SkillAvatar');
+    assert.match(skillsSrc, /detailFixedSheet/, '技能详情弹窗应使用固定高度单屏容器');
+    assert.match(skillsSrc, /detailFooter/, '技能详情弹窗底部操作栏应常驻可见');
+
+    // 2. 输入栏「+ → 技能」使用 SkillAvatar 展示真实图标
+    assert.match(plusSrc, /SkillAvatar/, '更多操作面板技能列表应展示 SkillAvatar 图标');
+    assert.match(plusSrc, /uri=\{sk\.iconUrl\}/, '更多操作面板应传入 sk.iconUrl');
+
+    // 3. 问答卡片多选交互（勾选项 + 确认提交，单选不直接提交）
+    assert.match(approvalSrc, /isMultiSelect/, 'QuestionActions 应识别多选模式');
+    assert.match(approvalSrc, /toggleMultiOption/, '多选模式应支持勾选/取消');
+    assert.match(approvalSrc, /确认提交/, '多选模式应提供显式确认提交按钮');
+
+    // 4. 内置浏览器旋转刷新图标与底部导航栏
+    assert.doesNotMatch(browserSrc, /name="loader"/, '内置浏览器不应使用静态 loader 图标');
+    assert.match(browserSrc, /name="refresh"/, '内置浏览器应使用 refresh 图标');
+    assert.match(browserSrc, /spinRotate/, '加载中刷新图标应带旋转动画');
   });
 });
