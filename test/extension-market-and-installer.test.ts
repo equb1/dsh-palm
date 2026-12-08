@@ -36,12 +36,17 @@ import {
   isExtensionInstallIntent,
 } from '../app/src/lib/extensionAgentTools';
 import {
+  buildInstalledSkillsSystemCatalog,
   buildSkillPrompt,
   parseSkillMarkdown,
   serializeSkillMarkdown,
   skillCapabilityBadges,
   type PersonalSkill,
 } from '../app/src/lib/skillsCore';
+import {
+  isExclusiveQuestionOption,
+  toggleMultiSelectOption,
+} from '../app/src/ui/chat/questionSelectLogic';
 import type { ToolContext } from '../app/src/engine/light/types';
 
 const ROOT = join(import.meta.dirname, '..');
@@ -812,5 +817,86 @@ updatedAt: 1796700000000
     assert.match(sheetSrc, /onDismissed\?:/);
     assert.match(composerSrc, /navigateAfterPlusDismiss/);
     assert.match(composerSrc, /onDismissed=\{flushPendingSettingsPage\}/);
+  });
+
+  it('多选问答互斥项联动、Skill 自动发现/read_skill 铁律、DeepWiki 优先于 web_search、手势分层回退与全量 Toast 守卫', async () => {
+    // 1. 多选卡片互斥选项联动
+    const opts = [
+      { label: '安装 DeepWiki MCP' },
+      { label: '安装多引擎搜索技能' },
+      { label: '先不装，只是看看' },
+    ];
+    assert.equal(isExclusiveQuestionOption(opts[0]!), false);
+    assert.equal(isExclusiveQuestionOption(opts[2]!), true);
+    let sel = toggleMultiSelectOption([], '安装 DeepWiki MCP', opts);
+    sel = toggleMultiSelectOption(sel, '安装多引擎搜索技能', opts);
+    assert.deepEqual(sel, ['安装 DeepWiki MCP', '安装多引擎搜索技能']);
+    // 点选互斥项「先不装」自动清空前面多选
+    sel = toggleMultiSelectOption(sel, '先不装，只是看看', opts);
+    assert.deepEqual(sel, ['先不装，只是看看']);
+    // 再点正常项自动取消「先不装」
+    sel = toggleMultiSelectOption(sel, '安装 DeepWiki MCP', opts);
+    assert.deepEqual(sel, ['安装 DeepWiki MCP']);
+    // 再次点击已选项则取消勾选
+    sel = toggleMultiSelectOption(sel, '安装 DeepWiki MCP', opts);
+    assert.deepEqual(sel, []);
+
+    // 2. 已安装自定义技能自动目录 + read_skill 工具 + buildSkillPrompt 执行铁律
+    const searchSkill: PersonalSkill = {
+      slug: 'multi-search-engine',
+      title: '多引擎搜索',
+      description: '16 引擎跨源检索、去重与多源交叉验证',
+      instructions: '执行多引擎检索并输出带来源可信度标注的结构化结果。',
+      mode: 'auto',
+      builtin: false,
+      updatedAt: Date.now(),
+    };
+    const skillCatalog = buildInstalledSkillsSystemCatalog([searchSkill]);
+    assert.match(skillCatalog, /multi-search-engine/);
+    assert.match(skillCatalog, /read_skill/);
+    const skillPrompt = buildSkillPrompt(searchSkill, '搜索一下 github 上的开源项目 dsh-go', []);
+    assert.match(skillPrompt.wireText, /移动端技能执行铁律/);
+    assert.match(skillPrompt.wireText, /严禁偷懒只做 1 次普通/);
+    assert.match(skillPrompt.wireText, /已按技能「多引擎搜索」执行/);
+
+    const extTools = buildExtensionManagerTools({
+      getSkills: () => [searchSkill],
+      saveSkill: async () => [searchSkill],
+      getMcpServers: () => [],
+      upsertMcpServer: async () => [],
+      syncMcpServerTools: async () => ({ ok: true, count: 0 }),
+    });
+    const readSkill = extTools.find((t) => t.name === 'read_skill')!;
+    assert.ok(readSkill);
+    assert.equal(readSkill.needsApproval, false);
+    const readOut = await readSkill.execute({ slug: 'multi-search-engine' }, {} as ToolContext);
+    assert.match(readOut, /多引擎搜索/);
+    assert.match(readOut, /移动端技能执行铁律/);
+
+    // 3. DeepWiki MCP 优先于 web_search 且缺 owner/repo 时查清后紧接调 DeepWiki
+    const deepWikiSrv: McpServerConfig = {
+      id: 'dw',
+      name: 'DeepWiki',
+      url: 'https://mcp.deepwiki.com/mcp',
+      transport: 'streamable-http',
+      enabled: true,
+      tools: [{ name: 'ask_question', description: '查询仓库文档' }],
+    };
+    const mcpCat = buildMcpSystemPromptCatalog([deepWikiSrv]);
+    assert.match(mcpCat, /MCP 优先于通用 `web_search`/);
+    assert.match(mcpCat, /必须紧接着调用 DeepWiki MCP/);
+    assert.equal(textTargetsEnabledMcp('搜索一下github上的开源项目dsh-go', [deepWikiSrv]), true);
+
+    // 4. 静态守卫：BackHandler 逐级回退 + 移除页顶 setNotice 改用 showToast
+    const mcpSrc = await readFile(join(ROOT, 'app/src/ui/settings/McpScreen.tsx'), 'utf8');
+    const skillsSrc = await readFile(join(ROOT, 'app/src/ui/settings/SkillsScreen.tsx'), 'utf8');
+    const approvalSrc = await readFile(join(ROOT, 'app/src/ui/chat/ApprovalCard.tsx'), 'utf8');
+
+    assert.match(mcpSrc, /BackHandler\.addEventListener\('hardwareBackPress'/);
+    assert.match(skillsSrc, /BackHandler\.addEventListener\('hardwareBackPress'/);
+    assert.doesNotMatch(mcpSrc, /const \[notice, setNotice\]/);
+    assert.doesNotMatch(skillsSrc, /const \[notice, setNotice\]/);
+    assert.match(approvalSrc, /toggleMultiSelectOption/);
+    assert.match(approvalSrc, /isExclusiveQuestionOption/);
   });
 });

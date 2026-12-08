@@ -231,6 +231,7 @@ import {
 } from '../lib/memoryStorage';
 import {
   BUILTIN_STARTER_SKILLS,
+  buildInstalledSkillsSystemCatalog,
   buildSkillPrompt,
   distillSkillFromSession,
   stripSkillPrefixFromText,
@@ -2600,7 +2601,8 @@ export class Store {
       // 优先连接独立 Node 轻守护子进程（pid_<light_node>，天然免疫国产 ROM 对主界面进程的 Cgroup 墓碑冻结）；
       // 若已启用移动端 MCP 外部工具或用户触发 AI 自主安装扩展，则走 OTA 可热更新的进程内 LightHost 实时挂载动态工具；
       // 首装尚未解压 Node 运行时或处于测试/Web 环境时，同样零延迟回退进程内 LocalEngineClient。
-      const useInProcessForMcp = this.hasActiveMcpTools() || this.preferInProcessLightHost;
+      const useInProcessForMcp =
+        this.hasActiveMcpTools() || this.hasCustomSkills() || this.preferInProcessLightHost;
       const daemon = useInProcessForMcp
         ? null
         : await ensureNativeLightDaemon(JSON.stringify(setup), true);
@@ -2646,10 +2648,10 @@ export class Store {
         this.scheduleLightDaemonUpgrade();
       }
 
-      // 两阶段：进程内轻引擎兜底（首装解压期间、启用 MCP 工具或非原生环境），几十毫秒内秒开
+      // 两阶段：进程内轻引擎兜底（首装解压期间、启用 MCP 工具或已装自定义技能时），几十毫秒内秒开
       host = await createLightHost(setup, {
         getExtraTools: () => this.buildDynamicAgentTools(),
-        getExtraSystemPrompt: () => buildMcpSystemPromptCatalog(this.state.mcpServers),
+        getExtraSystemPrompt: () => this.buildDynamicSystemPrompt(),
       });
       const localClient = new LocalEngineClient(host);
       client = localClient;
@@ -2717,7 +2719,7 @@ export class Store {
         for (let i = 0; i < 45; i += 1) {
           await sleep(4_000);
           if (this.lightDaemonWsUrl) return;
-          if (this.hasActiveMcpTools() || this.preferInProcessLightHost) return;
+          if (this.hasActiveMcpTools() || this.hasCustomSkills() || this.preferInProcessLightHost) return;
           const setup = this.lightSetup ?? (await this.resolveLightSetup());
           if (!setup) continue;
           const res = await ensureNativeLightDaemon(JSON.stringify(setup), false);
@@ -5134,7 +5136,7 @@ export class Store {
     }
     if (
       this.state.engineKind === 'light' &&
-      (this.hasActiveMcpTools() || wantsMobileMcp || (routeInputText && isExtensionInstallIntent(routeInputText)))
+      (this.hasActiveMcpTools() || wantsMobileMcp || (routeInputText && isExtensionInstallIntent(routeInputText)) || this.hasCustomSkills())
     ) {
       await this.ensureInProcessLightHostForExtensionTools();
     }
@@ -5334,7 +5336,7 @@ export class Store {
     const wantsMobileMcp = textTargetsEnabledMcp(routeInputText, this.state.mcpServers);
     if (
       this.state.engineKind === 'light' &&
-      (this.hasActiveMcpTools() || wantsMobileMcp || (routeInputText && isExtensionInstallIntent(routeInputText)))
+      (this.hasActiveMcpTools() || wantsMobileMcp || (routeInputText && isExtensionInstallIntent(routeInputText)) || this.hasCustomSkills())
     ) {
       await this.ensureInProcessLightHostForExtensionTools();
     }
@@ -8698,6 +8700,19 @@ export class Store {
     return this.state.mcpServers.some((s) => s.enabled && s.tools.length > 0);
   }
 
+  hasCustomSkills(): boolean {
+    return this.state.skills.some((s) => !s.builtin);
+  }
+
+  private buildDynamicSystemPrompt(): string {
+    return [
+      buildMcpSystemPromptCatalog(this.state.mcpServers),
+      buildInstalledSkillsSystemCatalog(this.state.skills),
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+  }
+
   /** 启动或 Vault 还原后并行加载 MEMORY.md、技能目录与 MCP 服务配置 */
   async loadAgentExtensions(): Promise<void> {
     try {
@@ -8801,12 +8816,14 @@ export class Store {
   async refreshPersonalSkills(): Promise<PersonalSkill[]> {
     const skills = await loadPersonalSkills().catch(() => this.state.skills);
     this.patch({ skills });
+    await this.ensureMcpToolsAttached();
     return skills;
   }
 
   async savePersonalSkill(skill: PersonalSkill): Promise<PersonalSkill[]> {
     const skills = await savePersonalSkill(skill);
     this.patch({ skills });
+    await this.ensureMcpToolsAttached();
     this.scheduleAutoVaultBackup();
     return skills;
   }
@@ -8814,6 +8831,7 @@ export class Store {
   async deletePersonalSkill(slug: string): Promise<PersonalSkill[]> {
     const skills = await deletePersonalSkill(slug);
     this.patch({ skills });
+    await this.ensureMcpToolsAttached();
     this.scheduleAutoVaultBackup();
     return skills;
   }
@@ -8915,9 +8933,7 @@ export class Store {
     this.preferInProcessLightHost = true;
     if (this.lightHost && !this.lightDaemonWsUrl) {
       this.lightHost.setExtraToolsProvider(() => this.buildDynamicAgentTools());
-      this.lightHost.setExtraSystemPromptProvider(() =>
-        buildMcpSystemPromptCatalog(this.state.mcpServers),
-      );
+      this.lightHost.setExtraSystemPromptProvider(() => this.buildDynamicSystemPrompt());
       return;
     }
     if (this.state.engineKind === 'light' && !this.state.busy) {
@@ -8952,15 +8968,13 @@ export class Store {
   private async ensureMcpToolsAttached(): Promise<void> {
     if (this.lightHost && !this.lightDaemonWsUrl) {
       this.lightHost.setExtraToolsProvider(() => this.buildDynamicAgentTools());
-      this.lightHost.setExtraSystemPromptProvider(() =>
-        buildMcpSystemPromptCatalog(this.state.mcpServers),
-      );
+      this.lightHost.setExtraSystemPromptProvider(() => this.buildDynamicSystemPrompt());
       return;
     }
-    // 当前挂在 APK 内置 daemon 上（或尚未建进程内 LightHost）且用户已启用 MCP 工具：立即热切至 OTA 进程内 LightHost
+    // 当前挂在 APK 内置 daemon 上（或尚未建进程内 LightHost）且用户已启用 MCP 工具或已安装自定义技能：立即热切至 OTA 进程内 LightHost
     if (
       this.state.engineKind === 'light' &&
-      this.hasActiveMcpTools() &&
+      (this.hasActiveMcpTools() || this.hasCustomSkills()) &&
       !this.state.busy
     ) {
       await this.connectLightEffect({ force: true });
@@ -8995,9 +9009,7 @@ export class Store {
     const saved = await removeMcpServer(id);
     this.patch({ mcpServers: saved });
     this.lightHost?.setExtraToolsProvider(() => this.buildDynamicAgentTools());
-    this.lightHost?.setExtraSystemPromptProvider(() =>
-      buildMcpSystemPromptCatalog(this.state.mcpServers),
-    );
+    this.lightHost?.setExtraSystemPromptProvider(() => this.buildDynamicSystemPrompt());
     return saved;
   }
 

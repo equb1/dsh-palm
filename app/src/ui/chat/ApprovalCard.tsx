@@ -19,6 +19,7 @@ import { font, radius, riskTone, useTheme, useThemedStyles, type Theme } from '.
 import { ChatCard, ChatCardCodeBox, type ChatCardTone } from './ChatCard';
 import { CardEntrance, CHAT_EASING } from './chatMotion';
 import { CHAT_MOTION_DURATION, computeMorphDurationMs } from './chatMotionLogic';
+import { isExclusiveQuestionOption, toggleMultiSelectOption } from './questionSelectLogic';
 
 /**
  * 提问卡片：官方卡片的样子——推荐选项竖排（带说明）、可以自己输入、也可以跳过。
@@ -67,11 +68,9 @@ function QuestionActions({
     (label: string): void => {
       if (locked) return;
       hapticTap();
-      setSelectedLabels((prev) =>
-        prev.includes(label) ? prev.filter((item) => item !== label) : [...prev, label],
-      );
+      setSelectedLabels((prev) => toggleMultiSelectOption(prev, label, options));
     },
-    [locked],
+    [locked, options],
   );
 
   const canSubmitMulti = selectedLabels.length > 0 || draft.trim().length > 0;
@@ -80,10 +79,11 @@ function QuestionActions({
     <View style={styles.qWrap}>
       {options.map((opt) => {
         const checked = isMultiSelect && selectedLabels.includes(opt.label);
+        const exclusive = isMultiSelect && isExclusiveQuestionOption(opt);
         return (
           <Pressable
             key={opt.label}
-            accessibilityRole={isMultiSelect ? 'checkbox' : 'button'}
+            accessibilityRole={isMultiSelect ? (exclusive ? 'radio' : 'checkbox') : 'button'}
             accessibilityState={isMultiSelect ? { checked } : undefined}
             disabled={locked}
             onPress={() =>
@@ -98,13 +98,24 @@ function QuestionActions({
           >
             <View style={styles.qOptionHead}>
               {isMultiSelect ? (
-                <View style={[styles.qCheckBox, checked && styles.qCheckBoxChecked]}>
+                <View
+                  style={[
+                    styles.qCheckBox,
+                    exclusive && styles.qRadioBox,
+                    checked && styles.qCheckBoxChecked,
+                  ]}
+                >
                   {checked ? (
-                    <BrandIcon name="check" size={12} color={palette.onAccent} strokeWidth={2.6} />
+                    exclusive ? (
+                      <View style={styles.qRadioDot} />
+                    ) : (
+                      <BrandIcon name="check" size={12} color={palette.onAccent} strokeWidth={2.6} />
+                    )
                   ) : null}
                 </View>
               ) : null}
               <Text style={[styles.qOptionLabel, { flex: 1 }]}>{opt.label}</Text>
+              {exclusive ? <Text style={styles.qExclusiveTag}>单选</Text> : null}
               {recommended !== null && opt.label === recommended ? (
                 <Text style={styles.qRecommend}>推荐</Text>
               ) : null}
@@ -558,6 +569,24 @@ const createStyles = ({ palette: c }: Theme) =>
   qCheckBoxChecked: {
     backgroundColor: c.blue,
     borderColor: c.blue,
+  },
+  qRadioBox: {
+    borderRadius: 999,
+  },
+  qRadioDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 999,
+    backgroundColor: c.onAccent,
+  },
+  qExclusiveTag: {
+    color: c.textFaint,
+    fontSize: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: c.borderStrong,
+    borderRadius: 4,
+    paddingHorizontal: 4,
+    paddingVertical: 1,
   },
   qOptionLabel: { color: c.text, fontSize: 14, fontWeight: '600' },
   qRecommend: {

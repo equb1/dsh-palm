@@ -1255,7 +1255,7 @@ export function permissionNote(permission: PermissionPreset): string {
 export const TOOL_CONTEXT_HELP: string = [
   '工具使用约定：',
   '- 工作区是 /workspace，shell 的当前目录也是 /workspace；路径优先写相对路径。',
-  '- 查文件用 list_dir / read_file，改文件用 write_file，跑命令用 bash（just-bash 沙盒本身无联网，请勿在 bash 里 curl/wget；互联网搜索先用 web_search 获取真实链接，切勿凭猜测直接 web_fetch 未验证的网址）。',
+  '- 查文件用 list_dir / read_file，改文件用 write_file，跑命令用 bash（just-bash 沙盒本身无联网，请勿在 bash 里 curl/wget；普通互联网检索用 web_search 获取真实链接，切勿凭猜测直接 web_fetch 未验证的网址；若当前已启用匹配的外部 MCP 如 DeepWiki/Context7/腾讯文档，或已激活/命中用户已安装技能，须优先按对应 MCP 与技能规范执行）。',
   '- 生成 Word 用 create_docx（blocks 结构化，不用手写 XML）；生成 Excel 用 create_xlsx（sheets.rows 二维数组）。',
   '- 读用户已有的 docx/xlsx 用 read_docx / read_xlsx。生成完可以读回来核对。',
   '- 需要配图时用 generate_image；没配置渠道时它会报错，别假装生成了。',

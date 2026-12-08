@@ -12,7 +12,13 @@ import {
   type McpServerConfig,
   type McpTransport,
 } from './mcpCore';
-import { sanitizeSkillSlug, type PersonalSkill, type SkillCategory } from './skillsCore';
+import {
+  buildSkillMobileExecutionRules,
+  findMatchingSkill,
+  sanitizeSkillSlug,
+  type PersonalSkill,
+  type SkillCategory,
+} from './skillsCore';
 import {
   CURATED_MCP_CONNECTORS,
   fetchOfficialMcpRegistry,
@@ -53,6 +59,45 @@ function asStr(v: unknown): string {
 }
 
 export function buildExtensionManagerTools(handlers: ExtensionManagerHandlers): AgentTool[] {
+  const readSkillTool: AgentTool = {
+    name: 'read_skill',
+    description:
+      '读取用户本机已安装技能（Skill）的完整执行规范（SKILL.md）。当用户需求命中「已安装个人技能目录」中某项技能（如多引擎搜索、代码审查、腾讯文档等）的适用场景时，必须优先调用本工具读取规范并严格执行，不要偷懒跳过。',
+    parameters: {
+      type: 'object',
+      properties: {
+        slug: {
+          type: 'string',
+          description: '技能 slug 或标题关键词（如 "multi-search-engine"、"dev-god"）',
+        },
+      },
+      required: ['slug'],
+      additionalProperties: false,
+    },
+    needsApproval: false,
+    async execute(args) {
+      const q = asStr(args.slug);
+      const allSkills = handlers.getSkills();
+      if (!q) {
+        const list = allSkills.map((s) => `- \`${s.slug}\`（${s.title}）：${s.description}`).join('\n');
+        return `当前已安装技能（共 ${allSkills.length} 个）：\n${list}`;
+      }
+      const hit = findMatchingSkill(allSkills, q);
+      if (!hit) {
+        const available = allSkills.map((s) => `\`${s.slug}\`(${s.title})`).join('、');
+        return `未找到已安装技能「${q}」。当前已安装：${available || '（暂无）'}。如需安装新技能，请调用 search_skill_market。`;
+      }
+      return [
+        `# 已加载本机技能：${hit.title} (\`${hit.slug}\`)`,
+        '',
+        '## 技能规范',
+        hit.instructions.trim(),
+        '',
+        buildSkillMobileExecutionRules(hit.title),
+      ].join('\n');
+    },
+  };
+
   const searchSkillMarketTool: AgentTool = {
     name: 'search_skill_market',
     description:
@@ -406,5 +451,11 @@ export function buildExtensionManagerTools(handlers: ExtensionManagerHandlers): 
     },
   };
 
-  return [searchSkillMarketTool, installSkillTool, searchMcpMarketTool, installMcpServerTool];
+  return [
+    readSkillTool,
+    searchSkillMarketTool,
+    installSkillTool,
+    searchMcpMarketTool,
+    installMcpServerTool,
+  ];
 }

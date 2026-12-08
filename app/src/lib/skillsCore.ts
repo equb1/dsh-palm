@@ -644,6 +644,38 @@ export function skillCapabilityBadges(
   return badges;
 }
 
+/** 移动端技能执行铁律（与 read_skill 和 buildSkillPrompt 共用，确保模型绝不偷懒退化为单次普通 web_search） */
+export function buildSkillMobileExecutionRules(skillTitle: string): string {
+  return [
+    '## 移动端技能执行铁律（最高优先级，覆盖通用工具建议）',
+    `1. 本次任务已激活技能「${skillTitle}」：必须**严格落实**技能规范中的核心方法论、多步执行流程与结构化输出格式（例如搜索类/多引擎技能必须执行多视角/多关键词检索如中英双语 + \`site:github.com\` 等专项查询、交叉核验来源并输出带来源链接与可信度标注的结构化汇总；**严禁偷懒只做 1 次普通 \`web_search\` 就草草回复**）。`,
+    '2. 若技能文档提到电脑端本地脚本（如 `scripts/xxx.py`、`python`、`curl`）或直接抓搜索引擎 URL，在手机快速模式下请将技能策略无缝映射到手机可用工具（多轮精准 `web_search` + `web_fetch` 抓取真实目标页面 + 已启用的 DeepWiki / Context7 / 腾讯文档等 MCP 工具），完整达成技能目标，不要因缺本地脚本而跳过技能步骤。',
+    `3. 回答开头第一行请用简短引用块注明：\`> 已按技能「${skillTitle}」执行\`，让用户一眼确认技能已生效。`,
+  ].join('\n');
+}
+
+/**
+ * 为 System Prompt 生成用户已安装自定义技能的紧凑目录：
+ * 让模型即使在用户未通过 `+ → 技能` 手动点选时，也能按任务意图自动识别并调用 `read_skill` 触发。
+ */
+export function buildInstalledSkillsSystemCatalog(skills: PersonalSkill[]): string {
+  const custom = skills.filter((s) => !s.builtin);
+  if (custom.length === 0) return '';
+  const shown = custom.slice(0, 16);
+  const lines: string[] = [
+    '## 已安装的个人技能目录（按意图自动调用，无需用户每次手动点选）',
+    '用户已在本机安装了以下专用技能（若当前消息已带 `[dsh-skill:...]` 前缀则已直接注入规范；否则命中下方任一技能的适用场景时，请**先调用 `read_skill({ slug })` 读取完整规范并严格按其执行**，不要直接偷懒跳过）：',
+  ];
+  for (const sk of shown) {
+    const desc = sk.description.replace(/\s+/g, ' ').trim().slice(0, 96);
+    lines.push(`- \`${sk.slug}\`（${sk.title}）：${desc}`);
+  }
+  if (custom.length > shown.length) {
+    lines.push(`- 另有 ${custom.length - shown.length} 个已安装技能，可按需通过 \`read_skill\` 查询。`);
+  }
+  return lines.join('\n');
+}
+
 /** 构造带技能上下文的发送文本（气泡层自动剥离前置指令，仅显示简洁触发内容） */
 export function buildSkillPrompt(
   skill: PersonalSkill,
@@ -700,6 +732,8 @@ export function buildSkillPrompt(
     '## 技能规范',
     skill.instructions.trim(),
     scriptHint,
+    '',
+    buildSkillMobileExecutionRules(skill.title),
     mcpHint,
   ]
     .filter((line) => line !== undefined && line !== '')

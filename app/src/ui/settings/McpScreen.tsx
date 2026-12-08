@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   ActivityIndicator,
+  BackHandler,
   Clipboard,
   Image,
   Pressable,
@@ -169,7 +170,28 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
   const [busyId, setBusyId] = React.useState<string | null>(null);
   const [expandedId, setExpandedId] = React.useState<string | null>(null);
   const [testResult, setTestResult] = React.useState<{ key: string; ok: boolean; text: string } | null>(null);
-  const [notice, setNotice] = React.useState<string | null>(null);
+
+  // Android 系统手势回退：优先关闭详情抽屉，其次从「我的连接」退回连接器市场，再交由外层回设置/聊天
+  React.useEffect(() => {
+    if (!selectedItem && pageMode !== 'mine' && !searchOpen) return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (selectedItem) {
+        if (!sheetConnecting) setSelectedItem(null);
+        return true;
+      }
+      if (pageMode === 'mine') {
+        setPageMode('market');
+        return true;
+      }
+      if (searchOpen) {
+        setSearchOpen(false);
+        setQuery('');
+        return true;
+      }
+      return false;
+    });
+    return () => sub.remove();
+  }, [selectedItem, sheetConnecting, pageMode, searchOpen]);
 
   // 独立固定浮层吸顶状态（避免 Android Fabric ScrollView stickyHeaderIndices 触摸错位与切话题掉吸顶）
   const marketScrollRef = React.useRef<React.ComponentRef<typeof ScrollView>>(null);
@@ -438,10 +460,11 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
     hapticTap();
     const isTencent = isTencentDocsMcpUrl(server.url);
     setBusyId(server.id);
-    setNotice(
+    showToast(
       isTencent
-        ? `正在为「${server.name}」发起微信/浏览器免复制授权…`
-        : `正在探测「${server.name}」的 OAuth 2.1 授权入口…`,
+        ? `正在为「${server.name}」发起微信/浏览器快捷授权…`
+        : `正在连接「${server.name}」授权入口…`,
+      { tone: 'info', durationMs: 2200 },
     );
     try {
       const res = await store.startMcpOAuth({
@@ -452,14 +475,11 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
         enableOnSuccess: true,
         preferTencentPoll: isTencent,
       });
-      if (res.ok) {
-        setNotice(null);
-      } else {
-        const guide = findMcpAuthGuideByUrl(server.url);
-        setNotice(res.error || '该服务未开放标准 OAuth，请点「编辑/Token」手动粘贴密钥。');
-        if (guide) {
-          showToast('该服务暂不支持自动 OAuth，可点击「获取 Token」手动粘贴', { tone: 'info' });
-        }
+      if (!res.ok) {
+        showToast(res.error || '未能拉起快捷授权，请点「编辑/Token」手动粘贴密钥', {
+          tone: 'warn',
+          durationMs: 3600,
+        });
       }
     } finally {
       setBusyId(null);
@@ -516,12 +536,9 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
         setSelectedItem(null);
         showToast(
           nextEnabled
-            ? `已连接「${selectedItem.name}」，挂载 ${sync.count} 个工具`
-            : `已保存「${selectedItem.name}」（发现 ${sync.count} 个工具，当前暂未启用）`,
-          { tone: 'success' },
-        );
-        setNotice(
-          `✅ 已接入「${selectedItem.name}」（${sync.count} 个工具）${nextEnabled ? '，对话中可直接调用。' : '，可在「我的连接」随时开启。'}`,
+            ? `已连接「${selectedItem.name}」（${sync.count} 个工具），对话中可直接调用`
+            : `已保存「${selectedItem.name}」（${sync.count} 个工具，当前暂未启用）`,
+          { tone: 'success', durationMs: 3200 },
         );
       } else {
         // 仅腾讯文档已验证通道在未填 Token 时自动发起微信快捷授权；其他服务直接引导粘贴 Token
@@ -617,13 +634,16 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
       tools: existing?.tools ?? [],
     };
     setBusyId(id);
-    setNotice('正在保存配置并连接远程 MCP Server 握手验证…');
+    showToast('正在连接远程 MCP Server 握手验证…', { tone: 'info', durationMs: 2200 });
     try {
       await store.upsertMcpServer(server);
       const sync = await store.syncMcpServerTools(id);
       if (sync.ok) {
         hapticConfirm();
-        setNotice(`✅ 已连接「${cleanName}」，成功挂载 ${sync.count} 个外部工具！`);
+        showToast(`已连接「${cleanName}」，成功挂载 ${sync.count} 个外部工具`, {
+          tone: 'success',
+          durationMs: 3200,
+        });
         resetForm();
         setExpandedId(id);
         setPageMode('mine');
@@ -635,7 +655,10 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
           lastError: sync.error ?? '握手失败',
           lastSyncedAt: Date.now(),
         });
-        setNotice(`配置已保存（已暂置停用），握手失败：${sync.error ?? '未知错误'}`);
+        showToast(`配置已保存（暂置停用），握手失败：${sync.error ?? '未知错误'}`, {
+          tone: 'warn',
+          durationMs: 4000,
+        });
       }
     } finally {
       setBusyId(null);
@@ -644,13 +667,14 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
 
   const handleSync = async (server: McpServerConfig): Promise<void> => {
     setBusyId(server.id);
-    setNotice(`正在刷新「${server.name}」工具列表…`);
+    showToast(`正在刷新「${server.name}」工具列表…`, { tone: 'info', durationMs: 2000 });
     try {
       const res = await store.syncMcpServerTools(server.id);
-      setNotice(
+      showToast(
         res.ok
-          ? `✅ 「${server.name}」已同步 ${res.count} 个工具。`
-          : `连接失败：${res.error ?? '未知错误'}`,
+          ? `「${server.name}」已同步 ${res.count} 个工具`
+          : `同步失败：${res.error ?? '未知错误'}`,
+        { tone: res.ok ? 'success' : 'warn', durationMs: 3000 },
       );
     } finally {
       setBusyId(null);
@@ -835,12 +859,6 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
                       <BrandIcon name="close" size={15} color={palette.textFaint} />
                     </Pressable>
                   ) : null}
-                </View>
-              ) : null}
-
-              {notice ? (
-                <View style={styles.noticeBox}>
-                  <Text style={styles.noticeText}>{notice}</Text>
                 </View>
               ) : null}
 
@@ -1140,7 +1158,7 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
                                   })
                                   .then((res) => {
                                     if (!res.ok && res.error) {
-                                      setNotice(res.error);
+                                      showToast(res.error, { tone: 'warn', durationMs: 3600 });
                                     }
                                   });
                               }}
@@ -1206,11 +1224,6 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
           </View>
         ) : (
           <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
-            {notice ? (
-              <View style={styles.noticeBox}>
-                <Text style={styles.noticeText}>{notice}</Text>
-              </View>
-            ) : null}
             {budget.hint ? (
               <View style={styles.noticeBox}>
                 <Text style={styles.noticeText}>{budget.hint}</Text>

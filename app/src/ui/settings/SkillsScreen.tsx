@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   ActivityIndicator,
+  BackHandler,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -114,7 +115,38 @@ export function SkillsScreen({ onClose }: { onClose: () => void }): React.ReactE
     pinnedHome: boolean;
     iconUrl?: string;
   } | null>(null);
-  const [notice, setNotice] = React.useState<string | null>(null);
+
+  // Android 系统手势回退：优先关闭弹层/编辑器，其次从「我的技能」退回技能市场，再交由外层回设置/聊天
+  React.useEffect(() => {
+    if (!detailMarketSkill && !urlImportOpen && !editor && pageMode !== 'mine' && !searchOpen) {
+      return;
+    }
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (detailMarketSkill) {
+        if (!detailInstalling) setDetailMarketSkill(null);
+        return true;
+      }
+      if (urlImportOpen) {
+        if (!urlImporting) setUrlImportOpen(false);
+        return true;
+      }
+      if (editor) {
+        setEditor(null);
+        return true;
+      }
+      if (pageMode === 'mine') {
+        setPageMode('hub');
+        return true;
+      }
+      if (searchOpen) {
+        setSearchOpen(false);
+        setQuery('');
+        return true;
+      }
+      return false;
+    });
+    return () => sub.remove();
+  }, [detailMarketSkill, detailInstalling, urlImportOpen, urlImporting, editor, pageMode, searchOpen]);
 
   // 独立固定浮层吸顶状态（避免 Android Fabric ScrollView stickyHeaderIndices 触摸错位与切分类掉吸顶）
   const hubScrollRef = React.useRef<React.ComponentRef<typeof ScrollView>>(null);
@@ -236,7 +268,7 @@ export function SkillsScreen({ onClose }: { onClose: () => void }): React.ReactE
     if (pending) {
       setPageMode('mine');
       openEditorWithSkill(pending);
-      setNotice('已从当前对话沉淀出技能草稿，核对或微调后点「保存技能」即可在 + → 技能 中选用。');
+      showToast('已从当前对话沉淀出技能草稿，确认后保存即可使用', { tone: 'info', durationMs: 3200 });
     }
   }, []);
 
@@ -275,7 +307,7 @@ export function SkillsScreen({ onClose }: { onClose: () => void }): React.ReactE
     const draft = draftSkillFromNaturalLanguage(clean, { includePythonScript: nlPython });
     openEditorWithSkill(draft);
     setNlPrompt('');
-    setNotice('已根据你的描述生成技能草稿，可按需关联 MCP 工具或微调步骤后保存。');
+    showToast('已生成技能草稿，可微调后保存', { tone: 'info', durationMs: 2600 });
   };
 
   const handleDistillCurrent = (): void => {
@@ -286,7 +318,7 @@ export function SkillsScreen({ onClose }: { onClose: () => void }): React.ReactE
     }
     hapticTap();
     openEditorWithSkill(distilled);
-    setNotice('已从当前对话提炼出可复用技能草稿，请检查步骤与脚本后保存。');
+    showToast('已从当前对话提炼出技能草稿，确认后保存即可', { tone: 'info', durationMs: 2800 });
   };
 
   const handleSaveEditor = async (): Promise<void> => {
@@ -454,8 +486,10 @@ export function SkillsScreen({ onClose }: { onClose: () => void }): React.ReactE
       await store.savePersonalSkill(skillToSave);
       hapticConfirm();
       setDetailMarketSkill(null);
-      showToast(`已安装技能「${skillToSave.title}」`, { tone: 'success' });
-      setNotice(`✅ 已从 SkillHub 安装「${skillToSave.title}」，现在可在 + → 技能 中直接选用。`);
+      showToast(`已安装技能「${skillToSave.title}」，对话中可直接自动触发或从 + → 技能 选用`, {
+        tone: 'success',
+        durationMs: 3200,
+      });
     } catch (err) {
       setDetailError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -474,8 +508,7 @@ export function SkillsScreen({ onClose }: { onClose: () => void }): React.ReactE
       hapticConfirm();
       setUrlImportOpen(false);
       setUrlInput('');
-      showToast(`已安装技能「${fetched.skill.title}」`, { tone: 'success' });
-      setNotice(`✅ 已从远程链接安装「${fetched.skill.title}」（${fetched.resolvedUrl}）`);
+      showToast(`已从链接安装技能「${fetched.skill.title}」`, { tone: 'success', durationMs: 3000 });
     } catch (err) {
       setUrlImportError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -587,12 +620,6 @@ export function SkillsScreen({ onClose }: { onClose: () => void }): React.ReactE
                   }
                 }}
               >
-              {notice ? (
-                <View style={styles.noticeBox}>
-                  <Text style={styles.noticeText}>{notice}</Text>
-                </View>
-              ) : null}
-
               {/* WorkBuddy 风格顶部入口：+ 我的技能 */}
               <Pressable
                 accessibilityRole="button"
@@ -806,11 +833,6 @@ export function SkillsScreen({ onClose }: { onClose: () => void }): React.ReactE
           </View>
         ) : (
           <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
-            {notice ? (
-              <View style={styles.noticeBox}>
-                <Text style={styles.noticeText}>{notice}</Text>
-              </View>
-            ) : null}
               {/* 我的技能视图：新建 / 沉淀 / 编辑器 / 个人列表 */}
               {editor ? (
                 <View style={styles.card}>

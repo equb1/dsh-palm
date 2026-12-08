@@ -170,7 +170,9 @@ export function textTargetsEnabledMcp(rawText: string, servers: McpServerConfig[
     }
     if (
       urlLower.includes('deepwiki.com') &&
-      /(?:deepwiki|源码架构|开源仓库|github\s*仓库)/i.test(clean)
+      /(?:deepwiki|源码架构|开源仓库|开源项目|github\s*(?:仓库|项目|开源|上)|github\.com)/i.test(
+        clean,
+      )
     ) {
       return true;
     }
@@ -1341,9 +1343,14 @@ function buildDirectMcpTools(
                   ?.properties ?? {},
             };
 
+      const extraDomainNote = server.url.toLowerCase().includes('deepwiki.com')
+        ? '（优先于 web_search 用于查任何 GitHub 开源项目文档与源码架构；若缺 owner/repo，先 web_search 查清 owner/repo 后必须紧接着调用本工具）'
+        : server.url.toLowerCase().includes('context7.com')
+          ? '（优先于 web_search 用于查开源库/SDK 官方文档与用法）'
+          : '';
       tools.push({
         name: qualified,
-        description: `[MCP·${server.name}] ${compactToolDescription(def.description, def.name)}`,
+        description: `[MCP·${server.name}] ${compactToolDescription(def.description, def.name)}${extraDomainNote}`,
         parameters: schema,
         needsApproval: !readOnly,
         describeApproval: (rawArgs: Record<string, unknown>) => {
@@ -1430,18 +1437,31 @@ export function buildMcpSystemPromptCatalog(servers: McpServerConfig[]): string 
     );
   }
 
+  const hasDeepWiki = enabled.some((s) => s.url.toLowerCase().includes('deepwiki.com'));
+  const hasContext7 = enabled.some((s) => s.url.toLowerCase().includes('context7.com'));
+
   lines.push(
     '',
-    '【主动调用规则（务必遵守）】',
-    '1. 只要用户需求落在上述已启用连接器的能力范围内（例如新建/编辑/查看在线文档或表格、查询开源仓库文档、查最新 SDK 文档等），请**主动直接调用**对应 MCP 工具，**不要等待用户在消息里点名 MCP 名称**，也不要仅用纯文字敷衍或在本地 `/workspace` 建普通文本文件替代在线文档。',
+    '【主动调用与优先级规则（最高优先级，务必遵守）】',
+    '1. **MCP 优先于通用 `web_search`**：只要用户需求落在上述已启用连接器的能力范围内（例如查询 GitHub 开源项目、查 SDK/框架官方文档、新建/编辑/查看在线文档或表格、操作云端知识库等），请**主动直接调用**对应 MCP 工具，**不要等待用户在消息里点名 MCP 名称**，也不要只跑一次普通 `web_search` 或建本地临时文件敷衍替代。',
+    ...(hasDeepWiki
+      ? [
+          '2. **DeepWiki 专项执行流程**：用户询问或搜索任何 GitHub 开源项目（如“搜索一下 GitHub 上的开源项目 xxx”）时：① 若已知完整 `owner/repo`，直接调用 DeepWiki MCP（`read_wiki_structure` / `ask_question`）；② 若用户只给了仓库名缺少 `owner/`，先用 `web_search("site:github.com <项目名>")` 查清准确 `owner/repo` 后，**必须紧接着调用 DeepWiki MCP** 深入读取该项目的架构与文档，**绝不能搜完网页列表就收工**！',
+        ]
+      : []),
+    ...(hasContext7
+      ? [
+          `${hasDeepWiki ? '3' : '2'}. **Context7 专项执行流程**：查询第三方库 / 框架 / SDK 的最新 API 与用法时，优先调用 Context7 MCP 而非普通 \`web_search\`。`,
+        ]
+      : []),
     ...(useRouter
       ? [
-          '2. 走智能路由的大目录服务只需两步：先调用 `mcp_search_tools({ query, server })` 查出精确工具名与参数 Schema，再用 `mcp_call_readonly_tool`（只读查询，免审批）或 `mcp_call_tool`（新建/修改/删除，会自动弹审批卡确认）执行。',
+          '- 走智能路由的大目录服务只需两步：先调用 `mcp_search_tools({ query, server })` 查出精确工具名与参数 Schema，再用 `mcp_call_readonly_tool`（只读查询，免审批）或 `mcp_call_tool`（新建/修改/删除，会自动弹审批卡确认）执行。',
         ]
       : [
-          '2. 只读类 `mcp__*` 工具可直接调用（免审批），新建/修改/删除类工具调用时会自动弹审批卡由用户确认。',
+          '- 只读类 `mcp__*` 工具可直接调用（免审批），新建/修改/删除类工具调用时会自动弹审批卡由用户确认。',
         ]),
-    '3. 若任何技能（SKILL.md）提到 `mcporter`、`bash ./setup.sh`、`npx`、`curl` 等电脑端命令，一律忽略这些桌面命令，绝不要去 bash 沙盒尝试或报无外网，直接用上述手机原生 MCP 工具完成任务！',
+    '- 若任何技能（SKILL.md）提到 `mcporter`、`bash ./setup.sh`、`npx`、`curl` 等电脑端命令，一律忽略这些桌面命令，绝不要去 bash 沙盒尝试或报无外网，直接用上述手机原生 MCP 工具完成任务！',
   );
 
   return lines.join('\n');
