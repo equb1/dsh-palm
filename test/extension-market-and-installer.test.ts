@@ -21,6 +21,7 @@ import {
   parseOfficialMcpRegistryResponse,
   parseSkillHubListResponse,
   resolveMcpIconUrl,
+  resolveMcpIconUrls,
   resolveSkillUrlsFromInput,
 } from '../app/src/lib/extensionMarketCore';
 import {
@@ -165,21 +166,22 @@ describe('外部市场解析（SkillHub / GitHub / 官方 MCP Registry 移动端
     assert.equal(byId.get('reg:io.demo/authed-crm')?.mobileCompat, 'needs-config');
     assert.equal(byId.get('reg:io.demo/local-stdio')?.mobileCompat, 'desktop-only');
 
-    // 图标解析：优先取非 SVG 位图，无位图则推导公开站 favicon，跳过局域网/SVG
+    // 图标解析：优先取非 SVG/ICO 位图 + GitHub PNG 头像 + 多源 PNG favicon，跳过局域网/SVG/ICO
     assert.equal(
       resolveMcpIconUrl(
         [
           { src: 'https://a.com/logo.svg', mimeType: 'image/svg+xml' },
+          { src: 'https://a.com/favicon.ico', mimeType: 'image/x-icon' },
           { src: 'https://a.com/icon-512.png', mimeType: 'image/png' },
         ],
         'https://a.com',
       ),
       'https://a.com/icon-512.png',
     );
-    assert.equal(
-      resolveMcpIconUrl([], 'https://github.com/demo'),
-      'https://icons.duckduckgo.com/ip3/github.com.ico',
-    );
+    const multi = resolveMcpIconUrls([], 'https://mcp.example.io', undefined, 'https://github.com/acme/mcp-demo');
+    assert.equal(multi[0], 'https://github.com/acme.png?size=96');
+    assert.ok(multi.some((u) => u.includes('api.faviconkit.com/example.io/128')));
+    assert.ok(multi.every((u) => !u.endsWith('.ico') && !u.endsWith('.svg')));
     assert.equal(resolveMcpIconUrl([], 'http://homeassistant.local:8123'), undefined);
   });
 
@@ -381,9 +383,13 @@ describe('AI 自主安装元工具与会话顶栏推理强度守卫', () => {
     assert.match(mcpSrc, /fetchOfficialMcpRegistry/);
     assert.match(mcpSrc, /RemoteMcpAvatar/);
     assert.match(mcpSrc, /引用源：MCP 官方开放注册中心/);
+    assert.match(mcpSrc, /store\.openInAppBrowser\(/);
+    assert.doesNotMatch(mcpSrc, /Linking\.openURL/);
     assert.match(skillsSrc, /fetchSkillHubPage/);
     assert.match(skillsSrc, /RemoteSkillIcon/);
     assert.match(skillsSrc, /引用源：SkillHub 开放技能市场/);
+    assert.match(skillsSrc, /store\.openInAppBrowser\(/);
+    assert.doesNotMatch(skillsSrc, /Linking\.openURL/);
     assert.match(skillsSrc, /同意并安装/);
   });
 });

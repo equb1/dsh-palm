@@ -2,7 +2,6 @@ import React from 'react';
 import {
   ActivityIndicator,
   Image,
-  Linking,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -58,18 +57,32 @@ function toneColors(
 
 function RemoteMcpAvatar({
   uri,
+  uris,
   bg,
   fg,
 }: {
   uri?: string;
+  uris?: string[];
   bg: string;
   fg: string;
 }): React.ReactElement {
-  const [failed, setFailed] = React.useState(false);
+  const candidates = React.useMemo(() => {
+    const out: string[] = [];
+    if (Array.isArray(uris)) {
+      for (const u of uris) {
+        if (u && !out.includes(u)) out.push(u);
+      }
+    }
+    if (uri && !out.includes(uri)) out.unshift(uri);
+    return out;
+  }, [uri, uris]);
+  const key = candidates.join('|');
+  const [idx, setIdx] = React.useState(0);
   React.useEffect(() => {
-    setFailed(false);
-  }, [uri]);
-  if (uri && !failed) {
+    setIdx(0);
+  }, [key]);
+  const currentUri = candidates[idx];
+  if (currentUri) {
     return (
       <View
         style={{
@@ -83,8 +96,8 @@ function RemoteMcpAvatar({
         }}
       >
         <Image
-          source={{ uri }}
-          onError={() => setFailed(true)}
+          source={{ uri: currentUri }}
+          onError={() => setIdx((prev) => prev + 1)}
           style={{ width: 32, height: 32, borderRadius: 7 }}
           resizeMode="contain"
         />
@@ -407,7 +420,7 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
         onPress={() => openConnectorSheet(item)}
         style={({ pressed }) => [styles.connectorCard, pressed && { opacity: 0.78 }]}
       >
-        <RemoteMcpAvatar uri={item.iconUrl} bg={tone.bg} fg={tone.fg} />
+        <RemoteMcpAvatar uri={item.iconUrl} uris={item.iconUrls} bg={tone.bg} fg={tone.fg} />
         <View style={styles.connectorInfo}>
           <View style={styles.connectorTitleRow}>
             <Text style={styles.connectorName} numberOfLines={1}>
@@ -654,10 +667,13 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
                     </View>
                     <Pressable
                       accessibilityRole="link"
-                      onPress={() => void Linking.openURL(OFFICIAL_MCP_REGISTRY_SITE_URL)}
+                      onPress={() => {
+                        hapticTap();
+                        store.openInAppBrowser(OFFICIAL_MCP_REGISTRY_SITE_URL);
+                      }}
                       style={styles.sourceLinkBtn}
                     >
-                      <Text style={styles.sourceLinkText}>访问官网 ↗</Text>
+                      <Text style={styles.sourceLinkText}>访问官网</Text>
                     </Pressable>
                   </View>
 
@@ -1046,6 +1062,7 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
             <View style={styles.sheetHeader}>
               <RemoteMcpAvatar
                 uri={selectedItem.iconUrl}
+                uris={selectedItem.iconUrls}
                 bg={toneColors(selectedItem.badgeTone, palette).bg}
                 fg={toneColors(selectedItem.badgeTone, palette).fg}
               />
@@ -1077,21 +1094,29 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
                 {selectedItem.websiteUrl || selectedItem.sourceUrl ? (
                   <Pressable
                     accessibilityRole="link"
-                    onPress={() =>
-                      void Linking.openURL((selectedItem.websiteUrl || selectedItem.sourceUrl)!)
-                    }
+                    onPress={() => {
+                      hapticTap();
+                      const targetUrl = (selectedItem.websiteUrl || selectedItem.sourceUrl)!;
+                      setSelectedItem(null);
+                      store.openInAppBrowser(targetUrl);
+                    }}
                     style={styles.sourceLinkBtn}
                   >
-                    <Text style={styles.sourceLinkText}>引用源 / 官网 ↗</Text>
+                    <Text style={styles.sourceLinkText}>应用内查看官网</Text>
                   </Pressable>
                 ) : null}
                 {selectedItem.repositoryUrl ? (
                   <Pressable
                     accessibilityRole="link"
-                    onPress={() => void Linking.openURL(selectedItem.repositoryUrl!)}
+                    onPress={() => {
+                      hapticTap();
+                      const targetUrl = selectedItem.repositoryUrl!;
+                      setSelectedItem(null);
+                      store.openInAppBrowser(targetUrl);
+                    }}
                     style={styles.sourceLinkBtn}
                   >
-                    <Text style={styles.sourceLinkText}>开源仓库 ↗</Text>
+                    <Text style={styles.sourceLinkText}>应用内看源码</Text>
                   </Pressable>
                 ) : null}
               </View>

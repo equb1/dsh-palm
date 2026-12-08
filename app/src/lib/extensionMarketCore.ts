@@ -48,36 +48,103 @@ export const MCP_REGISTRY_TOPICS: ReadonlyArray<{ id: string; label: string }> =
 
 const MARKET_FETCH_TIMEOUT_MS = 12_000;
 
-/** 从网站 URL 或端点推导可用的高兼容位图图标 URL（跳过局域网与 .svg） */
-export function deriveSiteFaviconUrl(...urls: Array<string | undefined>): string | undefined {
+/** 提取公开域名的主域（如 `mcp.deepwiki.com` → `deepwiki.com`），提升官网图标命中率 */
+function apexHostOf(host: string): string | null {
+  const parts = host.split('.').filter(Boolean);
+  if (parts.length <= 2) return null;
+  const tail2 = parts.slice(-2).join('.');
+  // 常见二级公共后缀（.co.uk / .com.cn / .org.cn 等）保留三段
+  if (/^(?:co|com|org|net|gov|edu)\.[a-z]{2}$/i.test(tail2) && parts.length >= 3) {
+    return parts.slice(-3).join('.');
+  }
+  return tail2;
+}
+
+/** 从 GitHub 仓库/组织 URL 提取 96px PNG 头像地址 */
+function githubAvatarPngFromUrl(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  try {
+    const u = new URL(raw);
+    if (u.hostname !== 'github.com' && u.hostname !== 'www.github.com') return undefined;
+    const owner = u.pathname.split('/').filter(Boolean)[0];
+    if (!owner || owner === 'settings' || owner === 'topics' || owner === 'orgs') return undefined;
+    return `https://github.com/${encodeURIComponent(owner)}.png?size=96`;
+  } catch {
+    return undefined;
+  }
+}
+
+/** 从网站 URL 或端点推导 Android Fresco 兼容的真实 PNG 图标候选链（彻底避开 .ico 与 .svg） */
+export function deriveSitePngIconCandidates(...urls: Array<string | undefined>): string[] {
+  const hosts: string[] = [];
+  const origins = new Map<string, string>();
+  const addHost = (host: string, origin?: string) => {
+    const lower = host.toLowerCase();
+    if (
+      !lower ||
+      lower === 'localhost' ||
+      lower.endsWith('.local') ||
+      lower.endsWith('.example.com') ||
+      /^(?:\d{1,3}\.){3}\d{1,3}$/.test(lower)
+    ) {
+      return;
+    }
+    if (!hosts.includes(lower)) {
+      hosts.push(lower);
+      if (origin) origins.set(lower, origin);
+    }
+    const apex = apexHostOf(lower);
+    if (apex && !hosts.includes(apex)) {
+      hosts.push(apex);
+      origins.set(apex, `https://${apex}`);
+    }
+  };
+
   for (const raw of urls) {
     if (!raw) continue;
     try {
       const u = new URL(raw);
-      const host = u.hostname.toLowerCase();
-      if (
-        !host ||
-        host === 'localhost' ||
-        host.endsWith('.local') ||
-        host.endsWith('.example.com') ||
-        /^(?:\d{1,3}\.){3}\d{1,3}$/.test(host)
-      ) {
-        continue;
-      }
-      return `https://icons.duckduckgo.com/ip3/${encodeURIComponent(host)}.ico`;
+      addHost(u.hostname, u.origin);
     } catch {
       continue;
     }
   }
-  return undefined;
+
+  const out: string[] = [];
+  const pushUnique = (u: string | undefined) => {
+    if (u && !out.includes(u)) out.push(u);
+  };
+
+  for (const host of hosts.slice(0, 2)) {
+    pushUnique(`https://api.faviconkit.com/${encodeURIComponent(host)}/128`);
+  }
+  for (const host of hosts.slice(0, 2)) {
+    pushUnique(`https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=128`);
+  }
+  for (const host of hosts.slice(0, 2)) {
+    const origin = origins.get(host) ?? `https://${host}`;
+    pushUnique(`${origin}/apple-touch-icon.png`);
+  }
+  return out;
 }
 
-/** 从 MCP Registry `icons` 数组中优先挑出 RN `<Image>` 可直接渲染的位图（PNG/WebP/JPG/ICO），跳过 SVG */
-export function resolveMcpIconUrl(
+/** 兼容旧导出：返回首个可用 PNG 图标 URL */
+export function deriveSiteFaviconUrl(...urls: Array<string | undefined>): string | undefined {
+  return deriveSitePngIconCandidates(...urls)[0];
+}
+
+/** 从 MCP Registry `icons`、GitHub 仓库与官网生成有序 PNG 图标候选链（跳过 Android 不支持的 .svg / .ico） */
+export function resolveMcpIconUrls(
   icons: unknown,
   websiteUrl?: string,
   endpointUrl?: string,
-): string | undefined {
+  repositoryUrl?: string,
+): string[] {
+  const out: string[] = [];
+  const pushUnique = (u: string | undefined) => {
+    if (u && !out.includes(u)) out.push(u);
+  };
+
   if (Array.isArray(icons)) {
     for (const raw of icons) {
       if (!raw || typeof raw !== 'object') continue;
@@ -85,11 +152,32 @@ export function resolveMcpIconUrl(
       const src = typeof rec.src === 'string' ? rec.src.trim() : '';
       const mime = typeof rec.mimeType === 'string' ? rec.mimeType.toLowerCase() : '';
       if (!src.startsWith('http://') && !src.startsWith('https://')) continue;
-      if (mime.includes('svg') || /\.svg(?:\?|$)/i.test(src)) continue;
-      return src;
+      if (
+        mime.includes('svg') ||
+        mime.includes('icon') ||
+        /\.(?:svg|ico)(?:\?|$)/i.test(src)
+      ) {
+        continue;
+      }
+      pushUnique(src);
     }
   }
-  return deriveSiteFaviconUrl(websiteUrl, endpointUrl);
+
+  pushUnique(githubAvatarPngFromUrl(repositoryUrl));
+  for (const cand of deriveSitePngIconCandidates(websiteUrl, endpointUrl)) {
+    pushUnique(cand);
+  }
+  return out.slice(0, 6);
+}
+
+/** 兼容单图标导出：返回首个高兼容位图图标 URL */
+export function resolveMcpIconUrl(
+  icons: unknown,
+  websiteUrl?: string,
+  endpointUrl?: string,
+  repositoryUrl?: string,
+): string | undefined {
+  return resolveMcpIconUrls(icons, websiteUrl, endpointUrl, repositoryUrl)[0];
 }
 
 export interface SkillMarketItem {
@@ -133,6 +221,8 @@ export interface McpMarketItem {
   requiresAuth: boolean;
   tokenHint?: string;
   iconUrl?: string;
+  /** 多源 PNG 图标兜底链（Android Fresco 遇失败自动顺延下一候选） */
+  iconUrls?: string[];
   websiteUrl?: string;
   repositoryUrl?: string;
   sourceLabel?: string;
@@ -155,7 +245,12 @@ export const CURATED_MCP_CONNECTORS: readonly McpMarketItem[] = [
     transport: 'streamable-http',
     url: 'https://mcp.deepwiki.com/mcp',
     requiresAuth: false,
-    iconUrl: 'https://icons.duckduckgo.com/ip3/deepwiki.com.ico',
+    iconUrl: 'https://api.faviconkit.com/deepwiki.com/128',
+    iconUrls: [
+      'https://api.faviconkit.com/deepwiki.com/128',
+      'https://www.google.com/s2/favicons?domain=deepwiki.com&sz=128',
+      'https://github.com/CognitionAI.png?size=96',
+    ],
     websiteUrl: 'https://deepwiki.com',
     sourceLabel: 'Devin / DeepWiki 官方',
     sourceUrl: 'https://deepwiki.com',
@@ -173,7 +268,12 @@ export const CURATED_MCP_CONNECTORS: readonly McpMarketItem[] = [
     transport: 'streamable-http',
     url: 'https://mcp.context7.com/mcp',
     requiresAuth: false,
-    iconUrl: 'https://icons.duckduckgo.com/ip3/context7.com.ico',
+    iconUrl: 'https://api.faviconkit.com/context7.com/128',
+    iconUrls: [
+      'https://api.faviconkit.com/context7.com/128',
+      'https://www.google.com/s2/favicons?domain=context7.com&sz=128',
+      'https://github.com/upstash.png?size=96',
+    ],
     websiteUrl: 'https://context7.com',
     sourceLabel: 'Upstash / Context7 官方',
     sourceUrl: 'https://context7.com',
@@ -191,7 +291,12 @@ export const CURATED_MCP_CONNECTORS: readonly McpMarketItem[] = [
     transport: 'sse',
     url: 'https://docs.mcp.cloudflare.com/sse',
     requiresAuth: false,
-    iconUrl: 'https://icons.duckduckgo.com/ip3/cloudflare.com.ico',
+    iconUrl: 'https://github.com/cloudflare.png?size=96',
+    iconUrls: [
+      'https://github.com/cloudflare.png?size=96',
+      'https://api.faviconkit.com/cloudflare.com/128',
+      'https://www.google.com/s2/favicons?domain=cloudflare.com&sz=128',
+    ],
     websiteUrl: 'https://developers.cloudflare.com',
     sourceLabel: 'Cloudflare 官方 MCP',
     sourceUrl: 'https://github.com/cloudflare/mcp-server-cloudflare',
@@ -209,7 +314,12 @@ export const CURATED_MCP_CONNECTORS: readonly McpMarketItem[] = [
     transport: 'streamable-http',
     url: 'https://mcp.semgrep.ai/mcp',
     requiresAuth: false,
-    iconUrl: 'https://icons.duckduckgo.com/ip3/semgrep.dev.ico',
+    iconUrl: 'https://github.com/semgrep.png?size=96',
+    iconUrls: [
+      'https://github.com/semgrep.png?size=96',
+      'https://api.faviconkit.com/semgrep.dev/128',
+      'https://www.google.com/s2/favicons?domain=semgrep.dev&sz=128',
+    ],
     websiteUrl: 'https://semgrep.dev',
     sourceLabel: 'Semgrep 官方 MCP',
     sourceUrl: 'https://mcp.semgrep.ai',
@@ -228,7 +338,12 @@ export const CURATED_MCP_CONNECTORS: readonly McpMarketItem[] = [
     url: '',
     requiresAuth: true,
     tokenHint: '飞书 MCP 服务地址 + Bearer Token / User Access Token',
-    iconUrl: 'https://icons.duckduckgo.com/ip3/feishu.cn.ico',
+    iconUrl: 'https://api.faviconkit.com/feishu.cn/128',
+    iconUrls: [
+      'https://api.faviconkit.com/feishu.cn/128',
+      'https://www.google.com/s2/favicons?domain=feishu.cn&sz=128',
+      'https://github.com/larksuite.png?size=96',
+    ],
     websiteUrl: 'https://open.feishu.cn',
     sourceLabel: '飞书开放平台',
     sourceUrl: 'https://open.feishu.cn',
@@ -247,7 +362,12 @@ export const CURATED_MCP_CONNECTORS: readonly McpMarketItem[] = [
     url: 'https://mcp.notion.com/mcp',
     requiresAuth: true,
     tokenHint: 'Notion Integration Token (ntn_...)',
-    iconUrl: 'https://icons.duckduckgo.com/ip3/notion.so.ico',
+    iconUrl: 'https://api.faviconkit.com/notion.so/128',
+    iconUrls: [
+      'https://api.faviconkit.com/notion.so/128',
+      'https://www.google.com/s2/favicons?domain=notion.so&sz=128',
+      'https://github.com/makenotion.png?size=96',
+    ],
     websiteUrl: 'https://www.notion.so/my-integrations',
     sourceLabel: 'Notion 官方 MCP',
     sourceUrl: 'https://developers.notion.com',
@@ -266,7 +386,12 @@ export const CURATED_MCP_CONNECTORS: readonly McpMarketItem[] = [
     url: 'https://api.githubcopilot.com/mcp/',
     requiresAuth: true,
     tokenHint: 'GitHub Personal Access Token (ghp_... / github_pat_...)',
-    iconUrl: 'https://icons.duckduckgo.com/ip3/github.com.ico',
+    iconUrl: 'https://github.com/github.png?size=96',
+    iconUrls: [
+      'https://github.com/github.png?size=96',
+      'https://api.faviconkit.com/github.com/128',
+      'https://www.google.com/s2/favicons?domain=github.com&sz=128',
+    ],
     websiteUrl: 'https://github.com/settings/tokens',
     sourceLabel: 'GitHub 官方 MCP',
     sourceUrl: 'https://github.com/github/github-mcp-server',
@@ -285,7 +410,12 @@ export const CURATED_MCP_CONNECTORS: readonly McpMarketItem[] = [
     url: 'https://mcp.linear.app/mcp',
     requiresAuth: true,
     tokenHint: 'Linear Personal API Key (lin_api_...)',
-    iconUrl: 'https://icons.duckduckgo.com/ip3/linear.app.ico',
+    iconUrl: 'https://github.com/linear.png?size=96',
+    iconUrls: [
+      'https://github.com/linear.png?size=96',
+      'https://api.faviconkit.com/linear.app/128',
+      'https://www.google.com/s2/favicons?domain=linear.app&sz=128',
+    ],
     websiteUrl: 'https://linear.app/settings/api',
     sourceLabel: 'Linear 官方 MCP',
     sourceUrl: 'https://linear.app/docs/mcp',
@@ -304,7 +434,12 @@ export const CURATED_MCP_CONNECTORS: readonly McpMarketItem[] = [
     url: 'https://mcp.sentry.dev/mcp',
     requiresAuth: true,
     tokenHint: 'Sentry Auth Token',
-    iconUrl: 'https://icons.duckduckgo.com/ip3/sentry.io.ico',
+    iconUrl: 'https://github.com/getsentry.png?size=96',
+    iconUrls: [
+      'https://github.com/getsentry.png?size=96',
+      'https://api.faviconkit.com/sentry.io/128',
+      'https://www.google.com/s2/favicons?domain=sentry.io&sz=128',
+    ],
     websiteUrl: 'https://sentry.io',
     sourceLabel: 'Sentry 官方 MCP',
     sourceUrl: 'https://mcp.sentry.dev',
@@ -323,7 +458,12 @@ export const CURATED_MCP_CONNECTORS: readonly McpMarketItem[] = [
     url: 'https://mcp.supabase.com/mcp',
     requiresAuth: true,
     tokenHint: 'Supabase Personal Access Token (sbp_...)',
-    iconUrl: 'https://icons.duckduckgo.com/ip3/supabase.com.ico',
+    iconUrl: 'https://github.com/supabase.png?size=96',
+    iconUrls: [
+      'https://github.com/supabase.png?size=96',
+      'https://api.faviconkit.com/supabase.com/128',
+      'https://www.google.com/s2/favicons?domain=supabase.com&sz=128',
+    ],
     websiteUrl: 'https://supabase.com/dashboard/account/tokens',
     sourceLabel: 'Supabase 官方 MCP',
     sourceUrl: 'https://supabase.com/docs/guides/getting-started/mcp',
@@ -342,7 +482,12 @@ export const CURATED_MCP_CONNECTORS: readonly McpMarketItem[] = [
     url: 'https://mcp.figma.com/mcp',
     requiresAuth: true,
     tokenHint: 'Figma Personal Access Token',
-    iconUrl: 'https://icons.duckduckgo.com/ip3/figma.com.ico',
+    iconUrl: 'https://github.com/figma.png?size=96',
+    iconUrls: [
+      'https://github.com/figma.png?size=96',
+      'https://api.faviconkit.com/figma.com/128',
+      'https://www.google.com/s2/favicons?domain=figma.com&sz=128',
+    ],
     websiteUrl: 'https://www.figma.com/developers/api',
     sourceLabel: 'Figma 官方 MCP',
     sourceUrl: 'https://www.figma.com',
@@ -361,7 +506,12 @@ export const CURATED_MCP_CONNECTORS: readonly McpMarketItem[] = [
     url: 'http://homeassistant.local:8123/mcp_server/sse',
     requiresAuth: true,
     tokenHint: 'Home Assistant 长期访问令牌（Long-Lived Access Token）',
-    iconUrl: 'https://icons.duckduckgo.com/ip3/home-assistant.io.ico',
+    iconUrl: 'https://github.com/home-assistant.png?size=96',
+    iconUrls: [
+      'https://github.com/home-assistant.png?size=96',
+      'https://api.faviconkit.com/home-assistant.io/128',
+      'https://www.google.com/s2/favicons?domain=home-assistant.io&sz=128',
+    ],
     websiteUrl: 'https://www.home-assistant.io/integrations/mcp_server/',
     sourceLabel: 'Home Assistant 官方集成',
     sourceUrl: 'https://www.home-assistant.io/integrations/mcp_server/',
@@ -847,7 +997,8 @@ export function parseOfficialMcpRegistryResponse(payload: unknown): {
         : 'ready';
 
     const glyph = title.replace(/[^A-Za-z0-9\u4e00-\u9fa5]/g, '').slice(0, 2).toUpperCase() || 'M';
-    const iconUrl = resolveMcpIconUrl(srv.icons, websiteUrl, bestRemote?.url);
+    const iconUrls = resolveMcpIconUrls(srv.icons, websiteUrl, bestRemote?.url, repoUrl);
+    const iconUrl = iconUrls[0];
     const registryUrl = `${OFFICIAL_MCP_REGISTRY_SITE_URL}/?search=${encodeURIComponent(rawName)}`;
     const item: McpMarketItem = {
       id: `reg:${rawName}`,
@@ -860,6 +1011,7 @@ export function parseOfficialMcpRegistryResponse(payload: unknown): {
       requiresAuth: Boolean(bestRemote?.requiresAuth),
       ...(bestRemote?.requiresAuth ? { tokenHint: '该服务可能需要 API Key / Bearer Token' } : {}),
       ...(iconUrl ? { iconUrl } : {}),
+      ...(iconUrls.length > 0 ? { iconUrls } : {}),
       ...(websiteUrl ? { websiteUrl } : {}),
       ...(repoUrl ? { repositoryUrl: repoUrl } : {}),
       sourceLabel: 'MCP Official Registry',

@@ -2,7 +2,6 @@ import React from 'react';
 import {
   ActivityIndicator,
   Image,
-  Linking,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -662,10 +661,13 @@ export function SkillsScreen({ onClose }: { onClose: () => void }): React.ReactE
                     </View>
                     <Pressable
                       accessibilityRole="link"
-                      onPress={() => void Linking.openURL(SKILLHUB_SITE_URL)}
+                      onPress={() => {
+                        hapticTap();
+                        store.openInAppBrowser(SKILLHUB_SITE_URL);
+                      }}
                       style={styles.sourceLinkBtn}
                     >
-                      <Text style={styles.sourceLinkText}>访问官网 ↗</Text>
+                      <Text style={styles.sourceLinkText}>访问官网</Text>
                     </Pressable>
                   </View>
 
@@ -1174,11 +1176,16 @@ export function SkillsScreen({ onClose }: { onClose: () => void }): React.ReactE
             {detailMarketSkill.sourceUrl ? (
               <Pressable
                 accessibilityRole="link"
-                onPress={() => void Linking.openURL(detailMarketSkill.sourceUrl!)}
+                onPress={() => {
+                  hapticTap();
+                  const targetUrl = detailMarketSkill.sourceUrl!;
+                  setDetailMarketSkill(null);
+                  store.openInAppBrowser(targetUrl);
+                }}
                 style={styles.sourceLinkInline}
               >
                 <Text style={styles.sourceLinkText} numberOfLines={1}>
-                  查看 SkillHub 原页：{detailMarketSkill.sourceUrl} ↗
+                  应用内查看 SkillHub 原页
                 </Text>
               </Pressable>
             ) : null}
