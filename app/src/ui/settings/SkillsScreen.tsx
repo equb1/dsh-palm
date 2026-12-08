@@ -1659,8 +1659,6 @@ const createStyles = (t: Theme) =>
       paddingHorizontal: space.md,
       paddingTop: topInset + space.sm,
       paddingBottom: space.sm,
-      borderBottomWidth: StyleSheet.hairlineWidth,
-      borderBottomColor: t.palette.border,
     },
     title: { fontSize: 17, fontWeight: '700', color: t.palette.text },
     searchBarWrap: {
@@ -1989,7 +1987,6 @@ const createStyles = (t: Theme) =>
       left: 0,
       right: 0,
       zIndex: 20,
-      elevation: 6,
     },
     stickyTabsWrap: {
       backgroundColor: t.palette.bg,
@@ -2001,11 +1998,6 @@ const createStyles = (t: Theme) =>
     stickyTabsWrapPinned: {
       borderBottomWidth: StyleSheet.hairlineWidth,
       borderBottomColor: t.palette.border,
-      shadowColor: '#000',
-      shadowOpacity: 0.06,
-      shadowRadius: 6,
-      shadowOffset: { width: 0, height: 2 },
-      elevation: 6,
     },
     stickyTabsHiddenSlot: { opacity: 0 },
     listSection: { paddingHorizontal: space.md, paddingTop: 6 },
