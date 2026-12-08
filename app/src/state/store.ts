@@ -5114,6 +5114,9 @@ export class Store {
     const hasAttachments = this.state.pendingAttachments.length > 0;
     if (!trimmed && !hasAttachments) return false;
     this.noteUserActivity();
+    if (this.state.mcpServers.length === 0) {
+      await this.refreshMcpServers().catch(() => undefined);
+    }
     const strippedSkill = stripSkillPrefixFromText(trimmed);
     const routeInputText = strippedSkill ? strippedSkill.userText : trimmed;
     const wantsMobileMcp = Boolean(
@@ -5319,6 +5322,9 @@ export class Store {
       return false;
     }
     this.noteUserActivity();
+    if (this.state.mcpServers.length === 0) {
+      await this.refreshMcpServers().catch(() => undefined);
+    }
     const strippedSkill = stripSkillPrefixFromText(trimmed);
     const routeInputText = strippedSkill ? strippedSkill.userText : trimmed;
     const wantsMobileMcp = textTargetsEnabledMcp(routeInputText, this.state.mcpServers);
@@ -8851,6 +8857,9 @@ export class Store {
   }
 
   async runSkill(skill: PersonalSkill, userInput = ''): Promise<boolean> {
+    if (this.state.mcpServers.length === 0) {
+      await this.refreshMcpServers().catch(() => undefined);
+    }
     const { wireText, requiresLocal, missingMcp } = buildSkillPrompt(
       skill,
       userInput,
@@ -8900,11 +8909,11 @@ export class Store {
 
   private async ensureInProcessLightHostForExtensionTools(): Promise<void> {
     this.preferInProcessLightHost = true;
-    if (this.lightHost) {
+    if (this.lightHost && !this.lightDaemonWsUrl) {
       this.lightHost.setExtraToolsProvider(() => this.buildDynamicAgentTools());
       return;
     }
-    if (this.state.engineKind === 'light' && this.lightDaemonWsUrl && !this.state.busy) {
+    if (this.state.engineKind === 'light' && !this.state.busy) {
       await this.connectLightEffect({ force: true });
     }
   }
@@ -8933,14 +8942,13 @@ export class Store {
   }
 
   private async ensureMcpToolsAttached(): Promise<void> {
-    if (this.lightHost) {
+    if (this.lightHost && !this.lightDaemonWsUrl) {
       this.lightHost.setExtraToolsProvider(() => this.buildDynamicAgentTools());
       return;
     }
-    // 当前挂在 APK 内置 daemon 上且用户刚启用了 MCP 工具：热切至 OTA 进程内 LightHost 以立即生效
+    // 当前挂在 APK 内置 daemon 上（或尚未建进程内 LightHost）且用户已启用 MCP 工具：立即热切至 OTA 进程内 LightHost
     if (
       this.state.engineKind === 'light' &&
-      this.lightDaemonWsUrl &&
       this.hasActiveMcpTools() &&
       !this.state.busy
     ) {

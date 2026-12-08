@@ -109,13 +109,25 @@ async function saveRefreshToken(id: string, token: string | undefined): Promise<
   return saveSecret(refreshKey(id), token);
 }
 
+let writeChain: Promise<void> = Promise.resolve();
+let lastKnownServers: McpServerConfig[] = [];
+
 export async function loadMcpServers(): Promise<McpServerConfig[]> {
+  await writeChain.catch(() => undefined);
   try {
     const file = mcpConfigFile();
-    if (!file.exists) return [];
+    if (!file.exists) {
+      lastKnownServers = [];
+      return [];
+    }
     const raw = await file.text();
+    if (!raw.trim()) {
+      return lastKnownServers.length > 0 ? lastKnownServers.map((s) => ({ ...s, tools: s.tools.slice() })) : [];
+    }
     const parsed = JSON.parse(raw) as unknown;
-    if (!Array.isArray(parsed)) return [];
+    if (!Array.isArray(parsed)) {
+      return lastKnownServers.length > 0 ? lastKnownServers.map((s) => ({ ...s, tools: s.tools.slice() })) : [];
+    }
     const out: McpServerConfig[] = [];
     for (const item of parsed) {
       if (!item || typeof item !== 'object') continue;
@@ -135,7 +147,7 @@ export async function loadMcpServers(): Promise<McpServerConfig[]> {
         enabled: s.enabled !== false,
         ...(s.headers && typeof s.headers === 'object' ? { headers: s.headers } : {}),
         ...(s.authScheme === 'raw' || s.authScheme === 'bearer' ? { authScheme: s.authScheme } : {}),
-        ...(token ? { token, hasToken: true } : { hasToken: false }),
+        ...(token ? { token, hasToken: true } : { hasToken: Boolean(s.hasToken) }),
         ...(refreshToken ? { refreshToken } : {}),
         ...(oauth ? { oauth } : {}),
         tools: Array.isArray(s.tools) ? s.tools : [],
@@ -144,42 +156,75 @@ export async function loadMcpServers(): Promise<McpServerConfig[]> {
         ...(typeof s.lastSyncedAt === 'number' ? { lastSyncedAt: s.lastSyncedAt } : {}),
       });
     }
+    lastKnownServers = out.map((s) => ({ ...s, tools: s.tools.slice() }));
     return out;
   } catch {
-    return [];
+    // 磁盘偶发读写竞争时绝不返回空数组清空内存中的已配置连接器
+    return lastKnownServers.map((s) => ({ ...s, tools: s.tools.slice() }));
   }
 }
 
 export async function saveMcpServers(next: McpServerConfig[]): Promise<McpServerConfig[]> {
   const sanitizedForDisk: Array<Omit<McpServerConfig, 'token' | 'refreshToken'>> = [];
+  const hydrated: McpServerConfig[] = [];
+
   for (const s of next) {
+    let effectiveToken = s.token;
     if (s.token !== undefined) {
       await saveToken(s.id, s.token);
+      effectiveToken = s.token.trim() || undefined;
+    } else if (s.hasToken) {
+      effectiveToken = await loadToken(s.id);
     }
+
+    let effectiveRefresh = s.refreshToken;
     if (s.refreshToken !== undefined) {
       await saveRefreshToken(s.id, s.refreshToken);
+      effectiveRefresh = s.refreshToken.trim() || undefined;
+    } else if (s.oauth?.hasRefreshToken) {
+      effectiveRefresh = await loadRefreshToken(s.id);
     }
+
     const { token: _secret, refreshToken: _refreshSecret, ...rest } = s;
+    const hasToken = Boolean(effectiveToken || s.hasToken);
+    const nextOauth = rest.oauth
+      ? {
+          ...rest.oauth,
+          hasRefreshToken: Boolean(effectiveRefresh || rest.oauth.hasRefreshToken),
+        }
+      : undefined;
+
     sanitizedForDisk.push({
       ...rest,
-      hasToken: Boolean(s.token?.trim() || s.hasToken),
-      ...(rest.oauth
-        ? {
-            oauth: {
-              ...rest.oauth,
-              hasRefreshToken: Boolean(s.refreshToken?.trim() || rest.oauth.hasRefreshToken),
-            },
-          }
-        : {}),
+      hasToken,
+      ...(nextOauth ? { oauth: nextOauth } : {}),
+    });
+
+    hydrated.push({
+      ...rest,
+      hasToken,
+      ...(effectiveToken ? { token: effectiveToken } : {}),
+      ...(effectiveRefresh ? { refreshToken: effectiveRefresh } : {}),
+      ...(nextOauth ? { oauth: nextOauth } : {}),
+      tools: Array.isArray(s.tools) ? s.tools.slice() : [],
     });
   }
-  try {
-    const file = mcpConfigFile();
-    file.write(JSON.stringify(sanitizedForDisk, null, 2));
-  } catch {
-    // ignore
-  }
-  return loadMcpServers();
+
+  // 立即更新内存快照，再串行异步落盘（使用紧凑 JSON 减小 250+ 工具写入体积并 await 落盘）
+  lastKnownServers = hydrated.map((s) => ({ ...s, tools: s.tools.slice() }));
+  const payload = JSON.stringify(sanitizedForDisk);
+  writeChain = writeChain
+    .catch(() => undefined)
+    .then(async () => {
+      try {
+        const file = mcpConfigFile();
+        await file.write(payload);
+      } catch {
+        // ignore disk write error; memory state remains intact
+      }
+    });
+  await writeChain;
+  return hydrated;
 }
 
 export async function removeMcpServer(id: string): Promise<McpServerConfig[]> {
