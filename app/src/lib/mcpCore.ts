@@ -134,6 +134,51 @@ export function mcpServerSlug(server: Pick<McpServerConfig, 'id' | 'name'>): str
   return sanitizeIdentifier(server.name, sanitizeIdentifier(server.id, 'mcp', 16), 18);
 }
 
+const EXPLICIT_LOCAL_PREFIX_RE = /^\s*(?:\/(?:local|full|proot)|本地运行环境|完整模式|完整引擎)\b/i;
+
+/**
+ * 判断用户输入是否指向当前本机已启用的手机端远程 MCP 服务（例如「腾讯文档」「Notion」「GitHub」等）：
+ * 用于避免自动路由把 MCP 对话误切进没有手机端 MCP 路由器的完整引擎（proot）。
+ */
+export function textTargetsEnabledMcp(rawText: string, servers: McpServerConfig[]): boolean {
+  const clean = String(rawText ?? '').trim();
+  if (!clean || EXPLICIT_LOCAL_PREFIX_RE.test(clean)) return false;
+  const enabled = servers.filter((s) => s.enabled && s.tools.length > 0);
+  if (enabled.length === 0) return false;
+  const lower = clean.toLowerCase();
+  if (/\bmcp\b/i.test(clean)) return true;
+
+  for (const srv of enabled) {
+    const nameLower = srv.name.trim().toLowerCase();
+    if (nameLower.length >= 2 && lower.includes(nameLower)) return true;
+    const slug = mcpServerSlug(srv);
+    if (slug.length >= 3 && !slug.startsWith('mcp_') && lower.includes(slug)) return true;
+    const urlLower = srv.url.toLowerCase();
+    if (
+      urlLower.includes('docs.qq.com') &&
+      /(?:腾讯文档|tencent[\s_-]*docs|在线文档|智能文档|docs\.qq\.com)/i.test(clean)
+    ) {
+      return true;
+    }
+    if (
+      (urlLower.includes('feishu.cn') || urlLower.includes('larksuite.com')) &&
+      /(?:飞书|feishu|lark)/i.test(clean)
+    ) {
+      return true;
+    }
+    try {
+      const host = new URL(srv.url).hostname.toLowerCase().replace(/^www\./, '');
+      const rootLabel = host.split('.').slice(-2, -1)[0] ?? '';
+      if (rootLabel.length >= 4 && rootLabel !== 'qq' && lower.includes(rootLabel)) {
+        return true;
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return false;
+}
+
 export function mcpQualifiedToolName(
   server: Pick<McpServerConfig, 'id' | 'name'>,
   toolName: string,

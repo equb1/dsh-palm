@@ -233,6 +233,7 @@ import {
   BUILTIN_STARTER_SKILLS,
   buildSkillPrompt,
   distillSkillFromSession,
+  stripSkillPrefixFromText,
   type PersonalSkill,
 } from '../lib/skillsCore';
 import { showToast } from '../lib/uiDialog';
@@ -247,6 +248,7 @@ import {
   mcpCallTool,
   mcpDiscoverToolsWithFallback,
   mergeImportedMcpServers,
+  textTargetsEnabledMcp,
   type McpCallResult,
   type McpServerConfig,
   type McpTransport,
@@ -5100,15 +5102,32 @@ export class Store {
 
   async startWith(
     text: string,
-    options?: { planOnly?: boolean; planMode?: boolean; forceFull?: boolean },
+    options?: {
+      planOnly?: boolean;
+      planMode?: boolean;
+      forceFull?: boolean;
+      skipRoute?: boolean;
+      preferLightForMcp?: boolean;
+    },
   ): Promise<boolean> {
     const trimmed = text.trim();
     const hasAttachments = this.state.pendingAttachments.length > 0;
     if (!trimmed && !hasAttachments) return false;
     this.noteUserActivity();
+    const strippedSkill = stripSkillPrefixFromText(trimmed);
+    const routeInputText = strippedSkill ? strippedSkill.userText : trimmed;
+    const wantsMobileMcp = Boolean(
+      options?.preferLightForMcp ||
+        (!options?.forceFull && textTargetsEnabledMcp(routeInputText, this.state.mcpServers)),
+    );
+    // 新会话命中手机端 MCP 工具但当前仍停在完整引擎：自动切回进程内轻引擎，保证 mcp_search_tools / mcp_call_tool 可用
+    if (wantsMobileMcp && this.state.engineKind !== 'light') {
+      this.preferInProcessLightHost = true;
+      await this.switchEngine('light');
+    }
     if (
       this.state.engineKind === 'light' &&
-      (this.hasActiveMcpTools() || (trimmed && isExtensionInstallIntent(trimmed)))
+      (this.hasActiveMcpTools() || wantsMobileMcp || (routeInputText && isExtensionInstallIntent(routeInputText)))
     ) {
       await this.ensureInProcessLightHostForExtensionTools();
     }
@@ -5139,24 +5158,25 @@ export class Store {
       );
       return false;
     }
-    // 预路由在创建会话之前：错误/不支持时不建会话、不丢草稿；计划模式只出方案不切完整引擎
-    const route: RouteTurnResult = options?.planOnly
-      ? {
-          target: 'light',
-          reason: 'plan-only',
-          confidence: 1,
-          signals: [],
-          text: trimmed,
-          override: null,
-        }
-      : routeTurn({
-          text: trimmed,
-          attachments: this.routeAttachments(),
-          manualPin: options?.forceFull ? 'full' : null,
-          activeFull: this.state.engine.mode === 'full',
-          autoRoute: this.state.autoRoute,
-          engine: this.state.engine,
-        });
+    // 预路由在创建会话之前：错误/不支持时不建会话、不丢草稿；计划模式、非本地技能与手机端 MCP 对话保持在轻引擎（绝不把 SKILL.md 里的桌面命令误路由进完整引擎）
+    const route: RouteTurnResult =
+      options?.planOnly || options?.skipRoute || wantsMobileMcp
+        ? {
+            target: 'light',
+            reason: options?.planOnly ? 'plan-only' : wantsMobileMcp ? 'mobile-mcp' : 'skill-light',
+            confidence: 1,
+            signals: [],
+            text: trimmed,
+            override: null,
+          }
+        : routeTurn({
+            text: routeInputText,
+            attachments: this.routeAttachments(),
+            manualPin: options?.forceFull ? 'full' : null,
+            activeFull: this.state.engine.mode === 'full',
+            autoRoute: this.state.autoRoute,
+            engine: this.state.engine,
+          });
     if (route.target === 'blocked-unsupported') {
       this.setError(`暂不支持：${route.reason}`);
       return false;
@@ -5179,7 +5199,7 @@ export class Store {
         return false;
       }
     }
-    const outgoing = route.text;
+    const outgoing = strippedSkill ? trimmed : route.text;
     const presetId = this.state.draftPresetId ?? this.state.caps?.presets[0]?.id ?? 'standard';
     const rawDraftModel =
       this.state.engineKind === 'proot'
@@ -5196,7 +5216,7 @@ export class Store {
         ? rawDraftModel
         : undefined;
     const draftPermission = this.state.defaultPermission;
-    const rawTitle = outgoing || this.state.pendingAttachments[0]?.name || '新会话';
+    const rawTitle = strippedSkill?.displayText || outgoing || this.state.pendingAttachments[0]?.name || '新会话';
     this.patch({ busy: true, error: null });
     try {
       const draftWorkspaceId =
@@ -5299,24 +5319,27 @@ export class Store {
       return false;
     }
     this.noteUserActivity();
+    const strippedSkill = stripSkillPrefixFromText(trimmed);
+    const routeInputText = strippedSkill ? strippedSkill.userText : trimmed;
+    const wantsMobileMcp = textTargetsEnabledMcp(routeInputText, this.state.mcpServers);
     if (
       this.state.engineKind === 'light' &&
-      (this.hasActiveMcpTools() || (trimmed && isExtensionInstallIntent(trimmed)))
+      (this.hasActiveMcpTools() || wantsMobileMcp || (routeInputText && isExtensionInstallIntent(routeInputText)))
     ) {
       await this.ensureInProcessLightHostForExtensionTools();
     }
     let outgoing = trimmed;
     let route = options.route;
-    if (!options.skipRoute && !options.planOnly) {
+    if (!options.skipRoute && !options.planOnly && !(this.state.engineKind === 'light' && wantsMobileMcp)) {
       route = routeTurn({
-        text: trimmed,
+        text: routeInputText,
         attachments: this.routeAttachments(),
         manualPin: this.currentPin(),
         activeFull: this.state.engine.mode === 'full' || link?.activeSide === 'full',
         autoRoute: this.state.autoRoute,
         engine: this.state.engine,
       });
-      outgoing = route.text;
+      outgoing = strippedSkill ? trimmed : route.text;
       if (route.target === 'blocked-unsupported') {
         this.setError(`暂不支持：${route.reason}`);
         return false;
@@ -8840,11 +8863,21 @@ export class Store {
       );
     }
     if (!this.state.currentId) {
-      return this.startWith(wireText, { ...(requiresLocal ? { forceFull: true } : {}) });
+      return this.startWith(wireText, {
+        ...(requiresLocal
+          ? { forceFull: true }
+          : { skipRoute: true, preferLightForMcp: this.hasActiveMcpTools() }),
+      });
     }
     if (requiresLocal && this.state.engine.mode !== 'full') {
       const outcome = await this.continueCurrentInFull(wireText, undefined, { pinFull: true });
       return outcome.ok || outcome.stage === 'seed-sent';
+    }
+    if (!requiresLocal && this.state.engine.mode === 'full' && this.hasActiveMcpTools()) {
+      showToast(
+        `手机端 MCP 工具运行在快速模式；当前会话处于本地完整模式，建议新建对话使用「${skill.title}」`,
+        { title: '请新建对话调用 MCP', tone: 'warn', durationMs: 4200 },
+      );
     }
     return this.send(wireText, { skipRoute: !requiresLocal });
   }

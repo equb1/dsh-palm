@@ -11,6 +11,7 @@ import {
   MCP_SOFT_TOOL_WARN_LIMIT,
   MCP_TOOL_DESC_MAX_CHARS,
   mergeImportedMcpServers,
+  textTargetsEnabledMcp,
   type McpServerConfig,
 } from '../app/src/lib/mcpCore';
 import {
@@ -450,7 +451,10 @@ describe('AI 自主安装元工具与会话顶栏推理强度守卫', () => {
     const storeSrc = await readFile(join(ROOT, 'app/src/state/store.ts'), 'utf8');
     assert.match(agentSrc, /mcporter/);
     assert.match(agentSrc, /mcp__\*/);
-    assert.match(storeSrc, /this\.hasActiveMcpTools\(\)\s*\|\|\s*\(trimmed && isExtensionInstallIntent/);
+    assert.match(
+      storeSrc,
+      /this\.hasActiveMcpTools\(\)\s*\|\|\s*wantsMobileMcp\s*\|\|\s*\(routeInputText && isExtensionInstallIntent/,
+    );
     // 守卫：openSettings / handleDeepLink 绝不得清空已加载的 mcpServers / skills
     const openSettingsBlock = storeSrc.slice(
       storeSrc.indexOf('async openSettings()'),
@@ -510,6 +514,12 @@ describe('AI 自主安装元工具与会话顶栏推理强度守卫', () => {
     );
     assert.match(searchRes, /create_smartcanvas_by_mdx/);
     assert.match(searchRes, /"title"/);
+
+    // 路由守卫：提及已启用的腾讯文档 / 在线文档命中手机端 MCP，不误切完整引擎（但 /local 显式命令放行）
+    assert.equal(textTargetsEnabledMcp('帮我用腾讯文档新建一篇在线文档', servers), true);
+    assert.equal(textTargetsEnabledMcp('帮我新建一篇在线文档', servers), true);
+    assert.equal(textTargetsEnabledMcp('/local 用 python 跑个本地脚本', servers), false);
+    assert.equal(textTargetsEnabledMcp('今天天气怎么样', servers), false);
   });
 
   it('buildSkillPrompt 为 SkillHub 技能自动注入移动端原生 mcp__* 覆盖指令（即使未声明 allowedMcpServers）', () => {
