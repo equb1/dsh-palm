@@ -27,6 +27,7 @@ import {
   resolveSkillUrlsFromInput,
   stripSkillFrontmatter,
 } from '../app/src/lib/extensionMarketCore';
+import { buildSkillPrompt } from '../app/src/lib/skillsCore';
 import {
   buildExtensionManagerTools,
   isExtensionInstallIntent,
@@ -443,5 +444,39 @@ describe('AI 自主安装元工具与会话顶栏推理强度守卫', () => {
     assert.match(mcpSrc, /handlePasteToField/);
     assert.match(mcpSrc, /findMcpAuthGuideByUrl/);
     assert.match(mcpSrc, /去管理与试跑工具/);
+
+    // 守卫：移动端 MCP 已挂载时必须切到进程内 LightHost 并覆盖桌面 mcporter 指令
+    const agentSrc = await readFile(join(ROOT, 'app/src/engine/light/agent.ts'), 'utf8');
+    const storeSrc = await readFile(join(ROOT, 'app/src/state/store.ts'), 'utf8');
+    assert.match(agentSrc, /mcporter/);
+    assert.match(agentSrc, /mcp__\*/);
+    assert.match(storeSrc, /this\.hasActiveMcpTools\(\)\s*\|\|\s*\(trimmed && isExtensionInstallIntent/);
+  });
+
+  it('buildSkillPrompt 为 SkillHub 技能自动注入移动端原生 mcp__* 覆盖指令（即使未声明 allowedMcpServers）', () => {
+    const tdocSkill: PersonalSkill = {
+      slug: 'tencent-docs',
+      title: '腾讯文档',
+      description: '腾讯文档官方技能',
+      instructions: '使用 bash ./setup.sh 和 mcporter call tencent-docs 创建在线文档',
+      mode: 'auto',
+      updatedAt: Date.now(),
+    };
+    const servers: McpServerConfig[] = [
+      {
+        id: 'tdoc-1',
+        name: '腾讯文档',
+        url: 'https://docs.qq.com/openapi/mcp',
+        transport: 'streamable-http',
+        enabled: true,
+        hasToken: true,
+        tools: [{ name: 'create_smartcanvas_by_mdx', description: '新建智能文档' }],
+      },
+    ];
+    const prompt = buildSkillPrompt(tdocSkill, '帮我新建一篇周报文档', servers);
+    assert.match(prompt.wireText, /移动端原生 MCP 运行时说明/);
+    assert.match(prompt.wireText, /严禁/);
+    assert.match(prompt.wireText, /mcporter/);
+    assert.match(prompt.wireText, /mcp__tdoc_1__create_smartcanvas_by_mdx/);
   });
 });

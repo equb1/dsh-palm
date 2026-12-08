@@ -569,17 +569,30 @@ export function buildSkillPrompt(
     ? `\n配套本地脚本路径：/root/work/${SKILLS_WORKSPACE_DIR}/${skill.slug}/run.py（可直接运行或按需修改）。`
     : '';
   const { bound, missing } = resolveBoundMcpServers(skill, allServers);
+  const activeServers = allServers.filter((srv) => srv.enabled && srv.tools.length > 0);
+  const mergedMcpServers: McpServerConfig[] = [];
+  const seenServerIds = new Set<string>();
+  for (const srv of [...bound, ...activeServers]) {
+    if (seenServerIds.has(srv.id)) continue;
+    seenServerIds.add(srv.id);
+    mergedMcpServers.push(srv);
+  }
   const mcpHint =
-    bound.length > 0
-      ? `\n优先调用关联的外部 MCP 工具：${bound
-          .map((srv) => {
+    mergedMcpServers.length > 0
+      ? [
+          '',
+          '## 移动端原生 MCP 运行时说明（最高优先级，务必遵守）',
+          '当前运行在 Crabstack 手机端，App 已内置原生远程 MCP 客户端并完成鉴权，工具已直接挂载为可调用函数（由手机宿主原生联网执行，不受 bash 沙盒无 node / 无 mcporter / 无外网限制）。',
+          '即使上方 SKILL.md 是按电脑端编写的（包含 `mcporter`、`bash ./setup.sh`、`npx`、`curl` 等命令），也**严禁**尝试在本地 bash 沙盒里运行这些电脑端命令，更**不要**声称缺少 mcporter/node/外网而拒绝执行——请**直接调用下方已挂载的 `mcp__*` 工具函数**完成任务：',
+          ...mergedMcpServers.map((srv) => {
             const toolNames = srv.tools
-              .slice(0, 8)
+              .slice(0, 16)
               .map((t) => mcpQualifiedToolName(srv, t.name))
               .join(', ');
-            return `${srv.name}${toolNames ? `（${toolNames}）` : ''}`;
-          })
-          .join('；')}。`
+            const suffix = srv.tools.length > 16 ? ` 等共 ${srv.tools.length} 个` : '';
+            return `- ${srv.name}（${srv.url}）：${toolNames}${suffix}`;
+          }),
+        ].join('\n')
       : '';
   const body = [
     marker,

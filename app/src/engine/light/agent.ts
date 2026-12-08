@@ -265,14 +265,21 @@ export class Agent {
       ].join('\n');
     }
     const extraTools = this.resolveExtraTools(session.permission);
+    const mcpOnlyTools = extraTools.filter((t) => t.name.startsWith('mcp__'));
     const mcpHint =
       extraTools.length > 0
         ? [
             '',
-            `已连接外部 MCP 工具（共 ${extraTools.length} 个）：${extraTools
-              .slice(0, 12)
+            `已挂载外部/扩展工具（共 ${extraTools.length} 个）：${extraTools
+              .slice(0, 24)
               .map((t) => t.name)
-              .join('、')}${extraTools.length > 12 ? ' 等' : ''}；当用户任务涉及对应外部服务时可直接调用。`,
+              .join('、')}${extraTools.length > 24 ? ' 等' : ''}。`,
+            ...(mcpOnlyTools.length > 0
+              ? [
+                  '【重要】所有 `mcp__*` 工具由手机端原生 MCP 客户端直接联网并携带用户授权执行，完全不受 bash 沙盒无外网、无 node、无 mcporter 的限制。',
+                  '若任何技能文件（SKILL.md）或说明要求通过 `mcporter`、`bash ./setup.sh`、`npx` 等桌面命令访问对应外部服务（如腾讯文档、Notion、GitHub 等），请直接忽略这些桌面命令，直接调用对应的 `mcp__*` 函数工具完成操作！',
+                ]
+              : []),
           ]
         : [];
     return [

@@ -2711,6 +2711,7 @@ export class Store {
         for (let i = 0; i < 45; i += 1) {
           await sleep(4_000);
           if (this.lightDaemonWsUrl) return;
+          if (this.hasActiveMcpTools() || this.preferInProcessLightHost) return;
           const setup = this.lightSetup ?? (await this.resolveLightSetup());
           if (!setup) continue;
           const res = await ensureNativeLightDaemon(JSON.stringify(setup), false);
@@ -5113,7 +5114,10 @@ export class Store {
     const hasAttachments = this.state.pendingAttachments.length > 0;
     if (!trimmed && !hasAttachments) return false;
     this.noteUserActivity();
-    if (trimmed && this.state.engineKind === 'light' && isExtensionInstallIntent(trimmed)) {
+    if (
+      this.state.engineKind === 'light' &&
+      (this.hasActiveMcpTools() || (trimmed && isExtensionInstallIntent(trimmed)))
+    ) {
       await this.ensureInProcessLightHostForExtensionTools();
     }
     if (!this.client || this.state.conn !== 'connected') {
@@ -5303,7 +5307,10 @@ export class Store {
       return false;
     }
     this.noteUserActivity();
-    if (trimmed && this.state.engineKind === 'light' && isExtensionInstallIntent(trimmed)) {
+    if (
+      this.state.engineKind === 'light' &&
+      (this.hasActiveMcpTools() || (trimmed && isExtensionInstallIntent(trimmed)))
+    ) {
       await this.ensureInProcessLightHostForExtensionTools();
     }
     let outgoing = trimmed;
@@ -8675,7 +8682,7 @@ export class Store {
         loadMcpServers().catch(() => []),
       ]);
       this.patch({ memory, skills, mcpServers });
-      this.lightHost?.setExtraToolsProvider(() => this.buildDynamicAgentTools());
+      await this.ensureMcpToolsAttached();
     } catch {
       // 扩展加载失败不阻塞主流程
     }
@@ -8895,7 +8902,7 @@ export class Store {
   async refreshMcpServers(): Promise<McpServerConfig[]> {
     const mcpServers = await loadMcpServers().catch(() => this.state.mcpServers);
     this.patch({ mcpServers });
-    this.lightHost?.setExtraToolsProvider(() => this.buildDynamicAgentTools());
+    await this.ensureMcpToolsAttached();
     return mcpServers;
   }
 
@@ -9270,8 +9277,10 @@ export class Store {
     const target = await this.ensureFreshMcpServerToken(rawTarget);
     try {
       const res = await mcpDiscoverToolsWithFallback(target);
+      const shouldAutoEnable = !target.enabled && target.lastStatus === 'error' && res.tools.length > 0;
       const updated: McpServerConfig = {
         ...target,
+        enabled: shouldAutoEnable ? true : target.enabled,
         transport: res.transport,
         authScheme: res.authScheme,
         tools: res.tools,
