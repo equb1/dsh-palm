@@ -13,6 +13,7 @@ import { EngineProtocolError } from '../../lib/client';
 import { computeSessionMetrics } from '../../lib/usageMetrics';
 import { loadAccountToken } from '../../lib/accountToken';
 import { AttachmentPathError, promptWithFiles } from '../../lib/attachments/prompt';
+import { formatUserTurnPreview } from '../../lib/attachments/userBubbleAttachments';
 import { listProviderModels, resolveLightModelReasoning } from './catalog';
 import { isDeepSeekEndpoint } from './deepseekCaps';
 import {
@@ -81,6 +82,12 @@ import type {
   PermissionPreset,
 } from './types';
 import { streamChat } from './provider';
+import {
+  compactHistoryWithSummary,
+  distillSessionMemoriesToWorkspace,
+  isAutoMemoryCollectEnabled,
+  shouldTriggerAutoMemoryDistill,
+} from './contextCompaction';
 import { WORKSPACE_MOUNT } from '../fs/mount';
 import type { SandboxFs } from '../fs/sandbox';
 import { createWorkspaceMount } from '../fs/mount';
@@ -651,37 +658,31 @@ export class LightHost {
             message: '这个会话正在运行，等这一轮结束再压缩',
           });
         }
-        const KEEP = 12;
-        const history = session.history;
-        if (history.length <= KEEP) {
+        const streamImpl = this.options.stream ?? streamChat;
+        const effectiveModel = session.model?.model
+          ? { ...this.options.model, model: session.model.model }
+          : this.options.model;
+        const result = await compactHistoryWithSummary(session.history, {
+          model: effectiveModel,
+          summarize: async (cfg, msgs, sig) => {
+            const out = await streamImpl(cfg, {
+              messages: msgs,
+              tools: [],
+              ...(sig ? { signal: sig } : {}),
+              idleTimeoutMs: 25_000,
+            });
+            return out.text;
+          },
+        });
+        if (!result.compacted) {
           return { session: this.detail(session), compacted: false, removed: 0 };
         }
-        const older = history.slice(0, history.length - KEEP);
-        const recent = history.slice(-KEEP);
-        const summary = older
-          .map((message) => {
-            const content = (message.content ?? '').replace(/\s+/g, ' ').trim();
-            return content ? `${message.role}: ${content.slice(0, 300)}` : '';
-          })
-          .filter(Boolean)
-          .join('\n')
-          .slice(-4800);
-        session.history = [
-          {
-            role: 'system',
-            content: [
-              '【较早对话摘要】',
-              '以下是本会话较早历史的压缩摘要；后续回答以最近消息和用户新指令为准。',
-              summary || '（较早内容为空）',
-            ].join('\n'),
-          },
-          ...recent,
-        ];
+        session.history = result.history;
         await this.save(session);
         return {
           session: this.detail(session),
           compacted: true,
-          removed: older.length,
+          removed: result.removed,
         };
       },
       'sessions.steer': async ({
@@ -1413,6 +1414,43 @@ export class LightHost {
       ...(outcome.error ? { error: outcome.error } : {}),
     });
 
+    // 非阻塞后台长期记忆提炼：每个会话有新增已完成轮次且用户开启「自动收集」时，异步整理稳定个人记忆写入 /workspace/MEMORY.md
+    if (outcome.reason === 'done' && !run.planOnly && shouldTriggerAutoMemoryDistill(session)) {
+      const userCount = session.turns.filter((t) => t.role === 'user').length;
+      const streamImpl = this.options.stream ?? streamChat;
+      const distillModel = session.model?.model
+        ? { ...this.options.model, model: session.model.model }
+        : this.options.model;
+      void isAutoMemoryCollectEnabled(this.options.workspace)
+        .then(async (autoEnabled) => {
+          if (!autoEnabled || !this.sessions.has(session.id)) return;
+          session.lastMemoryDistillUserCount = userCount;
+          const added = await distillSessionMemoriesToWorkspace({
+            session,
+            workspace: this.options.workspace,
+            model: distillModel,
+            summarize: async (cfg, msgs, sig) => {
+              const out = await streamImpl(cfg, {
+                messages: msgs,
+                tools: [],
+                ...(sig ? { signal: sig } : {}),
+                idleTimeoutMs: 20_000,
+              });
+              return out.text;
+            },
+          });
+          if (added > 0 && this.sessions.has(session.id)) {
+            await this.save(session).catch(() => undefined);
+            this.options.onWarn?.(`[memory] 已从会话 ${session.id} 自动收集 ${added} 条长期记忆`);
+          }
+        })
+        .catch((err: unknown) => {
+          this.options.onWarn?.(
+            `[memory] 自动整理长期记忆失败：${err instanceof Error ? err.message : String(err)}`,
+          );
+        });
+    }
+
     // E2：上一轮结束后自动开始排队的消息
     if (session.queued && session.queued.length > 0) {
       session.queued.shift();
@@ -1479,7 +1517,7 @@ export class LightHost {
   private requestApproval(
     session: StoredSession,
     _run: LightRun,
-    input: { title: string; command: string; risk: Approval['risk']; summary: string },
+    input: { title: string; command: string; risk: Approval['risk']; summary: string; detail?: string },
   ): Promise<ApprovalDecision> {
     const id = `ap_${this.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     const approval: Approval = {
@@ -1492,6 +1530,7 @@ export class LightHost {
       ...(input.command ? { command: input.command } : {}),
       risk: input.risk,
       summary: input.summary,
+      ...(input.detail ? { detail: input.detail } : {}),
       actions: ['approve', 'reject'],
     };
     this.attachApprovalSnapshot(session, approval);
@@ -1826,7 +1865,8 @@ export class LightHost {
     const turn = userTurnFromText(text, this.now);
     session.turns.push(turn);
     if (session.title === '新会话' || session.title.length === 0) {
-      session.title = text.length > 18 ? `${text.slice(0, 18)}…` : text;
+      const previewTitle = formatUserTurnPreview(text, 18);
+      session.title = previewTitle || '新会话';
       session.autoTitlePending = true;
     }
     session.updatedAt = this.now();
@@ -1849,7 +1889,11 @@ export class LightHost {
       const turn = session.turns[i];
       if (!turn) continue;
       for (const block of turn.blocks) {
-        if (block.kind === 'text' && block.text.trim()) return block.text.trim().slice(0, 60);
+        if (block.kind === 'text' && block.text.trim()) {
+          return turn.role === 'user'
+            ? formatUserTurnPreview(block.text, 60)
+            : block.text.trim().slice(0, 60);
+        }
       }
     }
     return '';

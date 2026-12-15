@@ -30,6 +30,7 @@ import { EngineBadge } from './EngineBadge';
 import { isConversationReadOnly, stripEngineNoticeTurns } from '../lib/handoff';
 import { engineTagForLink } from '../state/sessionList';
 import { Composer } from './Composer';
+import { formatDeepSeekModelDisplayName } from '../engine/light/deepseekCaps';
 import { shouldShowComposerPresets } from './composerPresets';
 import { ScreenshotPromptBanner } from './components';
 import { VoiceFeedbackCard } from './components/VoiceFeedbackCard';
@@ -99,6 +100,10 @@ import {
   workspaceRootLabel,
   type GeneratedFile,
 } from '../lib/generatedFiles';
+import {
+  getInAppFileViewerRequest,
+  subscribeInAppFileViewer,
+} from '../lib/fileViewerCore';
 import { workspaceFileExists } from '../lib/fileActions';
 import { TurnView, JumpButton, PlanReviewSheet } from './chat';
 import { SessionJumpSheet } from './chat/SessionJumpSheet';
@@ -149,6 +154,7 @@ function selectChatScreenState(state: StoreAppState) {
     voiceHint: state.voiceHint,
     composerFocusNonce: state.composerFocusNonce,
     composerVoiceNonce: state.composerVoiceNonce,
+    htmlPreviewOpen: Boolean(state.htmlPreview),
   };
 }
 
@@ -188,7 +194,8 @@ function chatScreenStateEqual(a: ChatScreenSlice, b: ChatScreenSlice): boolean {
     a.voiceResult === b.voiceResult &&
     a.voiceHint === b.voiceHint &&
     a.composerFocusNonce === b.composerFocusNonce &&
-    a.composerVoiceNonce === b.composerVoiceNonce
+    a.composerVoiceNonce === b.composerVoiceNonce &&
+    a.htmlPreviewOpen === b.htmlPreviewOpen
   );
 }
 
@@ -320,6 +327,13 @@ function ChatScreenInner({
   }, [session.id]);
   const [showJump, setShowJump] = React.useState(false);
   const [filesOpen, setFilesOpen] = React.useState(false);
+  const [fileViewerOpen, setFileViewerOpen] = React.useState(() =>
+    Boolean(getInAppFileViewerRequest()),
+  );
+  React.useEffect(
+    () => subscribeInAppFileViewer((req) => setFileViewerOpen(Boolean(req))),
+    [],
+  );
   const [skillSheetOpen, setSkillSheetOpen] = React.useState(false);
   const [jumpSheetOpen, setJumpSheetOpen] = React.useState(false);
   const [quotedExcerpt, setQuotedExcerpt] = React.useState<string | null>(null);
@@ -370,6 +384,12 @@ function ChatScreenInner({
   const sendScrollRafRef = React.useRef<number | null>(null);
   const [pinVisibleOnPrepend, setPinVisibleOnPrepend] = React.useState(false);
   const pinPrependTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scrollOffsetYRef = React.useRef(0);
+  const prependAnchorRef = React.useRef<{
+    prevContentHeight: number;
+    prevScrollY: number;
+    applied: boolean;
+  } | null>(null);
   const settleScrollTimers = React.useRef<ReturnType<typeof setTimeout>[]>([]);
   const viewportHeight = React.useRef(0);
   const contentHeight = React.useRef(0);
@@ -635,7 +655,12 @@ function ChatScreenInner({
     const found =
       state.models.find((m) => m.provider === activeModel.provider && m.id === activeModel.model) ??
       state.models.find((m) => m.id === activeModel.model);
-    return (found?.name ?? activeModel.model).replace(/^DeepSeek-?/i, '') || activeModel.model;
+    const formatted = formatDeepSeekModelDisplayName(
+      activeModel.model,
+      found?.name ?? activeModel.model,
+      activeModel.provider,
+    );
+    return formatted.replace(/^DeepSeek-?/i, '') || activeModel.model;
   }, [activeModel, state.models]);
   const effortName = React.useMemo(() => {
     if (!activeModel) return null;
@@ -1035,6 +1060,20 @@ function ChatScreenInner({
       if (height < prev && footerBottomRef.current > height) {
         footerBottomRef.current = height;
       }
+      // 加载更早消息后若原生 maintainVisibleContentPosition 未及时锚定，按新增高度差补偿滚动偏移，
+      // 确保旧消息出现在当前视野上方而不是直接跳到顶部第一条。
+      const anchor = prependAnchorRef.current;
+      if (anchor && !anchor.applied && height > anchor.prevContentHeight + 4) {
+        anchor.applied = true;
+        const delta = height - anchor.prevContentHeight;
+        const targetOffset = Math.max(0, anchor.prevScrollY + delta);
+        if (Math.abs(scrollOffsetYRef.current - targetOffset) > 24) {
+          programmaticUntil.current = Date.now() + 300;
+          scrollOffsetYRef.current = targetOffset;
+          listRef.current?.scrollToOffset({ offset: targetOffset, animated: false });
+        }
+        return;
+      }
       if (!initialPositioned) {
         schedulePositionCommit();
       } else {
@@ -1047,6 +1086,7 @@ function ChatScreenInner({
   const handleScroll = React.useCallback(
     (event: NativeSyntheticEvent<NativeScrollEvent>): void => {
       const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
+      scrollOffsetYRef.current = Math.max(0, contentOffset.y);
       const distance = Math.max(
         0,
         contentSize.height - contentOffset.y - layoutMeasurement.height,
@@ -1934,13 +1974,19 @@ function ChatScreenInner({
 
   const handleLoadOlderTurns = React.useCallback((): void => {
     following.current = false;
+    prependAnchorRef.current = {
+      prevContentHeight: contentHeight.current,
+      prevScrollY: scrollOffsetYRef.current,
+      applied: false,
+    };
     setPinVisibleOnPrepend(true);
     setVisibleTurnLimit((n) => n + LOAD_OLDER_TURNS_STEP);
     if (pinPrependTimerRef.current) clearTimeout(pinPrependTimerRef.current);
     pinPrependTimerRef.current = setTimeout(() => {
       pinPrependTimerRef.current = null;
+      prependAnchorRef.current = null;
       setPinVisibleOnPrepend(false);
-    }, 450);
+    }, 600);
   }, []);
 
   const listExtraData = React.useMemo(
@@ -2009,28 +2055,11 @@ function ChatScreenInner({
           </View>
         </View>
         <View style={styles.headerRight}>
-          {state.engine.mode === 'starting-proot' ||
-          state.engine.link === 'remote' ||
-          state.engine.mode === 'full' ||
-          link?.activeSide === 'full' ? (
+          {state.engine.link === 'remote' || linkTag?.pendingReturn ? (
             <EngineBadge
               kind="remote"
-              label={
-                state.engine.mode === 'starting-proot'
-                  ? state.engine.progress > 0 && state.engine.progress < 100
-                    ? `${isNarrowScreen ? '本地' : '本地运行环境'} ${Math.round(state.engine.progress)}%`
-                    : isNarrowScreen
-                      ? '本地环境'
-                      : '本地运行环境'
-                  : state.engine.link === 'remote'
-                    ? '电脑'
-                    : linkTag?.pendingReturn
-                      ? '待同步'
-                      : isNarrowScreen
-                        ? '本地环境'
-                        : '本地运行环境'
-              }
-              switching={state.engine.mode === 'starting-proot'}
+              label={state.engine.link === 'remote' ? '电脑' : '待同步'}
+              switching={false}
               onPress={() => {
                 if (state.engine.link === 'remote') {
                   store.openConnectModal();
@@ -2038,8 +2067,8 @@ function ChatScreenInner({
                 }
                 if (link?.pendingReturn) {
                   showAppDialog({
-                    title: '本地运行环境同步',
-                    message: '上一轮在本地运行环境完成后未能自动同步回本机会话，可立即重试同步（不会重复追加）。',
+                    title: '会话结果同步',
+                    message: '上一轮完成后未能自动同步回本机会话，可立即重试同步（不会重复追加）。',
                     actions: [
                       {
                         text: '重试同步',
@@ -2047,37 +2076,13 @@ function ChatScreenInner({
                         onPress: () => void store.retryPendingReturn(link.id),
                       },
                       {
-                        text: '运行环境诊断与日志',
+                        text: '诊断与日志',
                         onPress: () => store.openSettingsPage('engine'),
                       },
                       { text: '取消', style: 'cancel' },
                     ],
                   });
-                  return;
                 }
-                if (state.engine.mode === 'starting-proot') {
-                  store.openSettingsPage('engine');
-                  return;
-                }
-                showAppDialog({
-                  title: '本地运行环境',
-                  message: '当前会话正在使用本地 Linux / Python 运行环境。切回常规对话会自动保留本会话内容，空闲 2 分钟后自动卸载释放内存。',
-                  actions: [
-                    {
-                      text: '切回常规对话',
-                      style: 'primary',
-                      onPress: () => {
-                        void store.exitLocalRuntimeForCurrent();
-                        showToast('已切回常规对话', { tone: 'success' });
-                      },
-                    },
-                    {
-                      text: '运行环境诊断与日志',
-                      onPress: () => store.openSettingsPage('engine'),
-                    },
-                    { text: '取消', style: 'cancel' },
-                  ],
-                });
               }}
             />
           ) : null}
@@ -2181,7 +2186,9 @@ function ChatScreenInner({
                       查看更早的 {hiddenOlderTurns} 条消息
                     </Text>
                   </Pressable>
-                ) : undefined
+                ) : (
+                  <View style={{ height: 0 }} />
+                )
               }
               ListEmptyComponent={renderEmpty}
               contentContainerStyle={styles.listContent}
@@ -2206,7 +2213,9 @@ function ChatScreenInner({
                 <View style={styles.listFooter} onLayout={handleFooterLayout} />
               }
               maintainVisibleContentPosition={
-                initialPositioned && pinVisibleOnPrepend ? { minIndexForVisible: 0 } : undefined
+                initialPositioned && (pinVisibleOnPrepend || (hiddenOlderTurns > 0 && !following.current))
+                  ? { minIndexForVisible: 0 }
+                  : undefined
               }
             />
           ) : null}
@@ -2317,6 +2326,7 @@ function ChatScreenInner({
         />
         <GeneratedFilesSheet
           visible={filesOpen}
+          suspended={state.htmlPreviewOpen || fileViewerOpen}
           files={sheetFiles}
           workspaceRoot={workspaceRoot}
           fallback={sheetFallback}
@@ -2466,8 +2476,7 @@ function ChatScreenInner({
           scope="chat"
           planModeActive={effectivePlanMode || Boolean(pendingNativePlanApproval)}
           onExitPlanMode={exitPlanMode}
-          localRuntimeActive={localRuntimeActive}
-          onExitLocalRuntime={exitLocalRuntime}
+          localRuntimeActive={false}
           petAvoidBottom={showJump ? 54 : 0}
           focusSignal={state.composerFocusNonce + localFocusNonce}
           focusActive={state.view === 'main'}
@@ -2620,10 +2629,10 @@ const EngineSwitchBanner = React.memo(function EngineSwitchBanner({
               style={[styles.engineSwitchText, isDone && { color: palette.ok }]}
             >
               {isDone
-                ? '本地运行环境已就绪'
+                ? '本地工具已就绪'
                 : phaseText && phaseText.includes('解压')
                   ? `${phaseText}…`
-                  : '正在按需加载本地运行环境…'}
+                  : '正在准备本地工具…'}
             </ShimmerLabel>
           </View>
           {!isDone && progress > 0 && progress < 100 ? (

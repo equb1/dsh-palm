@@ -7,7 +7,7 @@
  *
  * 失败不抛给 UI：调用方拿到空数组就回退到「当前模型」或给出人话错误。
  */
-import { isDeepSeekEndpoint } from './deepseekCaps';
+import { formatDeepSeekModelDisplayName, isDeepSeekEndpoint } from './deepseekCaps';
 
 export interface CatalogEffort {
   id: string;
@@ -230,7 +230,8 @@ export async function listProviderModels(
       const id = typeof row?.id === 'string' ? row.id.trim() : '';
       if (!id || seen.has(id)) continue;
       seen.add(id);
-      const name = typeof row?.name === 'string' && row.name.trim() ? row.name.trim() : id;
+      const rawName = typeof row?.name === 'string' && row.name.trim() ? row.name.trim() : id;
+      const name = formatDeepSeekModelDisplayName(id, rawName, config.baseURL);
       const contextWindow = positiveInt(row.context_window ?? row.context_length);
       const efforts = parseServerEfforts(
         row?.reasoning?.efforts ?? row?.efforts ?? row?.supported_reasoning_efforts,

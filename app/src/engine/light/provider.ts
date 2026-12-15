@@ -308,8 +308,11 @@ export async function streamChat(
   }
   if (typeof options.temperature === 'number') body.temperature = options.temperature;
   if (typeof options.maxTokens === 'number') body.max_tokens = options.maxTokens;
-  // 只有用户在轻引擎里明确选过档位才发，避免第三方渠道因未知字段 400
-  if (config.reasoningEffort) body.reasoning_effort = config.reasoningEffort;
+  // 只有用户在轻引擎里明确选过有效思考档位才发，避免把 'off'/'none' 或未知字段发给 DeepSeek/第三方渠道触发 400
+  const effort = config.reasoningEffort?.trim().toLowerCase();
+  if (effort && effort !== 'off' && effort !== 'none') {
+    body.reasoning_effort = config.reasoningEffort;
+  }
   if (options.includeUsage !== false) body.stream_options = { include_usage: true };
 
   let text = '';
@@ -460,6 +463,7 @@ export async function streamChat(
       if (isBackgroundDaemonMode() || isAppBackgrounded()) {
         const bgDelays = [1200, 2500, 5000];
         for (const delayMs of bgDelays) {
+          if (text || thinking || partials.size > 0) throw error;
           if ((!isBackgroundDaemonMode() && !isAppBackgrounded()) || options.signal?.aborted) break;
           const slept = await backgroundSafeSleep(delayMs, options.signal);
           if (!slept || options.signal?.aborted) throw error;
@@ -468,15 +472,15 @@ export async function streamChat(
             http = await runSse();
             break;
           } catch (retryErr) {
-            if (options.signal?.aborted) throw retryErr;
+            if (options.signal?.aborted || text || thinking || partials.size > 0) throw retryErr;
           }
         }
         if (!http) {
-          if (isBackgroundDaemonMode()) throw error;
+          if (isBackgroundDaemonMode() || text || thinking || partials.size > 0) throw error;
           const resumed = await waitForForeground(options.signal);
           if (!resumed || options.signal?.aborted) throw error;
           await backgroundSafeSleep(500, options.signal);
-          if (options.signal?.aborted) throw error;
+          if (options.signal?.aborted || text || thinking || partials.size > 0) throw error;
           buffer = '';
           http = await runSse();
         }

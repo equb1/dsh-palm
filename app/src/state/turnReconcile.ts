@@ -189,12 +189,32 @@ export function reconcileTurns(prevTurns: Turn[], nextTurns: Turn[]): Turn[] {
   if (prevTurns.length === 0 || nextTurns.length === 0) return nextTurns;
 
   const prevById = new Map<string, Turn>();
+  const prevRunCount = new Map<string, number>();
+  const nextRunCount = new Map<string, number>();
+  for (const t of prevTurns) {
+    if (t.role === 'assistant' && t.runId) {
+      prevRunCount.set(t.runId, (prevRunCount.get(t.runId) ?? 0) + 1);
+    }
+  }
+  for (const t of nextTurns) {
+    if (t.role === 'assistant' && t.runId) {
+      nextRunCount.set(t.runId, (nextRunCount.get(t.runId) ?? 0) + 1);
+    }
+  }
   const prevByRunId = new Map<string, Turn>();
   const prevPlanBySnippet = new Map<string, Turn>();
   const prevPlanByCallKey = new Map<string, Turn>();
   for (const t of prevTurns) {
     prevById.set(t.id, t);
-    if (t.role === 'assistant' && t.runId && !prevByRunId.has(t.runId)) {
+    // 只有同一 runId 在新旧两侧都只对应单个助手回合时才允许按 runId 兜底，
+    // 防止插话把同一 run 拆成前后两段助手回合时第二段误复用第一段的对象引用。
+    if (
+      t.role === 'assistant' &&
+      t.runId &&
+      prevRunCount.get(t.runId) === 1 &&
+      nextRunCount.get(t.runId) === 1 &&
+      !prevByRunId.has(t.runId)
+    ) {
       prevByRunId.set(t.runId, t);
     }
     if (t.role === 'assistant' && (t.meta?.plan || t.blocks.some(isPlanReviewApprovalBlock))) {

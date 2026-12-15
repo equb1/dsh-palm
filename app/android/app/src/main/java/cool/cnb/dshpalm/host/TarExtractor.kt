@@ -1,5 +1,7 @@
 package cool.cnb.dshpalm.host
 
+import com.github.luben.zstd.ZstdInputStream
+import java.io.BufferedInputStream
 import java.io.File
 import java.io.InputStream
 import java.util.zip.GZIPInputStream
@@ -18,11 +20,32 @@ object TarExtractor {
 
     private const val BLOCK = 512
 
-    fun extract(gz: InputStream, dest: File, log: (String) -> Unit): Int {
+    fun extract(raw: InputStream, dest: File, log: (String) -> Unit): Int {
         dest.mkdirs()
         var count = 0
         var longName: String? = null
-        val input = if (gz is GZIPInputStream) gz else GZIPInputStream(gz, 64 * 1024)
+        val input: InputStream = when {
+            raw is GZIPInputStream -> raw
+            else -> {
+                val buffered = BufferedInputStream(raw, 64 * 1024)
+                buffered.mark(4)
+                val magic = ByteArray(4)
+                val n = buffered.read(magic)
+                buffered.reset()
+                // 自动识别 Zstandard（28 B5 2F FD）与传统 GZIP（1F 8B），保持完全向后兼容
+                if (
+                    n == 4 &&
+                    (magic[0].toInt() and 0xFF) == 0x28 &&
+                    (magic[1].toInt() and 0xFF) == 0xB5 &&
+                    (magic[2].toInt() and 0xFF) == 0x2F &&
+                    (magic[3].toInt() and 0xFF) == 0xFD
+                ) {
+                    ZstdInputStream(buffered)
+                } else {
+                    GZIPInputStream(buffered, 64 * 1024)
+                }
+            }
+        }
 
         input.use { stream ->
             val header = ByteArray(BLOCK)

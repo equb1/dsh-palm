@@ -107,7 +107,33 @@ export function SettingsScreen(): React.ReactElement {
   /** null = 问不到（非 Android / 老系统） */
   const [batteryOk, setBatteryOk] = React.useState<boolean | null>(null);
   const [bgHealth, setBgHealth] = React.useState<BackgroundHealthSnapshot | null>(null);
-  const [route, setRoute] = React.useState<SettingsRoute | null>(null);
+  const [routeStack, setRouteStack] = React.useState<SettingsRoute[]>([]);
+  const pushRoute = React.useCallback(
+    (next: SettingsRoute): void => {
+      setRouteStack((prev) => {
+        const base =
+          prev.length === 0 && state.settingsRoute === 'diagnostics'
+            ? (['diagnostics'] as SettingsRoute[])
+            : prev;
+        if (base[base.length - 1] === next) return base;
+        return [...base, next];
+      });
+      if (state.settingsRoute === 'diagnostics') {
+        store.closeSettingsPage();
+      }
+    },
+    [state.settingsRoute],
+  );
+  const openSettingsSheet = React.useCallback(
+    (which: 'widget' | 'notify' | 'pet' | 'keepalive'): void => {
+      Keyboard.dismiss();
+      setWidgetGuideOpen(which === 'widget');
+      setNotifyModalOpen(which === 'notify');
+      setPetModalOpen(which === 'pet');
+      setKeepaliveModalOpen(which === 'keepalive');
+    },
+    [],
+  );
   /** U4：设置首页搜索 */
   const [query, setQuery] = React.useState('');
   const [notice, setNotice] = React.useState<string | null>(null);
@@ -201,16 +227,47 @@ export function SettingsScreen(): React.ReactElement {
     void store.refreshAccount();
   }, [state.caps]);
 
-  // 二级页打开时接管安卓返回键：先回设置首页，而不是整页关掉设置
+  // 二级/三级页打开时接管安卓返回键：逐级回退（如 调试实验室 → 开发者与诊断 → 设置首页）
+  const anySheetOpen = widgetGuideOpen || notifyModalOpen || petModalOpen || keepaliveModalOpen;
   React.useEffect(() => {
-    if (!route && !state.settingsRoute && !state.lightSetupOpen) return;
+    if (!anySheetOpen && routeStack.length === 0 && !state.settingsRoute && !state.lightSetupOpen) {
+      return;
+    }
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
-      setRoute(null);
+      if (widgetGuideOpen) {
+        setWidgetGuideOpen(false);
+        return true;
+      }
+      if (notifyModalOpen) {
+        setNotifyModalOpen(false);
+        return true;
+      }
+      if (petModalOpen) {
+        setPetModalOpen(false);
+        return true;
+      }
+      if (keepaliveModalOpen) {
+        setKeepaliveModalOpen(false);
+        return true;
+      }
+      if (routeStack.length > 0) {
+        setRouteStack((prev) => prev.slice(0, -1));
+        return true;
+      }
       store.closeSettingsPage();
       return true;
     });
     return () => sub.remove();
-  }, [route, state.settingsRoute, state.lightSetupOpen]);
+  }, [
+    anySheetOpen,
+    widgetGuideOpen,
+    notifyModalOpen,
+    petModalOpen,
+    keepaliveModalOpen,
+    routeStack.length,
+    state.settingsRoute,
+    state.lightSetupOpen,
+  ]);
 
   const flash = (message: string): void => {
     setNotice(message);
@@ -355,7 +412,7 @@ export function SettingsScreen(): React.ReactElement {
           icon: '人',
           tone: 'blue',
           warn: !signedIn && !readiness.modelReady,
-          onPress: () => setRoute('account'),
+          onPress: () => pushRoute('account'),
         },
         {
           id: 'providers',
@@ -367,7 +424,7 @@ export function SettingsScreen(): React.ReactElement {
             lightModel !== '未配置'
               ? `当前 ${lightModel} · DeepSeek Key 与第三方模型全应用自动同步`
               : 'DeepSeek API Key 与第三方/自定义模型渠道',
-          onPress: () => setRoute('providers'),
+          onPress: () => pushRoute('providers'),
         },
         {
           id: 'voice',
@@ -376,7 +433,7 @@ export function SettingsScreen(): React.ReactElement {
           icon: '声',
           tone: 'blue',
           hint: '朗读音色（女声/男声）、离线 SenseVoice 与语音转文字',
-          onPress: () => setRoute('voice'),
+          onPress: () => pushRoute('voice'),
         },
       ],
     },
@@ -395,7 +452,7 @@ export function SettingsScreen(): React.ReactElement {
           icon: '忆',
           tone: 'violet',
           hint: '保存于 /workspace/MEMORY.md · 随时可改可删，随备份带走',
-          onPress: () => setRoute('memory'),
+          onPress: () => pushRoute('memory'),
         },
         {
           id: 'skills',
@@ -404,7 +461,7 @@ export function SettingsScreen(): React.ReactElement {
           icon: '技',
           tone: 'green',
           hint: '接入 SkillHub 在线市场、GitHub 链接直装与对话一句话安装',
-          onPress: () => setRoute('skills'),
+          onPress: () => pushRoute('skills'),
         },
         {
           id: 'mcp',
@@ -418,7 +475,7 @@ export function SettingsScreen(): React.ReactElement {
           icon: '联',
           tone: 'blue',
           hint: '高频连接器与官方 MCP 市场，支持一键连接与 AI 自动接入',
-          onPress: () => setRoute('mcp'),
+          onPress: () => pushRoute('mcp'),
         },
       ],
     },
@@ -440,7 +497,7 @@ export function SettingsScreen(): React.ReactElement {
           value: '本地备份 · 卸载防丢',
           icon: '盒',
           tone: 'green',
-          onPress: () => setRoute('vault'),
+          onPress: () => pushRoute('vault'),
         },
         {
           id: 'remote-pc-host',
@@ -464,7 +521,7 @@ export function SettingsScreen(): React.ReactElement {
           }`,
           icon: '◐',
           tone: 'violet',
-          onPress: () => setRoute('theme'),
+          onPress: () => pushRoute('theme'),
         },
         {
           id: 'battery',
@@ -488,7 +545,7 @@ export function SettingsScreen(): React.ReactElement {
           hint: '切后台不中断 · 通知提醒与电池白名单体检',
           onPress: () => {
             void refreshSystemEntries();
-            setKeepaliveModalOpen(true);
+            openSettingsSheet('keepalive');
           },
         },
       ],
@@ -504,7 +561,7 @@ export function SettingsScreen(): React.ReactElement {
           icon: 'v',
           tone: 'slate',
           hint: '检查热更新与核心引擎版本',
-          onPress: () => setRoute('updates'),
+          onPress: () => pushRoute('updates'),
         },
         {
           id: 'diagnostics',
@@ -514,7 +571,7 @@ export function SettingsScreen(): React.ReactElement {
           tone: 'slate',
           warn: host?.engine === 'failed' || host?.bridge === 'failed',
           hint: '高级运行环境、桌面插件、终端控制台、调试实验室与日志导出',
-          onPress: () => setRoute('diagnostics'),
+          onPress: () => pushRoute('diagnostics'),
         },
       ],
     },
@@ -556,7 +613,7 @@ export function SettingsScreen(): React.ReactElement {
           hint: '后台回复完成、审批确认与提问提醒',
           onPress: () => {
             setNotifyFeedback(null);
-            setNotifyModalOpen(true);
+            openSettingsSheet('notify');
           },
         },
         {
@@ -569,7 +626,7 @@ export function SettingsScreen(): React.ReactElement {
           onPress: () => {
             setWidgetFeedback(null);
             void refreshSystemEntries();
-            setWidgetGuideOpen(true);
+            openSettingsSheet('widget');
           },
         },
         {
@@ -582,7 +639,7 @@ export function SettingsScreen(): React.ReactElement {
           onPress: () => {
             setPetFeedback(null);
             void refreshSystemEntries();
-            setPetModalOpen(true);
+            openSettingsSheet('pet');
           },
         },
         {
@@ -591,7 +648,7 @@ export function SettingsScreen(): React.ReactElement {
           value: state.workspaces.length > 0 ? `${state.workspaces.length} 个 · 置顶/分组` : '未报告',
           icon: '区',
           tone: 'blue',
-          onPress: () => store.openWorkspace(true),
+          onPress: () => store.openWorkspace(true, 'diagnostics'),
         },
         {
           id: 'search',
@@ -599,7 +656,7 @@ export function SettingsScreen(): React.ReactElement {
           value: '全文检索',
           icon: '搜',
           tone: 'slate',
-          onPress: () => store.openSearch(true),
+          onPress: () => store.openSearch(true, 'diagnostics'),
         },
       ],
     },
@@ -615,7 +672,7 @@ export function SettingsScreen(): React.ReactElement {
           tone: 'slate',
           warn: host?.engine === 'failed' || host?.bridge === 'failed',
           hint: '按需加载的本地 Python/Linux 模块 · 内存释放、加载策略与日志',
-          onPress: () => setRoute('engine'),
+          onPress: () => pushRoute('engine'),
         },
         {
           id: 'auto-approve',
@@ -632,7 +689,7 @@ export function SettingsScreen(): React.ReactElement {
           value: '只读命令历史',
           icon: '终',
           tone: 'green',
-          onPress: () => store.openTerminal(true),
+          onPress: () => store.openTerminal(true, 'diagnostics'),
         },
         {
           id: 'host-info',
@@ -640,7 +697,7 @@ export function SettingsScreen(): React.ReactElement {
           value: state.caps?.host.name ?? '未连接',
           icon: '宿',
           tone: 'slate',
-          onPress: () => setRoute('host'),
+          onPress: () => pushRoute('host'),
         },
         {
           id: 'plugins',
@@ -649,7 +706,7 @@ export function SettingsScreen(): React.ReactElement {
           icon: '插',
           tone: 'amber',
           hint: '内置扩展与手机端兼容参考',
-          onPress: () => store.openPlugins(true),
+          onPress: () => store.openPlugins(true, 'diagnostics'),
         },
         {
           id: 'lab',
@@ -657,7 +714,7 @@ export function SettingsScreen(): React.ReactElement {
           value: 'Web 界面 / 沙盒自检',
           icon: '验',
           tone: 'slate',
-          onPress: () => setRoute('lab'),
+          onPress: () => pushRoute('lab'),
         },
         {
           id: 'export',
@@ -684,13 +741,26 @@ export function SettingsScreen(): React.ReactElement {
     }))
     .filter((group) => group.rows.length > 0);
 
-  // 二级页也走页面栈：设置首页保留挂载/滚动位置，二级页从右侧推入。
-  const subKey = state.lightSetupOpen ? 'light-setup' : (state.settingsRoute ?? route);
+  // 二级/三级页走页面栈：支持「设置首页 → 开发者与诊断 → 实验室/宿主/运行环境」逐级返回
+  const activeLocalRoute = routeStack[routeStack.length - 1] ?? null;
+  const subKey = state.lightSetupOpen
+    ? 'light-setup'
+    : (activeLocalRoute ?? state.settingsRoute);
+  const stackDepth = state.lightSetupOpen
+    ? 1
+    : routeStack.length > 0
+      ? routeStack.length
+      : state.settingsRoute
+        ? 1
+        : 0;
   React.useEffect(() => {
     Keyboard.dismiss();
   }, [subKey]);
   const closeSub = (): void => {
-    setRoute(null);
+    if (routeStack.length > 0) {
+      setRouteStack((prev) => prev.slice(0, -1));
+      return;
+    }
     store.closeSettingsPage();
   };
   let subScreen: React.ReactNode = null;
@@ -782,7 +852,13 @@ export function SettingsScreen(): React.ReactElement {
           ) : null}
         </ScrollView>
       </SmoothKeyboardAvoid>
+    </View>
+  );
 
+  // 所有设置弹层（桌面搜索栏 / 通知提醒 / 悬浮球 / 后台保活）必须挂载在 ScreenStack 之外，
+  // 否则在「开发者与诊断」等二级页点击时底层 homeScreen 被冻结，弹窗不会渲染直到退回设置首页才集中弹出。
+  const sharedModals = (
+    <>
       {notice ? (
         <View style={styles.floatingNotice} pointerEvents="none">
           <Text style={styles.floatingNoticeText}>{notice}</Text>
@@ -1068,13 +1144,16 @@ export function SettingsScreen(): React.ReactElement {
           );
         })()}
       </BottomSheet>
-    </View>
+    </>
   );
 
   return (
-    <ScreenStack screenKey={subKey ?? 'settings-home'} depth={subKey ? 1 : 0}>
-      {subKey ? subScreen : homeScreen}
-    </ScreenStack>
+    <View style={{ flex: 1 }}>
+      <ScreenStack screenKey={subKey ?? 'settings-home'} depth={stackDepth}>
+        {subKey ? subScreen : homeScreen}
+      </ScreenStack>
+      {sharedModals}
+    </View>
   );
 }
 

@@ -16,3 +16,7 @@
 
 # sherpa-onnx offline ASR JNI bindings
 -keep class com.k2fsa.sherpa.onnx.** { *; }
+
+# zstd-jni native bindings (JNI GetFieldID/FindClass on ZstdInputStreamNoFinalizer.srcPos/dstPos/stream etc.)
+-keep class com.github.luben.zstd.** { *; }
+-dontwarn com.github.luben.zstd.**

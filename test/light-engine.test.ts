@@ -854,7 +854,7 @@ describe('轻引擎 · 图片视觉（M2.4）', () => {
     await harness.client.request('sessions.send', {
       sessionId,
       text: '看看大图',
-      files: [{ ...image, bytes: 9 * 1024 * 1024 }],
+      files: [{ ...image, bytes: 17 * 1024 * 1024 }],
     });
     await finished;
 

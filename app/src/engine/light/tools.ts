@@ -23,6 +23,8 @@ import { isAppBackgrounded } from '../../lib/backgroundRecovery';
 import { hasNativeBackgroundHttp, nativeHttpFetch } from '../../lib/host';
 import { deepSeekAuthHeaders, deepSeekRootUrl, supportsDeepSeekWebTools } from './deepseekCaps';
 import { runWebViewSearch, type WebSearchItem } from './webSearchBridge';
+import { saveWorkspaceMemoryEntry } from './contextCompaction';
+import type { MemoryCategory } from '../../lib/memoryCore';
 
 export const WORKSPACE_ROOT = '/workspace';
 
@@ -1211,6 +1213,46 @@ const webFetchTool: Tool = {
   },
 };
 
+const VALID_MEMORY_CATEGORIES = new Set<MemoryCategory>(['preference', 'project', 'style', 'fact']);
+
+export const saveMemoryTool: AgentTool = {
+  name: 'save_memory',
+  description:
+    '把值得跨会话长期记住的用户信息持久化到 /workspace/MEMORY.md（如稳定偏好、项目背景、回复风格或用户明确说「记住…」的内容）。不要记录一次性临时任务细节。',
+  parameters: {
+    type: 'object',
+    properties: {
+      category: {
+        type: 'string',
+        enum: ['preference', 'project', 'style', 'fact'],
+        description: 'preference=偏好习惯，project=常用项目与背景，style=写作/回复口径，fact=个人事实',
+      },
+      text: {
+        type: 'string',
+        description: '简洁明确的一句中文记忆内容（不超过 200 字）',
+      },
+    },
+    required: ['category', 'text'],
+  },
+  needsApproval: false,
+  async execute(args, ctx) {
+    const rawCat = typeof args.category === 'string' ? args.category.trim() : 'fact';
+    const category: MemoryCategory = VALID_MEMORY_CATEGORIES.has(rawCat as MemoryCategory)
+      ? (rawCat as MemoryCategory)
+      : 'fact';
+    const text = typeof args.text === 'string' ? args.text.trim() : '';
+    if (!text) return '[错误] 缺少要记住的 text 内容。';
+    const res = await saveWorkspaceMemoryEntry(ctx.fs, category, text);
+    if (res.duplicate) {
+      return `该条长期记忆已存在于 /workspace/MEMORY.md（共 ${res.total} 条），无需重复保存。`;
+    }
+    if (!res.saved) {
+      return '[错误] 记忆内容为空或格式无效，未写入。';
+    }
+    return `已保存到个人长期记忆 /workspace/MEMORY.md（分类：${category}，当前共 ${res.total} 条）。`;
+  },
+};
+
 export const LIGHT_TOOLS: AgentTool[] = [
   bashTool,
   readFileTool,
@@ -1223,6 +1265,7 @@ export const LIGHT_TOOLS: AgentTool[] = [
   generateImageTool,
   webSearchTool,
   webFetchTool,
+  saveMemoryTool,
   askUserTool,
 ];
 

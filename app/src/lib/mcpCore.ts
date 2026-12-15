@@ -1148,6 +1148,65 @@ export function searchMcpCatalogTools(
   return scored.slice(0, limit);
 }
 
+const MCP_SUMMARY_HIGHLIGHT_KEYS: Array<{ keys: string[]; label: string }> = [
+  { keys: ['title', 'doc_title', 'name', 'subject'], label: '标题' },
+  { keys: ['path', 'file', 'file_path', 'filename'], label: '路径' },
+  { keys: ['url', 'uri', 'link'], label: '链接' },
+  { keys: ['query', 'keyword', 'q'], label: '关键词' },
+  { keys: ['doc_id', 'document_id', 'page_id', 'id'], label: 'ID' },
+];
+
+/**
+ * 为 MCP 审批卡生成紧凑 1~2 行人类可读摘要（绝不直接把大段 mdx/content 转义 JSON 塞进正文）。
+ */
+export function summarizeMcpApproval(
+  serverName: string,
+  toolName: string,
+  rawArgs: unknown,
+): string {
+  const base = `将在「${serverName}」执行 ${toolName}`;
+  if (!rawArgs || typeof rawArgs !== 'object' || Array.isArray(rawArgs)) {
+    return base;
+  }
+  const obj = rawArgs as Record<string, unknown>;
+  const highlights: string[] = [];
+  for (const group of MCP_SUMMARY_HIGHLIGHT_KEYS) {
+    for (const k of group.keys) {
+      const val = obj[k];
+      if (typeof val === 'string' && val.trim().length > 0) {
+        const clean = val.replace(/\s+/g, ' ').trim();
+        const clipped = clean.length > 48 ? `${clean.slice(0, 48)}…` : clean;
+        highlights.push(`${group.label}：${clipped}`);
+        break;
+      }
+    }
+    if (highlights.length >= 2) break;
+  }
+  if (highlights.length > 0) {
+    return `${base} · ${highlights.join(' · ')}`;
+  }
+  const keys = Object.keys(obj);
+  if (keys.length === 0) return base;
+  return `${base}（含 ${keys.length} 项参数）`;
+}
+
+/**
+ * 格式化 MCP 审批参数详情，供用户按需点击「查看参数详情」展开审阅。
+ */
+export function formatMcpApprovalDetail(rawArgs: unknown): string | undefined {
+  if (!rawArgs || typeof rawArgs !== 'object') return undefined;
+  if (!Array.isArray(rawArgs) && Object.keys(rawArgs as Record<string, unknown>).length === 0) {
+    return undefined;
+  }
+  try {
+    const pretty = JSON.stringify(rawArgs, null, 2);
+    if (!pretty || pretty === '{}' || pretty === '[]') return undefined;
+    return pretty.length > 1600 ? `${pretty.slice(0, 1600)}\n…（已省略剩余参数）` : pretty;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * 构建智能 MCP 路由器元工具（当已启用工具总数超过 24 个、例如腾讯文档 251 个工具时使用）：
  * - 零截断覆盖全部远程工具，同时将每轮上下文开销从 12k+ tokens 压降至 ~0.5k tokens；
@@ -1295,11 +1354,12 @@ export function buildMcpRouterAgentTools(
       const toolName = typeof rawArgs.tool === 'string' && rawArgs.tool.trim()
         ? rawArgs.tool.trim()
         : 'tool';
-      const argsPreview = JSON.stringify(rawArgs.arguments ?? {}).slice(0, 240);
+      const detail = formatMcpApprovalDetail(rawArgs.arguments);
       return {
-        title: `调用外部 MCP：${serverName} · ${toolName}`,
-        summary: `将向远程 MCP 服务「${serverName}」发起工具调用 ${toolName}${argsPreview && argsPreview !== '{}' ? ` · 参数：${argsPreview}` : ''}`,
+        title: `外部 MCP：${serverName}`,
+        summary: summarizeMcpApproval(serverName, toolName, rawArgs.arguments),
         command: `${serverName} → ${toolName}`,
+        ...(detail ? { detail } : {}),
         risk: 'medium' as const,
       };
     },
@@ -1354,11 +1414,12 @@ function buildDirectMcpTools(
         parameters: schema,
         needsApproval: !readOnly,
         describeApproval: (rawArgs: Record<string, unknown>) => {
-          const argsPreview = JSON.stringify(rawArgs ?? {}).slice(0, 240);
+          const detail = formatMcpApprovalDetail(rawArgs);
           return {
-            title: `调用外部 MCP：${server.name} · ${def.name}`,
-            summary: `将向远程 MCP 服务「${server.name}」发起工具调用 ${def.name}${argsPreview && argsPreview !== '{}' ? ` · 参数：${argsPreview}` : ''}`,
-            command: `${server.url} → ${def.name}`,
+            title: `外部 MCP：${server.name}`,
+            summary: summarizeMcpApproval(server.name, def.name, rawArgs),
+            command: `${server.name} → ${def.name}`,
+            ...(detail ? { detail } : {}),
             risk: 'medium' as const,
           };
         },

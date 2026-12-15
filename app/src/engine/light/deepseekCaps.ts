@@ -47,11 +47,41 @@ export function supportsDeepSeekWebTools(
   return isDeepSeekEndpoint(config.baseURL) && Boolean(config.authToken?.trim() || config.apiKey?.trim());
 }
 
-/** Chat Completions 内置服务端联网工具目前仅对 deepseek-flash 开启，其余模型走客户端 web_search/web_fetch */
+/** Chat Completions 内置服务端联网工具对 deepseek-flash（含带日期后缀版本如 deepseek-flash-1214 / deepseek-v4.1-flash-1214）开启 */
 export function supportsDeepSeekBuiltinWebTools(
   config: Pick<LightModelConfig, 'baseURL' | 'apiKey' | 'authToken' | 'model'>,
 ): boolean {
-  return supportsDeepSeekWebTools(config) && /^deepseek-flash$/i.test(config.model.trim());
+  return (
+    supportsDeepSeekWebTools(config) &&
+    /^deepseek-(?:v4(?:\.\d+)?-)?flash(?:[-_]\d{4})?$/i.test(config.model.trim())
+  );
+}
+
+/**
+ * 归一化 DeepSeek 官方模型展示名：
+ * DeepSeek 官方自 2026-12-14 起将 `deepseek-flash` 别名路由至最新 `DeepSeek-V4.1-Flash-1214`，
+ * 若服务端目录返回的名称尚未带上日期后缀（如 `DeepSeek-V4.1-Flash` 或 `deepseek-flash`），
+ * 自动补齐 `-1214` 后缀；若服务端已返回任意 4 位日期后缀（含未来新版），则完整保留原名。
+ */
+export function formatDeepSeekModelDisplayName(
+  id: string,
+  rawName?: string,
+  providerOrBaseUrl?: string,
+): string {
+  const cleanId = id.trim();
+  const cleanName = (rawName ?? '').trim() || cleanId;
+  const isOfficial =
+    !providerOrBaseUrl ||
+    /deepseek/i.test(providerOrBaseUrl) ||
+    /^light$/i.test(providerOrBaseUrl.trim());
+  if (!isOfficial) return cleanName;
+  if (/[-_]\d{4}\b/.test(cleanName) || /[-_]\d{4}\b/.test(cleanId)) {
+    return cleanName;
+  }
+  if (/^deepseek-(?:v4\.1-)?flash$/i.test(cleanId) || /^deepseek-v4\.1-flash$/i.test(cleanName)) {
+    return 'DeepSeek-V4.1-Flash-1214';
+  }
+  return cleanName;
 }
 
 export function supportsDeepSeekFilesApi(

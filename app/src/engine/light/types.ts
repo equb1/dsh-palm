@@ -83,6 +83,7 @@ export interface AgentTool {
     command: string;
     risk: RiskLevel;
     summary: string;
+    detail?: string;
   };
   execute(args: Record<string, unknown>, ctx: ToolContext): Promise<string>;
 }
@@ -101,6 +102,7 @@ export interface ToolContext {
     command: string;
     risk: RiskLevel;
     summary: string;
+    detail?: string;
   }): Promise<'approve' | 'reject'>;
   askUser(question: AskQuestion): Promise<AskAnswer>;
   signal: AbortSignal;
@@ -164,6 +166,8 @@ export interface StoredSession {
   queued?: string[];
   /** DeepSeek 首轮自动生成标题标记 */
   autoTitlePending?: boolean;
+  /** 最近一次完成自动长期记忆提炼时的用户轮次数 */
+  lastMemoryDistillUserCount?: number;
 }
 
 export interface LightPendingApproval {

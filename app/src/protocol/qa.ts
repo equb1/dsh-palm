@@ -29,6 +29,8 @@ export interface QaView {
   /** 普通审批的命令原文 */
   command?: string;
   summary: string;
+  /** 可选参数详情（折叠展示） */
+  detail?: string;
   risk: RiskLevel;
   decision: ApprovalDecision;
   by?: string;
@@ -106,6 +108,7 @@ export function qaViewFromApproval(approval: Approval): QaView | null {
     ...(custom ? { custom } : {}),
     ...(approval.command ? { command: approval.command } : {}),
     summary: approval.summary,
+    ...(approval.detail ? { detail: approval.detail } : {}),
     risk: approval.risk,
     decision: resolution.decision,
     ...(resolution.by ? { by: resolution.by } : {}),

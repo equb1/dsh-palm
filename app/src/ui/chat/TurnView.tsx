@@ -3,6 +3,7 @@ import {
   Animated,
   Clipboard,
   Easing,
+  Image,
   Pressable,
   ScrollView,
   Share,
@@ -38,7 +39,18 @@ import { ToolDetailView } from './ToolDetailView';
 import { buildToolDetailModel, hasToolExpandableContent } from './toolDetailFormat';
 import { ReadonlyQaCard } from './ReadonlyQaCard';
 import { ShareTurnSheet } from './ShareTurnSheet';
-import { shouldCollapseUserText, USER_BUBBLE_COLLAPSE_LINES } from './userBubbleCollapse';
+import {
+  buildCollapsedUserPreviewText,
+  normalizeUserDisplayText,
+  shouldCollapseUserText,
+  USER_BUBBLE_COLLAPSE_LINES,
+} from './userBubbleCollapse';
+import {
+  parseUserBubbleAttachments,
+  type ParsedUserAttachment,
+} from '../../lib/attachments/userBubbleAttachments';
+import { resolveWorkspaceFileUri } from '../../lib/fileActions';
+import { openInAppFileViewer } from '../../lib/fileViewerCore';
 import {
   computeCacheHitRate,
   estimateTokens,
@@ -2807,6 +2819,148 @@ const TurnEntrance = React.memo(function TurnEntrance({
   );
 });
 
+/** 已解析的工作区附件缩略图 URI 缓存（避免 FlatList 滚动重挂时反复异步 IO 闪烁） */
+const resolvedAttachmentUriCache = new Map<string, string | null>();
+
+function UserAttachmentThumb({
+  item,
+  single,
+  count,
+}: {
+  item: ParsedUserAttachment;
+  single: boolean;
+  count: number;
+}): React.ReactElement {
+  const { palette } = useTheme();
+  const styles = useThemedStyles(createStyles);
+  const [uri, setUri] = React.useState<string | null | undefined>(() =>
+    resolvedAttachmentUriCache.has(item.relPath)
+      ? resolvedAttachmentUriCache.get(item.relPath)
+      : undefined,
+  );
+  const [loadFailed, setLoadFailed] = React.useState(false);
+
+  React.useEffect(() => {
+    if (resolvedAttachmentUriCache.has(item.relPath)) {
+      setUri(resolvedAttachmentUriCache.get(item.relPath));
+      return;
+    }
+    let cancelled = false;
+    void resolveWorkspaceFileUri(item.relPath).then((res) => {
+      const nextUri = res.ok && res.uri ? res.uri : null;
+      resolvedAttachmentUriCache.set(item.relPath, nextUri);
+      if (!cancelled) setUri(nextUri);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [item.relPath]);
+
+  const handleOpen = React.useCallback(() => {
+    openInAppFileViewer({
+      relPath: item.relPath,
+      mime: item.mime,
+      title: item.displayName,
+    });
+  }, [item.displayName, item.mime, item.relPath]);
+
+  const boxStyle = single
+    ? styles.userImgSingle
+    : count === 2
+      ? styles.userImgPair
+      : styles.userImgGrid;
+
+  if (uri && !loadFailed) {
+    return (
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`查看图片 ${item.displayName}`}
+        onPress={handleOpen}
+        style={({ pressed }) => [styles.userImgCard, boxStyle, pressed && { opacity: 0.85 }]}
+      >
+        <Image
+          source={{ uri }}
+          style={styles.userImgFill}
+          resizeMode="cover"
+          onError={() => setLoadFailed(true)}
+        />
+      </Pressable>
+    );
+  }
+
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`查看附件 ${item.displayName}`}
+      onPress={handleOpen}
+      style={({ pressed }) => [styles.userFileChip, pressed && { opacity: 0.78 }]}
+    >
+      <BrandIcon name="image" size={14} color={palette.blue} strokeWidth={2} />
+      <Text style={styles.userFileChipName} numberOfLines={1}>
+        {item.displayName}
+      </Text>
+      {item.sizeLabel ? <Text style={styles.userFileChipMeta}>{item.sizeLabel}</Text> : null}
+    </Pressable>
+  );
+}
+
+const UserAttachmentGallery = React.memo(function UserAttachmentGallery({
+  attachments,
+}: {
+  attachments: ParsedUserAttachment[];
+}): React.ReactElement | null {
+  const { palette } = useTheme();
+  const styles = useThemedStyles(createStyles);
+  if (attachments.length === 0) return null;
+
+  const images = attachments.filter((a) => a.isImage);
+  const files = attachments.filter((a) => !a.isImage);
+
+  return (
+    <View style={styles.userAttWrap}>
+      {images.length > 0 ? (
+        <View style={styles.userImgRow}>
+          {images.map((img) => (
+            <UserAttachmentThumb
+              key={img.relPath}
+              item={img}
+              single={images.length === 1}
+              count={images.length}
+            />
+          ))}
+        </View>
+      ) : null}
+      {files.length > 0 ? (
+        <View style={styles.userFileRow}>
+          {files.map((file) => (
+            <Pressable
+              key={file.relPath}
+              accessibilityRole="button"
+              accessibilityLabel={`打开附件 ${file.displayName}`}
+              onPress={() =>
+                openInAppFileViewer({
+                  relPath: file.relPath,
+                  mime: file.mime,
+                  title: file.displayName,
+                })
+              }
+              style={({ pressed }) => [styles.userFileChip, pressed && { opacity: 0.78 }]}
+            >
+              <BrandIcon name="file" size={14} color={palette.blue} strokeWidth={2} />
+              <Text style={styles.userFileChipName} numberOfLines={1}>
+                {file.displayName}
+              </Text>
+              {file.sizeLabel ? (
+                <Text style={styles.userFileChipMeta}>{file.sizeLabel}</Text>
+              ) : null}
+            </Pressable>
+          ))}
+        </View>
+      ) : null}
+    </View>
+  );
+});
+
 const UserBubble = React.memo(function UserBubble({
   turn,
   text,
@@ -2824,6 +2978,9 @@ const UserBubble = React.memo(function UserBubble({
 }): React.ReactElement {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
+  const parsed = React.useMemo(() => parseUserBubbleAttachments(text), [text]);
+  const bodyText = parsed.bodyText;
+  const hasAttachments = parsed.attachments.length > 0;
   const [expanded, setExpanded] = React.useState(false);
   const [animating, setAnimating] = React.useState(false);
   const [layoutOverflow, setLayoutOverflow] = React.useState(false);
@@ -2863,7 +3020,9 @@ const UserBubble = React.memo(function UserBubble({
     [chevronAnim],
   );
 
-  const heuristicLong = React.useMemo(() => shouldCollapseUserText(text), [text]);
+  const textWidthRef = React.useRef(0);
+  const lockedWidthRef = React.useRef<number | null>(null);
+  const heuristicLong = React.useMemo(() => shouldCollapseUserText(bodyText), [bodyText]);
   const collapsible = heuristicLong || layoutOverflow;
 
   const animateHeightTo = React.useCallback(
@@ -2887,6 +3046,7 @@ const UserBubble = React.memo(function UserBubble({
           } else {
             fullHeightRef.current = target;
           }
+          lockedWidthRef.current = null;
           setAnimating(false);
         }
       });
@@ -2900,6 +3060,8 @@ const UserBubble = React.memo(function UserBubble({
     if (next) {
       const startH = currentHeightRef.current || collapsedHeightRef.current;
       if (startH > 0) {
+        // 锁定内容区当前实测宽度，避免 position: absolute 测量层把 shrink-to-fit 气泡瞬间挤成「收起」按钮宽
+        lockedWidthRef.current = textWidthRef.current > 0 ? textWidthRef.current : null;
         heightAnim.setValue(startH);
         currentHeightRef.current = startH;
         setAnimating(true);
@@ -2919,6 +3081,7 @@ const UserBubble = React.memo(function UserBubble({
     const fromH = currentHeightRef.current || fullHeightRef.current;
     const toH = collapsedHeightRef.current;
     if (fromH > 0 && toH > 0 && fromH > toH) {
+      lockedWidthRef.current = textWidthRef.current > 0 ? textWidthRef.current : null;
       waitingFullMeasureRef.current = false;
       heightAnim.setValue(fromH);
       currentHeightRef.current = fromH;
@@ -2927,14 +3090,16 @@ const UserBubble = React.memo(function UserBubble({
       animateHeightTo(toH, 'collapse', false);
       return;
     }
+    lockedWidthRef.current = null;
     setAnimating(false);
     setExpanded(false);
   }, [animateHeightTo, expanded, heightAnim, onToggleExpand]);
 
   const handleTextBoxLayout = React.useCallback(
-    (height: number): void => {
+    (width: number, height: number): void => {
       if (height <= 0) return;
       if (!animating) {
+        if (width > 0) textWidthRef.current = width;
         currentHeightRef.current = height;
         if (expanded) fullHeightRef.current = height;
         else collapsedHeightRef.current = height;
@@ -2946,6 +3111,7 @@ const UserBubble = React.memo(function UserBubble({
         if (height > currentHeightRef.current) {
           animateHeightTo(height, 'expand', true);
         } else {
+          lockedWidthRef.current = null;
           setAnimating(false);
         }
       }
@@ -2954,17 +3120,13 @@ const UserBubble = React.memo(function UserBubble({
   );
 
   const clampLines = collapsible && !expanded && !animating ? USER_BUBBLE_COLLAPSE_LINES : undefined;
+  const displayText = clampLines ? buildCollapsedUserPreviewText(bodyText) : bodyText;
 
   return (
     <View style={styles.userRow}>
-      <View style={styles.userBubble}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={`${steerTag ? `${steerTag}，` : ''}用户消息：${text}，点击回填到输入框`}
-          onPress={onPressUserTurn ? () => onPressUserTurn(turn, text) : undefined}
-          style={({ pressed }) => [pressed && styles.userBubblePressed]}
-        >
-          {steerTag ? (
+      {hasAttachments ? (
+        <View style={styles.userAttHeader}>
+          {!bodyText && steerTag ? (
             <View
               style={[
                 styles.userTag,
@@ -2981,51 +3143,88 @@ const UserBubble = React.memo(function UserBubble({
               </Text>
             </View>
           ) : null}
-          <Animated.View
-            style={
-              animating
-                ? { height: heightAnim, overflow: 'hidden' }
-                : undefined
-            }
-          >
-            <View
-              style={animating ? styles.userTextMeasureInner : undefined}
-              onLayout={(e) => handleTextBoxLayout(e.nativeEvent.layout.height)}
-            >
-              <Text
-                numberOfLines={clampLines}
-                ellipsizeMode="tail"
-                onTextLayout={(e) => {
-                  if (!layoutOverflow && e.nativeEvent.lines.length > USER_BUBBLE_COLLAPSE_LINES) {
-                    setLayoutOverflow(true);
-                  }
-                }}
-                style={[
-                  styles.userText,
-                  fontScale !== 1 && { fontSize: 14 * fontScale, lineHeight: 22 * fontScale },
-                ]}
-              >
-                {text}
-              </Text>
-            </View>
-          </Animated.View>
-        </Pressable>
+          <UserAttachmentGallery attachments={parsed.attachments} />
+        </View>
+      ) : null}
 
-        {collapsible ? (
+      {bodyText || !hasAttachments ? (
+        <View style={styles.userBubble}>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={expanded ? '收起用户消息' : '查看完整用户消息'}
-            hitSlop={6}
-            onPress={toggleExpand}
-            style={({ pressed }) => [styles.userExpandBtn, pressed && { opacity: 0.68 }]}
+            accessibilityLabel={`${steerTag ? `${steerTag}，` : ''}用户消息：${bodyText || text}，点击回填到输入框`}
+            onPress={onPressUserTurn ? () => onPressUserTurn(turn, bodyText || text) : undefined}
+            style={({ pressed }) => [pressed && styles.userBubblePressed]}
           >
-            <Text style={styles.userExpandText}>{expanded ? '收起' : '查看完整内容'}</Text>
-            <Animated.View style={{ transform: [{ rotate: chevronRotate }] }}>
-              <BrandIcon name="chevronDown" size={13} color={palette.blue} strokeWidth={2.2} />
+            {steerTag ? (
+              <View
+                style={[
+                  styles.userTag,
+                  steerTag === '已排队' ? styles.userTagQueued : styles.userTagSteer,
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.userTagText,
+                    steerTag === '已排队' ? styles.userTagTextQueued : styles.userTagTextSteer,
+                  ]}
+                >
+                  {steerTag}
+                </Text>
+              </View>
+            ) : null}
+            <Animated.View
+              style={
+                animating
+                  ? {
+                      height: heightAnim,
+                      ...(lockedWidthRef.current ? { width: lockedWidthRef.current } : {}),
+                      overflow: 'hidden',
+                    }
+                  : undefined
+              }
+            >
+              <View
+                style={animating ? styles.userTextMeasureInner : undefined}
+                onLayout={(e) =>
+                  handleTextBoxLayout(e.nativeEvent.layout.width, e.nativeEvent.layout.height)
+                }
+              >
+                <Text
+                  numberOfLines={clampLines}
+                  ellipsizeMode="tail"
+                  textBreakStrategy="simple"
+                  onTextLayout={(e) => {
+                    if (!layoutOverflow && e.nativeEvent.lines.length > USER_BUBBLE_COLLAPSE_LINES) {
+                      setLayoutOverflow(true);
+                    }
+                  }}
+                  style={[
+                    styles.userText,
+                    fontScale !== 1 && { fontSize: 14 * fontScale, lineHeight: 22 * fontScale },
+                  ]}
+                >
+                  {displayText}
+                </Text>
+              </View>
             </Animated.View>
           </Pressable>
-        ) : null}
-      </View>
+
+          {collapsible ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={expanded ? '收起用户消息' : '查看完整用户消息'}
+              hitSlop={6}
+              onPress={toggleExpand}
+              style={({ pressed }) => [styles.userExpandBtn, pressed && { opacity: 0.68 }]}
+            >
+              <Text style={styles.userExpandText}>{expanded ? '收起' : '查看完整内容'}</Text>
+              <Animated.View style={{ transform: [{ rotate: chevronRotate }] }}>
+                <BrandIcon name="chevronDown" size={13} color={palette.blue} strokeWidth={2.2} />
+              </Animated.View>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
     </View>
   );
 });
@@ -3063,10 +3262,9 @@ function TurnViewImpl({
   animateEntrance = false,
 }: TurnViewProps): React.ReactElement {
   if (turn.role === 'user') {
-    const text = turn.blocks
-      .map((b) => (b.kind === 'text' ? b.text : ''))
-      .join('')
-      .trim();
+    const text = normalizeUserDisplayText(
+      turn.blocks.map((b) => (b.kind === 'text' ? b.text : '')).join(''),
+    );
     // 运行中插话 / 排队（含已落库但下一轮尚未开始的排队消息）
     const steerTag =
       turn.meta?.queued === true
@@ -3181,7 +3379,66 @@ export const TurnView = React.memo(TurnViewImpl, areTurnViewPropsEqual);
 
 const createStyles = ({ palette: c }: Theme) =>
   StyleSheet.create({
-  userRow: { alignItems: 'flex-end' },
+  userRow: { alignItems: 'flex-end', gap: 6 },
+  userAttHeader: { alignItems: 'flex-end', gap: 6, maxWidth: '86%' },
+  userAttWrap: { alignItems: 'flex-end', gap: 6 },
+  userImgRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'flex-end',
+    gap: 6,
+  },
+  userImgCard: {
+    borderRadius: 14,
+    overflow: 'hidden',
+    backgroundColor: c.glassStrong,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: c.borderStrong,
+  },
+  userImgSingle: {
+    width: 210,
+    height: 158,
+  },
+  userImgPair: {
+    width: 126,
+    height: 126,
+  },
+  userImgGrid: {
+    width: 92,
+    height: 92,
+  },
+  userImgFill: {
+    width: '100%',
+    height: '100%',
+  },
+  userFileRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'flex-end',
+    gap: 6,
+  },
+  userFileChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    maxWidth: 236,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: radius.md,
+    backgroundColor: c.bubble,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: c.borderStrong,
+  },
+  userFileChipName: {
+    color: c.text,
+    fontSize: 12.5,
+    fontWeight: '500',
+    flexShrink: 1,
+  },
+  userFileChipMeta: {
+    color: c.textFaint,
+    fontSize: 11,
+  },
   userBubble: {
     backgroundColor: c.bubble,
     paddingHorizontal: 14,
@@ -3204,7 +3461,7 @@ const createStyles = ({ palette: c }: Theme) =>
   userTagText: { fontSize: 10, lineHeight: 14, fontWeight: '600' },
   userTagTextSteer: { color: c.blue },
   userTagTextQueued: { color: c.warn },
-  userText: { color: c.text, fontSize: 14, lineHeight: 22 },
+  userText: { color: c.text, fontSize: 14, lineHeight: 22, includeFontPadding: false },
   userTextMeasureInner: {
     position: 'absolute',
     top: 0,

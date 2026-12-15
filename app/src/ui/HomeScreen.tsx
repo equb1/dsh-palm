@@ -33,6 +33,7 @@ import { Composer } from './Composer';
 import { findMatchingSkill } from '../lib/skillsCore';
 import { shouldShowComposerPresets } from './composerPresets';
 import { SmoothKeyboardAvoid } from './SmoothKeyboardAvoid';
+import { formatDeepSeekModelDisplayName } from '../engine/light/deepseekCaps';
 import { modelReadiness } from '../lib/readiness';
 import {
   HOME_COMMAND_HINT,
@@ -229,26 +230,30 @@ export function HomeScreen(): React.ReactElement {
   const effortName =
     activeModelOption?.efforts?.find((e) => e.id === rawEffortId)?.name ??
     (rawEffortId ? rawEffortId.charAt(0).toUpperCase() + rawEffortId.slice(1) : undefined);
-  const modelLabel = `${(activeModelOption?.name ?? activeModel?.model ?? '模型').replace(/^DeepSeek-?/i, '')}${
+  const formattedModelName = activeModel
+    ? formatDeepSeekModelDisplayName(
+        activeModel.model,
+        activeModelOption?.name ?? activeModel.model,
+        activeModel.provider,
+      )
+    : '模型';
+  const modelLabel = `${formattedModelName.replace(/^DeepSeek-?/i, '')}${
     effortName ? ' · ' + effortName : ''
   }`;
   const hasText = draft.trim().length > 0;
 
-  // 首装解压 + 本地运行环境按需启动期间展示顶部状态胶囊；常规待机完全无感，不暴露模式切换
+  // 彻底单模式：日常绝不暴露「本地运行环境」常驻胶囊；仅在连着电脑或后台临时准备本地工具时展示轻量状态
   const engine = state.engine;
   const booting = engine.mode === 'starting-proot';
   const bootHost = engine.host ?? state.host;
   const bootPct = engine.progress > 0 ? engine.progress : (bootHost?.progress ?? 0);
   const remoteLink = engine.link === 'remote';
-  const runtimeActive = !remoteLink && engine.mode === 'full';
-  const showRuntimePill = booting || remoteLink || runtimeActive;
+  const showRuntimePill = booting || remoteLink;
   const runtimePillLabel = booting
     ? bootPct > 0 && bootPct < 100
-      ? `本地运行环境 ${bootPct}%`
-      : '加载本地运行环境'
-    : remoteLink
-      ? '电脑'
-      : '本地运行环境';
+      ? `准备工具 ${bootPct}%`
+      : '准备工具中'
+    : '电脑';
   const readiness = modelReadiness({
     accountStatus: state.account?.status,
     credentials: state.credentials,
@@ -464,27 +469,6 @@ export function HomeScreen(): React.ReactElement {
                 Keyboard.dismiss();
                 if (remoteLink) {
                   store.openConnectModal();
-                } else if (runtimeActive) {
-                  showAppDialog({
-                    title: '本地运行环境',
-                    message: '当前处于本地运行环境待命状态；未执行任务时会在 2 分钟后自动卸载释放内存。',
-                    actions: [
-                      {
-                        text: '切回常规对话',
-                        style: 'primary',
-                        onPress: () => {
-                          setLocalRuntimeMode(false);
-                          void store.exitLocalRuntimeForCurrent();
-                          showToast('已切回常规对话', { tone: 'success' });
-                        },
-                      },
-                      {
-                        text: '运行环境诊断与日志',
-                        onPress: () => store.openSettingsPage('engine'),
-                      },
-                      { text: '取消', style: 'cancel' },
-                    ],
-                  });
                 } else {
                   store.openSettingsPage('engine');
                 }
@@ -691,17 +675,11 @@ export function HomeScreen(): React.ReactElement {
           scope="home"
           planModeActive={planMode}
           onExitPlanMode={() => setPlanMode(false)}
-          localRuntimeActive={localRuntimeMode || runtimeActive}
-          onExitLocalRuntime={() => {
-            setLocalRuntimeMode(false);
-            if (runtimeActive) void store.exitLocalRuntimeForCurrent();
-          }}
+          localRuntimeActive={false}
           placeholder={
             planMode
               ? '计划模式：描述任务，先调研并制定实施计划…'
-              : localRuntimeMode || runtimeActive
-                ? '本地运行环境：可运行 Python / Node / 终端脚本…'
-                : '给 Crabstack 发消息…'
+              : '给 Crabstack 发消息…'
           }
           presets={presets}
           activePresetId={state.draftPresetId}

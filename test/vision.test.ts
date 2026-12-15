@@ -55,11 +55,11 @@ describe('轻引擎 · 图片视觉（M2.4）', () => {
     const huge = selectVisionFiles([file({ bytes: MAX_VISION_IMAGE_BYTES + 1 })], true);
     assert.equal(huge.accepted.length, 0);
     assert.equal(huge.rejected, 1);
-    assert.match(huge.note ?? '', /8MB/);
+    assert.match(huge.note ?? '', /16MB/);
 
     const total = selectVisionFiles(
       Array.from({ length: 3 }, (_, i) =>
-        file({ relPath: `uploads/${i}.png`, name: `${i}.png`, bytes: 6 * 1024 * 1024 }),
+        file({ relPath: `uploads/${i}.png`, name: `${i}.png`, bytes: 9 * 1024 * 1024 }),
       ),
       true,
     );

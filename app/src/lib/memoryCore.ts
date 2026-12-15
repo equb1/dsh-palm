@@ -41,6 +41,8 @@ export interface MemoryEntry {
 
 export interface MemoryState {
   enabled: boolean;
+  /** 是否在每个会话结束后自动整理长期记忆（默认开启） */
+  autoCollect?: boolean;
   entries: MemoryEntry[];
 }
 

@@ -22,6 +22,8 @@ import { radius, space, typography, useThemedStyles, type Theme } from './theme'
 
 export interface GeneratedFilesSheetProps {
   visible: boolean;
+  /** 当上方打开应用内 HTML/图片/代码查看器时临时让位，返回后自动恢复本面板 */
+  suspended?: boolean;
   files: GeneratedFile[];
   onClose: () => void;
   /** 当前引擎物理工作区根：完整 /root/work，轻 /workspace */
@@ -32,6 +34,7 @@ export interface GeneratedFilesSheetProps {
 
 export function GeneratedFilesSheet({
   visible,
+  suspended = false,
   files,
   onClose,
   workspaceRoot = '/workspace',
@@ -65,12 +68,10 @@ export function GeneratedFilesSheet({
         setNotice(htmlRes.message ?? '无法应用内预览该 HTML 文件。');
         return;
       }
-      onClose();
       return;
     }
     if (kind !== 'external') {
       setOpening(null);
-      onClose();
       openInAppFileViewer({
         relPath: file.relPath,
         mime: file.mime,
@@ -101,7 +102,12 @@ export function GeneratedFilesSheet({
   };
 
   return (
-    <BottomSheet visible={visible} onClose={onClose} sheetStyle={styles.sheet}>
+    <BottomSheet
+      visible={visible && !suspended}
+      dismissDurationMs={suspended ? 10 : 240}
+      onClose={onClose}
+      sheetStyle={styles.sheet}
+    >
           <View style={styles.head}>
             <Text style={styles.title}>生成文件</Text>
             <Pressable accessibilityRole="button" accessibilityLabel="关闭生成文件面板" onPress={onClose} style={styles.close}>

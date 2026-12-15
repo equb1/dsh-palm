@@ -26,6 +26,7 @@ export function MemoryScreen({ onClose }: { onClose: () => void }): React.ReactE
   const [rawMarkdown, setRawMarkdown] = React.useState('');
   const [candidates, setCandidates] = React.useState<MemoryCandidate[]>([]);
   const [notice, setNotice] = React.useState<string | null>(null);
+  const [distilling, setDistilling] = React.useState(false);
 
   React.useEffect(() => {
     void store.refreshPersonalMemory();
@@ -33,6 +34,26 @@ export function MemoryScreen({ onClose }: { onClose: () => void }): React.ReactE
 
   const flash = (msg: string): void => {
     setNotice(msg);
+  };
+
+  const handleAutoDistillRecent = async (): Promise<void> => {
+    if (distilling) return;
+    setDistilling(true);
+    setNotice('正在让 AI 扫描最近会话，提炼长期偏好与背景…');
+    try {
+      const res = await store.distillRecentSessionsMemory(5);
+      if (res.error) {
+        flash(res.error);
+      } else if (res.scanned === 0) {
+        flash('还没有可整理的对话记录，聊完任意会话后 AI 会自动为你收集。');
+      } else if (res.added > 0) {
+        flash(`已整理最近 ${res.scanned} 个会话，新增 ${res.added} 条长期记忆。`);
+      } else {
+        flash(`已检查最近 ${res.scanned} 个会话，暂未发现需要新增的长期记忆。`);
+      }
+    } finally {
+      setDistilling(false);
+    }
   };
 
   const handleAdd = async (): Promise<void> => {
@@ -74,6 +95,7 @@ export function MemoryScreen({ onClose }: { onClose: () => void }): React.ReactE
   };
 
   const enabledCount = state.memory.entries.filter((e) => e.enabled).length;
+  const autoCollect = state.memory.autoCollect !== false;
 
   return (
     <View style={styles.root}>
@@ -125,10 +147,46 @@ export function MemoryScreen({ onClose }: { onClose: () => void }): React.ReactE
                 </Text>
               </Pressable>
             </View>
+
+            <View style={styles.divider} />
+
+            <View style={styles.rowTop}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.cardTitle}>每个会话自动收集</Text>
+                <Text style={styles.cardSub}>
+                  每次对话完成后，AI 在后台自动总结你的偏好、项目背景与输出习惯
+                </Text>
+              </View>
+              <Pressable
+                accessibilityRole="switch"
+                accessibilityState={{ checked: autoCollect }}
+                onPress={() => void store.setMemoryAutoCollect(!autoCollect)}
+                style={[
+                  styles.switchPill,
+                  autoCollect && { backgroundColor: palette.blueSoft, borderColor: palette.blue },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.switchPillText,
+                    autoCollect && { color: palette.blue },
+                  ]}
+                >
+                  {autoCollect ? '已开启' : '已暂停'}
+                </Text>
+              </Pressable>
+            </View>
+
             <Text style={styles.hint}>
-              新会话首轮会自动参考已勾选的偏好、常用项目与输出口径；气泡界面保持清爽不刷屏，
-              且会随会话备份一起打包带走，随时可改可删。
+              所有长期记忆会自动注入每轮对话（气泡界面保持清爽不刷屏），并随备份一起打包带走，随时可改可删。
             </Text>
+
+            <Btn
+              label={distilling ? '正在整理最近会话…' : '立即从最近会话整理记忆'}
+              kind="ghost"
+              disabled={distilling}
+              onPress={() => void handleAutoDistillRecent()}
+            />
           </View>
 
           {rawMode ? (
@@ -230,7 +288,7 @@ export function MemoryScreen({ onClose }: { onClose: () => void }): React.ReactE
                 </View>
                 {state.memory.entries.length === 0 ? (
                   <Text style={styles.hint}>
-                    还没有保存个人记忆。可以在上方添加你的写作偏好、常用项目背景或工作习惯。
+                    还没有保存个人记忆。聊完任意会话后 AI 会自动整理长期偏好，也可以点击上方「立即从最近会话整理记忆」或手动添加。
                   </Text>
                 ) : (
                   state.memory.entries.map((item) => {
@@ -364,6 +422,11 @@ const createStyles = (t: Theme) =>
       gap: space.sm,
     },
     rowTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: space.sm },
+    divider: {
+      height: StyleSheet.hairlineWidth,
+      backgroundColor: t.palette.border,
+      marginVertical: 2,
+    },
     cardTitle: { fontSize: 15, fontWeight: '600', color: t.palette.text },
     cardSub: { fontSize: 12, color: t.palette.textFaint, marginTop: 2 },
     hint: { fontSize: 12.5, color: t.palette.textDim, lineHeight: 18 },

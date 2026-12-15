@@ -109,6 +109,7 @@ import {
   pickAttachments,
 } from '../lib/attachments/intake';
 import { classifyWithCapabilities, hashPrefix } from '../lib/attachments/classify';
+import { promptWithFiles } from '../lib/attachments/prompt';
 import {
   deepSeekRootUrl,
   isDeepSeekEndpoint,
@@ -116,6 +117,9 @@ import {
   supportsDeepSeekSpeech,
 } from '../engine/light/deepseekCaps';
 import { supportsVisionModel } from '../engine/light/vision';
+import { distillTurnsWithLlm } from '../engine/light/contextCompaction';
+import { streamChat } from '../engine/light/provider';
+import type { LightModelConfig } from '../engine/light/types';
 import {
   buildTtsCacheKey,
   computeVoiceReadiness,
@@ -610,6 +614,7 @@ export interface AppState {
     | 'memory'
     | 'skills'
     | 'mcp'
+    | 'diagnostics'
     | null;
   /** Stage 1：个人长期记忆（workspace/MEMORY.md） */
   memory: MemoryState;
@@ -985,6 +990,8 @@ export class Store {
   private readonly pendingFullSeeds = new Map<string, string>();
   /** 已注入过长期记忆前缀的逻辑会话 id，避免同一会话每轮重复注入 */
   private readonly memoryInjectedSessions = new Set<string>();
+  /** 客户端侧非轻引擎会话已自动提炼的用户轮次水位（sessionId -> userTurnCount） */
+  private readonly distilledSessionCounts = new Map<string, number>();
   private mcpServersLoadedOnce = false;
   /** 从聊天页一键沉淀技能跳转 SkillsScreen 时暂存的草稿 */
   private pendingSkillDraft: PersonalSkill | null = null;
@@ -1262,6 +1269,31 @@ export class Store {
       }
     } else {
       this.deltaTimer = setTimeout(run, 56 - elapsed);
+    }
+  }
+
+  /** 清空待刷新的流式增量缓冲（当权威完整块或 sessions.get 已覆盖时调用，防止尾部重复拼接） */
+  private clearPendingDeltas(): void {
+    if (this.deltaTimer !== null) {
+      clearTimeout(this.deltaTimer);
+      this.deltaTimer = null;
+    }
+    if (this.deltaFrame !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this.deltaFrame);
+      this.deltaFrame = null;
+    }
+    this.deltaScheduled = false;
+    this.pendingDelta.clear();
+  }
+
+  /** 清除某个权威 turn 中已包含 block 的待刷新增量，防止 block.appended 后 run.finished 再把尾部 delta 拼一次 */
+  private clearPendingDeltasForTurn(turn: Turn): void {
+    if (this.pendingDelta.size === 0) return;
+    for (const block of turn.blocks) {
+      this.pendingDelta.delete(block.id);
+    }
+    if (this.pendingDelta.size === 0) {
+      this.clearPendingDeltas();
     }
   }
 
@@ -2793,7 +2825,8 @@ export class Store {
     });
 
     client.onAny((event) => {
-      if (typeof event.seq === 'number' && event.seq > this.lastEventSeq) {
+      if (typeof event.seq === 'number' && event.seq > 0) {
+        if (event.seq <= this.lastEventSeq) return;
         this.lastEventSeq = event.seq;
       }
       this.applyEvent(event.event, event.data);
@@ -4053,24 +4086,35 @@ export class Store {
     await this.refreshCredentials();
   }
 
-  /** 工作区/搜索/终端/插件统一入口：fromSettings=true 时返回设置首页 */
+  /** 从设置二级页跳出到全屏子页（终端/工作区/搜索/插件）时记住返回目标二级页 */
+  private viewReturnSettingsRoute: AppState['settingsRoute'] = null;
+
+  /** 工作区/搜索/终端/插件统一入口：fromSettings=true 时返回设置页（可指定返回二级页如 diagnostics） */
   private openSubView(
     view: 'files' | 'search' | 'workspace' | 'terminal' | 'plugins',
     fromSettings = false,
+    returnSettingsRoute: AppState['settingsRoute'] = null,
   ): void {
+    this.viewReturnSettingsRoute = fromSettings ? returnSettingsRoute : null;
     this.patch({ view, viewReturn: fromSettings ? 'settings' : null, error: null });
   }
 
   private closeSubView(): void {
+    const returnToSettings = this.state.viewReturn === 'settings';
+    const nextSettingsRoute = returnToSettings ? this.viewReturnSettingsRoute : null;
+    this.viewReturnSettingsRoute = null;
     this.patch({
-      view: this.state.viewReturn === 'settings' ? 'settings' : 'main',
+      view: returnToSettings ? 'settings' : 'main',
       viewReturn: null,
+      ...(returnToSettings && nextSettingsRoute
+        ? { settingsRoute: nextSettingsRoute, settingsDirectEntry: false }
+        : {}),
     });
   }
 
   /** U8：工作区文件浏览（轻引擎和完整引擎） */
-  openFiles(fromSettings = false): void {
-    this.openSubView('files', fromSettings);
+  openFiles(fromSettings = false, returnSettingsRoute: AppState['settingsRoute'] = null): void {
+    this.openSubView('files', fromSettings, returnSettingsRoute);
   }
 
   closeFiles(): void {
@@ -4078,8 +4122,8 @@ export class Store {
   }
 
   /** E3 / 整页搜索：全文搜索会话 */
-  openSearch(fromSettings = false): void {
-    this.openSubView('search', fromSettings);
+  openSearch(fromSettings = false, returnSettingsRoute: AppState['settingsRoute'] = null): void {
+    this.openSubView('search', fromSettings, returnSettingsRoute);
   }
 
   closeSearch(): void {
@@ -4087,8 +4131,8 @@ export class Store {
   }
 
   /** U8：工作区页（轻引擎只有单工作区，先做只读概览 + 文件入口） */
-  openWorkspace(fromSettings = false): void {
-    this.openSubView('workspace', fromSettings);
+  openWorkspace(fromSettings = false, returnSettingsRoute: AppState['settingsRoute'] = null): void {
+    this.openSubView('workspace', fromSettings, returnSettingsRoute);
   }
 
   closeWorkspace(): void {
@@ -4156,9 +4200,9 @@ export class Store {
     void this.reclaimProot('module-unmount');
   }
 
-  openTerminal(fromSettings = false): void {
+  openTerminal(fromSettings = false, returnSettingsRoute: AppState['settingsRoute'] = null): void {
     this.acquireFullModuleLease('view:terminal', 'terminal', '打开终端');
-    this.openSubView('terminal', fromSettings);
+    this.openSubView('terminal', fromSettings, returnSettingsRoute);
   }
 
   closeTerminal(): void {
@@ -4167,8 +4211,8 @@ export class Store {
   }
 
   /** M2.3：插件兼容矩阵（内置快照，离线可看） */
-  openPlugins(fromSettings = false): void {
-    this.openSubView('plugins', fromSettings);
+  openPlugins(fromSettings = false, returnSettingsRoute: AppState['settingsRoute'] = null): void {
+    this.openSubView('plugins', fromSettings, returnSettingsRoute);
   }
 
   closePlugins(): void {
@@ -5197,7 +5241,7 @@ export class Store {
       route.override === 'light' &&
       this.state.engine.mode === 'full'
     ) {
-      this.setError('反向交接（完整 → 快速）暂未支持；请点顶栏切回快速模式后再发。');
+      this.setError('请等待当前任务结束后再发，或新建会话继续。');
       return false;
     }
     if (route.target === 'full' && this.state.engine.mode !== 'full') {
@@ -5205,8 +5249,8 @@ export class Store {
       if (!guard.ok || !this.engineDeps.hostAvailable) {
         this.setError(
           !this.engineDeps.hostAvailable
-            ? '这台设备不支持完整模式（需要原生构建，Expo Go 不行）'
-            : (guard.reason ?? '现在不能切换到完整模式'),
+            ? '当前设备暂不支持此本地工具能力'
+            : (guard.reason ?? '本地工具正在准备中，请稍候再试'),
         );
         return false;
       }
@@ -5366,7 +5410,7 @@ export class Store {
         this.state.engine.mode === 'full' &&
         (route.override === 'light' || this.currentPin() === 'light')
       ) {
-        this.setError('反向交接（完整 → 快速）暂未支持；请点顶栏切回快速模式后再发。');
+        this.setError('请等待当前任务结束后再发，或新建会话继续。');
         return false;
       }
       // 预路由命中完整引擎且当前链路还是轻：走 Handoff（seed 带用户这句话）
@@ -5426,9 +5470,11 @@ export class Store {
     let wireText = pendingSeed
       ? `${pendingSeed}${DEFERRED_SEED_USER_DELIMITER}${outgoing}`
       : outgoing;
-    // Stage 1：新会话首轮自动注入个人长期记忆（气泡展示层自动剥离前置上下文，不污染界面）
+    // 个人长期记忆注入：轻引擎已改为每轮直接注入 system prompt（永不因长会话截断丢失）；
+    // 完整引擎与远端电脑宿主保留首轮用户前缀注入（气泡展示层自动剥离，不污染界面）。
     const existingUserTurns = latestDetail.turns.filter((t) => t.role === 'user').length;
     if (
+      this.state.engineKind !== 'light' &&
       !pendingSeed &&
       !options.planOnly &&
       existingUserTurns === 0 &&
@@ -5455,7 +5501,9 @@ export class Store {
     // 乐观气泡必须在请求**之前**插入：桥可能在 response 返回前就广播权威 user turn，
     // 先发请求再插气泡会让权威 turn 排在前面，替换逻辑找不到它，界面出现两条。
     const explicitQueue = running && options.delivery === 'queue';
-    const optimisticId = running ? this.appendOptimisticSteer(currentId, outgoing, explicitQueue) : null;
+    const optimisticText =
+      files.length > 0 ? promptWithFiles(outgoing, files, '/workspace') : outgoing;
+    const optimisticId = running ? this.appendOptimisticSteer(currentId, optimisticText, explicitQueue) : null;
     this.lastStreamActivityAt = this.now();
     if (!running) this.runStartedAt = this.now();
     if (this.state.backgroundKeepalive) {
@@ -8751,6 +8799,109 @@ export class Store {
     await savePersonalMemory(next);
   }
 
+  async setMemoryAutoCollect(autoCollect: boolean): Promise<void> {
+    const next: MemoryState = { ...this.state.memory, autoCollect };
+    this.patch({ memory: next });
+    await savePersonalMemory(next);
+  }
+
+  private async resolveActiveDistillModel(): Promise<LightModelConfig | null> {
+    const saved =
+      this.lightSetup ?? (await this.engineDeps.loadLightConfig().catch(() => null));
+    const token = (await loadAccountToken().catch(() => null))?.trim() || '';
+    const baseURL = saved?.baseURL?.trim() || 'https://api.deepseek.com/v1';
+    const apiKey = saved?.apiKey?.trim() || '';
+    const authToken = saved?.authToken?.trim() || token;
+    if (!apiKey && !authToken) return null;
+    const model =
+      this.state.detail?.model?.model?.trim() ||
+      saved?.model?.trim() ||
+      'deepseek-chat';
+    return {
+      baseURL,
+      apiKey,
+      ...(authToken ? { authToken } : {}),
+      model,
+      ...(saved?.providerName ? { providerName: saved.providerName } : {}),
+    };
+  }
+
+  private async distillTurnsIntoPersonalMemory(turns: readonly Turn[]): Promise<number> {
+    if (turns.length === 0) return 0;
+    const model = await this.resolveActiveDistillModel();
+    if (!model) return 0;
+    await this.refreshPersonalMemory();
+    const candidates = await distillTurnsWithLlm({
+      turns,
+      existingEntries: this.state.memory.entries,
+      model,
+      summarize: async (cfg, msgs, sig) => {
+        const out = await streamChat(cfg, {
+          messages: msgs,
+          tools: [],
+          ...(sig ? { signal: sig } : {}),
+          idleTimeoutMs: 20_000,
+        });
+        return out.text;
+      },
+    });
+    if (candidates.length === 0) return 0;
+    return this.addMemoryEntries(candidates);
+  }
+
+  /**
+   * 手动/补齐扫描最近若干个会话，调用当前模型自动整理值得长期保留的个人记忆。
+   */
+  async distillRecentSessionsMemory(
+    limit = 5,
+  ): Promise<{ scanned: number; added: number; error?: string }> {
+    const model = await this.resolveActiveDistillModel();
+    if (!model) {
+      return { scanned: 0, added: 0, error: '尚未登录账号或配置 API Key，暂时无法调用 AI 整理记忆。' };
+    }
+    const candidates = this.state.sessions.slice(0, Math.max(1, limit));
+    let scanned = 0;
+    let added = 0;
+
+    // 若当前已打开会话且不在列表前几位，也纳入本次扫描
+    const seenIds = new Set<string>();
+    const toScan: Array<{ id: string; detail?: SessionDetail }> = [];
+    if (this.state.detail && this.state.detail.turns.length > 0) {
+      seenIds.add(this.state.detail.id);
+      toScan.push({ id: this.state.detail.id, detail: this.state.detail });
+    }
+    for (const s of candidates) {
+      if (toScan.length >= limit) break;
+      if (seenIds.has(s.id)) continue;
+      seenIds.add(s.id);
+      toScan.push({ id: s.id, detail: this.detailCache.get(s.id) });
+    }
+
+    for (const item of toScan) {
+      let detail = item.detail;
+      if (!detail && this.client) {
+        const physicalId = this.physicalIdFor(item.id);
+        const got = await this.client
+          .request('sessions.get', { sessionId: physicalId })
+          .catch(() => null);
+        if (got?.session) detail = got.session;
+      }
+      if (!detail || detail.turns.length === 0) continue;
+      const userCount = detail.turns.filter((t) => t.role === 'user').length;
+      if (userCount === 0) continue;
+      scanned += 1;
+      try {
+        const count = await this.distillTurnsIntoPersonalMemory(detail.turns);
+        added += count;
+        this.distilledSessionCounts.set(item.id, userCount);
+      } catch {
+        // 单条会话整理失败不阻断其他会话
+      }
+    }
+    await this.refreshPersonalMemory();
+    return { scanned, added };
+  }
+
   async addMemoryEntry(category: MemoryCategory, text: string): Promise<boolean> {
     const entry = createMemoryEntry(category, text);
     if (!entry) return false;
@@ -9969,6 +10120,7 @@ export class Store {
           turns: this.applyResolvedApprovalsToTurns(reconcileTurns(prevTurns, nextDetail.turns)),
         };
       }
+      this.clearPendingDeltas();
       this.rememberDetail(currentId, nextDetail);
       this.persistUiCache();
       this.patch({
@@ -10182,7 +10334,10 @@ export class Store {
         });
         if (!since.truncated) {
           for (const ev of since.events) {
-            if (ev.seq > this.lastEventSeq) this.lastEventSeq = ev.seq;
+            if (typeof ev.seq === 'number' && ev.seq > 0) {
+              if (ev.seq <= this.lastEventSeq) continue;
+              this.lastEventSeq = ev.seq;
+            }
             this.applyEvent(ev.event, ev.data);
           }
           if (since.latestSeq > this.lastEventSeq) this.lastEventSeq = since.latestSeq;
@@ -10226,6 +10381,7 @@ export class Store {
           this.applyResolvedApprovalsToTurns(reconcileTurns(prevTurns, turns)),
         ),
       };
+      this.clearPendingDeltas();
       this.rememberDetail(currentId, syncedDetail);
       this.persistUiCache();
       this.patch({
@@ -10332,7 +10488,10 @@ export class Store {
         });
         if (!since.truncated) {
           for (const ev of since.events) {
-            if (ev.seq > this.lastEventSeq) this.lastEventSeq = ev.seq;
+            if (typeof ev.seq === 'number' && ev.seq > 0) {
+              if (ev.seq <= this.lastEventSeq) continue;
+              this.lastEventSeq = ev.seq;
+            }
             this.applyEvent(ev.event, ev.data);
           }
           if (since.latestSeq > this.lastEventSeq) this.lastEventSeq = since.latestSeq;
@@ -10359,6 +10518,7 @@ export class Store {
           this.applyResolvedApprovalsToTurns(reconcileTurns(prevTurns, turns)),
         ),
       };
+      this.clearPendingDeltas();
       this.rememberDetail(currentId, syncedDetail);
       this.persistUiCache();
       this.patch({
@@ -10753,7 +10913,9 @@ export class Store {
           // 权威 user turn 到达：原子替换本地乐观插话，最终历史只保留一条
           const replaced = replacePendingSteerTurn(detail.turns, raw);
           if (replaced !== detail.turns) {
-            this.patch({ detail: { ...detail, turns: replaced } });
+            const nextDetail = { ...detail, turns: replaced };
+            this.rememberDetail(data.sessionId, nextDetail);
+            this.patch({ detail: nextDetail });
             return;
           }
         }
@@ -10762,6 +10924,8 @@ export class Store {
           if (!blocks.some((x) => sameBlock(x, b))) blocks.push(b);
         }
         const turn: Turn = { ...raw, blocks };
+        // 权威 block.appended 已包含该 block 截至当前的完整正文，清掉对应未刷出的尾部 delta，避免 run.finished 二次拼接
+        this.clearPendingDeltasForTurn(turn);
         const turns = mergeNearbyTurns(detail.turns, turn);
         this.patch({ detail: { ...detail, turns } });
         this.flushPendingPlanApprovalsForSession(data.sessionId);
@@ -10779,7 +10943,23 @@ export class Store {
         // 流式热路径：就地追加，靠 version 触发重渲染，避免每个 token 复制整棵树
         let turn = detail.turns.find((t) => t.id === data.turnId);
         if (!turn && data.runId) {
-          turn = detail.turns.find((t) => t.runId === data.runId);
+          // 逆序匹配同 runId 的最新助手回合（优先仍在 streaming 的段），避免插话拆段后误写回插话前的旧助手回合
+          for (let i = detail.turns.length - 1; i >= 0; i -= 1) {
+            const candidate = detail.turns[i]!;
+            if (candidate.role === 'assistant' && candidate.runId === data.runId && candidate.status === 'streaming') {
+              turn = candidate;
+              break;
+            }
+          }
+          if (!turn) {
+            for (let i = detail.turns.length - 1; i >= 0; i -= 1) {
+              const candidate = detail.turns[i]!;
+              if (candidate.role === 'assistant' && candidate.runId === data.runId) {
+                turn = candidate;
+                break;
+              }
+            }
+          }
         }
         if (!turn) {
           turn = {
@@ -10833,6 +11013,7 @@ export class Store {
         const turn = detail.turns[turnIndex];
         if (!turn) return;
         const incoming = data.block as Block;
+        this.pendingDelta.delete(incoming.id);
         const blockIndex = turn.blocks.findIndex((b) => b.id === incoming.id);
         if (blockIndex < 0) return;
         const nextBlock =
@@ -11081,6 +11262,34 @@ export class Store {
         if (!staleFinish) {
           this.reportRunActive(false);
           this.notifyRunFinished(data as { sessionId: string; reason: string });
+          // 回合结束后静默刷新 MEMORY.md，确保守护进程后台自动提炼的新记忆实时同步到设置页；
+          // 若当前为非轻引擎会话且开启「每个会话自动收集」，在客户端侧兜底异步提炼。
+          if (finishReasonRaw === 'done' && this.client) {
+            const scheduleRefresh = (delayMs: number) => {
+              const t = setTimeout(() => {
+                void this.refreshPersonalMemory().catch(() => undefined);
+              }, delayMs);
+              if (typeof (t as unknown as { unref?: () => void }).unref === 'function') {
+                (t as unknown as { unref: () => void }).unref();
+              }
+            };
+            scheduleRefresh(1800);
+            scheduleRefresh(5000);
+            if (
+              this.state.engineKind !== 'light' &&
+              this.state.memory.autoCollect !== false &&
+              anyDetail &&
+              anyDetail.turns.length > 0
+            ) {
+              const userCount = anyDetail.turns.filter((t) => t.role === 'user').length;
+              const prevCount = this.distilledSessionCounts.get(anyDetail.id) ?? 0;
+              if (userCount > prevCount) {
+                this.distilledSessionCounts.set(anyDetail.id, userCount);
+                const snapshotTurns = anyDetail.turns.slice();
+                void this.distillTurnsIntoPersonalMemory(snapshotTurns).catch(() => undefined);
+              }
+            }
+          }
         }
         const approvals = { ...this.state.approvals };
         for (const [id, a] of Object.entries(approvals)) {
@@ -11132,7 +11341,9 @@ export class Store {
             for (const index of indexes) {
               const target = next[index]!;
               const isLast = index === lastIndex;
-              const needsStatus = target.status !== finalStatus;
+              const needsStatus = isLast
+                ? target.status !== finalStatus
+                : target.status === 'streaming';
               const needsDuration =
                 isLast && durationMs !== null && !target.meta?.durationMs;
               const needsUsage = Boolean(isLast && finishUsage && !target.usage);

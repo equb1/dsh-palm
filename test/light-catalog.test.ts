@@ -35,7 +35,7 @@ describe('light · 账号模型目录', () => {
       { fetchImpl, timeoutMs: 1000 },
     );
     assert.deepEqual(models, [
-      { id: 'deepseek-flash', name: 'DeepSeek Flash' },
+      { id: 'deepseek-flash', name: 'DeepSeek-V4.1-Flash-1214' },
       { id: 'deepseek-v4-pro', name: 'deepseek-v4-pro' },
     ]);
   });

@@ -10,8 +10,8 @@
 import type { FileRef } from '../../protocol';
 import { bytesToBase64 } from '../fs/encoding';
 
-export const MAX_VISION_IMAGE_BYTES = 8 * 1024 * 1024;
-export const MAX_VISION_TOTAL_BYTES = 16 * 1024 * 1024;
+export const MAX_VISION_IMAGE_BYTES = 16 * 1024 * 1024;
+export const MAX_VISION_TOTAL_BYTES = 24 * 1024 * 1024;
 export const MAX_VISION_IMAGES = 4;
 
 const VISION_MIME = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
@@ -85,7 +85,7 @@ export function selectVisionFiles(
     hasImages: true,
     ...(rejected > 0
       ? {
-          note: `部分图片超过视觉上限（最多 ${MAX_VISION_IMAGES} 张 / 单张 8MB / 合计 16MB），只保留路径。`,
+          note: `部分图片超过视觉上限（最多 ${MAX_VISION_IMAGES} 张 / 单张 16MB / 合计 24MB），只保留路径。`,
         }
       : {}),
   };

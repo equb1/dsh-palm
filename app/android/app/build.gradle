@@ -104,8 +104,13 @@ android {
         applicationId 'cool.cnb.dshpalm'
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode envVersionCode ? envVersionCode.toInteger() : 54
-        versionName envVersionName ?: "0.2.34"
+        versionCode envVersionCode ? envVersionCode.toInteger() : 56
+        versionName envVersionName ?: "0.2.36"
+
+        ndk {
+            // 内置本地 Linux/Node/Python 运行时仅面向 arm64-v8a，过滤掉 x86/x86_64/armeabi-v7a 死架构可无损减重 ~62MB
+            abiFilters 'arm64-v8a'
+        }
 
         buildConfigField "String", "REACT_NATIVE_RELEASE_LEVEL", "\"${findProperty('reactNativeReleaseLevel') ?: 'stable'}\""
     }
@@ -164,6 +169,8 @@ android {
     }
     androidResources {
         ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:!CVS:!thumbs.db:!picasa.ini:!*~'
+        // 运行时 .bin 已做高压缩率 zstd 打包，关闭 AAPT 二次 deflate 以免拖慢构建与解压
+        noCompress += ['bin']
     }
 }
 
@@ -212,6 +219,8 @@ dependencies {
     implementation("com.facebook.react:react-android")
     // 复用 RN 已内置的 OkHttp（零新增包体积），供 NativeSseClient 启用 HTTP/2 心跳与切网快速重连
     implementation("com.squareup.okhttp3:okhttp:4.9.2")
+    // 方案 A 无损瘦身：使用 Zstandard（zstd）解压内置运行时层，压缩率显著优于 gzip 且手机端解压更快
+    implementation("com.github.luben:zstd-jni:1.5.6-8@aar")
 
     def isGifEnabled = (findProperty('expo.gif.enabled') ?: "") == "true";
     def isWebpEnabled = (findProperty('expo.webp.enabled') ?: "") == "true";

@@ -111,9 +111,9 @@ class SeasideShaderView(context: Context) : View(context) {
                 float3 wetSand = float3(0.875, 0.790, 0.655);
 
                 // ---------- 1. 顶部晴空流光 + 右上动态丁达尔晨光束 ----------
-                float topGrad = smoothstep(0.38, 0.0, uv.y + (w.y - p.y) * 0.14);
+                float topGrad = 1.0 - smoothstep(0.0, 0.38, uv.y + (w.y - p.y) * 0.14);
                 float3 col = mix(porcelain, skyMid, clamp(topGrad * 0.88, 0.0, 0.92));
-                float zenithGrad = smoothstep(0.18, 0.0, uv.y + sin(p.x * 2.2 + t * 0.42) * 0.03);
+                float zenithGrad = 1.0 - smoothstep(0.0, 0.18, uv.y + sin(p.x * 2.2 + t * 0.42) * 0.03);
                 col = mix(col, skyZenith, clamp(zenithGrad * 0.52, 0.0, 0.58));
 
                 // 右上柔和太阳光晕
@@ -121,7 +121,7 @@ class SeasideShaderView(context: Context) : View(context) {
                 float sunHalo = exp(-dot((p - sunPos) * float2(1.45, 1.85), (p - sunPos) * float2(1.45, 1.85)));
                 col = mix(col, sunGlow, clamp(sunHalo * 0.56, 0.0, 0.60));
 
-                // 3 条柔和斜向摇曳的丁达尔晨光束（120Hz 优化：上半屏早算，避免 pow）
+                // 3 条柔和斜向摇曳的丁达尔晨光束（规范 smoothstep 区间，杜绝 Vulkan/Adreno 逆序未定义行为）
                 if (uv.y < 0.64) {
                     float rayAngle = uv.x * 0.78 + uv.y * 0.44;
                     float d1 = (rayAngle - 0.64 - sin(t * 0.48) * 0.045) * 7.5;
@@ -130,7 +130,7 @@ class SeasideShaderView(context: Context) : View(context) {
                     float ray1 = exp(-(d1 * d1));
                     float ray2 = exp(-(d2 * d2));
                     float ray3 = exp(-(d3 * d3));
-                    float rayFade = smoothstep(0.62, 0.02, uv.y) * smoothstep(0.0, 0.14, uv.y);
+                    float rayFade = (1.0 - smoothstep(0.02, 0.62, uv.y)) * smoothstep(0.0, 0.14, uv.y);
                     float rays = (ray1 * 0.55 + ray2 * 0.42 + ray3 * 0.28) * rayFade;
                     col = mix(col, float3(1.0, 0.992, 0.945), clamp(rays * 0.42, 0.0, 0.45));
                 }
@@ -145,7 +145,7 @@ class SeasideShaderView(context: Context) : View(context) {
                     float shoreNoise = (valueNoise(float2(uv.x * 3.2 + t * 0.22, 1.7)) - 0.5) * 0.045
                         + sin(uv.x * 4.5 - t * 0.65) * 0.014;
                     float shoreY = 0.845 + tidePhase * 0.032 + shoreNoise;
-                    float shoreMask = smoothstep(shoreY + 0.055, shoreY - 0.055, uv.y);
+                    float shoreMask = 1.0 - smoothstep(shoreY - 0.055, shoreY + 0.055, uv.y);
                     float seaMask = seaEnter * shoreMask;
 
                     if (seaMask > 0.002) {
@@ -164,7 +164,7 @@ class SeasideShaderView(context: Context) : View(context) {
 
                         // 在浅海中叠加清晰的日光折射焦散网（高可见度，不漂白）
                         float caustics = waterCaustics(seaUv, t);
-                        float causticFade = smoothstep(0.05, 0.35, seaDepth) * smoothstep(1.0, 0.72, seaDepth);
+                        float causticFade = smoothstep(0.05, 0.35, seaDepth) * (1.0 - smoothstep(0.72, 1.0, seaDepth));
                         waterBase = mix(waterBase, float3(0.84, 0.985, 1.0), clamp(caustics * causticFade * 0.58, 0.0, 0.62));
 
                         // 海面随波轻闪的细碎日光粼光
@@ -180,7 +180,7 @@ class SeasideShaderView(context: Context) : View(context) {
                     if (uv.y > 0.70) {
                         float sandMask = smoothstep(shoreY - 0.025, shoreY + 0.055, uv.y);
                         float wetBand = smoothstep(shoreY - 0.01, shoreY + 0.045, uv.y)
-                            * smoothstep(shoreY + 0.13, shoreY + 0.035, uv.y);
+                            * (1.0 - smoothstep(shoreY + 0.035, shoreY + 0.13, uv.y));
                         float wetStrength = clamp(wetBand * (0.45 + 0.40 * (0.5 - 0.5 * tidePhase)), 0.0, 0.85);
                         float3 sandCol = mix(drySand, wetSand, wetStrength * 0.55);
                         sandCol = mix(sandCol, skyMid, wetStrength * 0.24);
@@ -194,7 +194,7 @@ class SeasideShaderView(context: Context) : View(context) {
                 }
 
                 // ---------- 4. 中央正文阅读保护带（确保对话卡片与文字极致清晰） ----------
-                float readingShield = smoothstep(0.14, 0.30, uv.y) * smoothstep(0.60, 0.42, uv.y);
+                float readingShield = smoothstep(0.14, 0.30, uv.y) * (1.0 - smoothstep(0.42, 0.60, uv.y));
                 col = mix(col, porcelain, readingShield * 0.32);
 
                 // OLED 亚像素防色带抖动
@@ -215,24 +215,34 @@ class SeasideShaderView(context: Context) : View(context) {
     private var paused = false
     private var running = false
     private var startFrameNanos = 0L
+    private var lastDrawFrameNanos = 0L
     private var elapsedSeconds = 0f
+
+    // 缓慢流动的氛围海岸壁纸锁在 ~60fps 更新即可极度顺滑，同时避免 120Hz 列表滚动时与 Android HWUI
+    // 局部脏区合成（partial damage rect）产生跨帧时间戳撕裂。
+    private val minFrameIntervalNanos = 16_000_000L
 
     private val frameCallback = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
             if (!running) return
             if (startFrameNanos == 0L) {
                 startFrameNanos = frameTimeNanos
-            } else {
+                lastDrawFrameNanos = frameTimeNanos
+                invalidate()
+            } else if (frameTimeNanos - lastDrawFrameNanos >= minFrameIntervalNanos) {
                 val deltaSec = ((frameTimeNanos - startFrameNanos) / 1_000_000_000.0).toFloat()
                 elapsedSeconds = (elapsedSeconds + deltaSec.coerceIn(0f, 0.1f)) % 3600f
                 startFrameNanos = frameTimeNanos
+                lastDrawFrameNanos = frameTimeNanos
+                invalidate()
             }
-            invalidate()
             Choreographer.getInstance().postFrameCallback(this)
         }
     }
 
     init {
+        // 独立硬件离屏纹理层保证每帧整屏原子合成，彻底消灭 HyperOS/Adreno 局部脏区重绘导致的垂直拼接缝
+        setLayerType(LAYER_TYPE_HARDWARE, null)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             runtimeShader = runCatching {
                 RuntimeShader(AGSL_SOURCE)
@@ -315,6 +325,8 @@ class SeasideShaderView(context: Context) : View(context) {
             }
             shader.setFloatUniform("iResolution", w, h)
             shader.setFloatUniform("iTime", elapsedSeconds)
+            // 先解绑再重绑 shader 引用，确保 Skia/HWUI DisplayList 每帧都识别到 uniform 变更并完整重绘
+            paint.shader = null
             paint.shader = shader
             canvas.drawRect(0f, 0f, w, h, paint)
             return

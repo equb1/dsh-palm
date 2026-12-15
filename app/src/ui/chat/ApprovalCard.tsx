@@ -2,6 +2,7 @@ import React from 'react';
 import {
   Animated,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -20,6 +21,105 @@ import { ChatCard, ChatCardCodeBox, type ChatCardTone } from './ChatCard';
 import { CardEntrance, CHAT_EASING } from './chatMotion';
 import { CHAT_MOTION_DURATION, computeMorphDurationMs } from './chatMotionLogic';
 import { isExclusiveQuestionOption, toggleMultiSelectOption } from './questionSelectLogic';
+
+/**
+ * 把审批卡摘要与冗长参数分离：
+ * - 新版 MCP 审批直接通过 `detail` 携带参数；
+ * - 旧历史快照若把 `· 参数：{...}` 塞在 `summary` 里，也在这里自动拆成简洁摘要 + 可展开参数详情。
+ */
+function splitApprovalSummaryAndDetail(
+  rawSummary: string,
+  explicitDetail?: string,
+): { summary: string; detail?: string } {
+  const trimmed = (rawSummary ?? '').trim();
+  const explicit = explicitDetail?.trim();
+  if (explicit) {
+    return { summary: trimmed, detail: explicit };
+  }
+  const paramIdx = trimmed.indexOf('· 参数：');
+  if (paramIdx > 0) {
+    const head = trimmed.slice(0, paramIdx).trim();
+    const rawParam = trimmed.slice(paramIdx + '· 参数：'.length).trim();
+    return { summary: head, detail: rawParam || undefined };
+  }
+  return { summary: trimmed };
+}
+
+function ApprovalSummarySection({
+  summary,
+  detail,
+  isQuestion,
+}: {
+  summary: string;
+  detail?: string;
+  isQuestion?: boolean;
+}): React.ReactElement | null {
+  const { palette } = useTheme();
+  const styles = useThemedStyles(createStyles);
+  const [detailOpen, setDetailOpen] = React.useState(false);
+
+  const parsed = React.useMemo(
+    () => (isQuestion ? { summary: summary.trim(), detail: undefined } : splitApprovalSummaryAndDetail(summary, detail)),
+    [summary, detail, isQuestion],
+  );
+
+  if (!parsed.summary && !parsed.detail) return null;
+
+  const summaryLong = !isQuestion && parsed.summary.length > 110;
+  const hasExpandable = Boolean(parsed.detail) || summaryLong;
+
+  return (
+    <View style={styles.summaryWrap}>
+      {parsed.summary ? (
+        <Text
+          style={styles.summary}
+          numberOfLines={!isQuestion && !detailOpen ? 2 : undefined}
+          ellipsizeMode="tail"
+        >
+          {parsed.summary}
+        </Text>
+      ) : null}
+
+      {hasExpandable ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={detailOpen ? '收起参数详情' : '查看参数详情'}
+          hitSlop={6}
+          onPress={() => {
+            hapticTap();
+            setDetailOpen((v) => !v);
+          }}
+          style={({ pressed }) => [styles.detailToggle, pressed && { opacity: 0.7 }]}
+        >
+          <Text style={styles.detailToggleText}>
+            {detailOpen ? '收起参数' : parsed.detail ? '查看参数详情' : '展开说明'}
+          </Text>
+          <View style={detailOpen ? { transform: [{ rotate: '180deg' }] } : undefined}>
+            <BrandIcon
+              name="chevronDown"
+              size={12}
+              color={palette.blue}
+              strokeWidth={2.2}
+            />
+          </View>
+        </Pressable>
+      ) : null}
+
+      {detailOpen && parsed.detail ? (
+        <ScrollView
+          style={styles.detailBox}
+          contentContainerStyle={styles.detailBoxContent}
+          nestedScrollEnabled
+          showsVerticalScrollIndicator
+        >
+          <Text style={styles.detailCode} selectable>
+            {parsed.detail}
+          </Text>
+        </ScrollView>
+      ) : null}
+    </View>
+  );
+}
 
 /**
  * 提问卡片：官方卡片的样子——推荐选项竖排（带说明）、可以自己输入、也可以跳过。
@@ -426,7 +526,11 @@ export const ApprovalCardSlot = React.memo(function ApprovalCardSlot({
       >
         {approval.command ? <ChatCardCodeBox>{approval.command}</ChatCardCodeBox> : null}
 
-        <Text style={styles.summary}>{approval.summary}</Text>
+        <ApprovalSummarySection
+          summary={approval.summary}
+          detail={approval.detail}
+          isQuestion={isQuestion}
+        />
 
         {approval.diff ? (
           <ChatCardCodeBox>
@@ -458,9 +562,15 @@ export const ApprovalCardSlot = React.memo(function ApprovalCardSlot({
           <ChatCardCodeBox>{qa.command}</ChatCardCodeBox>
         ) : null}
 
-        {qa.question ? <Text style={styles.roQuestion}>{qa.question}</Text> : null}
-        {qa.kind === 'approval' && qa.summary && qa.summary !== qa.question ? (
-          <Text style={styles.summary}>{qa.summary}</Text>
+        {qa.question ? (
+          qa.kind === 'approval' ? (
+            <ApprovalSummarySection summary={qa.summary || qa.question} detail={qa.detail} />
+          ) : (
+            <Text style={styles.roQuestion}>{qa.question}</Text>
+          )
+        ) : null}
+        {qa.kind === 'approval' && !qa.question && (qa.summary || qa.detail) ? (
+          <ApprovalSummarySection summary={qa.summary} detail={qa.detail} />
         ) : null}
 
         {qa.selected.length > 0 ? (
@@ -537,7 +647,33 @@ export const ApprovalCardSlot = React.memo(function ApprovalCardSlot({
 
 const createStyles = ({ palette: c }: Theme) =>
   StyleSheet.create({
+  summaryWrap: { gap: 6 },
   summary: { color: c.textDim, fontSize: 12.5, lineHeight: 19 },
+  detailToggle: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 4,
+    paddingVertical: 2,
+  },
+  detailToggleText: { color: c.blue, fontSize: 12, fontWeight: '600' },
+  detailBox: {
+    maxHeight: 180,
+    backgroundColor: c.bgElevated,
+    borderRadius: radius.sm,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: c.border,
+  },
+  detailBoxContent: {
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+  },
+  detailCode: {
+    fontFamily: font.mono,
+    fontSize: 11.5,
+    lineHeight: 17,
+    color: c.textDim,
+  },
   diffLine: { fontFamily: font.mono, fontSize: 11.5, color: c.textDim, lineHeight: 17 },
 
   qWrap: { gap: 8, marginTop: 4 },

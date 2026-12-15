@@ -11,6 +11,7 @@
  * - 权威回合乱序到达也按文本找自己的那一条，不会动别的插话。
  */
 import type { Turn } from '../protocol';
+import { parseUserBubbleAttachments } from './attachments/userBubbleAttachments';
 
 /** 把 user 回合里的正文块拼起来 */
 export function userTurnText(turn: Turn): string {
@@ -42,11 +43,25 @@ export function hasPendingSteers(turns: Turn[]): boolean {
 export function findPendingSteerIndex(turns: Turn[], authoritativeText: string): number {
   const target = normalizeUserText(authoritativeText);
   if (!target) return -1;
+  // 1. 优先精确全文匹配（FIFO）
   for (let i = 0; i < turns.length; i += 1) {
     const turn = turns[i]!;
     if (!isPendingSteerTurn(turn)) continue;
     if (normalizeUserText(userTurnText(turn)) !== target) continue;
     return i;
+  }
+  // 2. 兼容带附件/图片插话：权威回合前部带有 `[附件]\n- /workspace/uploads/...`，而乐观气泡可能只含纯正文或附件预览
+  const authParsed = parseUserBubbleAttachments(authoritativeText);
+  if (authParsed.attachments.length > 0) {
+    const authBody = normalizeUserText(authParsed.bodyText);
+    for (let i = 0; i < turns.length; i += 1) {
+      const turn = turns[i]!;
+      if (!isPendingSteerTurn(turn)) continue;
+      const optParsed = parseUserBubbleAttachments(userTurnText(turn));
+      const optBody = normalizeUserText(optParsed.bodyText);
+      if (authBody && optBody === authBody) return i;
+      if (!authBody && (!optBody || optParsed.attachments.length > 0)) return i;
+    }
   }
   return -1;
 }

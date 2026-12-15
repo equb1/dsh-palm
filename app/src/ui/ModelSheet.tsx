@@ -1,6 +1,7 @@
 import React from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
+import { formatDeepSeekModelDisplayName } from '../engine/light/deepseekCaps';
 import { BottomSheet } from './components/BottomSheet';
 
 import type { ModelChoice, ModelOption } from '../protocol';
@@ -133,7 +134,7 @@ export function ModelSheet(): React.ReactElement {
                           style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
                         >
                           <Text style={styles.modelName} numberOfLines={1}>
-                            {model.name}
+                            {formatDeepSeekModelDisplayName(model.id, model.name, model.provider)}
                           </Text>
                           {active ? <Text style={styles.check}>✓</Text> : null}
                         </Pressable>

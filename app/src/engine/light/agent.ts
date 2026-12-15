@@ -39,6 +39,14 @@ import { SSE_IDLE_TIMEOUT_MS } from './transport.shared';
 import { newBlockId } from './sessionRepo';
 import { checkToolCapability } from './capability';
 import { closePendingToolCalls, sanitizeToolHistory } from './history';
+import {
+  ADAPTIVE_HISTORY_BUDGET_CHARS,
+  AUTO_COMPACT_TRIGGER_CHARS,
+  buildWorkspaceMemorySystemBlock,
+  compactHistoryWithSummary,
+  estimateHistoryChars,
+  pruneStaleToolResults,
+} from './contextCompaction';
 import { permissionNote, TOOL_CONTEXT_HELP, toolsForPermission, toDisplayPath, toSandboxPath } from './tools';
 import {
   MAX_VISION_IMAGES,
@@ -86,6 +94,7 @@ export interface RunSink {
     command: string;
     risk: RiskLevel;
     summary: string;
+    detail?: string;
   }): Promise<ApprovalDecision>;
   askUser(question: AskQuestion, callId?: string): Promise<AskAnswer>;
   setStatus(status: SessionStatus): void;
@@ -128,7 +137,7 @@ interface TextBlock {
   block: Extract<Turn['blocks'][number], { kind: 'text' | 'thinking' }>;
 }
 
-const MAX_HISTORY_CHARS = 180_000;
+const MAX_HISTORY_CHARS = ADAPTIVE_HISTORY_BUDGET_CHARS;
 const MAX_STEPS = 60;
 
 /** 把历史里的 imageFiles 解析成 data URL；只读最近的消息，最多 4 张 */
@@ -259,13 +268,15 @@ export class Agent {
     return `用户环境：当前日期 ${dateStr}（${weekday}），时区 ${tz}，首选语言 zh-CN。`;
   }
 
-  private systemPrompt(session: StoredSession, planOnly = false): string {
+  private systemPrompt(session: StoredSession, planOnly = false, memoryBlock = ''): string {
+    const memorySection = memoryBlock ? ['', memoryBlock] : [];
     if (planOnly) {
       return [
-        '你是「Crabstack」（dsh-palm）手机快速模式里的规划助手。',
+        '你是「Crabstack」（dsh-palm）手机助手的规划模式。',
         '',
         this.userMetadataNote(),
         `工作区：${toDisplayPath('/')}`,
+        ...memorySection,
         '当前处于只读【计划模式】：本次请求未挂载任何工具函数，严禁输出 `<｜DSML｜...>`、XML 工具调用标签或伪造工具执行结果。',
         '回答要求：请直接用清晰的中文 Markdown 分步列出可执行计划；如果完成目标后续需要联网搜索、阅读网页或读写工作区文件，请直接写入计划步骤（待用户批准后系统再启用工具执行）。',
       ].join('\n');
@@ -317,6 +328,8 @@ export class Agent {
       permissionNote(session.permission),
       '',
       TOOL_CONTEXT_HELP,
+      '长期记忆：你拥有 `save_memory` 工具，当用户表达稳定的个人偏好、项目背景、回复风格或明确说「记住…」时，可主动调用它写入 /workspace/MEMORY.md（不要记录一次性临时任务细节）。',
+      ...memorySection,
       ...mcpHint,
       '',
       '回答要求：中文；简洁、直接；需要动手就直接用工具做，不要只说「你可以……」；',
@@ -333,23 +346,25 @@ export class Agent {
     return raw;
   }
 
-  /** 历史太长就丢最老的消息（Hermes 内存有限） */
+  /** 两阶段历史预算控制：先裁剪 4 轮以前的冗长 tool 输出，若仍超 MAX_HISTORY_CHARS 再保留头部摘要与近期轮次 */
   private trimHistory(history: StoredSession['history']): StoredSession['history'] {
-    let total = 0;
-    for (const message of history) {
-      total += (message.content ?? '').length + JSON.stringify(message.tool_calls ?? '').length;
-    }
-    if (total <= MAX_HISTORY_CHARS) return history;
+    const pruned = pruneStaleToolResults(history);
+    const total = estimateHistoryChars(pruned);
+    if (total <= MAX_HISTORY_CHARS) return pruned;
     const keep: StoredSession['history'] = [];
-    let running = 0;
-    for (let i = history.length - 1; i >= 0; i -= 1) {
-      const message = history[i] as StoredSession['history'][number];
-      const size = (message.content ?? '').length;
+    const headSummary = pruned[0]?.role === 'system' ? pruned[0] : null;
+    const startIdx = headSummary ? 1 : 0;
+    let running = headSummary ? (headSummary.content ?? '').length : 0;
+    for (let i = pruned.length - 1; i >= startIdx; i -= 1) {
+      const message = pruned[i] as StoredSession['history'][number];
+      const size =
+        (message.content ?? '').length +
+        (message.tool_calls ? JSON.stringify(message.tool_calls).length : 0);
       if (running + size > MAX_HISTORY_CHARS && keep.length >= 6) break;
       running += size;
       keep.unshift(message);
     }
-    return keep;
+    return headSummary ? [headSummary, ...keep] : keep;
   }
 
   async run(session: StoredSession, run: LightRun, sink: RunSink): Promise<RunOutcome> {
@@ -372,7 +387,7 @@ export class Agent {
       : [...toolsForPermission(session.permission), ...this.resolveExtraTools(session.permission)];
     const toolMap = new Map(tools.map((tool) => [tool.name, tool]));
     const maxSteps = planOnly ? 1 : (this.deps.maxSteps ?? MAX_STEPS);
-    const runStartedAt = this.now();
+    let runStartedAt = this.now();
     let usage: RunOutcome['usage'];
     let totalTtftMs: number | undefined;
     let totalLlmMs = 0;
@@ -387,7 +402,8 @@ export class Agent {
     const MAX_PREMATURE_NUDGES = 2;
     let ephemeralNudgeMessages: ChatMessage[] = [];
     let executedSteps = 0;
-    // 对齐完整模式（DSH）：整轮 run() 始终复用同一个 assistant Turn，保持 turn.id 稳定不闪烁重建。
+    // 对齐完整模式（DSH）：普通多步工具调用复用同一 assistant Turn；
+    // 但用户运行中插话（steer）时必须收口前段并置空 `turn`，让插话后的回答生成排在用户插话气泡之后的独立新 Turn。
     let turn: Turn | null = null;
 
     const ensureRunTurn = (): Turn => {
@@ -404,6 +420,75 @@ export class Agent {
       session.turns.push(turn);
       sink.emit('block.appended', { sessionId: session.id, runId: run.runId, turn: cloneTurn(turn) });
       return turn;
+    };
+
+    /**
+     * 把插话前已经产出的半截助手正文插到最新一条用户插话消息之前，保持对话历史顺序合法，
+     * 让模型知道刚才说到哪一步被打断，且最新 user 插话始终位于 history 末尾。
+     */
+    const insertPreSteerAssistantHistory = (content: string): void => {
+      const clean = content.trim();
+      if (!clean) return;
+      let lastUserIdx = -1;
+      for (let i = session.history.length - 1; i >= 0; i -= 1) {
+        if (session.history[i]?.role === 'user') {
+          lastUserIdx = i;
+          break;
+        }
+      }
+      const msg: ChatMessage = { role: 'assistant', content };
+      if (lastUserIdx >= 0) {
+        session.history.splice(lastUserIdx, 0, msg);
+      } else {
+        session.history.push(msg);
+      }
+    };
+
+    /**
+     * 确保插话时 `sessions.steer` 写入的 user 消息位于所有补齐的 tool 结果之后，
+     * 避免出现 assistant(tool_calls) -> tool -> user_steer -> tool 的非法历史顺序。
+     */
+    const ensureTrailingSteerUserOrder = (): void => {
+      let lastUserIdx = -1;
+      for (let i = session.history.length - 1; i >= 0; i -= 1) {
+        if (session.history[i]?.role === 'user') {
+          lastUserIdx = i;
+          break;
+        }
+      }
+      if (lastUserIdx < 0 || lastUserIdx === session.history.length - 1) return;
+      const tail = session.history.slice(lastUserIdx + 1);
+      if (tail.every((m) => m.role === 'tool')) {
+        const [userMsg] = session.history.splice(lastUserIdx, 1);
+        if (userMsg) session.history.push(userMsg);
+      }
+    };
+
+    /**
+     * 用户插话（steer）打断当前步骤时收口前段助手回合，并重置状态以便下一循环在用户插话气泡之后创建全新 Turn。
+     */
+    const splitTurnForSteer = async (currentTurn: Turn): Promise<void> => {
+      if (currentTurn.blocks.length === 0) {
+        const idx = session.turns.lastIndexOf(currentTurn);
+        if (idx >= 0) session.turns.splice(idx, 1);
+      } else {
+        currentTurn.status = 'stopped';
+        sink.emit('block.appended', {
+          sessionId: session.id,
+          runId: run.runId,
+          turn: cloneTurn(currentTurn),
+        });
+      }
+      turn = null;
+      runStartedAt = this.now();
+      usage = undefined;
+      totalTtftMs = undefined;
+      totalLlmMs = 0;
+      totalDecodeMs = 0;
+      totalToolMs = 0;
+      prematureNudgeCount = 0;
+      ephemeralNudgeMessages = [];
+      await sink.persist().catch(() => undefined);
     };
 
     try {
@@ -438,6 +523,29 @@ export class Agent {
           return handle;
         };
 
+        // 自动滚动摘要：裁剪早期大体积工具结果后若仍超过阈值，先用当前模型把较早轮次压成结构化摘要，
+        // 避免长会话直接硬截断导致开篇背景丢失。
+        const prunedForCheck = pruneStaleToolResults(session.history);
+        if (estimateHistoryChars(prunedForCheck) > AUTO_COMPACT_TRIGGER_CHARS) {
+          const compacted = await compactHistoryWithSummary(session.history, {
+            model: modelConfig,
+            signal: run.step.signal,
+            summarize: async (cfg, msgs, sig) => {
+              const out = await this.stream(cfg, {
+                messages: msgs,
+                tools: [],
+                signal: sig,
+                idleTimeoutMs: 25_000,
+              });
+              return out.text;
+            },
+          });
+          if (compacted.compacted) {
+            session.history = compacted.history;
+          }
+        }
+
+        const memoryBlock = await buildWorkspaceMemorySystemBlock(this.deps.workspace);
         const rawHistory = await attachVisionImages(
           this.trimHistory(session.history),
           this.deps.workspace,
@@ -480,10 +588,10 @@ export class Agent {
           {
             role: 'system' as const,
             content: planOnly
-              ? [this.systemPrompt(session, true), '', PLAN_PROMPT_INSTRUCTION].join('\n')
+              ? [this.systemPrompt(session, true, memoryBlock), '', PLAN_PROMPT_INSTRUCTION].join('\n')
               : executingApprovedPlan
-                ? [this.systemPrompt(session), '', PLAN_EXECUTE_SYSTEM_HINT].join('\n')
-                : this.systemPrompt(session),
+                ? [this.systemPrompt(session, false, memoryBlock), '', PLAN_EXECUTE_SYSTEM_HINT].join('\n')
+                : this.systemPrompt(session, false, memoryBlock),
           },
           ...(activeSkillDirective
             ? [{ role: 'system' as const, content: activeSkillDirective }]
@@ -645,13 +753,22 @@ export class Agent {
           }
         } catch (error) {
           if (signal.aborted) {
-            activeTurn.status = 'stopped';
-            sink.emit('block.appended', { sessionId: session.id, runId: run.runId, turn: cloneTurn(activeTurn) });
             if (run.abortKind === 'steer' || run.abortKind === null) {
-              // steer：用户消息已经在历史里，回到循环顶部重新问模型
-              activeTurn.status = 'streaming';
+              // steer：保留插话前半截输出作为前段已中断回合，随后重置 turn=null，
+              // 让下一轮在用户插话气泡之后创建全新 assistant 回合，绝不与原回答重合。
+              const stepBlocks = activeTurn.blocks.slice(stepStartBlockCount);
+              const partialText = stepBlocks
+                .filter((b): b is Extract<Turn['blocks'][number], { kind: 'text' }> => b.kind === 'text')
+                .map((b) => b.text)
+                .join('');
+              if (partialText.trim().length > 0) {
+                insertPreSteerAssistantHistory(partialText);
+              }
+              await splitTurnForSteer(activeTurn);
               continue;
             }
+            activeTurn.status = 'stopped';
+            sink.emit('block.appended', { sessionId: session.id, runId: run.runId, turn: cloneTurn(activeTurn) });
             return this.finish(run, { reason: 'stopped' });
           }
           const errKind = errorKindOf(error);
@@ -894,22 +1011,34 @@ export class Agent {
 
         // 本步已产出真实工具调用或最终完整答复：清空临时续推消息，正常落入会话历史
         ephemeralNudgeMessages = [];
+        if (signal.aborted) {
+          if (run.abortKind === 'stop') {
+            if (result.text.length > 0 || toolCalls.length > 0) {
+              session.history.push({
+                role: 'assistant',
+                content: result.text.length > 0 ? result.text : null,
+                ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
+              });
+            }
+            closePendingToolCalls(session.history, toolCalls);
+            activeTurn.status = 'stopped';
+            sink.emit('block.appended', { sessionId: session.id, runId: run.runId, turn: cloneTurn(activeTurn) });
+            return this.finish(run, { reason: 'stopped' });
+          }
+          // steer 在本步流结束瞬间到达：把本步已输出正文插到插话用户消息之前，收口前段并开启新 Turn
+          if (result.text.trim().length > 0) {
+            insertPreSteerAssistantHistory(result.text);
+          }
+          await splitTurnForSteer(activeTurn);
+          continue;
+        }
+
         if (result.text.length > 0 || toolCalls.length > 0) {
           session.history.push({
             role: 'assistant',
             content: result.text.length > 0 ? result.text : null,
             ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
           });
-        }
-
-        if (signal.aborted) {
-          // 停止时 assistant.tool_calls 已经写入历史，补齐未执行的 tool 结果
-          closePendingToolCalls(session.history, toolCalls);
-          activeTurn.status = 'stopped';
-          sink.emit('block.appended', { sessionId: session.id, runId: run.runId, turn: cloneTurn(activeTurn) });
-          if (run.abortKind === 'stop') return this.finish(run, { reason: 'stopped' });
-          activeTurn.status = 'streaming';
-          continue;
         }
 
         if (toolCalls.length === 0) {
@@ -1131,7 +1260,9 @@ export class Agent {
             sink.emit('block.appended', { sessionId: session.id, runId: run.runId, turn: cloneTurn(activeTurn) });
             return this.finish(run, { reason: 'stopped' });
           }
-          // steer：回到顶部，历史里已经有用户的新消息
+          // steer：保持 user 插话位于补齐的 tool 结果之后，收口前段助手回合，下一循环开启全新 Turn
+          ensureTrailingSteerUserOrder();
+          await splitTurnForSteer(activeTurn);
           continue;
         }
       }

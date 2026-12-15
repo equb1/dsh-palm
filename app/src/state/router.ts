@@ -146,7 +146,19 @@ const CREATE_VERB_RE = /(创建|新建|生成|做一份|写一份|新建一份)/
 
 const PDF_ACTION_RE =
   /((转|转换|导出|生成|合并|拆分|压缩|做|制作|输出).{0,8}pdf|pdf.{0,8}(转|转换|导出|生成|合并|拆分|压缩|制作|输出))/iu;
-const RENDER_RE = /(渲染|render|转成图片|导出图片|转图片|生成预览|预览版式|版式预览)/iu;
+const RENDER_RE =
+  /((?:docx|xlsx|pptx|word|excel|ppt|文档|表格|幻灯片|版式).{0,8}(?:渲染|render|转成图片|导出图片|转图片|生成预览|预览版式|版式预览)|(?:渲染|render|转成图片|导出图片|转图片|生成预览|预览版式|版式预览).{0,8}(?:docx|xlsx|pptx|word|excel|ppt|文档|表格|幻灯片|版式))/iu;
+const STANDARD_VISION_IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif']);
+
+function isStandardVisionImage(file: RouteAttachment): boolean {
+  const ext = extensionOf(file.name ?? file.displayName);
+  const mime = String(file.mime ?? '').toLowerCase();
+  if (STANDARD_VISION_IMAGE_EXTS.has(ext)) return true;
+  if (mime === 'image/png' || mime === 'image/jpeg' || mime === 'image/jpg' || mime === 'image/webp' || mime === 'image/gif') {
+    return true;
+  }
+  return false;
+}
 const RECALC_RE = /(重算|重新计算|公式.{0,6}(刷新|计算)|recalc(?:ulate)?)/iu;
 const OLD_OFFICE_RE = /(\.doc(?![x\w])|\.ppt(?![x\w])|旧版.{0,4}(word|ppt|office)|旧\s*\.?\s*(doc|ppt))/iu;
 
@@ -173,7 +185,13 @@ function attachmentFullReason(attachments: RouteAttachment[]): { reason: string;
       signals.push('attachment:video');
       reason ||= '视频需要本地运行环境里的 ffmpeg';
     }
-    if (typeof file.bytes === 'number' && file.bytes > ROUTE_FULL_ATTACHMENT_BYTES) {
+    // 普通标准照片（JPEG/PNG/WebP/GIF）由多模态视觉直接识别，即使高像素超过 10MB 也不应强行拉起本地运行环境；
+    // RAW（.dng/.cr2 等）或非图片大文件才按需交给本地运行环境处理。
+    if (
+      typeof file.bytes === 'number' &&
+      file.bytes > ROUTE_FULL_ATTACHMENT_BYTES &&
+      !isStandardVisionImage(file)
+    ) {
       if (!missing.includes('>10MB')) missing.push('>10MB');
       signals.push('attachment:large');
       reason ||= '附件超过 10MB，需要本地运行环境处理';

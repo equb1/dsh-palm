@@ -186,11 +186,20 @@ export function sameRun(left: Turn, right: Turn): boolean {
   return false;
 }
 
-/** 只合并相邻的同 run assistant 回合；跨 run 的 assistant 绝不合并。 */
+/** 只合并相邻的同 run assistant 回合；若已有同 id 回合（如插话收口旧段）则原地更新绝不重复追加。 */
 export function mergeNearbyTurns(turns: Turn[], incoming: Turn): Turn[] {
   if (incoming.role === 'user') {
     if (turns.some((turn) => turn.id === incoming.id)) return turns;
     return [...turns, incoming];
+  }
+  const existingIdx = turns.findIndex((turn) => turn.role === 'assistant' && turn.id === incoming.id);
+  if (existingIdx >= 0) {
+    const prev = turns[existingIdx]!;
+    const merged = mergeTurn(prev, incoming);
+    if (merged === prev) return turns;
+    const next = turns.slice();
+    next[existingIdx] = merged;
+    return next;
   }
   const last = turns[turns.length - 1];
   if (!last || !sameRun(last, incoming)) return [...turns, incoming];
@@ -207,12 +216,14 @@ export function normalizeTurns(turns: Turn[]): Turn[] {
 
 /** 客户端收到 sessions.get 时，把仍在运行的实时回合并回快照。 */
 export function mergeLiveTurn(turns: Turn[], live: Turn): Turn[] {
-  let index = -1;
-  for (let i = turns.length - 1; i >= 0; i -= 1) {
-    const turn = turns[i]!;
-    if (!sameRun(turn, live)) continue;
-    index = i;
-    break;
+  let index = turns.findIndex((turn) => turn.role === 'assistant' && turn.id === live.id);
+  if (index < 0) {
+    for (let i = turns.length - 1; i >= 0; i -= 1) {
+      const turn = turns[i]!;
+      if (!sameRun(turn, live)) continue;
+      index = i;
+      break;
+    }
   }
   if (index < 0) return [...turns, live];
   const next = turns.slice();
@@ -225,17 +236,18 @@ export function mergeLiveTurn(turns: Turn[], live: Turn): Turn[] {
  * 直接替换快照里的同 run 回合，避免正文/思考暂时交错。
  */
 export function overlayLiveTurn(turns: Turn[], live: Turn): Turn[] {
-  let index = -1;
-  for (let i = turns.length - 1; i >= 0; i -= 1) {
-    const turn = turns[i]!;
-    if (turn.role !== 'assistant') continue;
-    const same =
-      sameRun(turn, live) ||
-      turn.id === live.id ||
-      (turn.status === 'streaming' && (!turn.runId || !live.runId));
-    if (same) {
-      index = i;
-      break;
+  let index = turns.findIndex((turn) => turn.role === 'assistant' && turn.id === live.id);
+  if (index < 0) {
+    for (let i = turns.length - 1; i >= 0; i -= 1) {
+      const turn = turns[i]!;
+      if (turn.role !== 'assistant') continue;
+      const same =
+        sameRun(turn, live) ||
+        (turn.status === 'streaming' && (!turn.runId || !live.runId));
+      if (same) {
+        index = i;
+        break;
+      }
     }
   }
   if (index < 0) return [...turns, live];
