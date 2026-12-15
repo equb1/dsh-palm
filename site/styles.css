@@ -112,6 +112,7 @@
 
 /* ---------- Seeds（Material You 动态主色） ---------- */
 :root,
+:root[data-seed="seaside"] { --seed: #2178c8; }
 :root[data-seed="indigo"] { --seed: #4b67b4; }
 :root[data-seed="emerald"] { --seed: #1f8a70; }
 :root[data-seed="amber"] { --seed: #b8741a; }
@@ -959,6 +960,48 @@ code, pre { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consola
 .pet-shadow { width: clamp(120px, 15vw, 168px); height: 14px; margin-top: 2px; border-radius: 50%; background: color-mix(in oklab, var(--tone-fg) 24%, transparent); filter: blur(8px); }
 .stage-label { position: absolute; left: 18px; bottom: 16px; padding: 4px 9px; border: 1px solid var(--tone-line); border-radius: var(--radius-full); color: var(--tone-fg-3); font-family: ui-monospace, Menlo, monospace; font-size: 9px; letter-spacing: .05em; background: color-mix(in oklab, var(--tone-surface) 70%, transparent); }
 @keyframes pet-play { to { background-position: calc(var(--pet-size) * -8) 0; } }
+.pet-sprite[data-pet="xiaoji"] {
+  background-size: contain;
+  background-position: center;
+  image-rendering: auto;
+  animation: xiaoji-bob 2.2s ease-in-out infinite;
+}
+.pet-sprite[data-pet="xiaoji"][data-state="juggling"],
+.pet-sprite[data-pet="xiaoji"][data-state="success"],
+.pet-sprite[data-pet="xiaoji"][data-state="react-tickle"] {
+  animation: xiaoji-hop 580ms cubic-bezier(.3, 1.4, .5, 1) 1;
+}
+.pet-sprite[data-pet="xiaoji"][data-state="sleeping"] {
+  animation: xiaoji-breathe 3.2s ease-in-out infinite;
+}
+@keyframes xiaoji-bob {
+  0%, 100% { transform: translateY(0) scale(1); }
+  50% { transform: translateY(-6px) scale(1.02); }
+}
+@keyframes xiaoji-hop {
+  0% { transform: translateY(0) scale(1); }
+  35% { transform: translateY(-16px) scale(1.07) rotate(-4deg); }
+  70% { transform: translateY(-4px) scale(1.02) rotate(3deg); }
+  100% { transform: translateY(0) scale(1) rotate(0); }
+}
+@keyframes xiaoji-breathe {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.03, .97); }
+}
+
+/* Mockup additions for v0.2.36 thumbnails & collapsible approval detail */
+.user-thumbs { display: flex; justify-content: flex-end; gap: 5px; margin-bottom: -2px; }
+.user-thumb { width: 54px; height: 42px; border-radius: 9px; background: linear-gradient(135deg, #4ba7e3, #1d6ba6); border: 1px solid var(--phone-line); position: relative; overflow: hidden; }
+.user-thumb::after { content: ""; position: absolute; left: 9px; top: 8px; width: 10px; height: 10px; border-radius: 50%; background: #fff3bd; }
+.user-thumb.doc { background: linear-gradient(135deg, #2d7ec2, #184e82); }
+.user-thumb.doc::after { width: 28px; height: 4px; border-radius: 2px; top: 15px; left: 12px; background: rgba(255,255,255,.85); box-shadow: 0 8px 0 rgba(255,255,255,.55); }
+.approval-detail-btn { align-self: flex-start; border: 0; padding: 0; background: none; color: var(--md-primary); font-size: 8px; font-weight: 600; cursor: pointer; }
+.approval-detail-pre { margin: 2px 0 0; padding: 5px 6px; border-radius: 6px; background: var(--phone-bg); border: 1px solid var(--phone-line); color: var(--phone-ink-2); font-family: ui-monospace, Menlo, monospace; font-size: 7px; line-height: 1.4; white-space: pre-wrap; word-break: break-all; }
+.mem-card { padding: 8px 9px; border-radius: 10px; border: 1px solid var(--phone-line); background: var(--phone-panel); display: grid; gap: 5px; }
+.mem-head { display: flex; align-items: center; justify-content: space-between; font-size: 9px; font-weight: 700; color: var(--phone-ink); }
+.mem-badge { padding: 2px 6px; border-radius: 999px; font-size: 7.5px; font-weight: 600; color: #167a49; background: rgba(22,122,73,.12); }
+.mem-item { font-size: 8px; line-height: 1.4; color: var(--phone-ink-2); padding: 4px 6px; border-radius: 7px; background: var(--phone-bg); }
+.mem-item b { color: var(--md-primary); font-weight: 600; margin-right: 4px; }
 
 /* ---------- Architecture ---------- */
 .arch {

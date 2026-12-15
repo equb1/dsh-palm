@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="420" viewBox="0 0 1200 420" role="img" aria-labelledby="t d">
+  <title id="t">Auto Long-Term Memory, MCP Connectors &amp; Personal Skills</title>
+  <desc id="d">Per-session automatic MEMORY.md collection, 360K long-session rolling compaction, remote MCP connectors and personal skills.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0B1524"/><stop offset="1" stop-color="#070E18"/></linearGradient>
+    <pattern id="grid" width="38" height="38" patternUnits="userSpaceOnUse"><path d="M38 0H0V38" fill="none" stroke="#5A9AD8" stroke-opacity=".06"/></pattern>
+  </defs>
+  <rect width="1200" height="420" rx="28" fill="url(#bg)"/>
+  <rect width="1200" height="420" rx="28" fill="url(#grid)"/>
+
+  <!-- 左侧：个人长期记忆 MEMORY.md -->
+  <g transform="translate(52 40)">
+    <rect width="530" height="340" rx="24" fill="#132236" stroke="#223855"/>
+    <rect x="26" y="26" width="124" height="26" rx="13" fill="#2178C8"/>
+    <text x="88" y="43" text-anchor="middle" fill="#FFFFFF" font-family="'PingFang SC','Noto Sans SC','Microsoft YaHei',system-ui,-apple-system,sans-serif" font-size="11" font-weight="650">AUTO MEMORY</text>
+    <text x="26" y="92" fill="#EEF5FF" font-family="'PingFang SC','Noto Sans SC','Microsoft YaHei',system-ui,-apple-system,sans-serif" font-size="24" font-weight="700">每个会话自动收集长期记忆</text>
+    <text x="26" y="118" fill="#9CB2CF" font-family="'PingFang SC','Noto Sans SC','Microsoft YaHei',system-ui,-apple-system,sans-serif" font-size="12.5">对话结束后自动提炼偏好、项目与输出口径写入 /workspace/MEMORY.md</text>
+
+    <g transform="translate(26 142)">
+      <rect width="478" height="48" rx="12" fill="#0D1827" stroke="#223855"/>
+      <rect x="14" y="14" width="60" height="20" rx="8" fill="#173654"/>
+      <text x="44" y="28" text-anchor="middle" fill="#2178C8" font-family="'PingFang SC','Noto Sans SC','Microsoft YaHei',system-ui,-apple-system,sans-serif" font-size="10" font-weight="600">写作口径</text>
+      <text x="86" y="28" fill="#EEF5FF" font-family="'PingFang SC','Noto Sans SC','Microsoft YaHei',system-ui,-apple-system,sans-serif" font-size="11.5">周报按「结论 - 进展 - 风险」结构输出，不写客套话</text>
+    </g>
+    <g transform="translate(26 200)">
+      <rect width="478" height="48" rx="12" fill="#0D1827" stroke="#223855"/>
+      <rect x="14" y="14" width="60" height="20" rx="8" fill="#15382B"/>
+      <text x="44" y="28" text-anchor="middle" fill="#188754" font-family="'PingFang SC','Noto Sans SC','Microsoft YaHei',system-ui,-apple-system,sans-serif" font-size="10" font-weight="600">项目背景</text>
+      <text x="86" y="28" fill="#EEF5FF" font-family="'PingFang SC','Noto Sans SC','Microsoft YaHei',system-ui,-apple-system,sans-serif" font-size="11.5">常驻 Android / TypeScript 项目，偏好给出可直接执行的命令</text>
+    </g>
+    <g transform="translate(26 264)">
+      <rect width="478" height="48" rx="12" fill="#0D1827" stroke="#223855"/>
+      <text x="16" y="21" fill="#EEF5FF" font-family="'PingFang SC','Noto Sans SC','Microsoft YaHei',system-ui,-apple-system,sans-serif" font-size="11.5" font-weight="650">单会话 360K 滚动压缩 · 越聊越稳不失忆</text>
+      <text x="16" y="38" fill="#6F88AA" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="10">Tool Result Pruner (4 turns) + Incremental LLM Summary + System Prompt Injection</text>
+    </g>
+  </g>
+
+  <!-- 右侧：MCP 连接器 + 个人技能 -->
+  <g transform="translate(618 40)">
+    <rect width="530" height="340" rx="24" fill="#132236" stroke="#223855"/>
+    <rect x="26" y="26" width="132" height="26" rx="13" fill="#2D2614"/>
+    <text x="92" y="43" text-anchor="middle" fill="#F5C469" font-family="'PingFang SC','Noto Sans SC','Microsoft YaHei',system-ui,-apple-system,sans-serif" font-size="11" font-weight="650">MCP &amp; SKILLS</text>
+    <text x="26" y="92" fill="#EEF5FF" font-family="'PingFang SC','Noto Sans SC','Microsoft YaHei',system-ui,-apple-system,sans-serif" font-size="24" font-weight="700">远程 MCP 连接器与个人技能</text>
+    <text x="26" y="118" fill="#9CB2CF" font-family="'PingFang SC','Noto Sans SC','Microsoft YaHei',system-ui,-apple-system,sans-serif" font-size="12.5">内置连接器市场一键接入，零截断智能路由数百工具</text>
+
+    <g transform="translate(26 144)">
+      <rect x="0" y="0" width="150" height="82" rx="14" fill="#0D1827" stroke="#223855"/>
+      <text x="16" y="28" fill="#EEF5FF" font-family="'PingFang SC','Noto Sans SC','Microsoft YaHei',system-ui,-apple-system,sans-serif" font-size="13" font-weight="700">腾讯文档</text>
+      <text x="16" y="48" fill="#6F88AA" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="9.5">251 MCP tools</text>
+      <text x="16" y="68" fill="#1F9D63" font-family="'PingFang SC','Noto Sans SC','Microsoft YaHei',system-ui,-apple-system,sans-serif" font-size="10">● 已连接 · 智能路由</text>
+
+      <rect x="164" y="0" width="150" height="82" rx="14" fill="#0D1827" stroke="#223855"/>
+      <text x="176" y="28" fill="#EEF5FF" font-family="'PingFang SC','Noto Sans SC','Microsoft YaHei',system-ui,-apple-system,sans-serif" font-size="11.5" font-weight="700">Context7 / DeepWiki</text>
+      <text x="176" y="48" fill="#6F88AA" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="9.5">Docs &amp; Repo AI</text>
+      <text x="176" y="68" fill="#2178C8" font-family="'PingFang SC','Noto Sans SC','Microsoft YaHei',system-ui,-apple-system,sans-serif" font-size="10">● 只读自动免审批</text>
+
+      <rect x="328" y="0" width="150" height="82" rx="14" fill="#0D1827" stroke="#223855"/>
+      <text x="344" y="28" fill="#EEF5FF" font-family="'PingFang SC','Noto Sans SC','Microsoft YaHei',system-ui,-apple-system,sans-serif" font-size="13" font-weight="700">Notion / GitHub</text>
+      <text x="344" y="48" fill="#6F88AA" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="9.5">OAuth / Bearer</text>
+      <text x="344" y="68" fill="#9CB2CF" font-family="'PingFang SC','Noto Sans SC','Microsoft YaHei',system-ui,-apple-system,sans-serif" font-size="10">+ 自定义 SSE/HTTP</text>
+    </g>
+
+    <g transform="translate(26 244)">
+      <rect width="478" height="68" rx="14" fill="#0D1827" stroke="#223855"/>
+      <text x="16" y="26" fill="#EEF5FF" font-family="'PingFang SC','Noto Sans SC','Microsoft YaHei',system-ui,-apple-system,sans-serif" font-size="12.5" font-weight="650">个人技能（Skills） · 首页一键调用</text>
+      <text x="16" y="48" fill="#9CB2CF" font-family="'PingFang SC','Noto Sans SC','Microsoft YaHei',system-ui,-apple-system,sans-serif" font-size="11">将常用工作流沉淀为专属技能，独立系统指令下发、气泡界面保持清爽</text>
+    </g>
+  </g>
+</svg>

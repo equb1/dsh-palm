@@ -42,9 +42,9 @@
       themeIconUse.setAttribute('href', mode === 'dark' ? '#i-sun' : '#i-moon');
     }
     var meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', mode === 'dark' ? '#0c0e14' : '#141C31');
+    if (meta) meta.setAttribute('content', mode === 'dark' ? '#07101C' : '#0D1A2D');
     if (persist) {
-      try { localStorage.setItem('jinang-theme', mode); } catch (error) { /* private mode */ }
+      try { localStorage.setItem('crabstack-theme', mode); } catch (error) { /* private mode */ }
     }
   }
 
@@ -58,10 +58,10 @@
 
   /* ---------------------------------------------------------------- seeds */
   var seedButtons = Array.prototype.slice.call(document.querySelectorAll('[data-seed]'));
-  var seeds = ['indigo', 'emerald', 'amber', 'violet'];
+  var seeds = ['seaside', 'indigo', 'emerald', 'amber', 'violet'];
 
   function applySeed(seed, persist) {
-    if (seeds.indexOf(seed) === -1) seed = 'indigo';
+    if (seeds.indexOf(seed) === -1) seed = 'seaside';
     root.dataset.seed = seed;
     seedButtons.forEach(function (button) {
       var active = button.getAttribute('data-seed') === seed;
@@ -69,11 +69,11 @@
       button.setAttribute('aria-pressed', active ? 'true' : 'false');
     });
     if (persist) {
-      try { localStorage.setItem('jinang-seed', seed); } catch (error) { /* private mode */ }
+      try { localStorage.setItem('crabstack-seed', seed); } catch (error) { /* private mode */ }
     }
   }
 
-  applySeed(root.dataset.seed || 'indigo', false);
+  applySeed(root.dataset.seed || 'seaside', false);
   seedButtons.forEach(function (button) {
     button.addEventListener('click', function () {
       applySeed(button.getAttribute('data-seed'), true);
@@ -84,9 +84,21 @@
   var demoTabs = Array.prototype.slice.call(document.querySelectorAll('[data-demo-tab]'));
   var demoScreens = Array.prototype.slice.call(document.querySelectorAll('[data-demo]'));
   var enginePill = document.getElementById('engine-pill');
-  var engineNames = { light: '轻引擎', proot: '完整引擎', pet: '轻引擎', lan: '轻引擎' };
+  var engineNames = {
+    chat: 'V4.1-Flash',
+    memory: '自动记忆',
+    runtime: '本地环境',
+    pet: '小寄寄',
+    lan: 'LAN 宿主'
+  };
   var floatEngine = document.getElementById('float-engine');
-  var floatNames = { light: '轻引擎 · 已就绪', proot: '完整引擎 · 已就绪', pet: '桌宠 · 在线', lan: '轻引擎 · 已就绪' };
+  var floatNames = {
+    chat: 'V4.1-Flash-1214 · 就绪',
+    memory: 'MEMORY.md · 自动收集',
+    runtime: '本地运行环境 · 按需就绪',
+    pet: '小寄寄 · 陪跑中',
+    lan: '局域网宿主 · 自动发现'
+  };
 
   function showDemo(name) {
     demoTabs.forEach(function (tab) {
@@ -101,11 +113,11 @@
     });
     if (enginePill) {
       var label = enginePill.querySelector('span');
-      if (label) label.textContent = engineNames[name] || '轻引擎';
+      if (label) label.textContent = engineNames[name] || 'V4.1-Flash';
     }
     if (floatEngine) {
       var text = floatEngine.querySelector('.float-engine-text');
-      if (text) text.textContent = floatNames[name] || '轻引擎 · 已就绪';
+      if (text) text.textContent = floatNames[name] || 'V4.1-Flash-1214 · 就绪';
     }
   }
 
@@ -118,18 +130,29 @@
   /* ------------------------------------------------------ approval card */
   var approvalCard = document.getElementById('approval-card');
   var approvalResult = document.getElementById('approval-result');
+  var detailToggle = document.getElementById('approval-detail-toggle');
+  var detailPre = document.getElementById('approval-detail-pre');
+
+  if (detailToggle && detailPre) {
+    detailToggle.addEventListener('click', function () {
+      var nextOpen = detailPre.hidden;
+      detailPre.hidden = !nextOpen;
+      detailToggle.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+      detailToggle.textContent = nextOpen ? '收起参数 ▴' : '查看参数详情 ▾';
+    });
+  }
 
   function resolveApproval(approved) {
     if (!approvalCard || !approvalResult) return;
     approvalCard.hidden = true;
     approvalResult.hidden = false;
     if (approved) {
-      approvalResult.innerHTML = '已生成周报，包含本周进展、风险与下周计划。' +
-        '<span class="file-chip"><svg class="icon"><use href="#i-doc"/></svg>docx · 周报.docx</span>';
-      toast('已允许写入 · 周报已生成');
+      approvalResult.innerHTML = '已写入腾讯文档，并在本地生成可预览的 HTML 规则卡。' +
+        '<span class="file-chip"><svg class="icon"><use href="#i-doc"/></svg>HTML · App 内预览</span>';
+      toast('已批准 MCP 写入 · 文档已创建');
     } else {
-      approvalResult.innerHTML = '已拒绝写入，原文件没有改动。需要时可以再让我试一次。';
-      toast('已拒绝 · 文件保持不变');
+      approvalResult.innerHTML = '已拒绝本次外部写入，远程文档未做任何修改。';
+      toast('已拒绝 · 外部文档保持不变');
     }
   }
 
@@ -143,14 +166,43 @@
 
   /* ------------------------------------------------------------- pet data */
   var PETS = {
+    xiaoji: {
+      name: '小寄寄',
+      fileMap: {
+        working: 'working',
+        thinking: 'thinking',
+        attention: 'sweeping',
+        juggling: 'juggling',
+        sleeping: 'sleeping',
+        idle: 'idle',
+        'react-tickle': 'success'
+      },
+      captions: {
+        working: '小寄寄钻进蓝色工具箱，正在认真敲工具和跑脚本。',
+        thinking: '托起小钳子思考中：正在规划工具调用与检索步骤。',
+        attention: '审批卡弹出啦，小寄寄正探出头等你点头确认。',
+        juggling: '任务顺利交付！小寄寄高兴地抛起小工具庆祝。',
+        sleeping: '空闲片刻缩回工具箱小憩，戳一下立刻满血醒来。',
+        idle: '在碧海晴空下安安静静待命，随时准备帮你干活。'
+      },
+      bubbles: {
+        working: '正在工具箱里忙着呢…',
+        thinking: '让我捋一捋思路…',
+        attention: '需要你点头才能继续',
+        juggling: '漂亮，搞定啦！',
+        sleeping: '沉入静水眯一觉 Zzz',
+        idle: '随时叫我！',
+        'react-tickle': '嘿嘿，别挠钳子！'
+      }
+    },
     deepy: {
       name: 'Deepy',
       captions: {
         working: '正在敲代码：这一轮的每个工具调用，它都跟着动。',
-        thinking: '四芒星转起来：模型在梳理思路，桌宠也在挠头。',
+        thinking: '模型在梳理思路，Deepy 也在认真挠头。',
         attention: '审批卡一出现，它就举手等你拍板。',
-        juggling: '任务完成，来一个空翻。',
-        sleeping: '空闲 60 秒后自动睡着；戳一下会醒。',
+        juggling: '任务完成，来一个空翻报喜。',
+        sleeping: '空闲后自动睡着；戳一下会醒。',
         idle: '没任务时发呆，偶尔在屏幕上溜达。'
       },
       bubbles: {
@@ -167,10 +219,10 @@
       name: '鲸娘',
       captions: {
         working: '正在敲代码：鲸娘也跟着这一轮任务一起忙。',
-        thinking: '四芒星转起来：她托着腮帮子帮你梳理思路。',
+        thinking: '她托着腮帮子帮你梳理思路与方案。',
         attention: '审批卡一出现，她就举手等你拍板。',
         juggling: '任务完成，鲸娘给你来个空翻。',
-        sleeping: '空闲 60 秒后自动睡着；戳一下会醒。',
+        sleeping: '空闲后自动睡着；戳一下会醒。',
         idle: '没任务时发呆，偶尔在屏幕上溜达。'
       },
       bubbles: {
@@ -195,10 +247,15 @@
     'react-tickle': 640
   };
 
+  function petAssetFile(pet, state) {
+    var cfg = PETS[pet];
+    if (cfg && cfg.fileMap && cfg.fileMap[state]) return cfg.fileMap[state];
+    return state;
+  }
+
   function restartAnimation(el) {
     if (reduceMotion) return;
     el.style.animation = 'none';
-    // 强制回流，让同一个 sprite 的状态切换也能重新播放
     void el.offsetWidth;
     el.style.animation = '';
   }
@@ -215,8 +272,12 @@
     phonePet.setAttribute('data-state', state);
     phonePet.style.setProperty('--pet-size', '118px');
     phonePet.style.setProperty('--pet-duration', DURATIONS[state] + 'ms');
-    phonePet.style.backgroundImage = 'url("assets/pets/' + pet + '/' + state + '.png")';
-    phonePet.style.animationIterationCount = state === 'juggling' || state === 'react-tickle' ? '1' : 'infinite';
+    phonePet.style.backgroundImage = 'url("assets/pets/' + pet + '/' + petAssetFile(pet, state) + '.png")';
+    if (pet !== 'xiaoji') {
+      phonePet.style.animationIterationCount = state === 'juggling' || state === 'react-tickle' ? '1' : 'infinite';
+    } else {
+      phonePet.style.animationIterationCount = '';
+    }
     restartAnimation(phonePet);
     if (phonePetBubble) phonePetBubble.textContent = PETS[pet].bubbles[state] || '';
     phonePetChips.forEach(function (chip) {
@@ -238,21 +299,25 @@
   var stageLabel = document.getElementById('stage-label');
   var petTypeButtons = Array.prototype.slice.call(document.querySelectorAll('[data-pet-type]'));
   var petStateButtons = Array.prototype.slice.call(document.querySelectorAll('[data-pet-state]'));
-  var labPetType = 'deepy';
+  var labPetType = 'xiaoji';
   var labPetState = 'working';
   var labReturnState = 'working';
 
   function setLabPet(pet, state, options) {
     options = options || {};
-    if (!labPet) return;
+    if (!labPet || !PETS[pet]) return;
     labPetType = pet;
     labPetState = state;
     labPet.setAttribute('data-pet', pet);
     labPet.setAttribute('data-state', state);
     labPet.style.setProperty('--pet-size', options.size || '');
     labPet.style.setProperty('--pet-duration', DURATIONS[state] + 'ms');
-    labPet.style.backgroundImage = 'url("assets/pets/' + pet + '/' + state + '.png")';
-    labPet.style.animationIterationCount = state === 'juggling' || state === 'react-tickle' ? '1' : 'infinite';
+    labPet.style.backgroundImage = 'url("assets/pets/' + pet + '/' + petAssetFile(pet, state) + '.png")';
+    if (pet !== 'xiaoji') {
+      labPet.style.animationIterationCount = state === 'juggling' || state === 'react-tickle' ? '1' : 'infinite';
+    } else {
+      labPet.style.animationIterationCount = '';
+    }
     restartAnimation(labPet);
 
     if (labBubble) labBubble.textContent = PETS[pet].bubbles[state] || '';
@@ -438,5 +503,5 @@
   }
 
   /* ------------------------------------------------------- initial pet */
-  setLabPet('deepy', 'working');
+  setLabPet('xiaoji', 'working');
 })();

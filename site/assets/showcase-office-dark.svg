@@ -1,69 +1,90 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="420" viewBox="0 0 1200 420" role="img" aria-labelledby="t d">
-  <title id="t">docx, xlsx and pptx generated on the phone</title>
-  <desc id="d">The light engine writes Word and Excel files; the full engine adds PowerPoint and Python tooling.</desc>
+  <title id="t">On-Demand Local Linux Runtime, Office Suite &amp; Offline Voice</title>
+  <desc id="d">Seamless local runtime with Ubuntu 24.04 and Python 3.12, Word/Excel/PowerPoint/HTML creation and offline voice ASR + TTS.</desc>
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#10151F"/><stop offset="1" stop-color="#0B101C"/></linearGradient>
-    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse"><path d="M40 0H0V40" fill="none" stroke="#8FA2D6" stroke-opacity=".06"/></pattern>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0B1524"/><stop offset="1" stop-color="#070E18"/></linearGradient>
+    <pattern id="grid" width="38" height="38" patternUnits="userSpaceOnUse"><path d="M38 0H0V38" fill="none" stroke="#5A9AD8" stroke-opacity=".06"/></pattern>
   </defs>
   <rect width="1200" height="420" rx="28" fill="url(#bg)"/>
   <rect width="1200" height="420" rx="28" fill="url(#grid)"/>
 
-  <g transform="translate(70 54)">
-    <rect width="330" height="52" rx="26" fill="#1A2A44"/>
-    <text x="24" y="33" fill="#EEF1F8" font-family="'PingFang SC','Noto Sans SC','Microsoft YaHei',sans-serif" font-size="15">Turn notes into a weekly report.</text>
-    <circle cx="300" cy="26" r="15" fill="#4B67B4"/>
-    <path d="M294 26h12m-5-5 5 5-5 5" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- 左：Office + HTML 文档交付 -->
+  <g transform="translate(52 44)">
+    <rect width="340" height="332" rx="22" fill="#132236" stroke="#223855"/>
+    <text x="24" y="42" fill="#EEF5FF" font-family="'PingFang SC','Noto Sans SC','Microsoft YaHei',system-ui,-apple-system,sans-serif" font-size="18" font-weight="700">全格式文档手机直出</text>
+    <text x="24" y="66" fill="#9CB2CF" font-family="'PingFang SC','Noto Sans SC','Microsoft YaHei',system-ui,-apple-system,sans-serif" font-size="12">Word / Excel / PPT / HTML 手机生成并预览</text>
+
+    <g transform="translate(24 92)">
+      <rect width="292" height="54" rx="12" fill="#0D1827" stroke="#223855"/>
+      <rect x="12" y="15" width="48" height="24" rx="7" fill="#DCEEFF"/>
+      <text x="36" y="31" text-anchor="middle" fill="#1C62A8" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="10" font-weight="700">DOCX</text>
+      <text x="72" y="25" fill="#EEF5FF" font-family="'PingFang SC','Noto Sans SC','Microsoft YaHei',system-ui,-apple-system,sans-serif" font-size="12" font-weight="600">季度总结与周报.docx</text>
+      <text x="72" y="43" fill="#6F88AA" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="9.5">python-docx · 即时生成与分享</text>
+    </g>
+    <g transform="translate(24 156)">
+      <rect width="292" height="54" rx="12" fill="#0D1827" stroke="#223855"/>
+      <rect x="12" y="15" width="48" height="24" rx="7" fill="#DCF5E8"/>
+      <text x="36" y="31" text-anchor="middle" fill="#157A49" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="10" font-weight="700">XLSX</text>
+      <text x="72" y="25" fill="#EEF5FF" font-family="'PingFang SC','Noto Sans SC','Microsoft YaHei',system-ui,-apple-system,sans-serif" font-size="12" font-weight="600">费用明细与数据透视.xlsx</text>
+      <text x="72" y="43" fill="#6F88AA" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="9.5">openpyxl · 公式与图表处理</text>
+    </g>
+    <g transform="translate(24 220)">
+      <rect width="292" height="54" rx="12" fill="#0D1827" stroke="#223855"/>
+      <rect x="12" y="15" width="48" height="24" rx="7" fill="#FCE9DC"/>
+      <text x="36" y="31" text-anchor="middle" fill="#A94F17" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="10" font-weight="700">PPTX</text>
+      <text x="72" y="25" fill="#EEF5FF" font-family="'PingFang SC','Noto Sans SC','Microsoft YaHei',system-ui,-apple-system,sans-serif" font-size="12" font-weight="600">汇报演示文稿.pptx + HTML</text>
+      <text x="72" y="43" fill="#6F88AA" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="9.5">python-pptx · App 内直接预览</text>
+    </g>
+    <text x="24" y="308" fill="#6F88AA" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="10">SHARE · IN-APP VIEWER · /WORKSPACE</text>
   </g>
 
-  <g transform="translate(70 140)">
-    <g transform="rotate(-5 0 120)">
-      <rect width="300" height="220" rx="18" fill="#171E2B" stroke="#2A3552"/>
-      <rect x="22" y="22" width="54" height="22" rx="6" fill="#E4EDFD"/>
-      <text x="49" y="37" text-anchor="middle" fill="#2F55A8" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="10" font-weight="700">DOCX</text>
-      <text x="22" y="72" fill="#EEF1F8" font-family="'PingFang SC','Noto Sans SC','Microsoft YaHei',sans-serif" font-size="15" font-weight="650">weekly.docx</text>
-      <rect x="22" y="86" width="240" height="7" rx="3.5" fill="#2A3552"/>
-      <rect x="22" y="102" width="214" height="7" rx="3.5" fill="#2A3552"/>
-      <rect x="22" y="118" width="228" height="7" rx="3.5" fill="#2A3552"/>
-      <rect x="22" y="134" width="168" height="7" rx="3.5" fill="#2A3552"/>
-      <rect x="22" y="162" width="240" height="34" rx="8" fill="#151B26" stroke="#2A3552"/>
-      <text x="34" y="184" fill="#7C89A8" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="9">created on device · 9.6 KB</text>
+  <!-- 中：按需本地运行环境 -->
+  <g transform="translate(422 44)">
+    <rect width="370" height="332" rx="22" fill="#132236" stroke="#223855"/>
+    <text x="24" y="42" fill="#EEF5FF" font-family="'PingFang SC','Noto Sans SC','Microsoft YaHei',system-ui,-apple-system,sans-serif" font-size="18" font-weight="700">按需本地运行环境</text>
+    <text x="24" y="66" fill="#9CB2CF" font-family="'PingFang SC','Noto Sans SC','Microsoft YaHei',system-ui,-apple-system,sans-serif" font-size="12">无需手动切模式，遇代码与脚本自动调度</text>
+
+    <g transform="translate(24 92)">
+      <rect width="322" height="176" rx="14" fill="#0A1220"/>
+      <circle cx="18" cy="18" r="4" fill="#FF5F56"/><circle cx="32" cy="18" r="4" fill="#FFBD2E"/><circle cx="46" cy="18" r="4" fill="#27C93F"/>
+      <text x="64" y="21" fill="#7D95B8" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="9">Ubuntu 24.04 · Python 3.12 · Node 24</text>
+      <text x="18" y="50" fill="#89B4FA" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="10.5">$ python3 analyze_sales.py</text>
+      <text x="18" y="74" fill="#DCE8FF" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="10">Loaded 4,820 rows · 3 charts rendered</text>
+      <text x="18" y="98" fill="#7EE787" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="10">✓ /workspace/out/report.xlsx</text>
+      <text x="18" y="120" fill="#7EE787" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="10">✓ /workspace/out/deck.pptx</text>
+      <text x="18" y="148" fill="#94A8C7" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="9.5">idle auto-reclaim · zero root / Termux</text>
     </g>
+
+    <text x="24" y="304" fill="#9CB2CF" font-family="'PingFang SC','Noto Sans SC','Microsoft YaHei',system-ui,-apple-system,sans-serif" font-size="11.5">无损 Zstandard 压缩打包 · arm64 仅 ~186 MB</text>
   </g>
 
-  <g transform="translate(340 110)">
-    <rect width="330" height="250" rx="20" fill="#171E2B" stroke="#2A3552"/>
-    <rect x="24" y="22" width="54" height="22" rx="6" fill="#DFF3E8"/>
-    <text x="51" y="37" text-anchor="middle" fill="#147A45" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="10" font-weight="700">XLSX</text>
-    <text x="24" y="72" fill="#EEF1F8" font-family="'PingFang SC','Noto Sans SC','Microsoft YaHei',sans-serif" font-size="15" font-weight="650">report.xlsx</text>
-    <g transform="translate(24 88)" stroke="#2A3552">
-      <rect width="282" height="118" rx="8" fill="#151B26"/>
-      <path d="M0 30H282M0 60H282M0 88H282M70 0V118M150 0V118M226 0V118" fill="none"/>
-    </g>
-    <g font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="9" fill="#A8B4D2">
-      <text x="36" y="108">item</text><text x="82" y="108">qty</text><text x="162" y="108">price</text><text x="238" y="108">sum</text>
-      <text x="36" y="138">taxi</text><text x="82" y="138">3</text><text x="162" y="138">56.5</text><text x="238" y="138">169.5</text>
-      <text x="36" y="168">meal</text><text x="82" y="168">2</text><text x="162" y="168">88.0</text><text x="238" y="168">176.0</text>
-      <text x="36" y="196">total</text><text x="238" y="196">345.5</text>
-    </g>
-  </g>
+  <!-- 右：离线语音 + 朗读 -->
+  <g transform="translate(822 44)">
+    <rect width="326" height="332" rx="22" fill="#132236" stroke="#223855"/>
+    <text x="24" y="42" fill="#EEF5FF" font-family="'PingFang SC','Noto Sans SC','Microsoft YaHei',system-ui,-apple-system,sans-serif" font-size="18" font-weight="700">全链路语音交互</text>
+    <text x="24" y="66" fill="#9CB2CF" font-family="'PingFang SC','Noto Sans SC','Microsoft YaHei',system-ui,-apple-system,sans-serif" font-size="12">离线语音识别 + AI 自然语音朗读</text>
 
-  <g transform="translate(720 150)">
-    <g transform="rotate(4 160 120)">
-      <rect width="330" height="230" rx="20" fill="#171E2B" stroke="#2A3552"/>
-      <rect x="24" y="22" width="54" height="22" rx="6" fill="#FCE8DD"/>
-      <text x="51" y="37" text-anchor="middle" fill="#A24A14" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="10" font-weight="700">PPTX</text>
-      <text x="24" y="72" fill="#EEF1F8" font-family="'PingFang SC','Noto Sans SC','Microsoft YaHei',sans-serif" font-size="15" font-weight="650">summary.pptx</text>
-      <rect x="24" y="92" width="282" height="112" rx="10" fill="#151B26" stroke="#2A3552"/>
-      <rect x="44" y="112" width="128" height="9" rx="4.5" fill="#4B67B4" opacity=".8"/>
-      <rect x="44" y="130" width="96" height="7" rx="3.5" fill="#2A3552"/>
-      <rect x="44" y="146" width="112" height="7" rx="3.5" fill="#2A3552"/>
-      <rect x="200" y="112" width="86" height="72" rx="8" fill="#4B67B4" opacity=".18"/>
-      <circle cx="243" cy="148" r="18" fill="#4B67B4" opacity=".55"/>
+    <g transform="translate(24 98)">
+      <rect width="278" height="92" rx="16" fill="#0D1827" stroke="#223855"/>
+      <text x="18" y="26" fill="#EEF5FF" font-family="'PingFang SC','Noto Sans SC','Microsoft YaHei',system-ui,-apple-system,sans-serif" font-size="12" font-weight="600">长按说话 · 实时声纹波形</text>
+      <g transform="translate(26 42)" fill="#2178C8">
+        <rect x="0" y="12" width="6" height="14" rx="3"/><rect x="14" y="6" width="6" height="26" rx="3"/>
+        <rect x="28" y="0" width="6" height="38" rx="3"/><rect x="42" y="8" width="6" height="22" rx="3"/>
+        <rect x="56" y="2" width="6" height="34" rx="3"/><rect x="70" y="10" width="6" height="18" rx="3"/>
+        <rect x="84" y="4" width="6" height="30" rx="3"/><rect x="98" y="12" width="6" height="14" rx="3"/>
+        <rect x="112" y="6" width="6" height="26" rx="3"/><rect x="126" y="0" width="6" height="38" rx="3"/>
+        <rect x="140" y="9" width="6" height="20" rx="3"/><rect x="154" y="4" width="6" height="30" rx="3"/>
+        <rect x="168" y="11" width="6" height="16" rx="3"/><rect x="182" y="6" width="6" height="26" rx="3"/>
+        <rect x="196" y="12" width="6" height="14" rx="3"/><rect x="210" y="9" width="6" height="20" rx="3"/>
+      </g>
     </g>
-  </g>
 
-  <g transform="translate(70 388)">
-    <rect width="1060" height="24" rx="12" fill="#1B2338" stroke="#2A3552"/>
-    <text x="530" y="16" text-anchor="middle" fill="#7C89A8" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="10">WORD · EXCEL · POWERPOINT — WRITTEN, READ AND DELIVERED ON THE PHONE</text>
+    <g transform="translate(24 206)">
+      <rect width="278" height="92" rx="16" fill="#0D1827" stroke="#223855"/>
+      <text x="18" y="28" fill="#EEF5FF" font-family="'PingFang SC','Noto Sans SC','Microsoft YaHei',system-ui,-apple-system,sans-serif" font-size="12" font-weight="600">回复一键朗读 · 男/女音色</text>
+      <text x="18" y="52" fill="#9CB2CF" font-family="'PingFang SC','Noto Sans SC','Microsoft YaHei',system-ui,-apple-system,sans-serif" font-size="11">通勤解放双手，支持后台保活听回答</text>
+      <rect x="18" y="64" width="124" height="18" rx="9" fill="#173654"/>
+      <text x="80" y="76.5" text-anchor="middle" fill="#2178C8" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="9">SHERPA-ONNX LOCAL</text>
+    </g>
   </g>
 </svg>

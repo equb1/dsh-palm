@@ -1,25 +1,25 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="auto" data-seed="indigo">
+<html lang="zh-CN" data-theme="auto" data-seed="seaside">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>锦囊 · dsh-palm — 把 DeepSeek Harness 装进口袋</title>
-  <meta name="description" content="锦囊是运行在 Android 手机上的 DeepSeek Harness 宿主：进程内轻引擎 300ms 秒开，需要真 Linux 时按需拉起 proot 完整引擎。">
-  <meta name="theme-color" content="#141C31">
-  <meta property="og:title" content="锦囊 · dsh-palm">
-  <meta property="og:description" content="把 DeepSeek Harness 装进口袋。Android 本机宿主，轻引擎秒开，按需 proot。">
+  <title>Crabstack · dsh-palm — 把 AI 工作台装进口袋</title>
+  <meta name="description" content="Crabstack 是基于 DeepSeek Harness 的 Android 本机 AI 工作台：开箱即答、每个会话自动收集个人长期记忆、内置 MCP 连接器与技能、离线语音与 App 内预览，并按需拉起本地 Linux/Python 运行环境。">
+  <meta name="theme-color" content="#0D1A2D">
+  <meta property="og:title" content="Crabstack · dsh-palm">
+  <meta property="og:description" content="把 AI 工作台装进口袋。基于 DeepSeek Harness 的 Android 本机宿主：自动长期记忆、MCP 连接器、离线语音与按需本地运行环境。">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://equb1.github.io/dsh-palm/">
-  <meta property="og:image" content="https://equb1.github.io/dsh-palm/assets/icon-512.png">
-  <meta name="twitter:card" content="summary">
+  <meta property="og:image" content="https://equb1.github.io/dsh-palm/assets/social-preview.png">
+  <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
   <link rel="stylesheet" href="styles.css">
   <script>
     try {
-      var savedTheme = localStorage.getItem('jinang-theme');
+      var savedTheme = localStorage.getItem('crabstack-theme') || localStorage.getItem('jinang-theme');
       document.documentElement.dataset.theme = savedTheme === 'light' || savedTheme === 'dark' ? savedTheme : 'auto';
-      var savedSeed = localStorage.getItem('jinang-seed');
+      var savedSeed = localStorage.getItem('crabstack-seed') || localStorage.getItem('jinang-seed');
       if (savedSeed) document.documentElement.dataset.seed = savedSeed;
     } catch (error) {
       document.documentElement.dataset.theme = 'auto';
@@ -59,14 +59,16 @@
       <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 13 9 5 9-5"/></symbol>
       <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3 2 20h20L12 3Z"/><path d="M12 9v5m0 3h.01"/></symbol>
       <symbol id="i-key" viewBox="0 0 24 24"><circle cx="9" cy="9" r="5"/><path d="m13 13 8 8m-3-3 2-2m-5-1 2-2"/></symbol>
+      <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3m-4 0h8"/></symbol>
+      <symbol id="i-brain" viewBox="0 0 24 24"><path d="M9.5 4a3.5 3.5 0 0 0-3.4 4.3A3.5 3.5 0 0 0 5 15a3.5 3.5 0 0 0 4.5 4.8V4Zm5 0a3.5 3.5 0 0 1 3.4 4.3A3.5 3.5 0 0 1 19 15a3.5 3.5 0 0 1-4.5 4.8V4Z"/></symbol>
       <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m8 10 4 4 4-4"/></symbol>
     </defs>
   </svg>
 
   <header class="top-bar">
-    <a class="brand" href="#top" aria-label="锦囊 · dsh-palm 首页">
+    <a class="brand" href="#top" aria-label="Crabstack · dsh-palm 首页">
       <img src="assets/icon-192.png" alt="" width="34" height="34">
-      <span class="brand-text"><strong>锦囊</strong><small>dsh-palm</small></span>
+      <span class="brand-text"><strong>Crabstack</strong><small>dsh-palm</small></span>
     </a>
 
     <nav class="nav-pills" aria-label="页面导航">
@@ -79,7 +81,8 @@
 
     <div class="top-actions">
       <div class="seed-picker" role="group" aria-label="选择主题色">
-        <button class="seed-dot is-active" type="button" data-seed="indigo" style="--dot:#4B67B4" aria-label="靛蓝" aria-pressed="true"></button>
+        <button class="seed-dot is-active" type="button" data-seed="seaside" style="--dot:#2178C8" aria-label="碧海晴空" aria-pressed="true"></button>
+        <button class="seed-dot" type="button" data-seed="indigo" style="--dot:#4B67B4" aria-label="靛蓝" aria-pressed="false"></button>
         <button class="seed-dot" type="button" data-seed="emerald" style="--dot:#1F8A70" aria-label="翡翠" aria-pressed="false"></button>
         <button class="seed-dot" type="button" data-seed="amber" style="--dot:#B8741A" aria-label="琥珀" aria-pressed="false"></button>
         <button class="seed-dot" type="button" data-seed="violet" style="--dot:#6750A4" aria-label="星紫" aria-pressed="false"></button>
@@ -101,11 +104,11 @@
       <div class="hero-orb orb-b" aria-hidden="true"></div>
       <div class="hero-inner">
         <div class="hero-copy">
-          <p class="eyebrow"><span class="live-dot" aria-hidden="true"></span>Android 本机宿主 · 开源 · 非官方</p>
-          <h1><span class="h1-prefix">把 </span>DeepSeek Harness<br><span class="grad-text">装进口袋</span></h1>
-          <p class="lede">轻量 TypeScript 引擎在 App 进程内跑，打开即答；需要真 Linux、Python 或后台长任务时，再拉起 proot 完整引擎。电脑，是可选的第二台宿主。</p>
+          <p class="eyebrow"><span class="live-dot" aria-hidden="true"></span>Android 本机 AI 工作台 · 开源 · 非官方</p>
+          <h1><span class="h1-prefix">把 </span>AI 工作台<br><span class="grad-text">装进口袋</span></h1>
+          <p class="lede">基于 DeepSeek Harness 的 Android 本机宿主。打开即答、后台不断流；自动从每个会话收集个人长期记忆，内置 MCP 连接器、离线语音与 App 内预览，遇到代码与 Python 时自动按需拉起本地运行环境。</p>
           <div class="cta-row">
-            <a class="btn btn-filled btn-lg" href="https://github.com/equb1/dsh-palm/releases/latest/download/dsh-palm-0.2.2-arm64.apk" data-download>
+            <a class="btn btn-filled btn-lg" href="https://github.com/equb1/dsh-palm/releases/latest/download/dsh-palm-0.2.36-arm64.apk" data-download>
               <svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>
               下载 Android APK
             </a>
@@ -115,26 +118,27 @@
             </a>
           </div>
           <ul class="hero-stats" aria-label="项目亮点">
-            <li><b>300<small>ms</small></b><span>轻引擎目标就绪</span></li>
-            <li><b>2</b><span>引擎 · 一套协议</span></li>
-            <li><b>305</b><span>插件兼容快照</span></li>
-            <li><b>AGPL</b><span>开源可构建</span></li>
+            <li><b>186<small>MB</small></b><span>无损 Zstd arm64</span></li>
+            <li><b>360<small>K</small></b><span>长记忆滚动压缩</span></li>
+            <li><b>MCP</b><span>连接器 + 长期记忆</span></li>
+            <li><b>AGPL</b><span>开源可自建</span></li>
           </ul>
           <p class="fine-print">免费开源 · 与 DeepSeek 无隶属关系 · 安装包以 GitHub Releases 为准</p>
         </div>
 
         <div class="hero-stage">
           <div class="segmented" role="tablist" aria-label="演示场景">
-            <button class="segmented-item is-active" type="button" role="tab" aria-selected="true" data-demo-tab="light"><svg class="icon" aria-hidden="true"><use href="#i-zap"/></svg>轻引擎</button>
-            <button class="segmented-item" type="button" role="tab" aria-selected="false" data-demo-tab="proot"><svg class="icon" aria-hidden="true"><use href="#i-terminal"/></svg>proot</button>
+            <button class="segmented-item is-active" type="button" role="tab" aria-selected="true" data-demo-tab="chat"><svg class="icon" aria-hidden="true"><use href="#i-zap"/></svg>对话与审批</button>
+            <button class="segmented-item" type="button" role="tab" aria-selected="false" data-demo-tab="memory"><svg class="icon" aria-hidden="true"><use href="#i-brain"/></svg>记忆与 MCP</button>
+            <button class="segmented-item" type="button" role="tab" aria-selected="false" data-demo-tab="runtime"><svg class="icon" aria-hidden="true"><use href="#i-terminal"/></svg>本地环境</button>
             <button class="segmented-item" type="button" role="tab" aria-selected="false" data-demo-tab="pet"><svg class="icon" aria-hidden="true"><use href="#i-pet"/></svg>桌宠</button>
             <button class="segmented-item" type="button" role="tab" aria-selected="false" data-demo-tab="lan"><svg class="icon" aria-hidden="true"><use href="#i-wifi"/></svg>连电脑</button>
           </div>
 
           <div class="hero-phone-wrap">
-            <div class="float-chip chip-engine" aria-hidden="true" id="float-engine"><span class="chip-dot"></span><span class="float-engine-text">轻引擎 · 已就绪</span></div>
+            <div class="float-chip chip-engine" aria-hidden="true" id="float-engine"><span class="chip-dot"></span><span class="float-engine-text">V4.1-Flash-1214 · 就绪</span></div>
             <div class="float-chip chip-workspace" aria-hidden="true"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>/workspace</div>
-            <div class="float-chip chip-pet" aria-hidden="true"><svg class="icon" aria-hidden="true"><use href="#i-spark"/></svg>Deepy 在线</div>
+            <div class="float-chip chip-pet" aria-hidden="true"><svg class="icon" aria-hidden="true"><use href="#i-spark"/></svg>小寄寄在线</div>
 
             <figure class="phone-figure">
               <div class="phone" id="demo-phone">
@@ -142,107 +146,127 @@
                   <div class="status-bar"><span>9:41</span><span class="status-icons"><i></i><i></i><i></i></span></div>
                   <div class="app-bar">
                     <span class="app-menu" aria-hidden="true"><svg class="icon"><use href="#i-menu"/></svg></span>
-                    <span class="app-brand"><img src="assets/icon-192.png" alt="" width="22" height="22"><b>锦囊</b></span>
-                    <span class="engine-pill" id="engine-pill"><i aria-hidden="true"></i><span>轻引擎</span></span>
+                    <span class="app-brand"><img src="assets/icon-192.png" alt="" width="22" height="22"><b>Crabstack</b></span>
+                    <span class="engine-pill" id="engine-pill"><i aria-hidden="true"></i><span>V4.1-Flash</span></span>
                   </div>
 
                   <div class="screen-body">
-                    <div class="demo-screen is-active" data-demo="light">
+                    <div class="demo-screen is-active" data-demo="chat">
                       <div class="chat">
-                        <div class="bubble user">把这份会议纪要整理成周报，并生成 docx。</div>
-                        <div class="think-line"><svg class="icon spin" aria-hidden="true"><use href="#i-spark"/></svg>正在梳理要点<span class="dots" aria-hidden="true"><i></i><i></i><i></i></span></div>
-                        <div class="tool-line"><span class="tool-ico"><svg class="icon"><use href="#i-terminal"/></svg></span><b>write_file</b><code>/workspace/docs/周报.docx</code><span class="tool-ok">✓</span></div>
+                        <div class="user-thumbs" aria-hidden="true">
+                          <span class="user-thumb"></span>
+                          <span class="user-thumb doc"></span>
+                        </div>
+                        <div class="bubble user">识别这两张图，整理成文档发到腾讯文档。</div>
+                        <div class="tool-line"><span class="tool-ico"><svg class="icon"><use href="#i-spark"/></svg></span><b>deepseek_web_search</b><code>核对资料</code><span class="tool-ok">✓</span></div>
                         <div class="approval-card" id="approval-card">
-                          <div class="approval-head"><span class="warn-dot">!</span>需要你的确认</div>
-                          <p>允许写入工作区文件？</p>
-                          <code>/workspace/docs/周报.docx</code>
+                          <div class="approval-head"><span class="warn-dot">!</span>外部 MCP：腾讯文档</div>
+                          <p>将在「腾讯文档」执行 create_smartcanvas_by_mdx · 标题：原著 vs 电影对照笔记</p>
+                          <button class="approval-detail-btn" type="button" id="approval-detail-toggle" aria-expanded="false">查看参数详情 ▾</button>
+                          <pre class="approval-detail-pre" id="approval-detail-pre" hidden>{"title": "原著 vs 电影对照笔记", "mdx": "# 对比要点..."}</pre>
                           <div class="approval-actions">
-                            <button class="mini-btn approve" type="button" data-approval="approve">允许</button>
                             <button class="mini-btn deny" type="button" data-approval="deny">拒绝</button>
+                            <button class="mini-btn approve" type="button" data-approval="approve">批准</button>
                           </div>
                         </div>
                         <div class="bubble ai approval-result" id="approval-result" hidden>
-                          已生成周报，包含本周进展、风险与下周计划。
-                          <span class="file-chip"><svg class="icon"><use href="#i-doc"/></svg>docx · 周报.docx</span>
+                          已写入腾讯文档，并在本地生成可预览的 HTML 规则卡。
+                          <span class="file-chip"><svg class="icon"><use href="#i-doc"/></svg>HTML · App 内预览</span>
                         </div>
                       </div>
                     </div>
 
-                    <div class="demo-screen" data-demo="proot" hidden>
+                    <div class="demo-screen" data-demo="memory" hidden>
+                      <div class="chat">
+                        <div class="mem-card">
+                          <div class="mem-head"><span>个人长期记忆 · MEMORY.md</span><span class="mem-badge">自动收集已开启</span></div>
+                          <div class="mem-item"><b>写作口径</b>周报按「结论 - 进展 - 风险」结构，直接给重点</div>
+                          <div class="mem-item"><b>项目背景</b>常驻 Android / TS 开发，偏好可直接执行命令</div>
+                        </div>
+                        <div class="mem-card">
+                          <div class="mem-head"><span>已连接 MCP 服务</span><span class="mem-badge">零截断路由</span></div>
+                          <div class="mem-item"><b>腾讯文档</b>251 个工具 · 写入自动走精简审批卡</div>
+                          <div class="mem-item"><b>Context7 / DeepWiki</b>只读查文档自动免审批</div>
+                        </div>
+                        <div class="bubble ai">每次对话结束后自动整理长期偏好，长会话 360K 滚动压缩不失忆。</div>
+                      </div>
+                    </div>
+
+                    <div class="demo-screen" data-demo="runtime" hidden>
                       <div class="chat">
                         <div class="env-chips"><span>Ubuntu 24.04</span><span>Python 3.12</span><span>Node 24</span></div>
-                        <div class="bubble user">跑一下这个分析脚本，顺便生成一页 PPT。</div>
+                        <div class="bubble user">跑一下分析脚本，产出表格、PPT 和交互 HTML。</div>
                         <div class="tool-line"><span class="tool-ico"><svg class="icon"><use href="#i-terminal"/></svg></span><b>python3</b><code>analyze.py</code><span class="tool-ok">✓</span></div>
-                        <div class="tool-line"><span class="tool-ico"><svg class="icon"><use href="#i-slide"/></svg></span><b>create_pptx</b><code>summary.pptx</code><span class="tool-ok">✓</span></div>
-                        <div class="bubble ai">跑完了。数据表在 xlsx 里，汇报页也排好了。
+                        <div class="tool-line"><span class="tool-ico"><svg class="icon"><use href="#i-slide"/></svg></span><b>python-pptx</b><code>summary.pptx</code><span class="tool-ok">✓</span></div>
+                        <div class="bubble ai">已全部生成，支持直接在 App 内预览与系统分享：
                           <span class="file-chip"><svg class="icon"><use href="#i-sheet"/></svg>xlsx · 汇总.xlsx</span>
                           <span class="file-chip"><svg class="icon"><use href="#i-slide"/></svg>pptx · 汇报.pptx</span>
                         </div>
-                        <div class="terminal-mini"><span class="term-dot"></span><code>$ dsh web :8787 · ready</code></div>
+                        <div class="terminal-mini"><span class="term-dot"></span><code>本地运行环境自动就绪 · 空闲回收</code></div>
                       </div>
                     </div>
 
                     <div class="demo-screen" data-demo="pet" hidden>
                       <div class="mini-pet-stage">
-                        <div class="pet-bubble">正在干活…马上就好</div>
-                        <div class="pet-sprite" id="phone-pet" data-pet="deepy" data-state="working" aria-hidden="true"></div>
+                        <div class="pet-bubble">正在工具箱里忙着呢…</div>
+                        <div class="pet-sprite" id="phone-pet" data-pet="xiaoji" data-state="working" aria-hidden="true"></div>
                         <div class="pet-shadow" aria-hidden="true"></div>
                       </div>
                       <div class="pet-state-chips" role="group" aria-label="桌宠状态">
-                        <button class="chip is-active" type="button" data-phone-pet-state="working">敲代码</button>
+                        <button class="chip is-active" type="button" data-phone-pet-state="working">干活</button>
                         <button class="chip" type="button" data-phone-pet-state="thinking">思考</button>
-                        <button class="chip" type="button" data-phone-pet-state="attention">等确认</button>
+                        <button class="chip" type="button" data-phone-pet-state="juggling">欢呼</button>
                         <button class="chip" type="button" data-phone-pet-state="sleeping">睡觉</button>
                       </div>
-                      <p class="mini-note">12 态状态机 · 桌面悬浮窗为实验能力</p>
+                      <p class="mini-note">小寄寄 / Deepy / 鲸娘 · 支持桌面悬浮球</p>
                     </div>
 
                     <div class="demo-screen" data-demo="lan" hidden>
                       <div class="chat">
                         <div class="host-sheet">
                           <div class="host-head"><b>切换主机</b><span class="host-scan"><svg class="icon"><use href="#i-wifi"/></svg>扫描中</span></div>
-                          <div class="host-row is-active"><span class="host-ico"><svg class="icon"><use href="#i-phone"/></svg></span><span class="host-name">本机<small>这台手机上的 DSH</small></span><span class="host-badge ok">运行中</span></div>
+                          <div class="host-row is-active"><span class="host-ico"><svg class="icon"><use href="#i-phone"/></svg></span><span class="host-name">本机<small>独立后台守护进程</small></span><span class="host-badge ok">运行中</span></div>
                           <div class="host-row"><span class="host-ico"><svg class="icon"><use href="#i-laptop"/></svg></span><span class="host-name">工作室 Mac mini<small>LAN · macOS</small></span><span class="host-badge">在线</span></div>
-                          <div class="host-row"><span class="host-ico"><svg class="icon"><use href="#i-laptop"/></svg></span><span class="host-name">客厅 NUC<small>LAN · Ubuntu</small></span><span class="host-badge muted">待机</span></div>
+                          <div class="host-row"><span class="host-ico"><svg class="icon"><use href="#i-laptop"/></svg></span><span class="host-name">开发机 Linux<small>LAN · Ubuntu</small></span><span class="host-badge muted">待机</span></div>
                         </div>
-                        <div class="bubble ai">已连上电脑宿主，会话可以接着用。</div>
+                        <div class="bubble ai">会话、工作区与个人记忆可通过 Vault .zip 完整备份带走。</div>
                       </div>
                     </div>
                   </div>
 
                   <div class="composer">
-                    <div class="composer-meta"><span>工作区内修改</span><span>默认锦囊</span></div>
+                    <div class="composer-meta"><span>工作区内修改</span><span>插话 / 排队</span></div>
                     <div class="composer-box">
                       <span class="plus" aria-hidden="true">+</span>
-                      <span class="composer-hint">给锦囊发消息…</span>
+                      <span class="composer-hint">给 Crabstack 发消息…</span>
                       <span class="send" aria-hidden="true"><svg class="icon"><use href="#i-arrow"/></svg></span>
                     </div>
                   </div>
                 </div>
               </div>
-              <figcaption>界面示意 · 可点击上方分段按钮切换场景</figcaption>
+              <figcaption>交互预览 · 点击上方分段按钮或审批卡直接体验</figcaption>
             </figure>
           </div>
         </div>
       </div>
 
       <ul class="marquee" aria-label="能力关键词">
-        <li>轻引擎默认</li>
-        <li>proot 按需</li>
-        <li>官方账号 OAuth</li>
-        <li>docx / xlsx / pptx</li>
-        <li>审批与提问</li>
-        <li>305 插件矩阵</li>
-        <li>LAN 发现</li>
-        <li>QS / 小组件</li>
+        <li>V4.1-Flash-1214</li>
+        <li>每会话自动收集记忆</li>
+        <li>MCP 远程连接器</li>
+        <li>离线语音识别与朗读</li>
+        <li>App 内 HTML 预览</li>
+        <li>碧海晴空实时着色器</li>
+        <li>独立后台防断流</li>
+        <li>小寄寄 / Deepy / 鲸娘</li>
       </ul>
     </section>
 
     <section class="section" id="features">
       <div class="section-head">
-        <p class="kicker">能力</p>
-        <h2>一台手机，<br class="br-mobile">完整宿主</h2>
-        <p>该快的时候快，该真的时候真。轻引擎负责随身问答与文档，完整引擎负责真正的 Linux 环境。</p>
+        <p class="kicker">核心能力</p>
+        <h2>一台手机，<br class="br-mobile">全能 AI 工作台</h2>
+        <p>不再让用户操心底层模式切换。打开即答、后台稳跑、越用越懂你，重活自动调用本地运行环境。</p>
       </div>
 
       <div class="bento">
@@ -250,140 +274,140 @@
           <div class="feature-top">
             <span class="feature-icon tone-primary"><svg class="icon"><use href="#i-zap"/></svg></span>
             <div>
-              <h3>轻引擎秒开，完整引擎按需</h3>
-              <p>默认 TypeScript 引擎在 App 进程内运行，不经过 WebSocket；代码、后台任务、pptx 与 Office 编辑需要真环境时，再切到完整引擎。</p>
+              <h3>统一无感体验 · 独立守护进程防断流</h3>
+              <p>日常对话与联网检索毫秒级响应；运行在独立 Node 守护进程中，天然免疫国产 ROM 后台墓碑冻结。遇到 Python、代码或复杂 Office 任务时自动按需拉起本地运行环境，空闲自动回收。</p>
             </div>
           </div>
           <div class="engine-meter" aria-hidden="true">
-            <div class="meter-row"><span>轻引擎</span><div class="meter"><i style="--w:8%"></i></div><b>300ms</b></div>
-            <div class="meter-row"><span>proot</span><div class="meter"><i class="slow" style="--w:82%"></i></div><b>14s</b></div>
-            <p>冷启动只在需要时发生；空闲自动回收。</p>
+            <div class="meter-row"><span>守护进程</span><div class="meter"><i style="--w:10%"></i></div><b>秒开不断流</b></div>
+            <div class="meter-row"><span>本地环境</span><div class="meter"><i class="slow" style="--w:78%"></i></div><b>按需拉起</b></div>
+            <p>共用同一份 /workspace 与会话历史，零割裂。</p>
           </div>
         </article>
 
         <article class="feature-card">
-          <span class="feature-icon tone-tertiary"><svg class="icon"><use href="#i-doc"/></svg></span>
-          <h3>Python 与 Office 随身</h3>
-          <p>完整引擎自带 Python 3.12、python-docx、openpyxl、python-pptx；轻引擎直接创建和读取 docx / xlsx。</p>
-          <div class="file-row" aria-hidden="true"><span>docx</span><span>xlsx</span><span>pptx</span></div>
-        </article>
-
-        <article class="feature-card">
-          <span class="feature-icon tone-secondary"><svg class="icon"><use href="#i-shield"/></svg></span>
-          <h3>审批与提问</h3>
-          <p>工具调用先出审批卡，信息不足时用提问卡澄清；权限三档，模型与锦囊预设可按会话切换。</p>
-          <div class="mini-approval" aria-hidden="true"><span>!</span>允许写入工作区？<b>允许</b></div>
-        </article>
-
-        <article class="feature-card">
-          <span class="feature-icon tone-primary"><svg class="icon"><use href="#i-spark"/></svg></span>
-          <h3>流式、思考与插话</h3>
-          <p>思考与正文流式输出，支持插话、停止；长会话上滑不被抢底，回到底部继续跟随。</p>
-          <div class="stream-lines" aria-hidden="true"><i></i><i></i><i></i></div>
-        </article>
-
-        <article class="feature-card">
-          <span class="feature-icon tone-primary"><svg class="icon"><use href="#i-folder"/></svg></span>
-          <h3>文件、工作区、只读终端</h3>
-          <p>浏览、重命名、删除 /workspace；轻 / 完整引擎共用同一目录；只读终端能查看环境，写操作被沙箱拒绝。</p>
-          <p class="feature-meta">共用 /workspace</p>
+          <span class="feature-icon tone-primary"><svg class="icon"><use href="#i-brain"/></svg></span>
+          <h3>长期记忆 · 每会话自动收集</h3>
+          <p>每个会话结束后 AI 自动提炼偏好、项目背景与输出口径写入 <code>MEMORY.md</code>，每轮自动注入；同时支持 360K 单会话自动滚动摘要与一键整理历史会话。</p>
+          <p class="feature-meta">MEMORY.md · 随时可改可删</p>
         </article>
 
         <article class="feature-card">
           <span class="feature-icon tone-tertiary"><svg class="icon"><use href="#i-puzzle"/></svg></span>
-          <h3>305 个插件兼容矩阵</h3>
-          <p>离线快照按 L0–L3 标注运行方式与理由；实验室可打开 L0 WebView，L3 走 proot。</p>
-          <div class="tier-row" aria-hidden="true"><span class="t0">L0</span><span class="t1">L1</span><span class="t2">L2</span><span class="t3">L3</span></div>
+          <h3>MCP 连接器 &amp; 个人技能</h3>
+          <p>内置连接器市场一键接入腾讯文档、Context7、DeepWiki、Notion、GitHub 等远程 MCP，智能路由数百工具；首页一键调用专属个人技能。</p>
+          <div class="tier-row" aria-hidden="true"><span class="t0">MCP</span><span class="t2">Skills</span><span class="t3">精简审批</span></div>
+        </article>
+
+        <article class="feature-card">
+          <span class="feature-icon tone-secondary"><svg class="icon"><use href="#i-shield"/></svg></span>
+          <h3>精简审批卡与插话独立分段</h3>
+          <p>写操作与外部 MCP 自动弹出精简审批卡（详细参数默认折叠）；运行中可随时插话或排队，用户输入稳妥保留、插话回答独立分段不重合。</p>
+          <div class="mini-approval" aria-hidden="true"><span>!</span>外部 MCP · 查看参数 ▾<b>批准</b></div>
+        </article>
+
+        <article class="feature-card">
+          <span class="feature-icon tone-tertiary"><svg class="icon"><use href="#i-doc"/></svg></span>
+          <h3>视觉气泡、Office 与 App 内预览</h3>
+          <p>上传照片直连视觉理解并在气泡中展示圆角缩略图（点击灯箱缩放）；支持生成 Word / Excel / PPT / HTML，并在 App 内直接预览渲染页面、Markdown 与代码。</p>
+          <div class="file-row" aria-hidden="true"><span>HTML</span><span>docx</span><span>xlsx</span><span>pptx</span></div>
+        </article>
+
+        <article class="feature-card">
+          <span class="feature-icon tone-primary"><svg class="icon"><use href="#i-mic"/></svg></span>
+          <h3>离线语音识别与 AI 朗读</h3>
+          <p>内置 Sherpa-ONNX 离线语音识别，长按说话实时显示声纹波形；支持男/女音色自然朗读回复，通勤路上解放双手。</p>
+          <p class="feature-meta">离线 ASR · AI 朗读</p>
+        </article>
+
+        <article class="feature-card">
+          <span class="feature-icon tone-secondary"><svg class="icon"><use href="#i-key"/></svg></span>
+          <h3>DeepSeek 账号与 43 渠道密钥</h3>
+          <p>支持 DeepSeek 官方账号 OAuth 登录与 <code>V4.1-Flash-1214</code> 原生联网搜索、思考档位调节；同时提供 43 个模型渠道目录与自定义 OpenAI 兼容端点。</p>
+          <div class="model-row" aria-hidden="true"><span>V4.1-Flash-1214</span><span>OAuth</span><span>+ 自定义</span></div>
+        </article>
+
+        <article class="feature-card">
+          <span class="feature-icon tone-primary"><svg class="icon"><use href="#i-folder"/></svg></span>
+          <h3>工作区导航与 Vault 完整备份</h3>
+          <p>支持工作区层级目录动画导航、即时搜索与系统分享；一键导出/还原 Vault <code>.zip</code> 完整备份（含全部会话、工作区文件与个人记忆）。</p>
+          <p class="feature-meta">/workspace · Vault .zip</p>
         </article>
 
         <article class="feature-card">
           <span class="feature-icon tone-secondary"><svg class="icon"><use href="#i-wifi"/></svg></span>
-          <h3>局域网与电脑宿主</h3>
-          <p>同一 Wi-Fi 下扫描或手填地址，断线后重连上次宿主；把手机接到电脑上的真 dsh。</p>
-          <div class="lan-row" aria-hidden="true"><i></i><span></span><b>MAC MINI</b></div>
-        </article>
-
-        <article class="feature-card">
-          <span class="feature-icon tone-secondary"><svg class="icon"><use href="#i-widget"/></svg></span>
-          <h3>从系统任何地方进入</h3>
-          <p>QS 磁贴、桌面小组件、通知直达会话或审批；常驻通知也能一键回到锦囊。</p>
-          <p class="feature-meta">QS / 小组件 / 通知</p>
-        </article>
-
-        <article class="feature-card">
-          <span class="feature-icon tone-tertiary"><svg class="icon"><use href="#i-key"/></svg></span>
-          <h3>官方账号与模型渠道</h3>
-          <p>浏览器 PKCE OAuth 登录官方账号；账号模式自动拉取模型目录，也可配置兼容渠道与自定义提供商。</p>
-          <div class="model-row" aria-hidden="true"><span>V4.1-Flash</span><span>OpenAI 兼容</span><span>+ 自定义</span></div>
-          <p class="feature-meta">OAuth · 43 目录 + 自定义</p>
+          <h3>局域网电脑宿主 &amp; 桌面入口</h3>
+          <p>同 Wi-Fi 自动发现电脑上的 dsh 宿主无缝接管；支持一键添加 4×1 桌面搜索栏、QS 快捷磁贴与桌面悬浮球。</p>
+          <div class="lan-row" aria-hidden="true"><i></i><span></span><b>LAN HOST</b></div>
         </article>
 
         <article class="feature-card span-2 feature-pet-row">
           <div class="feature-top">
             <span class="feature-icon tone-tertiary"><svg class="icon"><use href="#i-moon"/></svg></span>
             <div>
-              <h3>深色主题与桌宠</h3>
-              <p>主题跟随系统，也能手动切换；deepy / 鲸娘逐帧素材与 12 态状态机随任务切换动作。</p>
+              <h3>碧海晴空实时着色器 · 120Hz 高刷与三款桌宠</h3>
+              <p>自研 Android AGSL 碧海晴空海浪壁纸，配合浅色/深色主题与 120Hz 丝滑转场；小寄寄、Deepy、鲸娘三款桌宠随思考、调用工具与等待审批实时联动。</p>
             </div>
           </div>
-          <div class="mini-pet" aria-hidden="true"><span></span>thinking · working · approval</div>
+          <div class="mini-pet" aria-hidden="true"><span></span>xiaoji · deepy · maid</div>
         </article>
       </div>
     </section>
 
     <section class="section section-alt" id="pets">
       <div class="section-head">
-        <p class="kicker">桌宠</p>
-        <h2>Deepy 和鲸娘，<br class="br-mobile">陪你干活</h2>
-        <p>干活时敲代码，做完了报喜，等你确认会举手。现在就戳一下，看看它们的反应。</p>
+        <p class="kicker">桌宠陪跑</p>
+        <h2>小寄寄、Deepy 和鲸娘，<br class="br-mobile">陪你一起干活</h2>
+        <p>工具箱里的寄居蟹「小寄寄」领衔登场，和 Deepy、鲸娘一起随任务切换状态；打开应用外显示，它们还会跟到桌面。</p>
       </div>
 
       <div class="pet-lab">
         <div class="pet-controls">
           <div class="segmented pet-switch" role="group" aria-label="选择桌宠">
-            <button class="segmented-item is-active" type="button" data-pet-type="deepy" aria-pressed="true">Deepy</button>
+            <button class="segmented-item is-active" type="button" data-pet-type="xiaoji" aria-pressed="true">小寄寄</button>
+            <button class="segmented-item" type="button" data-pet-type="deepy" aria-pressed="false">Deepy</button>
             <button class="segmented-item" type="button" data-pet-type="maid" aria-pressed="false">鲸娘</button>
           </div>
 
           <div class="pet-state-list" role="group" aria-label="桌宠状态">
-            <button class="chip is-active" type="button" data-pet-state="working">敲代码</button>
+            <button class="chip is-active" type="button" data-pet-state="working">干活</button>
             <button class="chip" type="button" data-pet-state="thinking">思考</button>
             <button class="chip" type="button" data-pet-state="attention">等你确认</button>
-            <button class="chip" type="button" data-pet-state="juggling">完成空翻</button>
+            <button class="chip" type="button" data-pet-state="juggling">完成欢呼</button>
             <button class="chip" type="button" data-pet-state="sleeping">睡觉</button>
             <button class="chip" type="button" data-pet-state="idle">发呆</button>
           </div>
 
-          <p class="pet-caption" id="pet-caption">正在敲代码：这一轮的每个工具调用，它都跟着动。</p>
+          <p class="pet-caption" id="pet-caption">小寄寄钻进蓝色工具箱，正在认真敲工具和跑脚本。</p>
           <div class="pet-actions">
             <button class="btn btn-tonal" type="button" id="poke-pet"><svg class="icon" aria-hidden="true"><use href="#i-spark"/></svg>戳一下</button>
-            <a class="btn btn-text" href="#features">看看还能做什么<svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+            <a class="btn btn-text" href="#install">立即下载体验<svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a>
           </div>
         </div>
 
         <div class="pet-stage-card">
           <div class="stage-grid" aria-hidden="true"></div>
           <div class="stage-glow" aria-hidden="true"></div>
-          <div class="pet-bubble" id="lab-bubble">正在干活…马上就好</div>
-          <div class="pet-sprite pet-sprite-lg" id="lab-pet" data-pet="deepy" data-state="working" aria-hidden="true"></div>
+          <div class="pet-bubble" id="lab-bubble">正在工具箱里忙着呢…</div>
+          <div class="pet-sprite pet-sprite-lg" id="lab-pet" data-pet="xiaoji" data-state="working" aria-hidden="true"></div>
           <div class="pet-shadow" aria-hidden="true"></div>
-          <div class="stage-label" id="stage-label">deepy · working</div>
+          <div class="stage-label" id="stage-label">xiaoji · working</div>
         </div>
       </div>
     </section>
 
     <section class="section" id="architecture">
       <div class="section-head">
-        <p class="kicker">架构</p>
-        <h2>一条协议，两种引擎</h2>
-        <p>UI 不直接碰引擎。轻引擎走进程内调用，完整引擎走 WebSocket 桥；两边实现同一套会话、审批和工具协议，共用工作区。</p>
+        <p class="kicker">技术架构</p>
+        <h2>统一协议，后台防断流</h2>
+        <p>UI 层只认标准协议。日常对话直连独立 Node 守护进程（防墓碑冻结），重型代码与 Python 任务按需调度本地运行环境，全部共享同一工作区与个人记忆。</p>
       </div>
 
       <div class="arch">
         <div class="arch-node arch-ui">
           <span class="node-kicker">UI</span>
-          <strong>React Native App</strong>
-          <small>只认协议，不关心引擎</small>
+          <strong>Crabstack App (React Native · 120Hz)</strong>
+          <small>碧海晴空 AGSL · App 内预览 · 离线语音 · 只认协议</small>
         </div>
 
         <div class="arch-connector" aria-hidden="true">
@@ -397,68 +421,68 @@
         <div class="arch-branches">
           <div class="arch-col">
             <div class="arch-node node-primary">
-              <span class="node-kicker">默认</span>
-              <strong>LocalEngineClient</strong>
-              <small>LightHost · TypeScript · 进程内</small>
-              <em>300ms · 无 WebSocket</em>
+              <span class="node-kicker">默认秒开</span>
+              <strong>独立后台守护进程 :8789</strong>
+              <small>dsh-light-daemon.cjs · 免疫 ROM 冻结</small>
+              <em>360K 压缩 · 自动记忆 · MCP / 技能</em>
             </div>
-            <div class="arch-node node-ghost"><strong>流式 / 工具 / 文档 / 生图</strong><small>会话、审批、提问本地完成</small></div>
+            <div class="arch-node node-ghost"><strong>流式 / 视觉 / 原生联网 / 审批</strong><small>切后台与锁屏照常续写不丢字</small></div>
           </div>
 
           <div class="arch-col">
             <div class="arch-node">
-              <span class="node-kicker">按需</span>
-              <strong>EngineClient · WS</strong>
-              <small>单文件桥 :8788</small>
+              <span class="node-kicker">自动按需</span>
+              <strong>本地运行环境 · proot</strong>
+              <small>Ubuntu 24.04 · Node 24 · Python 3.12</small>
             </div>
             <div class="arch-arrow" aria-hidden="true"><i></i></div>
             <div class="arch-node node-primary">
-              <strong>proot · dsh web :8787</strong>
-              <small>Ubuntu 24.04 · Node 24 · Python 3.12</small>
-              <em>真 Linux · Office / 后台任务</em>
+              <strong>dsh web :8787 &amp; 局域网电脑宿主</strong>
+              <small>单文件桥 :8788 · python-docx / openpyxl / pptx</small>
+              <em>空闲自动回收 · Zstd 无损压缩打包</em>
             </div>
           </div>
         </div>
 
         <div class="arch-base">
-          <div><strong>HostService</strong><span>Android 前台服务 → proot / Node / 桥</span></div>
-          <div><strong>共享工作区</strong><span>&lt;filesDir&gt;/workspace ↔ /root/work</span></div>
-          <div><strong>原生能力</strong><span>分享 / 通知 / 相机 / SecureStore</span></div>
+          <div><strong>HostService</strong><span>Android 前台服务 · 守护进程与语音引擎</span></div>
+          <div><strong>共享工作区</strong><span>&lt;filesDir&gt;/workspace ↔ /root/work · MEMORY.md</span></div>
+          <div><strong>系统集成</strong><span>4×1 桌面搜索栏 · 悬浮球 · 分享 · Vault .zip</span></div>
         </div>
       </div>
 
-      <p class="arch-note">proot 冷启动约 14 秒，空闲会回收；轻引擎目标 300ms 内就绪。密钥与 <code>~/.dsh</code> 放在 rootfs 外，换镜像不丢。细节见 <a href="https://github.com/equb1/dsh-palm/blob/main/docs/TECHNICAL.md" target="_blank" rel="noreferrer">docs/TECHNICAL.md</a>。</p>
+      <p class="arch-note">运行时资产采用无损 Zstandard 压缩，单架构 arm64 安装包仅 ~186 MB 且功能零裁剪；凭证与 <code>~/.dsh</code>、<code>MEMORY.md</code> 独立保存在工作区外置目录。详见 <a href="https://github.com/equb1/dsh-palm/blob/main/docs/TECHNICAL.md" target="_blank" rel="noreferrer">docs/TECHNICAL.md</a>。</p>
     </section>
 
     <section class="section section-alt" id="install">
       <div class="section-head">
         <p class="kicker">开始使用</p>
         <h2>安装与构建</h2>
-        <p>直接装 APK，或者从源码构建。APK 自带运行时，不需要电脑在旁边。</p>
+        <p>直接安装签名 APK（约 186 MB，自带无损压缩运行时与离线语音），或者从源码自行构建。</p>
       </div>
 
       <div class="download-card">
         <div class="download-main">
-          <img class="download-icon" src="assets/icon-192.png" alt="锦囊应用图标" width="72" height="72">
+          <img class="download-icon" src="assets/icon-192.png" alt="Crabstack 应用图标" width="72" height="72">
           <div class="download-copy">
-            <div class="download-title"><h3>下载 Android APK</h3><span class="version-chip" id="release-version">v0.2.2</span></div>
-            <p>从 GitHub Releases 获取最新包。若直链暂时不可用，说明新版还在上传，可到 Release 页面查看。</p>
+            <div class="download-title"><h3>下载 Android APK</h3><span class="version-chip" id="release-version">v0.2.36</span></div>
+            <p>从 GitHub Releases 获取最新正式包；后续小更新支持 App 内检测热更新或一键升级完整包。</p>
             <div class="release-meta">
-              <span id="release-file">dsh-palm-0.2.2-arm64.apk</span>
-              <span id="release-size">—</span>
+              <span id="release-file">dsh-palm-0.2.36-arm64.apk</span>
+              <span id="release-size">186.7 MB</span>
               <span>Android arm64</span>
             </div>
             <button class="sha-row" type="button" id="sha-copy" title="复制 SHA-256">
               <span class="sha-label">SHA-256</span>
-              <code id="release-sha">等待构建产物…</code>
+              <code id="release-sha">加载中…</code>
               <svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg>
             </button>
           </div>
           <div class="download-actions">
-            <a class="btn btn-filled btn-lg" id="download-apk" href="https://github.com/equb1/dsh-palm/releases/latest/download/dsh-palm-0.2.2-arm64.apk" data-download>
+            <a class="btn btn-filled btn-lg" id="download-apk" href="https://github.com/equb1/dsh-palm/releases/latest/download/dsh-palm-0.2.36-arm64.apk" data-download>
               <svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>下载 APK
             </a>
-            <a class="btn btn-text" href="https://github.com/equb1/dsh-palm/releases" target="_blank" rel="noreferrer">查看 Release 说明<svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+            <a class="btn btn-text" href="https://github.com/equb1/dsh-palm/releases" target="_blank" rel="noreferrer">查看更新日志<svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a>
           </div>
           <figure class="qr-card">
             <img src="assets/download-qr.png" alt="扫码打开 GitHub Releases" width="104" height="104">
@@ -467,9 +491,9 @@
         </div>
 
         <div class="install-notes">
-          <div><strong>Android arm64</strong><span>当前主要在 Android 16 真机验证。</span></div>
-          <div><strong>轻引擎</strong><span>需要模型渠道或官方账号，没配置时 App 会引导。</span></div>
-          <div><strong>完整引擎</strong><span>按需启动，空闲自动回收；跑脚本前先确认权限。</span></div>
+          <div><strong>Android arm64</strong><span>功能零裁剪，Zstandard 无损打包仅 ~186 MB。</span></div>
+          <div><strong>开箱即用</strong><span>支持 DeepSeek 账号登录或 43 渠道 API Key。</span></div>
+          <div><strong>数据随身带</strong><span>设置页支持 Vault .zip 完整备份与换机一键还原。</span></div>
         </div>
       </div>
 
@@ -478,42 +502,42 @@
           <div class="terminal-bar"><span>源码构建 Android</span><button class="copy-btn" type="button" data-copy="#build-command"><svg class="icon"><use href="#i-copy"/></svg>复制</button></div>
           <pre><code id="build-command">npm install
 npm --prefix app install
-npm run verify
+npm test
 
-bash scripts/setup-android.sh
-cd app/android && sh gradlew :app:assembleDebug</code></pre>
+node scripts/build-bridge.mjs
+cd app/android && sh gradlew :app:assembleRelease</code></pre>
         </div>
         <div class="terminal">
           <div class="terminal-bar"><span>浏览器预览界面</span><button class="copy-btn" type="button" data-copy="#preview-command"><svg class="icon"><use href="#i-copy"/></svg>复制</button></div>
           <pre><code id="preview-command">npm run engine
 npm --prefix app run web</code></pre>
-          <p class="terminal-note">需要 Node 22.13+；Android 构建还需要 JDK 21 与 Android SDK。gradlew 没有可执行位时用 <code>sh gradlew</code>。</p>
+          <p class="terminal-note">需要 Node 22.13+；Android 构建需要 JDK 17/21 与 Android SDK。Windows 可直接运行 <code>scripts/release-android.ps1</code>。</p>
         </div>
       </div>
 
       <div class="docs">
-        <a class="doc-card" href="https://github.com/equb1/dsh-palm/blob/main/docs/REQUIREMENTS.md" target="_blank" rel="noreferrer"><span class="doc-label">需求</span><strong>REQUIREMENTS</strong><span>定位、能力矩阵、插件分层、里程碑与验收。</span></a>
-        <a class="doc-card" href="https://github.com/equb1/dsh-palm/blob/main/docs/TECHNICAL.md" target="_blank" rel="noreferrer"><span class="doc-label">技术</span><strong>TECHNICAL</strong><span>架构、协议、轻引擎、proot、路由、登录与构建。</span></a>
-        <a class="doc-card" href="https://github.com/equb1/dsh-palm/blob/main/docs/PITFALLS.md" target="_blank" rel="noreferrer"><span class="doc-label">踩坑</span><strong>PITFALLS</strong><span>现象 → 原因 → 处理 → 验证。</span></a>
-        <a class="doc-card" href="https://github.com/equb1/dsh-palm/blob/main/docs/AI-TASKS.md" target="_blank" rel="noreferrer"><span class="doc-label">任务</span><strong>AI-TASKS</strong><span>任务状态、工程债、分支与提交规则。</span></a>
-        <a class="doc-card" href="https://github.com/equb1/dsh-palm/blob/main/docs/RELEASE.md" target="_blank" rel="noreferrer"><span class="doc-label">发布</span><strong>RELEASE</strong><span>签名、首装、覆盖升级与回滚流程。</span></a>
+        <a class="doc-card" href="https://github.com/equb1/dsh-palm/blob/main/docs/REQUIREMENTS.md" target="_blank" rel="noreferrer"><span class="doc-label">需求</span><strong>REQUIREMENTS</strong><span>定位、能力矩阵、插件分层与验收标准。</span></a>
+        <a class="doc-card" href="https://github.com/equb1/dsh-palm/blob/main/docs/TECHNICAL.md" target="_blank" rel="noreferrer"><span class="doc-label">技术</span><strong>TECHNICAL</strong><span>守护进程、协议、本地运行环境、记忆与构建。</span></a>
+        <a class="doc-card" href="https://github.com/equb1/dsh-palm/blob/main/docs/SESSION-SYNC.md" target="_blank" rel="noreferrer"><span class="doc-label">同步</span><strong>SESSION-SYNC</strong><span>Vault 备份还原、多端接力与主机配对。</span></a>
+        <a class="doc-card" href="https://github.com/equb1/dsh-palm/blob/main/docs/PITFALLS.md" target="_blank" rel="noreferrer"><span class="doc-label">踩坑</span><strong>PITFALLS</strong><span>真机排错记录：现象 → 根因 → 修复 → 验证。</span></a>
+        <a class="doc-card" href="https://github.com/equb1/dsh-palm/blob/main/docs/RELEASE.md" target="_blank" rel="noreferrer"><span class="doc-label">发布</span><strong>RELEASE</strong><span>APK 签名、无损压缩、OTA 热更新与回滚。</span></a>
       </div>
     </section>
 
     <section class="section" id="limits">
       <div class="section-head">
-        <p class="kicker">边界</p>
-        <h2>先说清楚不做什么</h2>
-        <p>锦囊是正在迭代的 Android 宿主。下面这些边界比宣传语更重要。</p>
+        <p class="kicker">已知边界</p>
+        <h2>坦诚说明当前限制</h2>
+        <p>Crabstack 仍在持续高速迭代，以下是目前需要了解的真实边界。</p>
       </div>
 
       <div class="limit-grid">
-        <div class="limit-card"><span class="limit-icon"><svg class="icon"><use href="#i-phone"/></svg></span><h3>Android 优先</h3><p>当前聚焦 Android arm64；iOS 尚未支持。</p></div>
-        <div class="limit-card"><span class="limit-icon"><svg class="icon"><use href="#i-terminal"/></svg></span><h3>完整引擎有成本</h3><p>proot 冷启动约 14 秒、常驻内存较高，空闲会回收；它不是默认路径。</p></div>
-        <div class="limit-card"><span class="limit-icon"><svg class="icon"><use href="#i-wifi"/></svg></span><h3>局域网还未加密</h3><p>LAN 发现与重连已可用；端到端加密、relay / WebRTC 仍在路线图。</p></div>
-        <div class="limit-card"><span class="limit-icon"><svg class="icon"><use href="#i-doc"/></svg></span><h3>文档能力有边界</h3><p>PDF 解析与生成暂缓；旧 .doc / .ppt、render / recalc 需要桌面端或后续能力。</p></div>
-        <div class="limit-card"><span class="limit-icon"><svg class="icon"><use href="#i-puzzle"/></svg></span><h3>插件不是全量可跑</h3><p>兼容矩阵给出运行方式；L1 未完成、L2 无独立运行时、L4 依赖电脑。</p></div>
-        <div class="limit-card"><span class="limit-icon"><svg class="icon"><use href="#i-alert"/></svg></span><h3>非官方项目</h3><p>与 DeepSeek 无隶属关系；DeepSeek Harness 及相关名称归其权利人所有。</p></div>
+        <div class="limit-card"><span class="limit-icon"><svg class="icon"><use href="#i-phone"/></svg></span><h3>Android arm64 优先</h3><p>当前聚焦主流 Android arm64 机型，iOS 版本尚未支持。</p></div>
+        <div class="limit-card"><span class="limit-icon"><svg class="icon"><use href="#i-terminal"/></svg></span><h3>本地运行环境按需解压</h3><p>首次执行 Python / Linux 重任务时需解压运行时约 15–25 秒，后续打开即用且空闲自动回收。</p></div>
+        <div class="limit-card"><span class="limit-icon"><svg class="icon"><use href="#i-wifi"/></svg></span><h3>局域网直连为主</h3><p>电脑宿主目前聚焦同 Wi-Fi 局域网自动发现与重连，跨网端到端中继仍在规划中。</p></div>
+        <div class="limit-card"><span class="limit-icon"><svg class="icon"><use href="#i-key"/></svg></span><h3>模型请求需联网</h3><p>手机本地运行的是 Agent 宿主、工作区与离线语音，大模型推理仍由你配置的模型提供方处理。</p></div>
+        <div class="limit-card"><span class="limit-icon"><svg class="icon"><use href="#i-shield"/></svg></span><h3>系统省电保活差异</h3><p>虽已内置独立守护进程与前台服务，部分厂商极端省电策略仍建议在 App 保活指引中放行。</p></div>
+        <div class="limit-card"><span class="limit-icon"><svg class="icon"><use href="#i-alert"/></svg></span><h3>社区非官方项目</h3><p>与 DeepSeek 官方无隶属关系；DeepSeek Harness 及相关名称归其权利人所有。</p></div>
       </div>
     </section>
 
@@ -521,7 +545,7 @@ npm --prefix app run web</code></pre>
       <div class="star-copy">
         <p class="kicker">开源 · AGPL-3.0</p>
         <h2>省下开电脑的那一步，<br class="br-mobile">顺手点亮一颗 Star。</h2>
-        <p>锦囊完全开源、可自建。Star 不会解锁功能，但会让下一个版本来得更快一点。</p>
+        <p>Crabstack 完全开源、可自建、无广告无云端锁死。你的 Star 会让下一个版本来得更快一点。</p>
       </div>
       <div class="star-panel">
         <svg class="star-mark" aria-hidden="true"><use href="#i-star"/></svg>
@@ -536,7 +560,7 @@ npm --prefix app run web</code></pre>
     <div class="footer-main">
       <div class="footer-brand">
         <img src="assets/icon-192.png" alt="" width="38" height="38">
-        <div><strong>锦囊 · dsh-palm</strong><span>把 DeepSeek Harness 装进口袋</span></div>
+        <div><strong>Crabstack · dsh-palm</strong><span>把 AI 工作台装进口袋</span></div>
       </div>
       <p class="footer-links">
         <a href="https://github.com/equb1/dsh-palm" target="_blank" rel="noreferrer">GitHub</a>
@@ -545,7 +569,7 @@ npm --prefix app run web</code></pre>
         <a href="https://github.com/equb1/dsh-palm/blob/main/LICENSE" target="_blank" rel="noreferrer">AGPL-3.0</a>
       </p>
     </div>
-    <p class="footer-disclaimer">非官方项目，与 DeepSeek 无隶属关系。页面不加载第三方静态资源；Stars 数量来自 GitHub API，请求失败时静默回退。</p>
+    <p class="footer-disclaimer">非官方社区项目，与 DeepSeek 无隶属关系。页面不加载第三方静态资源；Stars 数量来自 GitHub API，请求失败时静默回退。</p>
   </footer>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
