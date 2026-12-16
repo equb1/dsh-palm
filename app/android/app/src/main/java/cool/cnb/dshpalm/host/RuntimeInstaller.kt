@@ -38,9 +38,10 @@ object RuntimeInstaller {
     private const val PYTHON_LAYER_VERSION = "py312-office-2026-11-04"
 
     private const val MARKER = ".installed"
+    private const val LIGHT_BASE_MARKER = ".light-base-installed"
     // 改过 payload / 基础层就换版本号，手机上的旧镜像会自动重装
-    // dsh0.2.2rc5：同步升级至官方 @deepseek-ai/dsh@0.2.2-rc.5
-    private const val VERSION = "ubuntu-24.04.5-node24.22.1-dsh0.2.2rc5+frontend+bridge+py1-pruned2"
+    // dedup3：无损符号链接去重 67 份嵌套 zod@4.6.6 + opt/node 前置支持守护进程轻量按需解压
+    private const val VERSION = "ubuntu-24.04.5-node24.22.1-dsh0.2.2rc5+frontend+bridge+py1-dedup3"
 
     /** 当前 APK 内置 payload.bin 里的 @deepseek-ai/dsh 版本 */
     const val BUNDLED_DSH_VERSION = "0.2.2-rc.5"
@@ -97,6 +98,28 @@ object RuntimeInstaller {
         "opt/dsh/node_modules/node-pty/prebuilds/linux-arm64/pty.node",
         "opt/dsh/node_modules/@deepseek-ai/node-addon-system-linux-arm64/bin/glibc/system.node",
     )
+
+    private val LIGHT_BASE_REQUIRED_FILES = listOf(
+        "bin/sh",
+        "opt/node/bin/node",
+    )
+
+    /** 返回轻量底座（守护进程所需）缺失的必需文件；空 = 完整 */
+    fun verifyLightBase(context: Context): List<String> {
+        val rootfs = paths(context).rootfs
+        if (!rootfs.exists()) return listOf("<rootfs 不存在>")
+        return LIGHT_BASE_REQUIRED_FILES.filter { rel -> !File(rootfs, rel).exists() }
+    }
+
+    /** 独立守护进程所需轻量底座（rootfs + opt/node）是否已就绪 */
+    fun lightBaseInstalled(context: Context): Boolean {
+        if (installed(context)) return true
+        val marker = File(context.filesDir, "runtime/$LIGHT_BASE_MARKER")
+        if (!marker.exists()) return false
+        val versionOk = runCatching { marker.readText().trim() == VERSION }.getOrDefault(false)
+        if (!versionOk) return false
+        return verifyLightBase(context).isEmpty()
+    }
 
     /** 返回缺失的必需文件（相对 rootfs）；空 = 完整 */
     fun verifyRuntime(context: Context): List<String> {
@@ -214,24 +237,153 @@ object RuntimeInstaller {
         }
         val paths = paths(context)
         val marker = File(context.filesDir, "runtime/$MARKER")
+        val lightMarker = File(context.filesDir, "runtime/$LIGHT_BASE_MARKER")
         val rootfs = paths.rootfs
-        val version = runCatching { marker.readText().trim() }.getOrDefault("")
-        if (version == VERSION && rootfs.exists() && verifyRuntime(context).isEmpty()) return@withLock 0L
-        if (!rootfs.exists() && !marker.exists()) return@withLock 0L
+        val fullVersion = runCatching { marker.readText().trim() }.getOrDefault("")
+        val lightVersion = runCatching { lightMarker.readText().trim() }.getOrDefault("")
+        if (fullVersion == VERSION && rootfs.exists() && verifyRuntime(context).isEmpty()) return@withLock 0L
+        if (lightVersion == VERSION && rootfs.exists() && verifyLightBase(context).isEmpty()) return@withLock 0L
+        if (!rootfs.exists() && !marker.exists() && !lightMarker.exists()) return@withLock 0L
         val freed = runCatching {
             rootfs.walkTopDown().filter { it.isFile }.sumOf { it.length() }
         }.getOrDefault(0L)
         val deleted = runCatching { rootfs.deleteRecursively() }.getOrDefault(false)
         runCatching { marker.delete() }
+        runCatching { lightMarker.delete() }
         // 裁剪标记也跟着旧镜像一起删，否则下次解压会跳过裁剪
         File(context.filesDir, "runtime").listFiles()?.forEach { entry ->
             if (entry.name.startsWith(".pruned-")) runCatching { entry.delete() }
         }
         log(
-            "[runtime] 旧运行时清理：version=${version.ifBlank { "none" }} rootfs=${if (deleted) "deleted" else "failed"} " +
+            "[runtime] 旧运行时清理：version=${fullVersion.ifBlank { lightVersion }.ifBlank { "none" }} rootfs=${if (deleted) "deleted" else "failed"} " +
                 "freed=${freed / (1024 * 1024)}MB"
         )
         if (deleted) freed else 0L
+    }
+
+    /**
+     * 轻量按需解压：仅为独立后台守护进程解压 Ubuntu 基础层 + `/opt/node`（约 218 MB，耗时 < 4s），
+     * 跳过约 350 MB 的 `/opt/dsh/node_modules` 与 Python 层，直到真正执行本地 Linux/Python 任务时再按需叠加。
+     */
+    fun installLightBase(
+        context: Context,
+        log: (String) -> Unit,
+    ): Boolean = withLock {
+        val paths = paths(context)
+        val runtimeDir = File(context.filesDir, "runtime")
+        if (lightBaseInstalled(context)) return@withLock true
+
+        val needBytes = 320L * 1024 * 1024
+        val freeBytes = runCatching {
+            android.os.StatFs(context.filesDir.absolutePath).availableBytes
+        }.getOrDefault(Long.MAX_VALUE)
+        if (freeBytes < needBytes) {
+            log(
+                "[runtime] 存储不足：轻量底座需约 ${needBytes / (1024 * 1024)}MB，可用 ${freeBytes / (1024 * 1024)}MB"
+            )
+            return@withLock false
+        }
+
+        if (paths.rootfs.exists()) paths.rootfs.deleteRecursively()
+        runCatching { File(runtimeDir, MARKER).delete() }
+        runCatching { File(runtimeDir, LIGHT_BASE_MARKER).delete() }
+        runtimeDir.mkdirs()
+
+        try {
+            val started = System.currentTimeMillis()
+            log("[runtime] 轻量底座解压中（rootfs + node）…")
+            val rootfsCount = extractAsset(context, ASSET, paths.rootfs, "准备基础环境（1/2）", 0, 50, log) { _, _ -> }
+            val nodeCount = extractAsset(
+                context = context,
+                asset = PAYLOAD_ASSET,
+                dest = paths.rootfs,
+                label = "准备基础环境（2/2）",
+                fromPct = 50,
+                toPct = 95,
+                log = log,
+                includePrefix = "opt/node",
+                stopAfterPrefix = true,
+            ) { _, _ -> }
+            chmodTree(File(paths.rootfs, "opt/node"), log)
+            if (!File(paths.rootfs, "bin/sh").exists() || !File(paths.rootfs, "opt/node/bin/node").exists()) {
+                log("[runtime] 失败：轻量底座缺少 /bin/sh 或 /opt/node/bin/node")
+                return@withLock false
+            }
+            listOf("dev", "proc", "sys", "tmp", "root", "home", "run", "bridge", "root/work", "opt/dsh/bridge", "opt/dsh/patch").forEach { name ->
+                File(paths.rootfs, name).mkdirs()
+            }
+            fixRuntimeLinks(paths.rootfs, log)
+            installLibs(context, paths, log)
+            ensureLayout(context, log)
+            File(runtimeDir, LIGHT_BASE_MARKER).writeText(VERSION)
+            log(
+                "[runtime] 轻量底座就绪（rootfs=$rootfsCount, node=$nodeCount, 耗时 ${(System.currentTimeMillis() - started) / 1000}s）"
+            )
+            true
+        } catch (t: Throwable) {
+            log("[runtime] 轻量底座解压异常: " + (t.message ?: t.toString()))
+            false
+        }
+    }
+
+    /**
+     * 清理本地运行环境重型缓存（dsh/node_modules + Python 3.12 + 覆盖层），保留轻量底座、
+     * 后台守护进程、工作区文件与个人长期记忆；下次需要执行 Python / Linux 时自动按需重新解压。
+     */
+    fun clearFullRuntimeCache(context: Context, log: (String) -> Unit = {}): Long = withLock {
+        val status = HostRuntime.status()
+        if (status.engine != "stopped" || status.bridge != "stopped") {
+            log("[runtime] 清理缓存跳过：本地运行环境正在运行，请先停止任务")
+            return@withLock -1L
+        }
+        val paths = paths(context)
+        val runtimeDir = File(context.filesDir, "runtime")
+        val rootfs = paths.rootfs
+        val targets = listOf(
+            File(rootfs, "opt/dsh/node_modules"),
+            File(rootfs, "usr/lib/python3"),
+            File(rootfs, "usr/lib/python3.12"),
+            File(rootfs, "usr/local/lib/python3.12"),
+            File(rootfs, "usr/bin/python3"),
+            File(rootfs, "usr/bin/python3.12"),
+            File(context.filesDir, OVERRIDE_DIR),
+        )
+        var freed = 0L
+        for (target in targets) {
+            if (!target.exists()) continue
+            freed += runCatching {
+                if (target.isFile) target.length()
+                else target.walkTopDown().filter { it.isFile && !java.nio.file.Files.isSymbolicLink(it.toPath()) }.sumOf { it.length() }
+            }.getOrDefault(0L)
+            runCatching { target.deleteRecursively() }
+        }
+        runCatching { File(runtimeDir, MARKER).delete() }
+        runtimeDir.listFiles()?.forEach { entry ->
+            if (entry.name.startsWith(".pruned-")) runCatching { entry.delete() }
+        }
+        log("[runtime] 已清理本地运行环境重型缓存，释放 ${freed / (1024 * 1024)}MB（工作区与会话完好）")
+        freed
+    }
+
+    /** 统计当前本地运行环境重型缓存与整体运行时占用字节（只读） */
+    fun runtimeDiskUsageBytes(context: Context): Pair<Long, Long> {
+        val rootfs = paths(context).rootfs
+        if (!rootfs.exists()) return Pair(0L, 0L)
+        fun dirBytes(f: File): Long = runCatching {
+            if (!f.exists()) 0L
+            else if (f.isFile) f.length()
+            else f.walkTopDown()
+                .filter { it.isFile && !java.nio.file.Files.isSymbolicLink(it.toPath()) }
+                .sumOf { it.length() }
+        }.getOrDefault(0L)
+        val total = dirBytes(rootfs) + dirBytes(File(context.filesDir, OVERRIDE_DIR))
+        val reclaimable =
+            dirBytes(File(rootfs, "opt/dsh/node_modules")) +
+                dirBytes(File(rootfs, "usr/lib/python3")) +
+                dirBytes(File(rootfs, "usr/lib/python3.12")) +
+                dirBytes(File(rootfs, "usr/local/lib/python3.12")) +
+                dirBytes(File(context.filesDir, OVERRIDE_DIR))
+        return Pair(total, reclaimable)
     }
 
     /**
@@ -259,26 +411,47 @@ object RuntimeInstaller {
             return@withLock false
         }
 
-        if (paths.rootfs.exists()) paths.rootfs.deleteRecursively()
+        val hasLightBase = lightBaseInstalled(context)
+        if (!hasLightBase && paths.rootfs.exists()) {
+            paths.rootfs.deleteRecursively()
+        }
         runtimeDir.mkdirs()
         progress("解压运行时", 1)
 
         // 用自研解压器：系统 tar 遇到硬链接失败会中止，而且私有目录里根本建不了硬链接
         try {
-            log("[runtime] 解压镜像（首次启动）…")
             val started = System.currentTimeMillis()
-            // 两层分开报进度：基础层 0–16%，载荷 16–95%（按体积近似）
-            val count = extractAsset(context, ASSET, paths.rootfs, "解压运行时（1/2）", 0, 16, log, progress)
-            log("[runtime] 基础层解压完成：$count 个条目，耗时 ${(System.currentTimeMillis() - started) / 1000}s")
+            if (hasLightBase) {
+                // 轻量底座已就位（含 rootfs + opt/node）：原地叠加 opt/dsh，绝不删除 rootfs 影响运行中的守护进程
+                log("[runtime] 检测到轻量底座已就绪，按需叠加本地工具层…")
+                val dshCount = extractAsset(
+                    context = context,
+                    asset = PAYLOAD_ASSET,
+                    dest = paths.rootfs,
+                    label = "准备本地运行环境",
+                    fromPct = 5,
+                    toPct = 95,
+                    log = log,
+                    excludePrefix = "opt/node",
+                    progress = progress,
+                )
+                log("[runtime] 本地工具层叠加完成：$dshCount 个条目，耗时 ${(System.currentTimeMillis() - started) / 1000}s")
+                chmodTree(File(paths.rootfs, "opt/dsh"), log)
+            } else {
+                log("[runtime] 解压镜像（首次启动）…")
+                // 两层分开报进度：基础层 0–16%，载荷 16–95%（按体积近似）
+                val count = extractAsset(context, ASSET, paths.rootfs, "解压运行时（1/2）", 0, 16, log, progress = progress)
+                log("[runtime] 基础层解压完成：$count 个条目，耗时 ${(System.currentTimeMillis() - started) / 1000}s")
 
-            // 第二层：node + dsh（体积大，单独打包，叠加到同一个 rootfs）
-            val payloadStarted = System.currentTimeMillis()
-            val payloadCount = extractAsset(context, PAYLOAD_ASSET, paths.rootfs, "解压运行时（2/2）", 16, 95, log, progress)
-            log("[runtime] 载荷解压完成：$payloadCount 个条目，耗时 ${(System.currentTimeMillis() - payloadStarted) / 1000}s")
+                // 第二层：node + dsh（体积大，单独打包，叠加到同一个 rootfs）
+                val payloadStarted = System.currentTimeMillis()
+                val payloadCount = extractAsset(context, PAYLOAD_ASSET, paths.rootfs, "解压运行时（2/2）", 16, 95, log, progress = progress)
+                log("[runtime] 载荷解压完成：$payloadCount 个条目，耗时 ${(System.currentTimeMillis() - payloadStarted) / 1000}s")
 
-            // Windows 上打的包权限是 0644，node 二进制在 proot 里会被判成"不可执行"。
-            // 给 /opt 树补执行位（只对文件，不碰目录）。
-            chmodTree(File(paths.rootfs, "opt"), log)
+                // Windows 上打的包权限是 0644，node 二进制在 proot 里会被判成"不可执行"。
+                // 给 /opt 树补执行位（只对文件，不碰目录）。
+                chmodTree(File(paths.rootfs, "opt"), log)
+            }
             val nodeBin = File(paths.rootfs, "opt/node/bin/node")
             log("[runtime] node 可执行: " + nodeBin.canExecute())
 
@@ -302,6 +475,7 @@ object RuntimeInstaller {
             if (optionalMissing.isNotEmpty()) {
                 log("[runtime] 提示：可选原生模块缺失（终端/图片相关）-> " + optionalMissing.joinToString(", "))
             }
+            File(runtimeDir, LIGHT_BASE_MARKER).writeText(VERSION)
             File(runtimeDir, MARKER).writeText(VERSION)
             // 到 95 就交棒：接下来是起引擎（96–99），别让进度条先到 100 再回退
             progress("运行时就绪", 95)
@@ -533,6 +707,9 @@ object RuntimeInstaller {
         fromPct: Int,
         toPct: Int,
         log: (String) -> Unit,
+        includePrefix: String? = null,
+        excludePrefix: String? = null,
+        stopAfterPrefix: Boolean = false,
         progress: (String, Int) -> Unit,
     ): Int {
         context.assets.open(asset).use { input ->
@@ -548,7 +725,14 @@ object RuntimeInstaller {
                     progress(label, last)
                 }
             }
-            return TarExtractor.extract(counting, dest, log)
+            return TarExtractor.extract(
+                raw = counting,
+                dest = dest,
+                includePrefix = includePrefix,
+                excludePrefix = excludePrefix,
+                stopAfterPrefix = stopAfterPrefix,
+                log = log,
+            )
         }
     }
 
@@ -847,7 +1031,7 @@ object RuntimeInstaller {
      * 首装尚未解压时立即返回 false，不阻塞首屏冷启动。
      */
     fun prepareLightQuick(context: Context, log: (String) -> Unit = {}): Boolean = withLock {
-        if (!installed(context)) return@withLock false
+        if (!lightBaseInstalled(context)) return@withLock false
         installLibs(context, paths(context), log)
         if (!ensureExecutable(context)) return@withLock false
         if (!ensureLayout(context, log)) return@withLock false

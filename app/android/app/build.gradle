@@ -104,8 +104,8 @@ android {
         applicationId 'cool.cnb.dshpalm'
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode envVersionCode ? envVersionCode.toInteger() : 56
-        versionName envVersionName ?: "0.2.36"
+        versionCode envVersionCode ? envVersionCode.toInteger() : 57
+        versionName envVersionName ?: "0.2.37"
 
         ndk {
             // 内置本地 Linux/Node/Python 运行时仅面向 arm64-v8a，过滤掉 x86/x86_64/armeabi-v7a 死架构可无损减重 ~62MB

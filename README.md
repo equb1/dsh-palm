@@ -213,7 +213,7 @@ cd app/android && sh gradlew :app:assembleRelease
 Windows PowerShell 可直接执行一键发布脚本（自动清缓存、重打守护进程与桥、自检运行时并签名输出）：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts/release-android.ps1 -VersionName 0.2.36 -VersionCode 56
+powershell -ExecutionPolicy Bypass -File scripts/release-android.ps1 -VersionName 0.2.37 -VersionCode 57
 ```
 
 只想在浏览器预览 UI 时，可用 mock 引擎快速启动：

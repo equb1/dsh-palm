@@ -105,6 +105,13 @@ interface HostNativeModule {
   ): Promise<{ ok: boolean; version?: string; error?: string }>;
   rollbackDshRuntimeOverride?(): Promise<boolean>;
   readCachedPluginCatalog?(): Promise<string | null>;
+  getRuntimeStorageStats?(): Promise<{
+    totalBytes: number;
+    reclaimableBytes: number;
+    fullInstalled: boolean;
+    lightBaseInstalled: boolean;
+  } | null>;
+  clearFullRuntimeCache?(): Promise<{ ok: boolean; freedBytes: number; message?: string }>;
   getBackgroundHealth?(): Promise<BackgroundHealthSnapshot | null>;
   openNotificationSettings?(): Promise<boolean>;
   openOemBackgroundSettings?(): Promise<boolean>;
@@ -705,6 +712,37 @@ export async function readCachedPluginCatalog(): Promise<string | null> {
     return await native.readCachedPluginCatalog();
   } catch {
     return null;
+  }
+}
+
+export interface RuntimeStorageStats {
+  totalBytes: number;
+  reclaimableBytes: number;
+  fullInstalled: boolean;
+  lightBaseInstalled: boolean;
+}
+
+export async function getRuntimeStorageStats(): Promise<RuntimeStorageStats | null> {
+  if (!native?.getRuntimeStorageStats) return null;
+  try {
+    return await native.getRuntimeStorageStats();
+  } catch {
+    return null;
+  }
+}
+
+export async function clearFullRuntimeCache(): Promise<{
+  ok: boolean;
+  freedBytes: number;
+  message?: string;
+}> {
+  if (!native?.clearFullRuntimeCache) {
+    return { ok: false, freedBytes: 0, message: '当前安装包版本不支持一键清理本地运行环境缓存' };
+  }
+  try {
+    return await native.clearFullRuntimeCache();
+  } catch (err) {
+    return { ok: false, freedBytes: 0, message: err instanceof Error ? err.message : String(err) };
   }
 }
 

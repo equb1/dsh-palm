@@ -385,6 +385,25 @@ export async function readCachedPluginCatalog(): Promise<string | null> {
   return null;
 }
 
+export interface RuntimeStorageStats {
+  totalBytes: number;
+  reclaimableBytes: number;
+  fullInstalled: boolean;
+  lightBaseInstalled: boolean;
+}
+
+export async function getRuntimeStorageStats(): Promise<RuntimeStorageStats | null> {
+  return null;
+}
+
+export async function clearFullRuntimeCache(): Promise<{
+  ok: boolean;
+  freedBytes: number;
+  message?: string;
+}> {
+  return { ok: false, freedBytes: 0, message: '当前环境不支持清理本地运行环境缓存' };
+}
+
 export function onDshUpdateProgress(_listener: (event: DshUpdateProgress) => void): () => void {
   return () => undefined;
 }

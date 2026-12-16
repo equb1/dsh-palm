@@ -197,7 +197,7 @@ cd app/android && sh gradlew :app:assembleRelease
 On Windows PowerShell, run the release script directly:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts/release-android.ps1 -VersionName 0.2.36 -VersionCode 56
+powershell -ExecutionPolicy Bypass -File scripts/release-android.ps1 -VersionName 0.2.37 -VersionCode 57
 ```
 
 To preview the UI in a browser with the mock engine:

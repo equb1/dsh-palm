@@ -2194,6 +2194,56 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
         }.start()
     }
 
+    @ReactMethod
+    fun getRuntimeStorageStats(promise: Promise) {
+        Thread {
+            try {
+                val appCtx = ctx.applicationContext
+                val (total, reclaimable) = RuntimeInstaller.runtimeDiskUsageBytes(appCtx)
+                val map = Arguments.createMap().apply {
+                    putDouble("totalBytes", total.toDouble())
+                    putDouble("reclaimableBytes", reclaimable.toDouble())
+                    putBoolean("fullInstalled", RuntimeInstaller.installed(appCtx))
+                    putBoolean("lightBaseInstalled", RuntimeInstaller.lightBaseInstalled(appCtx))
+                }
+                promise.resolve(map)
+            } catch (t: Throwable) {
+                promise.resolve(null)
+            }
+        }.start()
+    }
+
+    @ReactMethod
+    fun clearFullRuntimeCache(promise: Promise) {
+        Thread {
+            try {
+                val appCtx = ctx.applicationContext
+                val freed = RuntimeInstaller.clearFullRuntimeCache(appCtx) { line ->
+                    HostRuntime.note(line)
+                }
+                val map = Arguments.createMap().apply {
+                    if (freed < 0L) {
+                        putBoolean("ok", false)
+                        putDouble("freedBytes", 0.0)
+                        putString("message", "本地运行环境正在运行中，请先等待任务完成或停止后再清理。")
+                    } else {
+                        putBoolean("ok", true)
+                        putDouble("freedBytes", freed.toDouble())
+                        putString("message", if (freed > 0L) "已释放 ${freed / (1024 * 1024)} MB 本地运行环境缓存" else "当前没有可释放的重型运行缓存")
+                    }
+                }
+                promise.resolve(map)
+            } catch (t: Throwable) {
+                val map = Arguments.createMap().apply {
+                    putBoolean("ok", false)
+                    putDouble("freedBytes", 0.0)
+                    putString("message", t.message ?: t.toString())
+                }
+                promise.resolve(map)
+            }
+        }.start()
+    }
+
     private fun toMap(s: HostRuntime.Status): WritableMap = Arguments.createMap().apply {
         putString("engine", s.engine)
         putString("bridge", s.bridge)

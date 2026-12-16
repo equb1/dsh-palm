@@ -20,10 +20,23 @@ object TarExtractor {
 
     private const val BLOCK = 512
 
-    fun extract(raw: InputStream, dest: File, log: (String) -> Unit): Int {
+    fun extract(raw: InputStream, dest: File, log: (String) -> Unit): Int =
+        extract(raw, dest, null, null, false, log)
+
+    fun extract(
+        raw: InputStream,
+        dest: File,
+        includePrefix: String? = null,
+        excludePrefix: String? = null,
+        stopAfterPrefix: Boolean = false,
+        log: (String) -> Unit,
+    ): Int {
         dest.mkdirs()
         var count = 0
         var longName: String? = null
+        var sawIncludeMatch = false
+        val normInclude = includePrefix?.removePrefix("./")?.trimEnd('/')?.takeIf { it.isNotEmpty() }
+        val normExclude = excludePrefix?.removePrefix("./")?.trimEnd('/')?.takeIf { it.isNotEmpty() }
         val input: InputStream = when {
             raw is GZIPInputStream -> raw
             else -> {
@@ -82,6 +95,31 @@ object TarExtractor {
                     continue
                 }
 
+                val normPath = name.removePrefix("./").trimEnd('/')
+                if (normInclude != null) {
+                    val matched = normPath == normInclude || normPath.startsWith("$normInclude/")
+                    val isAncestor = normPath.isNotEmpty() && normInclude.startsWith("$normPath/")
+                    if (matched) {
+                        sawIncludeMatch = true
+                    } else if (isAncestor) {
+                        if (size > 0L) skip(stream, size)
+                        skipPadding(stream, size)
+                        continue
+                    } else {
+                        if (stopAfterPrefix && sawIncludeMatch) {
+                            break
+                        }
+                        if (size > 0L) skip(stream, size)
+                        skipPadding(stream, size)
+                        continue
+                    }
+                }
+                if (normExclude != null && (normPath == normExclude || normPath.startsWith("$normExclude/"))) {
+                    if (size > 0L) skip(stream, size)
+                    skipPadding(stream, size)
+                    continue
+                }
+
                 val target = File(dest, name)
                 // 防目录穿越
                 if (!target.canonicalPath.startsWith(dest.canonicalPath)) {
@@ -97,7 +135,14 @@ object TarExtractor {
                     }
                     '2' -> {
                         target.parentFile?.mkdirs()
-                        runCatching { target.delete() }
+                        runCatching {
+                            val path = target.toPath()
+                            if (java.nio.file.Files.isSymbolicLink(path) || target.isFile) {
+                                target.delete()
+                            } else if (target.isDirectory) {
+                                target.deleteRecursively()
+                            }
+                        }
                         runCatching { java.nio.file.Files.createSymbolicLink(target.toPath(), File(linkName).toPath()) }
                         skipPadding(stream, size)
                     }

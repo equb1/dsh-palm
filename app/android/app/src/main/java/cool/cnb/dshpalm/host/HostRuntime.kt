@@ -260,9 +260,9 @@ object HostRuntime {
         val appCtx = context.applicationContext
         Thread({
             try {
-                log("[light-daemon] 首装后台静默准备 Node 运行时…")
+                log("[light-daemon] 首装后台静默准备轻量 Node 底座（跳过重型 dsh/Python 层）…")
                 val ok = RuntimeInstaller.withLock {
-                    val installed = RuntimeInstaller.install(appCtx, { log(it) })
+                    val installed = RuntimeInstaller.installLightBase(appCtx) { log(it) }
                     if (!installed) return@withLock false
                     val p = RuntimeInstaller.paths(appCtx)
                     RuntimeInstaller.ensureExecutable(appCtx) &&
@@ -272,7 +272,6 @@ object HostRuntime {
                 }
                 if (ok) {
                     RuntimeInstaller.ensureShims(appCtx) { log(it) }
-                    RuntimeInstaller.pruneRuntime(appCtx) { log(it) }
                     ensureLightSupervisor(appCtx, ensureLightSecret(appCtx))
                 }
             } catch (t: Throwable) {

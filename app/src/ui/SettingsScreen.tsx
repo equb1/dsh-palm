@@ -19,7 +19,9 @@ import { BottomSheet, BrandIcon } from './components';
 import { SmoothKeyboardAvoid } from './SmoothKeyboardAvoid';
 import { radius, space, THEME_LABELS, topInset, useTheme, useThemedStyles, type Theme } from './theme';
 import {
+  clearFullRuntimeCache,
   getFloatingPetStatus,
+  getRuntimeStorageStats,
   hostAvailable,
   hostBackgroundHealth,
   hostBatteryWhitelisted,
@@ -34,7 +36,9 @@ import {
   requestPinWidget,
   setFloatingPetEnabled,
   systemEntryStatus,
+  type RuntimeStorageStats,
 } from '../lib/host';
+import { confirmAppDialog, showToast } from '../lib/uiDialog';
 import {
   buildBackgroundHealthSummary,
   type BackgroundHealthSnapshot,
@@ -190,8 +194,44 @@ export function SettingsScreen(): React.ReactElement {
             : '加载中'
           : '未加载（按需）';
 
+  const [runtimeStorage, setRuntimeStorage] = React.useState<RuntimeStorageStats | null>(null);
+  const [clearingCache, setClearingCache] = React.useState(false);
+
+  const refreshRuntimeStorage = React.useCallback(async () => {
+    if (!hostAvailable) return;
+    const stats = await getRuntimeStorageStats().catch(() => null);
+    if (stats) setRuntimeStorage(stats);
+  }, []);
+
+  const handleClearRuntimeCache = React.useCallback(() => {
+    if (clearingCache) return;
+    const reclaimMb = Math.round((runtimeStorage?.reclaimableBytes ?? 0) / (1024 * 1024));
+    void confirmAppDialog({
+      title: '清理本地运行环境缓存',
+      message:
+        reclaimMb > 0
+          ? `将清理可按需重新解压的本地工具与 Python 缓存（约 ${reclaimMb} MB），保留全部会话、工作区文件与个人长期记忆，且不影响日常对话。确认继续？`
+          : '将检查并清理可按需重新解压的本地运行环境缓存，保留全部会话、工作区文件与个人长期记忆。确认继续？',
+      confirmLabel: '清理释放',
+      cancelLabel: '取消',
+      destructive: true,
+    }).then((confirmed) => {
+      if (!confirmed) return;
+      setClearingCache(true);
+      void clearFullRuntimeCache()
+        .then((res) => {
+          showToast(res.message || (res.ok ? '已清理本地运行环境缓存' : '清理失败'), {
+            tone: res.ok ? 'success' : 'warn',
+          });
+          return refreshRuntimeStorage();
+        })
+        .finally(() => setClearingCache(false));
+    });
+  }, [clearingCache, refreshRuntimeStorage, runtimeStorage?.reclaimableBytes]);
+
   React.useEffect(() => {
     if (!hostAvailable) return;
+    void refreshRuntimeStorage();
     void hostBatteryWhitelisted().then(setBatteryOk);
     const appStateSub = AppState.addEventListener('change', (next) => {
       if (next === 'active') {
@@ -699,6 +739,27 @@ export function SettingsScreen(): React.ReactElement {
           tone: 'slate',
           onPress: () => pushRoute('host'),
         },
+        ...(hostAvailable
+          ? [
+              {
+                id: 'clear-runtime-cache',
+                title: '清理本地运行环境缓存',
+                value: clearingCache
+                  ? '清理中…'
+                  : runtimeStorage
+                    ? runtimeStorage.reclaimableBytes > 1024 * 1024
+                      ? `可释放 ${Math.round(runtimeStorage.reclaimableBytes / (1024 * 1024))} MB`
+                      : '已保持精简'
+                    : '按需释放',
+                icon: '清',
+                tone: 'blue' as const,
+                hint: runtimeStorage
+                  ? `当前运行环境共占 ${Math.round(runtimeStorage.totalBytes / (1024 * 1024))} MB；清理保留会话、工作区与个人记忆`
+                  : '释放 Python 与重型工具缓存，下次需要时自动重新解压',
+                onPress: handleClearRuntimeCache,
+              },
+            ]
+          : []),
         {
           id: 'plugins',
           title: '插件兼容库',
