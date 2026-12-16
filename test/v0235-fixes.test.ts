@@ -196,7 +196,7 @@ describe('Item 3, 5, 6, 7, 8: 路由/识图/导航/弹层/着色器回归守卫'
     assert.equal(dngRoute.target, 'full');
 
     const vision = selectVisionFiles(
-      [{ name: 'IMG_50MP.jpg', relPath: 'uploads/IMG_50MP.jpg', mime: 'image/jpeg', bytes: 12 * 1024 * 1024, kind: 'image' }],
+      [{ name: 'IMG_50MP.jpg', path: '/workspace/uploads/IMG_50MP.jpg', relPath: 'uploads/IMG_50MP.jpg', mime: 'image/jpeg', bytes: 12 * 1024 * 1024 }],
       true,
     );
     assert.equal(vision.accepted.length, 1);
