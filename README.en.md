@@ -4,8 +4,8 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="site/assets/crabstack-hero-en-dark.png">
-    <img src="site/assets/crabstack-hero-en-light.png" alt="Crabstack · dsh-palm — Your pocket AI workspace on Android" width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset="https://equb1.github.io/dsh-palm/assets/crabstack-hero-en-dark.png">
+    <img src="https://equb1.github.io/dsh-palm/assets/crabstack-hero-en-light.png" alt="Crabstack · dsh-palm — Your pocket AI workspace on Android" width="100%">
   </picture>
 </p>
 
@@ -46,8 +46,8 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="site/assets/crabstack-showcase-chat-dark.png">
-    <img src="site/assets/crabstack-showcase-chat-light.png" width="100%" alt="Crabstack screens: Seaside streaming chat with independent steer turns, compact MCP approval card, and image-thumbnail bubbles with in-app HTML viewer">
+    <source media="(prefers-color-scheme: dark)" srcset="https://equb1.github.io/dsh-palm/assets/crabstack-showcase-chat-dark.png">
+    <img src="https://equb1.github.io/dsh-palm/assets/crabstack-showcase-chat-light.png" width="100%" alt="Crabstack screens: Seaside streaming chat with independent steer turns, compact MCP approval card, and image-thumbnail bubbles with in-app HTML viewer">
   </picture>
 </p>
 
@@ -58,17 +58,17 @@
 <p align="center">Meet <b>Xiaoji</b> — the hermit crab living inside a blue toolbox — alongside Deepy and Whale Girl. They react in real time to thinking, tool calls, approvals and completion, and can follow you outside the app as a floating companion.</p>
 
 <p align="center">
-  <img src="site/assets/pets/preview/xiaoji-working.png" width="108" alt="Xiaoji working">
-  <img src="site/assets/pets/preview/xiaoji-thinking.png" width="108" alt="Xiaoji thinking">
-  <img src="site/assets/pets/preview/xiaoji-juggling.png" width="108" alt="Xiaoji celebrating">
-  <img src="site/assets/pets/preview/xiaoji-sleeping.png" width="108" alt="Xiaoji sleeping">
+  <img src="https://equb1.github.io/dsh-palm/assets/pets/preview/xiaoji-working.png" width="108" alt="Xiaoji working">
+  <img src="https://equb1.github.io/dsh-palm/assets/pets/preview/xiaoji-thinking.png" width="108" alt="Xiaoji thinking">
+  <img src="https://equb1.github.io/dsh-palm/assets/pets/preview/xiaoji-juggling.png" width="108" alt="Xiaoji celebrating">
+  <img src="https://equb1.github.io/dsh-palm/assets/pets/preview/xiaoji-sleeping.png" width="108" alt="Xiaoji sleeping">
 </p>
 
 <p align="center">
-  <img src="site/assets/pets/preview/deepy-working.png" width="96" alt="Deepy coding">
-  <img src="site/assets/pets/preview/deepy-thinking.png" width="96" alt="Deepy thinking">
-  <img src="site/assets/pets/preview/maid-working.png" width="96" alt="Whale girl coding">
-  <img src="site/assets/pets/preview/maid-attention.png" width="96" alt="Whale girl waiting for approval">
+  <img src="https://equb1.github.io/dsh-palm/assets/pets/preview/deepy-working.png" width="96" alt="Deepy coding">
+  <img src="https://equb1.github.io/dsh-palm/assets/pets/preview/deepy-thinking.png" width="96" alt="Deepy thinking">
+  <img src="https://equb1.github.io/dsh-palm/assets/pets/preview/maid-working.png" width="96" alt="Whale girl coding">
+  <img src="https://equb1.github.io/dsh-palm/assets/pets/preview/maid-attention.png" width="96" alt="Whale girl waiting for approval">
 </p>
 
 <br>
@@ -79,8 +79,8 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="site/assets/crabstack-showcase-memory-dark.png">
-    <img src="site/assets/crabstack-showcase-memory-light.png" width="100%" alt="Automatic per-session long-term memory, 360K rolling context compaction, remote MCP connectors and Personal Skills">
+    <source media="(prefers-color-scheme: dark)" srcset="https://equb1.github.io/dsh-palm/assets/crabstack-showcase-memory-dark.png">
+    <img src="https://equb1.github.io/dsh-palm/assets/crabstack-showcase-memory-light.png" width="100%" alt="Automatic per-session long-term memory, 360K rolling context compaction, remote MCP connectors and Personal Skills">
   </picture>
 </p>
 
@@ -92,8 +92,8 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="site/assets/crabstack-showcase-office-dark.png">
-    <img src="site/assets/crabstack-showcase-office-light.png" width="100%" alt="On-device Office &amp; HTML creation, on-demand Ubuntu/Python runtime, and offline voice ASR/TTS">
+    <source media="(prefers-color-scheme: dark)" srcset="https://equb1.github.io/dsh-palm/assets/crabstack-showcase-office-dark.png">
+    <img src="https://equb1.github.io/dsh-palm/assets/crabstack-showcase-office-light.png" width="100%" alt="On-device Office &amp; HTML creation, on-demand Ubuntu/Python runtime, and offline voice ASR/TTS">
   </picture>
 </p>
 
@@ -105,8 +105,8 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="site/assets/crabstack-showcase-hosts-dark.png">
-    <img src="site/assets/crabstack-showcase-hosts-light.png" width="100%" alt="Independent background daemon, LAN desktop host discovery, home-screen widget and Vault ZIP backup">
+    <source media="(prefers-color-scheme: dark)" srcset="https://equb1.github.io/dsh-palm/assets/crabstack-showcase-hosts-dark.png">
+    <img src="https://equb1.github.io/dsh-palm/assets/crabstack-showcase-hosts-light.png" width="100%" alt="Independent background daemon, LAN desktop host discovery, home-screen widget and Vault ZIP backup">
   </picture>
 </p>
 
@@ -150,7 +150,7 @@ Crabstack combines an AI chat workspace, automatic long-term memory, remote MCP 
 ## Architecture
 
 <p align="center">
-  <img src="site/assets/crabstack-flow.png" alt="Crabstack architecture: React Native app connecting to the independent background daemon, on-demand local Linux runtime, and remote MCP or LAN desktop hosts" width="960">
+  <img src="https://equb1.github.io/dsh-palm/assets/crabstack-flow.png" alt="Crabstack architecture: React Native app connecting to the independent background daemon, on-demand local Linux runtime, and remote MCP or LAN desktop hosts" width="960">
 </p>
 
 ```text

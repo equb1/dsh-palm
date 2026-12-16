@@ -4,8 +4,8 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="site/assets/crabstack-hero-zh-dark.png">
-    <img src="site/assets/crabstack-hero-zh-light.png" alt="Crabstack · dsh-palm — 把 AI 工作台装进口袋" width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset="https://equb1.github.io/dsh-palm/assets/crabstack-hero-zh-dark.png">
+    <img src="https://equb1.github.io/dsh-palm/assets/crabstack-hero-zh-light.png" alt="Crabstack · dsh-palm — 把 AI 工作台装进口袋" width="100%">
   </picture>
 </p>
 
@@ -46,8 +46,8 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="site/assets/crabstack-showcase-chat-dark.png">
-    <img src="site/assets/crabstack-showcase-chat-light.png" width="100%" alt="Crabstack 核心界面：碧海晴空对话与插话独立分段、精简 MCP 审批卡、图片缩略图气泡与 App 内 HTML 预览">
+    <source media="(prefers-color-scheme: dark)" srcset="https://equb1.github.io/dsh-palm/assets/crabstack-showcase-chat-dark.png">
+    <img src="https://equb1.github.io/dsh-palm/assets/crabstack-showcase-chat-light.png" width="100%" alt="Crabstack 核心界面：碧海晴空对话与插话独立分段、精简 MCP 审批卡、图片缩略图气泡与 App 内 HTML 预览">
   </picture>
 </p>
 
@@ -58,17 +58,17 @@
 <p align="center">蓝色工具箱里的寄居蟹「小寄寄」领衔登场，和 Deepy、鲸娘一起随思考、调用工具与等待确认实时联动；开启应用外悬浮球还会跟到桌面。</p>
 
 <p align="center">
-  <img src="site/assets/pets/preview/xiaoji-working.png" width="108" alt="小寄寄干活">
-  <img src="site/assets/pets/preview/xiaoji-thinking.png" width="108" alt="小寄寄思考">
-  <img src="site/assets/pets/preview/xiaoji-juggling.png" width="108" alt="小寄寄欢呼">
-  <img src="site/assets/pets/preview/xiaoji-sleeping.png" width="108" alt="小寄寄睡觉">
+  <img src="https://equb1.github.io/dsh-palm/assets/pets/preview/xiaoji-working.png" width="108" alt="小寄寄干活">
+  <img src="https://equb1.github.io/dsh-palm/assets/pets/preview/xiaoji-thinking.png" width="108" alt="小寄寄思考">
+  <img src="https://equb1.github.io/dsh-palm/assets/pets/preview/xiaoji-juggling.png" width="108" alt="小寄寄欢呼">
+  <img src="https://equb1.github.io/dsh-palm/assets/pets/preview/xiaoji-sleeping.png" width="108" alt="小寄寄睡觉">
 </p>
 
 <p align="center">
-  <img src="site/assets/pets/preview/deepy-working.png" width="96" alt="Deepy 敲代码">
-  <img src="site/assets/pets/preview/deepy-thinking.png" width="96" alt="Deepy 思考">
-  <img src="site/assets/pets/preview/maid-working.png" width="96" alt="鲸娘敲代码">
-  <img src="site/assets/pets/preview/maid-attention.png" width="96" alt="鲸娘等你确认">
+  <img src="https://equb1.github.io/dsh-palm/assets/pets/preview/deepy-working.png" width="96" alt="Deepy 敲代码">
+  <img src="https://equb1.github.io/dsh-palm/assets/pets/preview/deepy-thinking.png" width="96" alt="Deepy 思考">
+  <img src="https://equb1.github.io/dsh-palm/assets/pets/preview/maid-working.png" width="96" alt="鲸娘敲代码">
+  <img src="https://equb1.github.io/dsh-palm/assets/pets/preview/maid-attention.png" width="96" alt="鲸娘等你确认">
 </p>
 
 <br>
@@ -79,8 +79,8 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="site/assets/crabstack-showcase-memory-dark.png">
-    <img src="site/assets/crabstack-showcase-memory-light.png" width="100%" alt="个人长期记忆自动收集 MEMORY.md、单会话 360K 滚动压缩、MCP 远程连接器与个人技能">
+    <source media="(prefers-color-scheme: dark)" srcset="https://equb1.github.io/dsh-palm/assets/crabstack-showcase-memory-dark.png">
+    <img src="https://equb1.github.io/dsh-palm/assets/crabstack-showcase-memory-light.png" width="100%" alt="个人长期记忆自动收集 MEMORY.md、单会话 360K 滚动压缩、MCP 远程连接器与个人技能">
   </picture>
 </p>
 
@@ -92,8 +92,8 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="site/assets/crabstack-showcase-office-dark.png">
-    <img src="site/assets/crabstack-showcase-office-light.png" width="100%" alt="全格式文档交付、按需本地运行环境与全链路离线语音交互">
+    <source media="(prefers-color-scheme: dark)" srcset="https://equb1.github.io/dsh-palm/assets/crabstack-showcase-office-dark.png">
+    <img src="https://equb1.github.io/dsh-palm/assets/crabstack-showcase-office-light.png" width="100%" alt="全格式文档交付、按需本地运行环境与全链路离线语音交互">
   </picture>
 </p>
 
@@ -105,8 +105,8 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="site/assets/crabstack-showcase-hosts-dark.png">
-    <img src="site/assets/crabstack-showcase-hosts-light.png" width="100%" alt="独立后台守护进程、局域网电脑宿主、桌面搜索小组件与 Vault 备份">
+    <source media="(prefers-color-scheme: dark)" srcset="https://equb1.github.io/dsh-palm/assets/crabstack-showcase-hosts-dark.png">
+    <img src="https://equb1.github.io/dsh-palm/assets/crabstack-showcase-hosts-light.png" width="100%" alt="独立后台守护进程、局域网电脑宿主、桌面搜索小组件与 Vault 备份">
   </picture>
 </p>
 
@@ -150,7 +150,7 @@ Crabstack 把聊天工作台、个人长期记忆、MCP 连接器、离线语音
 ## 架构
 
 <p align="center">
-  <img src="site/assets/crabstack-flow.png" alt="Crabstack 架构图：React Native App 连接独立后台守护进程、按需本地运行环境与远程 MCP / 电脑宿主" width="960">
+  <img src="https://equb1.github.io/dsh-palm/assets/crabstack-flow.png" alt="Crabstack 架构图：React Native App 连接独立后台守护进程、按需本地运行环境与远程 MCP / 电脑宿主" width="960">
 </p>
 
 ```text
