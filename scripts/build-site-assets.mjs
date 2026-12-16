@@ -779,27 +779,65 @@ async function main() {
   // 3. README Hero（明暗 × 中英）与展示图（明暗）
   const xiaojiWorkingUri = await loadDataUriPng(path.join(root, 'app/assets/pets/xiaoji/working.png'), 256);
 
-  await writeSvg('hero-zh-light.svg', heroSvg('zh', false, iconUri256, xiaojiWorkingUri));
-  await writeSvg('hero-zh-dark.svg', heroSvg('zh', true, iconUri256, xiaojiWorkingUri));
-  await writeSvg('hero-en-light.svg', heroSvg('en', false, iconUri256, xiaojiWorkingUri));
-  await writeSvg('hero-en-dark.svg', heroSvg('en', true, iconUri256, xiaojiWorkingUri));
-  await writeSvg('hero-zh.svg', heroSvg('zh', false, iconUri256, xiaojiWorkingUri));
-  await writeSvg('hero-en.svg', heroSvg('en', false, iconUri256, xiaojiWorkingUri));
+  const heroZhLight = heroSvg('zh', false, iconUri256, xiaojiWorkingUri);
+  const heroZhDark = heroSvg('zh', true, iconUri256, xiaojiWorkingUri);
+  const heroEnLight = heroSvg('en', false, iconUri256, xiaojiWorkingUri);
+  const heroEnDark = heroSvg('en', true, iconUri256, xiaojiWorkingUri);
+
+  await writeSvg('hero-zh-light.svg', heroZhLight);
+  await writeSvg('hero-zh-dark.svg', heroZhDark);
+  await writeSvg('hero-en-light.svg', heroEnLight);
+  await writeSvg('hero-en-dark.svg', heroEnDark);
+  await writeSvg('hero-zh.svg', heroZhLight);
+  await writeSvg('hero-en.svg', heroEnLight);
 
   const chatLight = showcaseChat(false, xiaojiWorkingUri);
   const chatDark = showcaseChat(true, xiaojiWorkingUri);
+  const memLight = showcaseMemory(false);
+  const memDark = showcaseMemory(true);
+  const officeLight = showcaseOffice(false);
+  const officeDark = showcaseOffice(true);
+  const hostsLight = showcaseHosts(false, iconUri256, xiaojiWorkingUri);
+  const hostsDark = showcaseHosts(true, iconUri256, xiaojiWorkingUri);
+  const flow = flowSvg();
+
   await writeSvg('showcase-chat-light.svg', chatLight);
   await writeSvg('showcase-chat-dark.svg', chatDark);
   // 兼容旧引用路径
-  await writeSvg('showcase-engines-light.svg', showcaseMemory(false));
-  await writeSvg('showcase-engines-dark.svg', showcaseMemory(true));
-  await writeSvg('showcase-memory-light.svg', showcaseMemory(false));
-  await writeSvg('showcase-memory-dark.svg', showcaseMemory(true));
-  await writeSvg('showcase-office-light.svg', showcaseOffice(false));
-  await writeSvg('showcase-office-dark.svg', showcaseOffice(true));
-  await writeSvg('showcase-hosts-light.svg', showcaseHosts(false, iconUri256, xiaojiWorkingUri));
-  await writeSvg('showcase-hosts-dark.svg', showcaseHosts(true, iconUri256, xiaojiWorkingUri));
-  await writeSvg('flow.svg', flowSvg());
+  await writeSvg('showcase-engines-light.svg', memLight);
+  await writeSvg('showcase-engines-dark.svg', memDark);
+  await writeSvg('showcase-memory-light.svg', memLight);
+  await writeSvg('showcase-memory-dark.svg', memDark);
+  await writeSvg('showcase-office-light.svg', officeLight);
+  await writeSvg('showcase-office-dark.svg', officeDark);
+  await writeSvg('showcase-hosts-light.svg', hostsLight);
+  await writeSvg('showcase-hosts-dark.svg', hostsDark);
+  await writeSvg('flow.svg', flow);
+
+  // 同步输出全新文件名的 2x 高清 PNG（供 GitHub README 直出：彻底绕开 Camo 旧图缓存并保证跨平台中文字体与内嵌图标一致）
+  const renderPng = async (name, svgText, width, height) => {
+    const buf = await sharp(Buffer.from(svgText), { density: 180 })
+      .resize(width, height)
+      .png({ compressionLevel: 9 })
+      .toBuffer();
+    await writeFile(path.join(site, name), buf);
+  };
+
+  await Promise.all([
+    renderPng('crabstack-hero-zh-light.png', heroZhLight, 1600, 491),
+    renderPng('crabstack-hero-zh-dark.png', heroZhDark, 1600, 491),
+    renderPng('crabstack-hero-en-light.png', heroEnLight, 1600, 491),
+    renderPng('crabstack-hero-en-dark.png', heroEnDark, 1600, 491),
+    renderPng('crabstack-showcase-chat-light.png', chatLight, 1600, 600),
+    renderPng('crabstack-showcase-chat-dark.png', chatDark, 1600, 600),
+    renderPng('crabstack-showcase-memory-light.png', memLight, 1600, 560),
+    renderPng('crabstack-showcase-memory-dark.png', memDark, 1600, 560),
+    renderPng('crabstack-showcase-office-light.png', officeLight, 1600, 560),
+    renderPng('crabstack-showcase-office-dark.png', officeDark, 1600, 560),
+    renderPng('crabstack-showcase-hosts-light.png', hostsLight, 1600, 533),
+    renderPng('crabstack-showcase-hosts-dark.png', hostsDark, 1600, 533),
+    renderPng('crabstack-flow.png', flow, 1560, 750),
+  ]);
 
   // 同步刷新 demo-poster.png（取代旧 0.2.2 截图）
   await writeFile(
