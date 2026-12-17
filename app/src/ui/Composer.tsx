@@ -4,7 +4,6 @@ import {
   AppState,
   Easing,
   Keyboard,
-  Modal,
   PanResponder,
   Pressable,
   ScrollView,
@@ -35,9 +34,12 @@ import {
   type BrandIconName,
   type PopoverAnchorRect,
 } from './components';
+import { AnimatedModal } from './components/AnimatedModal';
+import { FadeSlidePresence } from './components/MotionPrimitives';
 import { hapticConfirm, hapticTap, hapticWarn } from '../lib/haptics';
+import { showToast } from '../lib/uiDialog';
 import { store, useStoreSelector } from './useStore';
-import { motion, radius, space, useTheme, useThemedStyles, type Theme } from './theme';
+import { radius, space, useTheme, useThemedStyles, type Theme } from './theme';
 
 export interface ComposerAttachment {
   id: string;
@@ -249,8 +251,10 @@ export function Composer({
   const styles = useThemedStyles(createStyles);
   const skills = useStoreSelector((s) => s.skills);
   const activeSkill = useStoreSelector((s) => s.activeSkill);
-  const enabledMcpCount = useStoreSelector(
-    (s) => s.mcpServers.filter((m) => m.enabled).length,
+  const mcpServers = useStoreSelector((s) => s.mcpServers);
+  const enabledMcpCount = React.useMemo(
+    () => mcpServers.filter((m) => m.enabled).length,
+    [mcpServers],
   );
   const storeView = useStoreSelector((s) => s.view);
   const storeCurrentId = useStoreSelector((s) => s.currentId);
@@ -258,8 +262,10 @@ export function Composer({
   const inputRef = React.useRef<React.ElementRef<typeof TextInput>>(null);
   const permissionBtnRef = React.useRef<React.ElementRef<typeof View>>(null);
   const presetBtnRef = React.useRef<React.ElementRef<typeof View>>(null);
+  const mcpBtnRef = React.useRef<React.ElementRef<typeof View>>(null);
   const [permissionAnchor, setPermissionAnchor] = React.useState<PopoverAnchorRect | null>(null);
   const [presetAnchor, setPresetAnchor] = React.useState<PopoverAnchorRect | null>(null);
+  const [mcpAnchor, setMcpAnchor] = React.useState<PopoverAnchorRect | null>(null);
   const lastFocusSignalRef = React.useRef(focusSignal ?? 0);
   React.useEffect(() => {
     const transition = resolveComposerFocusTransition(
@@ -347,6 +353,7 @@ export function Composer({
   }, []);
   const [presetMenuOpen, setPresetMenuOpen] = React.useState(false);
   const [permissionMenuOpen, setPermissionMenuOpen] = React.useState(false);
+  const [mcpMenuOpen, setMcpMenuOpen] = React.useState(false);
   const [pendingPermission, setPendingPermission] = React.useState<string | null>(null);
   const [voiceInputMode, setVoiceInputMode] = React.useState(false);
   const [voiceHolding, setVoiceHolding] = React.useState(false);
@@ -553,33 +560,46 @@ export function Composer({
       concludeHold('external');
     }
   }, [recordingVoice, concludeHold]);
-  const riskProgress = React.useRef(new Animated.Value(0)).current;
-  React.useEffect(() => {
-    if (pendingPermission === null) {
-      riskProgress.setValue(0);
-      return;
-    }
-    riskProgress.setValue(0);
-    const frame = requestAnimationFrame(() => {
-      Animated.timing(riskProgress, {
-        toValue: 1,
-        duration: 180,
-        easing: motion.easing.decelerate,
-        useNativeDriver: true,
-      }).start();
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [pendingPermission, riskProgress]);
   const commandQuery = commandQueryForDraft(draft);
   const commandOpen = Boolean(onCommand) && commandQuery !== null;
   const commandMatches = React.useMemo(
     () => matchCommands(commandQuery ?? ''),
     [commandQuery],
   );
-  // 呼出 / 命令面板时自动收起 + 附件面板，避免双面板叠加把输入框顶出可视区
+  const enabledSkills = React.useMemo(
+    () => skills.filter((s) => s.enabled !== false),
+    [skills],
+  );
+  const skillMatches = React.useMemo(() => {
+    if (commandQuery === null) return [];
+    const q = commandQuery.trim().toLowerCase();
+    if (!q) return enabledSkills.slice(0, 8);
+    return enabledSkills
+      .filter((s) =>
+        `${s.slug} ${s.title} ${s.description} ${(s.keywords ?? []).join(' ')}`
+          .toLowerCase()
+          .includes(q),
+      )
+      .slice(0, 8);
+  }, [commandQuery, enabledSkills]);
+  const mentionMatch = React.useMemo(
+    () => (commandOpen ? null : /(?:^|\s)@([^\s@]{0,24})$/.exec(draft)),
+    [commandOpen, draft],
+  );
+  const mentionOpen = Boolean(mentionMatch) && mcpServers.length > 0;
+  const mentionServers = React.useMemo(() => {
+    if (!mentionMatch) return [];
+    const q = (mentionMatch[1] ?? '').trim().toLowerCase();
+    if (!q) return mcpServers.slice(0, 8);
+    return mcpServers
+      .filter((s) => `${s.name} ${s.url}`.toLowerCase().includes(q))
+      .slice(0, 8);
+  }, [mentionMatch, mcpServers]);
+  const paletteOpen = commandOpen || mentionOpen;
+  // 呼出 / 命令或 @ 提及面板时自动收起 + 附件面板，避免双面板叠加把输入框顶出可视区
   React.useEffect(() => {
-    if (commandOpen && plusOpen) setPlusOpen(false);
-  }, [commandOpen, plusOpen]);
+    if (paletteOpen && plusOpen) setPlusOpen(false);
+  }, [paletteOpen, plusOpen]);
 
   const maxPanelHeight =
     keyboardVisible && availableHeight > 0
@@ -618,6 +638,7 @@ export function Composer({
   const showBar =
     planModeActive ||
     localRuntimeActive ||
+    mcpServers.length > 0 ||
     (permissions.length > 0 && Boolean(onPickPermission)) ||
     (showPresets && presets.length > 0);
 
@@ -711,7 +732,7 @@ export function Composer({
           planModeActive={planModeActive}
           localRuntimeActive={localRuntimeActive}
           canExecuteCommands={Boolean(onCommand)}
-          skills={skills}
+          skills={enabledSkills}
           activeSkillSlug={activeSkill?.slug ?? null}
           enabledMcpCount={enabledMcpCount}
           onPickAttachment={(kind) => {
@@ -783,6 +804,40 @@ export function Composer({
             </Pressable>
           ) : null}
 
+          {mcpServers.length > 0 ? (
+            <View ref={mcpBtnRef} collapsable={false}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`外部 MCP 连接器：已启用 ${enabledMcpCount} 个`}
+                onPress={() => openAnchoredMenu(mcpBtnRef, setMcpAnchor, setMcpMenuOpen)}
+                style={({ pressed }) => [
+                  styles.barPill,
+                  enabledMcpCount > 0 && styles.barPillPlan,
+                  pressed && { opacity: 0.7 },
+                ]}
+              >
+                <BrandIcon
+                  name="layers"
+                  size={13}
+                  color={enabledMcpCount > 0 ? palette.blue : palette.textDim}
+                />
+                <Text
+                  style={[
+                    styles.barPillText,
+                    enabledMcpCount > 0 && styles.barPillPlanText,
+                  ]}
+                >
+                  {enabledMcpCount > 0 ? `MCP · ${enabledMcpCount}` : 'MCP'}
+                </Text>
+                <BrandIcon
+                  name="chevronDown"
+                  size={11}
+                  color={enabledMcpCount > 0 ? palette.blue : palette.textFaint}
+                />
+              </Pressable>
+            </View>
+          ) : null}
+
           {permissions.length > 0 && onPickPermission ? (
             <View ref={permissionBtnRef} collapsable={false}>
               <Pressable
@@ -836,32 +891,54 @@ export function Composer({
       ) : null}
 
       <View style={styles.inputAreaWrapper}>
-        {commandOpen ? (
-          <CommandPalette
-            visible={commandOpen}
-            commands={commandMatches}
-            scope={scope}
-            activeIds={{ plan: planModeActive, local: localRuntimeActive }}
-            maxListHeight={maxPanelHeight ? Math.max(96, maxPanelHeight - 36) : undefined}
-            onSelect={(command) => {
-              if (command.id === 'permission' && scope === 'home' && permissions.length > 0 && onPickPermission) {
-                onChangeDraft('');
-                openAnchoredMenu(permissionBtnRef, setPermissionAnchor, setPermissionMenuOpen);
-                return;
-              }
-              handleCommand(command);
-            }}
-            onClose={() => onChangeDraft('')}
-          />
-        ) : null}
+        <CommandPalette
+          visible={paletteOpen}
+          mode={mentionOpen ? 'mention' : 'command'}
+          commands={commandMatches}
+          skills={skillMatches}
+          mentionServers={mentionServers}
+          scope={scope}
+          activeIds={{ plan: planModeActive, local: localRuntimeActive }}
+          maxListHeight={maxPanelHeight ? Math.max(96, maxPanelHeight - 36) : undefined}
+          onSelect={(command) => {
+            if (command.id === 'permission' && scope === 'home' && permissions.length > 0 && onPickPermission) {
+              onChangeDraft('');
+              openAnchoredMenu(permissionBtnRef, setPermissionAnchor, setPermissionMenuOpen);
+              return;
+            }
+            handleCommand(command);
+          }}
+          onSelectSkill={(skill) => {
+            hapticTap();
+            onChangeDraft('');
+            setVoiceInputMode(false);
+            store.setActiveSkill(skill);
+            setTimeout(() => inputRef.current?.focus(), 60);
+          }}
+          onSelectMentionServer={(srv) => {
+            hapticTap();
+            if (!srv.enabled) {
+              void store.toggleMcpServer(srv.id, true);
+              showToast(`已为你启用连接器「${srv.name}」`, { tone: 'success' });
+            }
+            const replaced = draft.replace(/(^|\s)@[^\s@]{0,24}$/, `$1@${srv.name} `);
+            onChangeDraft(replaced);
+            setTimeout(() => inputRef.current?.focus(), 40);
+          }}
+          onClose={() => {
+            if (commandOpen) onChangeDraft('');
+            else if (mentionMatch) onChangeDraft(draft.replace(/(^|\s)@[^\s@]{0,24}$/, '$1'));
+          }}
+        />
 
-        {voiceHolding ? (
+        <FadeSlidePresence visible={voiceHolding} direction="up" distance={8}>
           <VoiceHoldWaveform
             active={voiceHolding}
             cancelZone={voiceCancelZone}
             partialText={voicePartialText}
           />
-        ) : recordingVoice ? (
+        </FadeSlidePresence>
+        <FadeSlidePresence visible={!voiceHolding && recordingVoice} direction="up" distance={6}>
           <View style={styles.voiceLivePill}>
             <View style={styles.voiceLiveDot} />
             <Text numberOfLines={2} style={styles.voiceLiveText}>
@@ -870,7 +947,8 @@ export function Composer({
                 : '正在聆听…说完停顿或点右侧停止'}
             </Text>
           </View>
-        ) : voiceHint ? (
+        </FadeSlidePresence>
+        {!voiceHolding && !recordingVoice && voiceHint ? (
           <View style={styles.voiceHintBanner}>
             <BrandIcon name="mic" size={13} color={palette.blue} />
             <Text numberOfLines={2} style={styles.voiceHintText}>
@@ -990,7 +1068,29 @@ export function Composer({
           ) : null}
 
           {voiceInputMode && holdSupport ? (
-            <View style={styles.voiceModeRow}>
+            <View>
+              {draft.trim().length > 0 ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="返回编辑已输入草稿"
+                  disabled={voiceHolding}
+                  onPress={() => {
+                    setVoiceInputMode(false);
+                    setTimeout(() => inputRef.current?.focus(), 60);
+                  }}
+                  style={({ pressed }) => [
+                    styles.voiceDraftPreview,
+                    pressed && { opacity: 0.75 },
+                  ]}
+                >
+                  <BrandIcon name="fileText" size={12} color={palette.blue} strokeWidth={2} />
+                  <Text style={styles.voiceDraftPreviewText} numberOfLines={1}>
+                    {draft.trim()}
+                  </Text>
+                  <Text style={styles.voiceDraftPreviewBadge}>松手接续</Text>
+                </Pressable>
+              ) : null}
+              <View style={styles.voiceModeRow}>
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="切回键盘输入"
@@ -1019,10 +1119,16 @@ export function Composer({
                   voiceHolding
                     ? voiceCancelZone
                       ? '松开取消录音'
-                      : '松开发送语音'
+                      : draft.trim().length > 0
+                        ? '松开接续到草稿'
+                        : '松开发送语音'
                     : transcribingVoice
-                      ? '正在识别语音并发送'
-                      : '按住说话'
+                      ? draft.trim().length > 0
+                        ? '正在识别语音并接续'
+                        : '正在识别语音并发送'
+                      : draft.trim().length > 0
+                        ? '按住续说'
+                        : '按住说话'
                 }
                 {...voiceHoldPanResponder.panHandlers}
               >
@@ -1034,10 +1140,14 @@ export function Composer({
                   {transcribingVoice ? (
                     <>
                       <SpinningLoader size={15} color={palette.blue} strokeWidth={2} />
-                      <Text style={[styles.voiceHoldText, { color: palette.blue }]}>正在识别发送…</Text>
+                      <Text style={[styles.voiceHoldText, { color: palette.blue }]}>
+                        {draft.trim().length > 0 ? '正在识别并接续…' : '正在识别发送…'}
+                      </Text>
                     </>
                   ) : (
-                    <Text style={styles.voiceHoldText}>按住说话</Text>
+                    <Text style={styles.voiceHoldText}>
+                      {draft.trim().length > 0 ? '按住续说' : '按住说话'}
+                    </Text>
                   )}
                 </View>
               </View>
@@ -1061,6 +1171,7 @@ export function Composer({
                   strokeWidth={2}
                 />
               </Pressable>
+            </View>
             </View>
           ) : (
             <View style={styles.boxRow}>
@@ -1219,61 +1330,80 @@ export function Composer({
         onClose={() => setPermissionMenuOpen(false)}
       />
 
-      <Modal
+      <AnchoredPopover
+        visible={mcpMenuOpen}
+        anchor={mcpAnchor}
+        anchorRef={mcpBtnRef}
+        title={`MCP 连接器（${enabledMcpCount} 已启用）`}
+        options={[
+          ...mcpServers.map((srv) => ({
+            id: srv.id,
+            label: `${srv.enabled ? '● ' : '○ '}${srv.name}`,
+            icon: 'layers' as BrandIconName,
+            hint: srv.enabled
+              ? `已启用 · ${srv.tools.length} 个工具（点击停用）`
+              : `已停用 · ${srv.tools.length} 个工具（点击启用）`,
+          })),
+          {
+            id: '__manage_mcp__',
+            label: '管理与添加更多 MCP ›',
+            icon: 'plus' as BrandIconName,
+            hint: '前往连接器市场、OAuth 授权与 JSON 导入',
+          },
+        ]}
+        onSelect={(id) => {
+          setMcpMenuOpen(false);
+          if (id === '__manage_mcp__') {
+            Keyboard.dismiss();
+            store.openSettingsPage('mcp');
+            return;
+          }
+          const target = mcpServers.find((s) => s.id === id);
+          if (!target) return;
+          hapticTap();
+          const next = !target.enabled;
+          void store.toggleMcpServer(target.id, next);
+          showToast(next ? `已启用「${target.name}」` : `已停用「${target.name}」`, {
+            tone: 'info',
+            durationMs: 1800,
+          });
+        }}
+        onClose={() => setMcpMenuOpen(false)}
+      />
+
+      <AnimatedModal
         visible={pendingPermission !== null}
-        transparent
-        animationType="none"
+        variant="dialog"
         onRequestClose={() => setPendingPermission(null)}
+        contentStyle={styles.riskModalCenter}
       >
-        <Animated.View style={[styles.riskBackdrop, { opacity: riskProgress }]}>
-          <Pressable
-            style={StyleSheet.absoluteFill}
-            accessibilityLabel="关闭权限提示"
-            onPress={() => setPendingPermission(null)}
-          />
-          <Animated.View
-            style={[
-              styles.riskCard,
-              {
-                opacity: riskProgress,
-                transform: [
-                  {
-                    scale: riskProgress.interpolate({
-                      inputRange: [0, 1],
-                      outputRange: [0.94, 1],
-                    }),
-                  },
-                ],
-              },
-            ]}
-          >
-            <Text style={styles.riskTitle}>完全权限</Text>
-            <Text style={styles.riskText}>
-              开启后 Agent 可以读写设备上的任意文件、执行命令，并且不再逐次弹审批。只在你信任当前任务时使用。
-            </Text>
-            <View style={styles.riskActions}>
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => setPendingPermission(null)}
-                style={styles.riskCancel}
-              >
-                <Text style={styles.riskCancelText}>取消</Text>
-              </Pressable>
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => {
-                  const value = pendingPermission;
-                  setPendingPermission(null);
-                  if (value) onPickPermission?.(value);
-                }}
-                style={styles.riskConfirm}
-              >
-                <Text style={styles.riskConfirmText}>我了解风险，继续</Text>
-              </Pressable>
-            </View>
-          </Animated.View>
-        </Animated.View>
-      </Modal>
+        <View style={styles.riskCard}>
+          <Text style={styles.riskTitle}>完全权限</Text>
+          <Text style={styles.riskText}>
+            开启后 Agent 可以读写设备上的任意文件、执行命令，并且不再逐次弹审批。只在你信任当前任务时使用。
+          </Text>
+          <View style={styles.riskActions}>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => setPendingPermission(null)}
+              style={styles.riskCancel}
+            >
+              <Text style={styles.riskCancelText}>取消</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                const value = pendingPermission;
+                setPendingPermission(null);
+                if (value) onPickPermission?.(value);
+              }}
+              style={styles.riskConfirm}
+            >
+              <Text style={styles.riskConfirmText}>我了解风险，继续</Text>
+            </Pressable>
+          </View>
+        </View>
+      </AnimatedModal>
     </View>
   );
 }
@@ -1506,6 +1636,30 @@ const createStyles = ({ palette: c }: Theme) =>
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: c.dangerBorderSoft,
   },
+  voiceDraftPreview: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    marginBottom: 6,
+    marginHorizontal: 4,
+    borderRadius: radius.md,
+    backgroundColor: c.blueSoft,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: c.infoBorder,
+  },
+  voiceDraftPreviewText: {
+    flex: 1,
+    color: c.text,
+    fontSize: 12,
+    lineHeight: 16,
+  },
+  voiceDraftPreviewBadge: {
+    color: c.blue,
+    fontSize: 10.5,
+    fontWeight: '600',
+  },
   voiceLiveDot: {
     width: 7,
     height: 7,
@@ -1607,6 +1761,11 @@ const createStyles = ({ palette: c }: Theme) =>
     alignItems: 'center',
     justifyContent: 'center',
     padding: 24,
+  },
+  riskModalCenter: {
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: space.xl,
   },
   riskCard: {
     width: '100%',

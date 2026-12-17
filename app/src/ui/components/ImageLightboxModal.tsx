@@ -1,6 +1,7 @@
 import React from 'react';
-import { Image, Modal, Platform, Pressable, StatusBar, StyleSheet, Text, View } from 'react-native';
+import { Image, Platform, Pressable, StatusBar, StyleSheet, Text, View } from 'react-native';
 
+import { AnimatedModal } from './AnimatedModal';
 import { BrandIcon } from './BrandIcon';
 import { radius, space, typography } from '../theme';
 
@@ -20,59 +21,59 @@ export function ImageLightboxModal({
   subtitle,
   onClose,
 }: ImageLightboxModalProps): React.ReactElement | null {
-  if (!visible || !uri) return null;
   const topOffset = Platform.OS === 'android' ? StatusBar.currentHeight ?? 24 : 44;
+  const open = Boolean(visible && uri);
 
   return (
-    <Modal
-      visible={visible}
-      transparent
-      animationType="fade"
-      statusBarTranslucent
+    <AnimatedModal
+      visible={open}
+      variant="lightbox"
+      backdropColor="rgba(8, 11, 16, 0.94)"
       onRequestClose={onClose}
     >
-      <View style={styles.root}>
-        <Pressable accessibilityRole="button" accessibilityLabel="关闭图片预览" onPress={onClose} style={styles.backdrop} />
-        <View style={[styles.topBar, { paddingTop: topOffset + space.sm }]}>
-          <View style={styles.meta}>
-            {title ? (
-              <Text numberOfLines={1} style={styles.title}>
-                {title}
-              </Text>
-            ) : null}
-            {subtitle ? (
-              <Text numberOfLines={1} style={styles.subtitle}>
-                {subtitle}
-              </Text>
-            ) : null}
+      {uri ? (
+        <View style={styles.root}>
+          <Pressable accessibilityRole="button" accessibilityLabel="关闭图片预览" onPress={onClose} style={styles.backdrop} />
+          <View style={[styles.topBar, { paddingTop: topOffset + space.sm }]}>
+            <View style={styles.meta}>
+              {title ? (
+                <Text numberOfLines={1} style={styles.title}>
+                  {title}
+                </Text>
+              ) : null}
+              {subtitle ? (
+                <Text numberOfLines={1} style={styles.subtitle}>
+                  {subtitle}
+                </Text>
+              ) : null}
+            </View>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="关闭"
+              hitSlop={10}
+              onPress={onClose}
+              style={({ pressed }) => [styles.closeBtn, pressed && styles.pressed]}
+            >
+              <BrandIcon name="close" size={18} color="#FFFFFF" strokeWidth={2} />
+            </Pressable>
           </View>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="关闭"
-            hitSlop={10}
-            onPress={onClose}
-            style={({ pressed }) => [styles.closeBtn, pressed && styles.pressed]}
-          >
-            <BrandIcon name="close" size={18} color="#FFFFFF" strokeWidth={2} />
-          </Pressable>
+          <View pointerEvents="box-none" style={styles.imageStage}>
+            <Image
+              accessibilityLabel={title ?? '图片预览'}
+              source={{ uri }}
+              resizeMode="contain"
+              style={styles.image}
+            />
+          </View>
         </View>
-        <View pointerEvents="box-none" style={styles.imageStage}>
-          <Image
-            accessibilityLabel={title ?? '图片预览'}
-            source={{ uri }}
-            resizeMode="contain"
-            style={styles.image}
-          />
-        </View>
-      </View>
-    </Modal>
+      ) : null}
+    </AnimatedModal>
   );
 }
 
 const styles = StyleSheet.create({
   root: {
     flex: 1,
-    backgroundColor: 'rgba(8, 11, 16, 0.94)',
   },
   backdrop: {
     position: 'absolute',

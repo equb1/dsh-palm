@@ -234,12 +234,13 @@ import {
   writeRawMemoryMarkdown,
 } from '../lib/memoryStorage';
 import {
-  BUILTIN_STARTER_SKILLS,
   buildActiveSkillSystemDirective,
   buildInstalledSkillsSystemCatalog,
   buildSkillPrompt,
   buildSkillWireTag,
   distillSkillFromSession,
+  draftSkillFromNaturalLanguage,
+  parseLlmGeneratedSkill,
   stripSkillPrefixFromText,
   type PersonalSkill,
 } from '../lib/skillsCore';
@@ -939,7 +940,7 @@ export class Store {
     lightSetupOpen: false,
     settingsRoute: null,
     memory: { enabled: true, entries: [] },
-    skills: [...BUILTIN_STARTER_SKILLS],
+    skills: [],
     activeSkill: null,
     mcpServers: [],
     settingsDirectEntry: false,
@@ -8777,7 +8778,7 @@ export class Store {
     try {
       const [memory, skills, mcpServers] = await Promise.all([
         loadPersonalMemory().catch(() => ({ enabled: true, entries: [] })),
-        loadPersonalSkills().catch(() => [...BUILTIN_STARTER_SKILLS]),
+        loadPersonalSkills().catch(() => []),
         loadMcpServers().catch(() => []),
       ]);
       this.patch({ memory, skills, mcpServers });
@@ -9010,10 +9011,120 @@ export class Store {
     return distillSkillFromSession(detail);
   }
 
+  /** 调用当前模型把一句话需求生成规范的 `SKILL.md` 草稿（离线或无模型时平滑降级为本地模板） */
+  async generateSkillDraftWithLlm(idea: string): Promise<{ skill: PersonalSkill; usedLlm: boolean }> {
+    const fallback = draftSkillFromNaturalLanguage(idea);
+    const model = await this.resolveActiveDistillModel();
+    if (!model) return { skill: fallback, usedLlm: false };
+    try {
+      const out = await streamChat(model, {
+        messages: [
+          {
+            role: 'system',
+            content: [
+              '你是专业的 Agent Skill（SKILL.md）作者。请根据用户的一句话需求，直接输出一份高质量、可复用的 Markdown 技能文件（含 YAML frontmatter）。',
+              '输出格式要求：只输出纯 `SKILL.md` 文本（不要加多余解释），必须包含 frontmatter 字段：`slug`（简短英文短横线）、`title`（简洁中文标题）、`description`（一句话说明）、`mode`（`auto` 或需跑本地脚本时为 `local`）、`category`（`writing`/`research`/`data`/`workflow`/`life` 之一）、`keywords`（JSON 数组）。',
+              '正文包含：## 适用场景、## 执行步骤（具体可操作、避免空话）、## 输出规范、## 注意事项。',
+            ].join('\n'),
+          },
+          { role: 'user', content: `请为以下需求编写 SKILL.md：\n${idea.trim()}` },
+        ],
+        tools: [],
+        idleTimeoutMs: 25_000,
+      });
+      const parsed = parseLlmGeneratedSkill(out.text, fallback);
+      return { skill: parsed, usedLlm: parsed !== fallback };
+    } catch {
+      return { skill: fallback, usedLlm: false };
+    }
+  }
+
+  /** 调用当前模型将当前对话提炼为可复用的 `SKILL.md` 技能草稿（离线/无模型时降级为启发式提炼） */
+  async distillSkillFromCurrentSessionWithLlm(): Promise<{ skill: PersonalSkill | null; usedLlm: boolean }> {
+    const detail = this.state.detail;
+    if (!detail || detail.turns.length === 0) return { skill: null, usedLlm: false };
+    const fallback = distillSkillFromSession(detail);
+    const model = await this.resolveActiveDistillModel();
+    if (!model) return { skill: fallback, usedLlm: false };
+    try {
+      const digest = detail.turns
+        .slice(-10)
+        .map((t) => {
+          const role = t.role === 'user' ? '用户' : '助手';
+          const text = t.blocks
+            .map((b) =>
+              b.kind === 'text'
+                ? b.text
+                : b.kind === 'tool'
+                  ? `[调用工具 ${b.name}]`
+                  : '',
+            )
+            .filter(Boolean)
+            .join('\n')
+            .slice(0, 800);
+          return `${role}：${text}`;
+        })
+        .join('\n\n')
+        .slice(0, 4800);
+      const out = await streamChat(model, {
+        messages: [
+          {
+            role: 'system',
+            content: [
+              '你是 Agent Skill 提炼专家。请把下方对话中验证有效的工作流、排查思路、工具协作方式与输出规范，抽象沉淀为一份通用的 `SKILL.md`（去除一次性私有细节，保留可复用的通用流程）。',
+              '只输出纯 `SKILL.md` 文本（含 YAML frontmatter：`slug`、`title`、`description`、`mode`、`category`、`keywords`），不要附加额外解释。',
+            ].join('\n'),
+          },
+          { role: 'user', content: `会话标题：${detail.title || '未命名会话'}\n\n对话节选：\n${digest}` },
+        ],
+        tools: [],
+        idleTimeoutMs: 25_000,
+      });
+      const parsed = parseLlmGeneratedSkill(out.text, fallback);
+      return { skill: parsed, usedLlm: parsed !== fallback };
+    } catch {
+      return { skill: fallback, usedLlm: false };
+    }
+  }
+
+  async toggleSkillEnabled(slug: string, enabled: boolean): Promise<PersonalSkill[]> {
+    const target = this.state.skills.find((s) => s.slug === slug);
+    if (!target) return this.state.skills;
+    const nextSkill: PersonalSkill = { ...target, enabled, updatedAt: Date.now() };
+    const skills = await this.savePersonalSkill(nextSkill);
+    if (!enabled && this.state.activeSkill?.slug === slug) {
+      this.patch({ activeSkill: null });
+    }
+    return skills;
+  }
+
+  async toggleMcpToolDisabled(serverId: string, toolName: string): Promise<McpServerConfig[]> {
+    const target = this.state.mcpServers.find((s) => s.id === serverId);
+    if (!target) return this.state.mcpServers;
+    const cur = new Set(target.disabledTools ?? []);
+    if (cur.has(toolName)) cur.delete(toolName);
+    else cur.add(toolName);
+    const disabledTools = [...cur];
+    return this.upsertMcpServer({
+      ...target,
+      ...(disabledTools.length > 0 ? { disabledTools } : { disabledTools: undefined }),
+    });
+  }
+
   openSkillDistillFromCurrent(): boolean {
     const draft = this.distillSkillFromCurrentSession();
     if (!draft) return false;
     this.pendingSkillDraft = draft;
+    this.openSettingsPage('skills');
+    return true;
+  }
+
+  async openSkillDistillFromCurrentAsync(): Promise<boolean> {
+    if (!this.state.detail || this.state.detail.turns.length === 0) return false;
+    showToast('正在用 AI 提炼当前对话为技能…', { tone: 'info', durationMs: 2600 });
+    const { skill } = await this.distillSkillFromCurrentSessionWithLlm();
+    if (!skill) return false;
+    this.pendingSkillDraft = skill;
     this.openSettingsPage('skills');
     return true;
   }
@@ -9040,7 +9151,11 @@ export class Store {
     });
   }
 
-  async runSkill(skill: PersonalSkill, userInput = ''): Promise<boolean> {
+  async runSkill(
+    skill: PersonalSkill,
+    userInput = '',
+    delivery?: 'steer' | 'queue',
+  ): Promise<boolean> {
     if (this.state.mcpServers.length === 0) {
       await this.refreshMcpServers().catch(() => undefined);
     }
@@ -9077,6 +9192,9 @@ export class Store {
         `手机端 MCP 工具运行在快速模式；当前会话处于本地完整模式，建议新建对话使用「${skill.title}」`,
         { title: '请新建对话调用 MCP', tone: 'warn', durationMs: 4200 },
       );
+    }
+    if (delivery) {
+      return this.send(wireText, { skipRoute: !requiresLocal, delivery });
     }
     return this.send(wireText, { skipRoute: !requiresLocal });
   }

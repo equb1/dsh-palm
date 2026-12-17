@@ -6,6 +6,7 @@ import type { VoiceFeedback } from '../../lib/voiceErrors';
 import { font, radius, space, useTheme, useThemedStyles, type Theme } from '../theme';
 import { store } from '../useStore';
 import { BrandIcon } from './BrandIcon';
+import { SmoothCollapse } from './MotionPrimitives';
 
 /**
  * 语音模块结构化反馈卡片（替换原始红字报错与英文 Socket 异常）：
@@ -143,12 +144,14 @@ export function VoiceFeedbackCard({
         </View>
       ) : null}
 
-      {detailOpen && feedback.technicalDetail ? (
-        <View style={styles.detailBox}>
-          <Text style={styles.detailText} selectable>
-            {feedback.technicalDetail}
-          </Text>
-        </View>
+      {feedback.technicalDetail ? (
+        <SmoothCollapse open={detailOpen} defaultMaxHeight={200}>
+          <View style={styles.detailBox}>
+            <Text style={styles.detailText} selectable>
+              {feedback.technicalDetail}
+            </Text>
+          </View>
+        </SmoothCollapse>
       ) : null}
     </View>
   );

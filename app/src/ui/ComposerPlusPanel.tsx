@@ -7,6 +7,7 @@ import type { PersonalSkill } from '../lib/skillsCore';
 import { hapticTap } from '../lib/haptics';
 import { BottomSheet } from './components/BottomSheet';
 import { BrandIcon, type BrandIconName } from './components/BrandIcon';
+import { AnimatedTabContent } from './components/MotionPrimitives';
 import { SkillAvatar } from './components/SkillAvatar';
 import { radius, space, useTheme, useThemedStyles, type Theme } from './theme';
 
@@ -111,6 +112,7 @@ export function ComposerPlusPanel({
       dismissDurationMs={dismissDurationMs}
       sheetStyle={styles.sheet}
     >
+      <AnimatedTabContent tabKey={subView} offset={subView === 'skills' ? 14 : -14}>
       {subView === 'skills' ? (
         <View style={styles.skillSubWrap}>
           <View style={styles.skillSubHeader}>
@@ -403,6 +405,7 @@ export function ComposerPlusPanel({
           ) : null}
         </ScrollView>
       )}
+      </AnimatedTabContent>
     </BottomSheet>
   );
 }

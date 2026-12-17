@@ -4,7 +4,6 @@ import {
   Animated,
   AppState,
   Dimensions,
-  Modal,
   PanResponder,
   Pressable,
   ScrollView,
@@ -17,6 +16,7 @@ import {
 import { showAppDialog, showToast } from '../../lib/uiDialog';
 import { ScreenActiveContext, store, useStoreSelector } from '../useStore';
 import type { AppState as StoreAppState } from '../../state/store';
+import { AnimatedModal } from './AnimatedModal';
 import { BottomSheet } from './BottomSheet';
 import { BrandIcon } from './BrandIcon';
 import { PetCanvas } from './PetCanvas';
@@ -737,34 +737,13 @@ export function CompanionPet({
       )}
 
       {/* 长按环形快捷菜单 */}
-      <Modal
+      <AnimatedModal
         visible={quickMenuOpen}
-        transparent
-        animationType="none"
+        variant="dialog"
         onRequestClose={() => setQuickMenuOpen(false)}
+        contentStyle={{ justifyContent: 'center', alignItems: 'center', padding: space.xl }}
       >
-        <Animated.View style={[styles.quickBackdrop, { opacity: quickMenuAnim }]}>
-          <Pressable
-            style={StyleSheet.absoluteFill}
-            accessibilityLabel="关闭桌宠快捷菜单"
-            onPress={() => setQuickMenuOpen(false)}
-          />
-          <Animated.View
-            style={[
-              styles.quickCard,
-              {
-                opacity: quickMenuAnim,
-                transform: [
-                  {
-                    scale: quickMenuAnim.interpolate({
-                      inputRange: [0, 1],
-                      outputRange: [0.88, 1],
-                    }),
-                  },
-                ],
-              },
-            ]}
-          >
+        <View style={styles.quickCard}>
             <Text style={styles.quickTitle}>
               {roleShortName} · 随行快捷台
             </Text>
@@ -829,9 +808,8 @@ export function CompanionPet({
                 <Text style={styles.quickBtnLabel}>状态面板 ›</Text>
               </Pressable>
             </View>
-          </Animated.View>
-        </Animated.View>
-      </Modal>
+        </View>
+      </AnimatedModal>
 
       {/* 桌宠工作汇报与设置面板 (BottomSheet) */}
       <BottomSheet visible={hudOpen} onClose={() => setHudOpen(false)} sheetStyle={styles.hudSheet}>

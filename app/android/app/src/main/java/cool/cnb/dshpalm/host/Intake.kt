@@ -1,6 +1,10 @@
 package cool.cnb.dshpalm.host
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
@@ -45,6 +49,10 @@ object Intake {
     private const val BUFFER_BYTES = 64 * 1024
     private const val NAME_STEM_MAX = 80
     private const val NAME_EXT_MAX = 16
+    /** 超过 2MB 的图片或 HEIC/HEIF 自动生成轻量视觉预览（长边 ≤ 1920px JPEG），原图保持无损不变 */
+    private const val VISION_PREVIEW_MIN_BYTES = 2L * 1024 * 1024
+    private const val VISION_PREVIEW_MAX_EDGE = 1920
+    private const val VISION_PREVIEW_QUALITY = 85
 
     /** 收件目录；不存在就建出来（install 后 workspace 可能还没初始化） */
     fun uploadsDir(ctx: Context): File = File(File(ctx.filesDir, "workspace"), "uploads").apply { mkdirs() }
@@ -186,6 +194,7 @@ object Intake {
         if (target.isFile && target.length() == total) {
             // 同一个文件再分享一次：复用已有落盘结果，不重复占空间
             staging.delete()
+            ensureVisionPreview(dir, target, mime, total)
             return IntakeResult(ref = toRef(target, safeName, displayName, mime, total, hash))
         }
         var suffix = 2
@@ -197,7 +206,108 @@ object Intake {
             staging.delete()
             return IntakeResult.fail("保存「$displayName」失败（改名失败）")
         }
+        ensureVisionPreview(dir, target, mime, total)
         return IntakeResult(ref = toRef(target, safeName, displayName, mime, total, hash))
+    }
+
+    /**
+     * 为大图（> 2MB）或 HEIC/HEIF 生成一份轻量 JPEG 视觉预览放在 `uploads/.vision/<name>.jpg`：
+     * - 保留 `uploads/<name>` 原图完全无损，供修图/Python/本地读取使用；
+     * - 轻引擎视觉识图优先读取该轻量预览（~300KB），避免 10~20MB 原图读盘/base64 膨胀与超时；
+     * - 任何解码异常都被隔离，绝不影响正常附件收件。
+     */
+    private fun ensureVisionPreview(uploadsDir: File, original: File, mime: String, bytes: Long) {
+        val lowerMime = mime.lowercase()
+        val ext = original.extension.lowercase()
+        val isHeic = lowerMime.contains("heic") || lowerMime.contains("heif") || ext == "heic" || ext == "heif"
+        val isRasterImage =
+            isHeic ||
+                lowerMime == "image/jpeg" ||
+                lowerMime == "image/jpg" ||
+                lowerMime == "image/png" ||
+                lowerMime == "image/webp" ||
+                ext in setOf("jpg", "jpeg", "png", "webp")
+        if (!isRasterImage) return
+        if (!isHeic && bytes < VISION_PREVIEW_MIN_BYTES) return
+
+        runCatching {
+            val visionDir = File(uploadsDir, ".vision").apply { mkdirs() }
+            val preview = File(visionDir, "${original.name}.jpg")
+            if (preview.isFile && preview.length() > 0L) return
+
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(original.absolutePath, bounds)
+            val srcW = bounds.outWidth
+            val srcH = bounds.outHeight
+            if (srcW <= 0 || srcH <= 0) return
+
+            var sampleSize = 1
+            while (maxOf(srcW / sampleSize, srcH / sampleSize) > VISION_PREVIEW_MAX_EDGE * 2) {
+                sampleSize *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            var bitmap = BitmapFactory.decodeFile(original.absolutePath, decodeOpts) ?: return
+            try {
+                // 按 EXIF 方向矫正旋转，确保模型看到正向画面
+                val rotation = runCatching {
+                    when (
+                        ExifInterface(original.absolutePath).getAttributeInt(
+                            ExifInterface.TAG_ORIENTATION,
+                            ExifInterface.ORIENTATION_NORMAL,
+                        )
+                    ) {
+                        ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                        ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                        ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                        else -> 0f
+                    }
+                }.getOrDefault(0f)
+
+                val longEdge = maxOf(bitmap.width, bitmap.height)
+                val scale = if (longEdge > VISION_PREVIEW_MAX_EDGE) {
+                    VISION_PREVIEW_MAX_EDGE.toFloat() / longEdge.toFloat()
+                } else {
+                    1f
+                }
+                if (rotation != 0f || scale < 0.999f) {
+                    val matrix = Matrix().apply {
+                        if (scale < 0.999f) postScale(scale, scale)
+                        if (rotation != 0f) postRotate(rotation)
+                    }
+                    val transformed = Bitmap.createBitmap(
+                        bitmap,
+                        0,
+                        0,
+                        bitmap.width,
+                        bitmap.height,
+                        matrix,
+                        true,
+                    )
+                    if (transformed !== bitmap) {
+                        bitmap.recycle()
+                        bitmap = transformed
+                    }
+                }
+
+                val tmp = File(visionDir, ".${original.name}.${System.nanoTime().toString(16)}.part")
+                try {
+                    tmp.outputStream().buffered(BUFFER_BYTES).use { out ->
+                        bitmap.compress(Bitmap.CompressFormat.JPEG, VISION_PREVIEW_QUALITY, out)
+                        out.flush()
+                    }
+                    if (!tmp.renameTo(preview)) {
+                        tmp.delete()
+                    }
+                } catch (_: Throwable) {
+                    tmp.delete()
+                }
+            } finally {
+                bitmap.recycle()
+            }
+        }
     }
 
     private fun toRef(target: File, name: String, displayName: String, mime: String, bytes: Long, hash: String): FileRef =

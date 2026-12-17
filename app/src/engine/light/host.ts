@@ -143,7 +143,7 @@ const PRESETS: Preset[] = [
 
 const PERMISSIONS: PermissionOption[] = [
   { value: 'read-only', name: '只读', description: '不能执行命令、不能写文件' },
-  { value: 'workspace-write', name: '工作区（推荐）', description: '命令和写入每次都要你批准' },
+  { value: 'workspace-write', name: '工作区（推荐）', description: '工作区读写与只读命令自动放行，写改命令与外部操作需批准' },
   { value: 'danger-full-access', name: '完整', description: '不再逐次批准；仍只能访问 /workspace' },
 ];
 

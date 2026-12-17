@@ -1,10 +1,10 @@
 import React from 'react';
-import { Animated, Easing, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Animated, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { AppState } from '../state/store';
 import { setHostSafeModeNext } from '../lib/host';
 import { store, useStore } from './useStore';
-import { font, radius, space, topInset, useTheme, useThemedStyles, type Theme } from './theme';
+import { font, motion, radius, space, topInset, useTheme, useThemedStyles, type Theme } from './theme';
 
 interface Props {
   state?: AppState;
@@ -53,8 +53,8 @@ export function LaunchOverlay({ state: propState, active: propActive }: Props): 
       fadeAnimRef.current?.stop();
       const anim = Animated.timing(fadeAnim, {
         toValue: 0,
-        duration: fast ? 180 : 220,
-        easing: Easing.out(Easing.cubic),
+        duration: fast ? motion.duration.exit : 220,
+        easing: motion.easing.exit,
         useNativeDriver: true,
       });
       fadeAnimRef.current = anim;
@@ -88,8 +88,8 @@ export function LaunchOverlay({ state: propState, active: propActive }: Props): 
         fadeAnimRef.current?.stop();
         const anim = Animated.timing(fadeAnim, {
           toValue: 1,
-          duration: 180,
-          easing: Easing.out(Easing.cubic),
+          duration: motion.duration.fast,
+          easing: motion.easing.fluid,
           useNativeDriver: true,
         });
         fadeAnimRef.current = anim;
@@ -110,8 +110,8 @@ export function LaunchOverlay({ state: propState, active: propActive }: Props): 
       fadeAnimRef.current?.stop();
       const anim = Animated.timing(fadeAnim, {
         toValue: 1,
-        duration: 200,
-        easing: Easing.out(Easing.cubic),
+        duration: motion.duration.fast,
+        easing: motion.easing.fluid,
         useNativeDriver: true,
       });
       fadeAnimRef.current = anim;
@@ -128,13 +128,13 @@ export function LaunchOverlay({ state: propState, active: propActive }: Props): 
         Animated.timing(pulseAnim, {
           toValue: 1,
           duration: 1400,
-          easing: Easing.inOut(Easing.quad),
+          easing: motion.easing.emphasis,
           useNativeDriver: true,
         }),
         Animated.timing(pulseAnim, {
           toValue: 0,
           duration: 1400,
-          easing: Easing.inOut(Easing.quad),
+          easing: motion.easing.emphasis,
           useNativeDriver: true,
         }),
       ]),

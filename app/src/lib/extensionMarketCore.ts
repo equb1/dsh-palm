@@ -401,7 +401,7 @@ export const CURATED_MCP_CONNECTORS: readonly McpMarketItem[] = [
     requiresAuth: true,
     authMode: 'token',
     tokenUrl: 'https://www.notion.so/my-integrations',
-    tokenHint: '粘贴 Notion Integration Token (ntn_...)',
+    tokenHint: '粘贴 Notion Integration Token (ntn_...)，也可在手动页尝试 OAuth',
     iconUrl: 'https://api.faviconkit.com/notion.so/128',
     iconUrls: [
       'https://api.faviconkit.com/notion.so/128',
@@ -1269,6 +1269,28 @@ export function parseOfficialMcpRegistryResponse(payload: unknown): {
 }
 
 /** 查询官方 MCP Registry，默认过滤纯桌面 stdio 包仅返回手机可直连的远程 HTTP/SSE 服务 */
+const REGISTRY_ZH_SEARCH_MAP: ReadonlyArray<[RegExp, string]> = [
+  [/文档|知识库|笔记/u, 'docs'],
+  [/数据库|表格|sql/iu, 'database'],
+  [/代码|仓库|研发/u, 'github'],
+  [/设计|原型|画图/u, 'figma'],
+  [/天气|地图|出行/u, 'weather'],
+  [/搜索|检索|联网/u, 'search'],
+  [/日历|日程|邮件/u, 'calendar'],
+  [/金融|股票|行情/u, 'finance'],
+  [/协作|办公|看板|任务/u, 'slack'],
+];
+
+function normalizeRegistrySearchQuery(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (!/[\u4e00-\u9fff]/.test(trimmed)) return trimmed;
+  for (const [re, mapped] of REGISTRY_ZH_SEARCH_MAP) {
+    if (re.test(trimmed)) return mapped;
+  }
+  return trimmed;
+}
+
 export async function fetchOfficialMcpRegistry(
   options: {
     search?: string;
@@ -1288,7 +1310,8 @@ export async function fetchOfficialMcpRegistry(
   const params = new URLSearchParams();
   params.set('version', 'latest');
   params.set('limit', String(Math.min(100, Math.max(10, options.limit ?? 60))));
-  if (options.search?.trim()) params.set('search', options.search.trim());
+  const normalizedSearch = options.search?.trim() ? normalizeRegistrySearchQuery(options.search) : '';
+  if (normalizedSearch) params.set('search', normalizedSearch);
   if (options.cursor?.trim()) params.set('cursor', options.cursor.trim());
 
   const res = await fetchTextWithTimeout(`${base}?${params.toString()}`, {

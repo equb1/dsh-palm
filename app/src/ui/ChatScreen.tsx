@@ -40,6 +40,7 @@ import { GeneratedFilesSheet } from './GeneratedFilesSheet';
 import { SkillPickerSheet } from './SkillPickerSheet';
 import { SessionMetricsModal } from './chat/SessionMetricsModal';
 import { findMatchingSkill } from '../lib/skillsCore';
+import { mergeTypedAndVoiceDraft } from '../lib/voiceDraftMerge';
 import { TtsSetupModal } from './chat/TtsSetupModal';
 import {
   nextSuppressAutoScrollUntil,
@@ -51,7 +52,9 @@ import {
   SMOOTH_SEND_SCROLL_LOCK_MS,
   computeSendScrollPlan,
   shouldAnimateTurnEntrance,
+  shouldAutoFollowContentResize,
   shouldDeferHardScroll,
+  shouldDisengageFollowOnScroll,
   shouldUpdateJumpIndicator,
   sliceRecentTurnsWindow,
 } from './chat/sendMotion';
@@ -110,7 +113,7 @@ import { SessionJumpSheet } from './chat/SessionJumpSheet';
 import { ChatSkeleton } from './Skeletons';
 import type { AttachmentKind } from '../lib/attachments/types';
 import { BrandIcon } from './components';
-import { font, radius, space, topInset, useTheme, useThemedStyles, type Theme } from './theme';
+import { font, motion, radius, space, topInset, useTheme, useThemedStyles, type Theme } from './theme';
 
 /* ------------------------------------------------------------------ *
  * 会话页
@@ -227,7 +230,7 @@ const ChatComposerArea = React.memo(
     React.useEffect(() => {
       if (!voiceResult || voiceResult.seq <= lastVoiceSeqRef.current) return;
       lastVoiceSeqRef.current = voiceResult.seq;
-      setDraft((prev) => (prev.trim() ? `${prev.trimEnd()} ${voiceResult.text}` : voiceResult.text));
+      setDraft((prev) => mergeTypedAndVoiceDraft(prev, voiceResult.text));
     }, [voiceResult]);
 
     React.useImperativeHandle(
@@ -270,9 +273,16 @@ const ChatComposerArea = React.memo(
 
     const handleHoldVoiceFinish = React.useCallback(async () => {
       const recognized = await store.finishHoldVoiceRecording({ commitToDraft: false });
-      if (recognized && recognized.trim().length > 0) {
-        onSendDraft(recognized);
+      const spoken = recognized?.trim() ?? '';
+      if (!spoken) return;
+      const currentDraft = draftRef.current;
+      if (currentDraft.trim().length > 0) {
+        const merged = mergeTypedAndVoiceDraft(currentDraft, spoken);
+        draftRef.current = merged;
+        setDraft(merged);
+        return;
       }
+      onSendDraft(spoken);
     }, [onSendDraft]);
 
     const handleDismissVoiceHint = React.useCallback(() => {
@@ -1031,7 +1041,8 @@ function ChatScreenInner({
     if (!skeletonMounted) return;
     const anim = Animated.timing(skeletonOpacity, {
       toValue: 0,
-      duration: 130,
+      duration: motion.duration.micro,
+      easing: motion.easing.exit,
       useNativeDriver: true,
     });
     anim.start(({ finished }) => {
@@ -1076,26 +1087,46 @@ function ChatScreenInner({
       }
       if (!initialPositioned) {
         schedulePositionCommit();
-      } else {
+      } else if (
+        shouldAutoFollowContentResize({
+          running,
+          following: following.current,
+          distanceFromBottom: distanceFromAnswers.current,
+          userDragging: userDragging.current,
+        })
+      ) {
         scrollToLatest(false);
       }
     },
-    [initialPositioned, schedulePositionCommit, scrollToLatest],
+    [initialPositioned, running, schedulePositionCommit, scrollToLatest],
   );
 
   const handleScroll = React.useCallback(
     (event: NativeSyntheticEvent<NativeScrollEvent>): void => {
       const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
-      scrollOffsetYRef.current = Math.max(0, contentOffset.y);
+      const prevOffsetY = scrollOffsetYRef.current;
+      const nextOffsetY = Math.max(0, contentOffset.y);
+      scrollOffsetYRef.current = nextOffsetY;
       const distance = Math.max(
         0,
         contentSize.height - contentOffset.y - layoutMeasurement.height,
       );
       distanceFromAnswers.current = distance;
-      // 只有列表真实收到触摸后才认拖拽，避免测量修正/程序滚动误冻结追底。
-      if (userDragging.current && distance > 24) following.current = false;
+      const now = Date.now();
+      if (
+        shouldDisengageFollowOnScroll({
+          now,
+          programmaticUntil: programmaticUntil.current,
+          userDragging: userDragging.current,
+          distanceFromBottom: distance,
+          prevOffsetY,
+          offsetY: nextOffsetY,
+        })
+      ) {
+        following.current = false;
+      }
       const nextJump = distance > 220;
-      if (shouldUpdateJumpIndicator(nextJump, Date.now(), programmaticUntil.current)) {
+      if (shouldUpdateJumpIndicator(nextJump, now, programmaticUntil.current)) {
         setShowJump((current) => (current === nextJump ? current : nextJump));
       }
       const nextScrolled = contentOffset.y > 8;
@@ -1122,7 +1153,24 @@ function ChatScreenInner({
   const handleMomentumBegin = React.useCallback((): void => {
     if (Date.now() < programmaticUntil.current) return;
     userDragging.current = true;
+    if (distanceFromAnswers.current > 24) following.current = false;
   }, []);
+
+  const handleScrollEndDrag = React.useCallback(
+    (event: NativeSyntheticEvent<NativeScrollEvent>): void => {
+      const velocityY = Math.abs(event.nativeEvent.velocity?.y ?? 0);
+      // 快速甩动（有初速度）时会立刻进入惯性滚动，不能在此刻提前清掉 userDragging 或把 following 重锁为 true
+      if (velocityY > 0.05) {
+        return;
+      }
+      userDragging.current = false;
+      if (distanceFromAnswers.current <= 24) {
+        following.current = true;
+        setShowJump(false);
+      }
+    },
+    [],
+  );
 
   const handleScrollSettled = React.useCallback((): void => {
     userDragging.current = false;
@@ -1667,7 +1715,7 @@ function ChatScreenInner({
         composerRef.current?.setDraft('');
         Keyboard.dismiss();
         snapToBottomAfterSend(keyboardVisibleRef.current);
-        void store.runSkill(pendingSkill, skillInput);
+        void store.runSkill(pendingSkill, skillInput, composerRunning ? delivery : undefined);
         return;
       }
       // 发送后立刻清空输入框并回到底部，再收键盘：避免异步落盘期间输入框带着旧字跟键盘一起卡顿，
@@ -2199,7 +2247,7 @@ function ChatScreenInner({
               onTouchEnd={handleTouchEnd}
               onScrollBeginDrag={handleScrollBeginDrag}
               onMomentumScrollBegin={handleMomentumBegin}
-              onScrollEndDrag={handleScrollSettled}
+              onScrollEndDrag={handleScrollEndDrag}
               onMomentumScrollEnd={handleScrollSettled}
               scrollEventThrottle={8}
               keyboardShouldPersistTaps="handled"

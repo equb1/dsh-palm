@@ -112,6 +112,8 @@ interface HostNativeModule {
     lightBaseInstalled: boolean;
   } | null>;
   clearFullRuntimeCache?(): Promise<{ ok: boolean; freedBytes: number; message?: string }>;
+  getStorageBreakdown?(): Promise<StorageBreakdown | null>;
+  clearStorageBucket?(bucket: StorageBucketId): Promise<{ ok: boolean; freedBytes: number; message?: string }>;
   getBackgroundHealth?(): Promise<BackgroundHealthSnapshot | null>;
   openNotificationSettings?(): Promise<boolean>;
   openOemBackgroundSettings?(): Promise<boolean>;
@@ -125,8 +127,8 @@ interface HostNativeModule {
 }
 
 import type { BackgroundHealthSnapshot } from './backgroundHealth';
-import type { ApkDownloadProgress, ApkInstallResult } from './host';
-export type { ApkDownloadProgress, ApkInstallResult };
+import type { ApkDownloadProgress, ApkInstallResult, StorageBreakdown, StorageBucketId } from './host';
+export type { ApkDownloadProgress, ApkInstallResult, StorageBreakdown, StorageBucketId };
 
 export interface DshRuntimeInfo {
   bundledVersion: string;
@@ -741,6 +743,30 @@ export async function clearFullRuntimeCache(): Promise<{
   }
   try {
     return await native.clearFullRuntimeCache();
+  } catch (err) {
+    return { ok: false, freedBytes: 0, message: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export async function getStorageBreakdown(): Promise<StorageBreakdown | null> {
+  if (!native?.getStorageBreakdown) return null;
+  try {
+    return await native.getStorageBreakdown();
+  } catch {
+    return null;
+  }
+}
+
+export async function clearStorageBucket(bucket: StorageBucketId): Promise<{
+  ok: boolean;
+  freedBytes: number;
+  message?: string;
+}> {
+  if (!native?.clearStorageBucket) {
+    return { ok: false, freedBytes: 0, message: '当前安装包版本不支持分项清理存储空间' };
+  }
+  try {
+    return await native.clearStorageBucket(bucket);
   } catch (err) {
     return { ok: false, freedBytes: 0, message: err instanceof Error ? err.message : String(err) };
   }

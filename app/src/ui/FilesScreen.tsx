@@ -3,7 +3,6 @@ import {
   ActivityIndicator,
   Animated,
   BackHandler,
-  Easing,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -31,7 +30,7 @@ import { store, useStore } from './useStore';
 import { Btn, IconButton } from './parts';
 import { BrandIcon } from './components/BrandIcon';
 import { useStackPressRetentionOffset } from './components/ScreenStack';
-import { radius, space, topInset, useTheme, useThemedStyles, type Palette, type Theme } from './theme';
+import { motion, radius, space, topInset, useTheme, useThemedStyles, type Palette, type Theme } from './theme';
 
 function formatSize(bytes: number): string {
   if (!bytes || bytes <= 0) return '';
@@ -118,14 +117,14 @@ export function FilesScreen(): React.ReactElement {
       const anim = Animated.parallel([
         Animated.timing(slideX, {
           toValue: 0,
-          duration: 195,
-          easing: Easing.bezier(0.22, 1, 0.36, 1),
+          duration: motion.duration.fast,
+          easing: motion.easing.fluid,
           useNativeDriver: true,
         }),
         Animated.timing(slideOpacity, {
           toValue: 1,
-          duration: 170,
-          easing: Easing.out(Easing.quad),
+          duration: motion.duration.micro,
+          easing: motion.easing.fluid,
           useNativeDriver: true,
         }),
       ]);

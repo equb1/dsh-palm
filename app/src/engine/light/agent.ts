@@ -55,6 +55,7 @@ import {
   normalizeVisionMime,
   supportsVisionModel,
   visionDataUrl,
+  visionPreviewPath,
 } from './vision';
 import { errorKindOf, errorStatusOf } from '../../lib/errors';
 import {
@@ -140,12 +141,13 @@ interface TextBlock {
 const MAX_HISTORY_CHARS = ADAPTIVE_HISTORY_BUDGET_CHARS;
 const MAX_STEPS = 60;
 
-/** 把历史里的 imageFiles 解析成 data URL；只读最近的消息，最多 4 张 */
+/** 把历史里的 imageFiles 解析成 data URL；优先读轻量视觉预览，只读最近的消息，最多 4 张 */
 async function attachVisionImages(
   history: StoredSession['history'],
   workspace: SandboxFs,
   supportsVision: boolean,
   cache: Map<string, string>,
+  log?: (line: string) => void,
 ): Promise<StoredSession['history']> {
   if (!supportsVision) return history;
   const out = history.map((message) => ({ ...message }));
@@ -155,28 +157,63 @@ async function attachVisionImages(
     const message = out[i];
     if (!message || message.role !== 'user' || !message.imageFiles?.length) continue;
     const images: string[] = [];
+    const failedReasons: string[] = [];
     for (const file of message.imageFiles) {
       if (remaining <= 0) break;
-      const mime = normalizeVisionMime(file.mime);
+      const mime = normalizeVisionMime(file.mime, file.path);
       if (!mime) continue;
       const key = `${file.path}|${mime}`;
       let data = cache.get(key);
       if (!data) {
-        try {
-          const bytes = await workspace.readFileBuffer(file.path);
-          if (bytes.length > MAX_VISION_IMAGE_BYTES) continue;
-          if (totalBytes + bytes.length > MAX_VISION_TOTAL_BYTES) continue;
-          totalBytes += bytes.length;
-          data = visionDataUrl(bytes, mime);
-          cache.set(key, data);
-        } catch {
+        let bytes: Uint8Array | null = null;
+        let effectiveMime = mime;
+        const previewPath = visionPreviewPath(file.path);
+        if (previewPath) {
+          try {
+            const previewBytes = await workspace.readFileBuffer(previewPath);
+            if (previewBytes.length > 0 && previewBytes.length <= MAX_VISION_IMAGE_BYTES) {
+              bytes = previewBytes;
+              effectiveMime = 'image/jpeg';
+            }
+          } catch {
+            // 无预缩放预览图时无缝回退读取原图
+          }
+        }
+        if (!bytes) {
+          try {
+            bytes = await workspace.readFileBuffer(file.path);
+          } catch (error) {
+            const reason = error instanceof Error ? error.message : String(error);
+            log?.(`[vision] read failed path=${file.path} err=${reason}`);
+            failedReasons.push(`${file.path}（读取失败：${reason.slice(0, 80)}）`);
+            continue;
+          }
+        }
+        if (bytes.length > MAX_VISION_IMAGE_BYTES) {
+          log?.(`[vision] skipped oversized path=${file.path} bytes=${bytes.length}`);
+          failedReasons.push(`${file.path}（超过 16MB 视觉上限）`);
           continue;
         }
+        if (totalBytes + bytes.length > MAX_VISION_TOTAL_BYTES) {
+          log?.(`[vision] skipped total-limit path=${file.path} bytes=${bytes.length}`);
+          failedReasons.push(`${file.path}（合计超过 24MB 视觉上限）`);
+          continue;
+        }
+        totalBytes += bytes.length;
+        data = visionDataUrl(bytes, effectiveMime);
+        cache.set(key, data);
       }
       images.push(data);
       remaining -= 1;
     }
-    if (images.length > 0) out[i] = { ...message, images };
+    if (images.length > 0) {
+      out[i] = { ...message, images };
+    } else if (failedReasons.length > 0 && typeof message.content === 'string') {
+      out[i] = {
+        ...message,
+        content: `${message.content}\n[系统提示：以下图片未能附带图像像素：${failedReasons.join('；')}]`,
+      };
+    }
   }
   return out;
 }
@@ -551,22 +588,22 @@ export class Agent {
           this.deps.workspace,
           this.visionEnabled(modelConfig),
           visionCache,
+          this.log,
         );
         // 执行阶段剥离早期用户消息上残留的「只出计划不调工具」前缀与 `[dsh-skill:...]` 技能标记，
-        // 保持发给模型的 user 消息纯净，仅把当前轮次激活的技能规范作为临时 system 消息下发（不入 user 历史）
+        // 保持发给模型的 user 消息纯净；在多轮追问中保持最近一次显式激活的技能指令不丢失（扫描最近 6 条用户消息）。
         let activeSkillSlug: string | null = null;
-        const lastRawUserIdx = (() => {
-          for (let i = rawHistory.length - 1; i >= 0; i -= 1) {
-            if (rawHistory[i]?.role === 'user') return i;
-          }
-          return -1;
-        })();
+        const userIndices: number[] = [];
+        for (let i = 0; i < rawHistory.length; i += 1) {
+          if (rawHistory[i]?.role === 'user') userIndices.push(i);
+        }
+        const recentUserSet = new Set(userIndices.slice(-6));
         const history = rawHistory.map((msg, idx) => {
           if (msg.role !== 'user' || typeof msg.content !== 'string') return msg;
           let text = planOnly ? msg.content : stripPlanPromptPrefix(msg.content);
           const skillParsed = stripSkillPrefixFromText(text);
           if (skillParsed) {
-            if (idx === lastRawUserIdx) {
+            if (recentUserSet.has(idx)) {
               activeSkillSlug = skillParsed.slug;
             }
             const markerIdx = text.indexOf(SKILL_CONTEXT_MARKER_PREFIX);
@@ -1439,7 +1476,12 @@ export class Agent {
     sink: RunSink,
     callId?: string,
   ): Promise<string> {
-    if (tool.needsApproval && session.permission === 'workspace-write') {
+    const requiresApproval =
+      session.permission === 'workspace-write' &&
+      (typeof tool.shouldRequireApproval === 'function'
+        ? tool.shouldRequireApproval(args)
+        : Boolean(tool.needsApproval));
+    if (requiresApproval) {
       const descriptor = tool.describeApproval?.(args) ?? {
         title: `执行 ${tool.name}`,
         command: tool.name,

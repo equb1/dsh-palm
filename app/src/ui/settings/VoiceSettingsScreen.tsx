@@ -22,6 +22,7 @@ import { Btn, IconButton, Pill } from '../parts';
 import { BrandIcon } from '../components/BrandIcon';
 import { useStackPressRetentionOffset } from '../components/ScreenStack';
 import { DeepSeekVoicePicker } from '../components/DeepSeekVoicePicker';
+import { AnimatedChevron, SmoothCollapse } from '../components/MotionPrimitives';
 import { VoiceFeedbackCard } from '../components/VoiceFeedbackCard';
 import { SmoothKeyboardAvoid, useKeyboardScrollAssist } from '../SmoothKeyboardAvoid';
 import { radius, space, topInset, useTheme, useThemedStyles, type Theme } from '../theme';
@@ -385,15 +386,21 @@ function VoiceAsrCard({
               {badgeLabel}
             </Text>
           </Pill>
-          <Text style={styles.chevron}>{expanded ? '▾' : '▸'}</Text>
+          <AnimatedChevron
+            open={expanded}
+            size={14}
+            color={c.textFaint}
+            closedDeg="-90deg"
+            openDeg="0deg"
+          />
         </View>
       </Pressable>
       <Text style={styles.voiceSub}>
         默认免 Key（支持上方离线 SenseVoice 或系统语音），已有 DeepSeek API Key 时也会自动复用。如需改用硅基流动免费 SenseVoice / Groq Whisper 等第三方转写，可展开配置。
       </Text>
 
-      {expanded ? (
-        <>
+      <SmoothCollapse open={expanded} defaultMaxHeight={420}>
+        <View style={{ gap: 10 }}>
           <View style={styles.presetRow}>
             {THIRD_PARTY_STT_PRESETS.map((preset) => {
               const picked = activePreset?.id === preset.id;
@@ -484,8 +491,8 @@ function VoiceAsrCard({
               />
             ) : null}
           </View>
-        </>
-      ) : null}
+        </View>
+      </SmoothCollapse>
     </View>
   );
 }

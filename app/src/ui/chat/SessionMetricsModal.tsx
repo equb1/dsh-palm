@@ -1,5 +1,5 @@
 import React from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import {
   formatCompactNumber,
@@ -8,6 +8,7 @@ import {
   formatSpeed,
 } from '../../lib/usageMetrics';
 import type { SessionMetrics } from '../../protocol';
+import { AnimatedModal } from '../components/AnimatedModal';
 import { BrandIcon } from '../components/BrandIcon';
 import { font, radius, space, useTheme, useThemedStyles, type Theme } from '../theme';
 
@@ -32,7 +33,6 @@ export function SessionMetricsModal({
 }): React.ReactElement | null {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
-  if (!visible) return null;
 
   const u = metrics.tokenUsage;
   const speed = formatSpeed(metrics.tokensPerSec);
@@ -95,9 +95,13 @@ export function SessionMetricsModal({
   ];
 
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
-      <Pressable style={styles.backdrop} onPress={onClose}>
-        <Pressable style={styles.sheet} onPress={() => {}}>
+    <AnimatedModal
+      visible={visible}
+      variant="dialog"
+      onRequestClose={onClose}
+      contentStyle={{ justifyContent: 'center', alignItems: 'center', padding: space.lg }}
+    >
+      <View style={styles.sheet}>
           <View style={styles.head}>
             <View style={{ flex: 1, minWidth: 0 }}>
               <Text style={styles.title}>会话性能与用量</Text>
@@ -206,9 +210,8 @@ export function SessionMetricsModal({
               </View>
             </View>
           </ScrollView>
-        </Pressable>
-      </Pressable>
-    </Modal>
+      </View>
+    </AnimatedModal>
   );
 }
 

@@ -1,7 +1,7 @@
 import React from 'react';
 import { Animated, Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { radius, typography, useTheme, useThemedStyles, type Theme } from './theme';
+import { motion, radius, typography, useTheme, useThemedStyles, type Theme } from './theme';
 import { BrandIcon } from './components/BrandIcon';
 import { CHAT_EASING, LivePulseDot, ShimmerLabel } from './chat/chatMotion';
 import { CHAT_MOTION_DURATION } from './chat/chatMotionLogic';
@@ -52,9 +52,9 @@ export function EngineBadge({
 
   const handlePressIn = React.useCallback((): void => {
     Animated.timing(pressScale, {
-      toValue: 0.95,
-      duration: 110,
-      easing: CHAT_EASING.enter,
+      toValue: motion.press.scale,
+      duration: motion.press.inMs,
+      easing: motion.easing.fluid,
       useNativeDriver: true,
     }).start();
   }, [pressScale]);
@@ -62,8 +62,8 @@ export function EngineBadge({
   const handlePressOut = React.useCallback((): void => {
     Animated.timing(pressScale, {
       toValue: 1,
-      duration: CHAT_MOTION_DURATION.micro,
-      easing: CHAT_EASING.enter,
+      duration: motion.press.outMs,
+      easing: motion.easing.fluid,
       useNativeDriver: true,
     }).start();
   }, [pressScale]);

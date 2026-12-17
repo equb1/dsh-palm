@@ -18,6 +18,7 @@ import { readCachedPluginCatalog } from '../lib/host';
 import { store } from './useStore';
 import { IconButton } from './parts';
 import { Chip, EmptyState } from './components';
+import { AnimatedChevron, SmoothCollapse } from './components/MotionPrimitives';
 import { radius, space, topInset, useTheme, useThemedStyles, type Palette, type Theme } from './theme';
 
 function tierColors(c: Palette, tone: PluginTone): { bg: string; fg: string } {
@@ -101,7 +102,7 @@ export function PluginsScreen(): React.ReactElement {
           <Text style={styles.name} numberOfLines={1}>
             {item.name}
           </Text>
-          <Text style={styles.chevron}>{open ? '▴' : '▾'}</Text>
+          <AnimatedChevron open={open} size={14} color={palette.textFaint} />
         </View>
 
         <Text style={styles.reason} numberOfLines={open ? undefined : 1}>
@@ -126,7 +127,7 @@ export function PluginsScreen(): React.ReactElement {
           ) : null}
         </View>
 
-        {open ? (
+        <SmoothCollapse open={open} defaultMaxHeight={200}>
           <View style={styles.details}>
             <Text style={styles.detailLine}>
               运行时：{meta.label} · {meta.hint}
@@ -158,7 +159,7 @@ export function PluginsScreen(): React.ReactElement {
               </Text>
             ) : null}
           </View>
-        ) : null}
+        </SmoothCollapse>
       </Pressable>
     );
   };

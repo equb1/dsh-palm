@@ -77,6 +77,8 @@ export interface AgentTool {
   parameters: Record<string, unknown>;
   /** workspace-write 下要不要弹审批 */
   needsApproval?: boolean;
+  /** 可选：按实际参数动态判断是否需要审批（优先于 needsApproval，例如 bash 区分只读与写改命令） */
+  shouldRequireApproval?(args: Record<string, unknown>): boolean;
   /** 审批卡上显示什么（标题 / 原文 / 风险 / 一句话解释） */
   describeApproval?(args: Record<string, unknown>): {
     title: string;

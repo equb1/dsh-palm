@@ -40,7 +40,8 @@ export function TopNoticeBanner(): React.ReactElement | null {
       }),
       Animated.timing(opacity, {
         toValue: 1,
-        duration: 200,
+        duration: motion.duration.fast,
+        easing: motion.easing.fluid,
         useNativeDriver: true,
       }),
     ]).start();
@@ -56,12 +57,14 @@ export function TopNoticeBanner(): React.ReactElement | null {
     Animated.parallel([
       Animated.timing(translateY, {
         toValue: -120,
-        duration: 220,
+        duration: motion.duration.exit,
+        easing: motion.easing.exit,
         useNativeDriver: true,
       }),
       Animated.timing(opacity, {
         toValue: 0,
-        duration: 200,
+        duration: motion.duration.exit,
+        easing: motion.easing.exit,
         useNativeDriver: true,
       }),
     ]).start(() => {

@@ -109,3 +109,45 @@ export function shouldUpdateJumpIndicator(
   if (nextJump && now < programmaticUntil) return false;
   return true;
 }
+
+/**
+ * 列表滚动时是否应立即解除自动追底（following = false）：
+ * 修复“对话结束后快速上滑（甩动），抬手瞬间距底 ≤ 24px 导致 onScrollEndDrag 先把
+ * userDragging 清成 false，惯性滑到上方虚拟化审批卡时高度重排把画面拉回底部”的 Bug。
+ *
+ * - 程序触发滚底窗口内不误解除；
+ * - 常规拖拽超过 24px 立刻解除；
+ * - 非程序滚动期间只要明显向上移动（offsetY 减小超过 2px 且距底 > 24px）或已离底超过 48px，
+ *   即使手指已抬起进入惯性阶段也必须解除追底。
+ */
+export function shouldDisengageFollowOnScroll(params: {
+  now: number;
+  programmaticUntil: number;
+  userDragging: boolean;
+  distanceFromBottom: number;
+  prevOffsetY: number;
+  offsetY: number;
+}): boolean {
+  if (params.now < params.programmaticUntil) return false;
+  if (params.userDragging && params.distanceFromBottom > 24) return true;
+  if (params.distanceFromBottom > 48) return true;
+  if (params.offsetY < params.prevOffsetY - 2 && params.distanceFromBottom > 24) return true;
+  return false;
+}
+
+/**
+ * onContentSizeChange 触发时是否应自动滚到底部：
+ * - 运行中（流式输出/工具推进）遵循 following 标志自动追底；
+ * - 会话已空闲（!running）时，如果用户已经向上翻阅（distanceFromBottom > 24）或正在惯性浏览，
+ *   哪怕上方虚拟化审批卡/长块挂载导致 contentHeight 变化，也绝不把用户强拉回底部。
+ */
+export function shouldAutoFollowContentResize(params: {
+  running: boolean;
+  following: boolean;
+  distanceFromBottom: number;
+  userDragging: boolean;
+}): boolean {
+  if (!params.following) return false;
+  if (!params.running && (params.userDragging || params.distanceFromBottom > 24)) return false;
+  return true;
+}

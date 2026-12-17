@@ -16,8 +16,10 @@ import {
   computeMcpToolBudget,
   isReadOnlyMcpTool,
   MCP_MAX_ENABLED_SERVERS,
+  parseMcpConfigJson,
   validateMcpUrl,
   type McpServerConfig,
+  type McpToolDef,
   type McpTransport,
 } from '../../lib/mcpCore';
 import { isTencentDocsMcpUrl } from '../../lib/mcpOAuthCore';
@@ -30,9 +32,12 @@ import {
   type McpMarketItem,
 } from '../../lib/extensionMarketCore';
 import { hapticConfirm, hapticTap } from '../../lib/haptics';
-import { showToast } from '../../lib/uiDialog';
+import { confirmAppDialog, showToast } from '../../lib/uiDialog';
 import { store, useStore } from '../useStore';
 import { BottomSheet, BrandIcon } from '../components';
+import { AnimatedModal } from '../components/AnimatedModal';
+import { AnimatedTabContent, SmoothCollapse } from '../components/MotionPrimitives';
+import { ScreenStack } from '../components/ScreenStack';
 import { Btn, IconButton, Pill } from '../parts';
 import { SmoothKeyboardAvoid } from '../SmoothKeyboardAvoid';
 import { font, radius, space, topInset, useTheme, useThemedStyles, type Theme } from '../theme';
@@ -161,12 +166,22 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
   const [sheetManualTokenOpen, setSheetManualTokenOpen] = React.useState(false);
 
   // 手动接入 / 编辑表单
+  const [curatedCategory, setCuratedCategory] = React.useState<string>('全部');
   const [editingId, setEditingId] = React.useState<string | null>(null);
   const [name, setName] = React.useState('');
   const [url, setUrl] = React.useState('');
   const [transport, setTransport] = React.useState<McpTransport>('streamable-http');
   const [token, setToken] = React.useState('');
   const [authHeaderMode, setAuthHeaderMode] = React.useState<'bearer' | 'raw' | 'x-api-key'>('bearer');
+  const [customHeaders, setCustomHeaders] = React.useState<Array<{ key: string; value: string }>>([]);
+  const [jsonImportOpen, setJsonImportOpen] = React.useState(false);
+  const [jsonImportText, setJsonImportText] = React.useState('');
+  const [toolSearchQuery, setToolSearchQuery] = React.useState('');
+  const [testModal, setTestModal] = React.useState<{
+    server: McpServerConfig;
+    tool: McpToolDef;
+    argsText: string;
+  } | null>(null);
   const [busyId, setBusyId] = React.useState<string | null>(null);
   const [expandedId, setExpandedId] = React.useState<string | null>(null);
   const [testResult, setTestResult] = React.useState<{ key: string; ok: boolean; text: string } | null>(null);
@@ -298,7 +313,30 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
         })}
       </View>
 
-      {marketTab === 'registry' ? (
+      {marketTab === 'curated' ? (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={styles.topicRow}
+        >
+          {['全部', '开发与文档', '办公协同', '知识管理', '智能生活'].map((cat) => {
+            const active = curatedCategory === cat;
+            return (
+              <Pressable
+                key={`cat-${cat}`}
+                onPress={() => {
+                  hapticTap();
+                  setCuratedCategory(cat);
+                }}
+                style={[styles.topicPill, active && styles.topicPillActive]}
+              >
+                <Text style={[styles.topicText, active && styles.topicTextActive]}>{cat}</Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+      ) : marketTab === 'registry' ? (
         <ScrollView
           ref={pinned ? pinnedTopicScrollRef : inlineTopicScrollRef}
           horizontal
@@ -593,6 +631,73 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
     setTransport('streamable-http');
     setToken('');
     setAuthHeaderMode('bearer');
+    setCustomHeaders([]);
+  };
+
+  const handleImportJsonConfig = async (): Promise<void> => {
+    const parsed = parseMcpConfigJson(jsonImportText);
+    if (parsed.error || parsed.entries.length === 0) {
+      showToast(parsed.error ?? '未识别到有效的 MCP JSON 配置', { tone: 'warn', durationMs: 3600 });
+      return;
+    }
+    if (parsed.entries.length === 1) {
+      const entry = parsed.entries[0]!;
+      setEditingId(null);
+      setName(entry.name);
+      setUrl(entry.url);
+      setTransport(entry.transport);
+      setToken(entry.token ?? '');
+      const headerEntries = Object.entries(entry.headers ?? {});
+      const apiKeyIdx = headerEntries.findIndex(([k]) => k.toLowerCase() === 'x-api-key');
+      if (!entry.token && apiKeyIdx >= 0) {
+        setAuthHeaderMode('x-api-key');
+        setToken(headerEntries[apiKeyIdx]![1]);
+        setCustomHeaders(
+          headerEntries
+            .filter((_, i) => i !== apiKeyIdx)
+            .map(([k, v]) => ({ key: k, value: v })),
+        );
+      } else {
+        setAuthHeaderMode(entry.authScheme === 'raw' ? 'raw' : 'bearer');
+        setCustomHeaders(headerEntries.map(([k, v]) => ({ key: k, value: v })));
+      }
+      setJsonImportOpen(false);
+      setJsonImportText('');
+      hapticConfirm();
+      showToast(`已解析「${entry.name}」并填入表单，点下方按钮即可握手连接`, { tone: 'success' });
+      return;
+    }
+
+    setBusyId('json-batch-import');
+    let okCount = 0;
+    try {
+      for (const entry of parsed.entries) {
+        const id = `mcp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+        await store.upsertMcpServer({
+          id,
+          name: entry.name,
+          url: entry.url,
+          transport: entry.transport,
+          enabled: false,
+          ...(entry.headers && Object.keys(entry.headers).length > 0 ? { headers: entry.headers } : {}),
+          ...(entry.authScheme ? { authScheme: entry.authScheme } : {}),
+          ...(entry.token ? { token: entry.token, hasToken: true } : {}),
+          tools: [],
+        });
+        const sync = await store.syncMcpServerTools(id);
+        if (sync.ok) okCount += 1;
+      }
+      setJsonImportOpen(false);
+      setJsonImportText('');
+      setPageMode('mine');
+      hapticConfirm();
+      showToast(
+        `已批量导入 ${parsed.entries.length} 个 MCP（其中 ${okCount} 个握手成功）${parsed.skippedStdioCount > 0 ? `，已跳过 ${parsed.skippedStdioCount} 个电脑端 stdio 项` : ''}`,
+        { tone: 'success', durationMs: 3600 },
+      );
+    } finally {
+      setBusyId(null);
+    }
   };
 
   const handleSaveAndSync = async (): Promise<void> => {
@@ -609,9 +714,16 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
     const id = editingId ?? `mcp_${Date.now().toString(36)}`;
     const existing = state.mcpServers.find((s) => s.id === id);
     const trimmedToken = token.trim();
-    const nextHeaders: Record<string, string> = { ...(existing?.headers ?? {}) };
+    const nextHeaders: Record<string, string> = {};
+    for (const pair of customHeaders) {
+      const k = pair.key.trim();
+      const v = pair.value.trim();
+      if (k && v) nextHeaders[k] = v;
+    }
     if (authHeaderMode === 'x-api-key' && trimmedToken) {
       nextHeaders['x-api-key'] = trimmedToken;
+    } else if (authHeaderMode === 'x-api-key' && !trimmedToken && existing?.headers?.['x-api-key']) {
+      nextHeaders['x-api-key'] = existing.headers['x-api-key'];
     } else if (authHeaderMode !== 'x-api-key') {
       delete nextHeaders['x-api-key'];
     }
@@ -631,6 +743,7 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
             ? { hasToken: true }
             : {}),
       ...(existing?.oauth ? { oauth: existing.oauth } : {}),
+      ...(existing?.disabledTools?.length ? { disabledTools: existing.disabledTools } : {}),
       tools: existing?.tools ?? [],
     };
     setBusyId(id);
@@ -681,24 +794,67 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
     }
   };
 
-  const handleTestTool = async (server: McpServerConfig, toolName: string): Promise<void> => {
+  const buildDefaultToolArgsJson = (tool: McpToolDef): string => {
+    const props = (tool.inputSchema as { properties?: Record<string, { type?: string; default?: unknown }> } | undefined)?.properties;
+    if (!props || typeof props !== 'object') return '{}';
+    const required = new Set(
+      Array.isArray((tool.inputSchema as { required?: unknown } | undefined)?.required)
+        ? ((tool.inputSchema as { required: string[] }).required)
+        : [],
+    );
+    const sample: Record<string, unknown> = {};
+    for (const [k, schema] of Object.entries(props)) {
+      if (required.size > 0 && !required.has(k)) continue;
+      if (schema?.default !== undefined) sample[k] = schema.default;
+      else if (schema?.type === 'number' || schema?.type === 'integer') sample[k] = 0;
+      else if (schema?.type === 'boolean') sample[k] = false;
+      else if (schema?.type === 'array') sample[k] = [];
+      else if (schema?.type === 'object') sample[k] = {};
+      else sample[k] = '';
+    }
+    return JSON.stringify(sample, null, 2);
+  };
+
+  const openTestToolModal = (server: McpServerConfig, tool: McpToolDef): void => {
+    hapticTap();
+    setTestModal({ server, tool, argsText: buildDefaultToolArgsJson(tool) });
+  };
+
+  const handleTestTool = async (
+    server: McpServerConfig,
+    toolName: string,
+    rawArgs: Record<string, unknown> = {},
+  ): Promise<void> => {
     const key = `${server.id}:${toolName}`;
     setBusyId(key);
     setTestResult(null);
     try {
-      const res = await store.testCallMcpTool(server.id, toolName, {});
-      setTestResult({ key, ok: res.ok, text: res.text.slice(0, 600) });
+      const res = await store.testCallMcpTool(server.id, toolName, rawArgs);
+      setTestResult({ key, ok: res.ok, text: res.text.slice(0, 900) });
     } finally {
       setBusyId(null);
     }
   };
 
+  const handleConfirmDeleteServer = async (server: McpServerConfig): Promise<void> => {
+    const ok = await confirmAppDialog({
+      title: `移除「${server.name}」？`,
+      message: '将移除该连接器及其在本机安全区加密保存的授权令牌，不会影响远端账号数据。',
+      confirmLabel: '确认移除',
+      cancelLabel: '取消',
+      destructive: true,
+    });
+    if (!ok) return;
+    await store.removeMcpServer(server.id);
+    showToast(`已移除连接器「${server.name}」`, { tone: 'info' });
+  };
+
   const qLower = query.trim().toLowerCase();
-  const filteredCurated = qLower
-    ? CURATED_MCP_CONNECTORS.filter((c) =>
-        `${c.name} ${c.description} ${c.category} ${c.url}`.toLowerCase().includes(qLower),
-      )
-    : CURATED_MCP_CONNECTORS;
+  const filteredCurated = CURATED_MCP_CONNECTORS.filter((c) => {
+    if (curatedCategory !== '全部' && c.category !== curatedCategory) return false;
+    if (!qLower) return true;
+    return `${c.name} ${c.description} ${c.category} ${c.url}`.toLowerCase().includes(qLower);
+  });
 
   const renderConnectorCard = (item: McpMarketItem): React.ReactElement => {
     const installed = isConnectorInstalled(item);
@@ -706,9 +862,11 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
     const compatLabel =
       item.mobileCompat === 'ready'
         ? '免密即用'
-        : item.mobileCompat === 'needs-config'
-          ? '需配 Token'
-          : '仅电脑端';
+        : item.authMode === 'oauth' || item.authMode === 'tencent-docs-poll'
+          ? '一键授权'
+          : item.mobileCompat === 'needs-config'
+            ? '需配 Token'
+            : '仅电脑端';
 
     return (
       <Pressable
@@ -799,6 +957,7 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
       </View>
 
       <SmoothKeyboardAvoid style={styles.body}>
+        <ScreenStack screenKey={pageMode} depth={pageMode === 'mine' ? 1 : 0}>
         {pageMode === 'market' ? (
           <View
             style={styles.marketStage}
@@ -822,7 +981,7 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
                 }
               }}
             >
-              {/* Child 0: 顶部区（搜索栏、提示、预算预警、我的连接、AI 接入横幅） */}
+              {/* Child 0: 顶部区（常驻搜索栏、预算预警、我的连接、AI 接入横幅） */}
               <View
                 style={styles.topGroup}
                 onLayout={(e) => {
@@ -837,7 +996,7 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
                   }
                 }}
               >
-              {searchOpen ? (
+              {marketTab !== 'manual' ? (
                 <View style={styles.searchBar}>
                   <BrandIcon name="search" size={16} color={palette.textFaint} />
                   <TextInput
@@ -846,13 +1005,13 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
                     onChangeText={setQuery}
                     placeholder={
                       marketTab === 'registry'
-                        ? '搜索官方 MCP 市场（英文关键词效果最佳，如 github / docs / search）…'
+                        ? '搜索官方 MCP 市场（支持中英文，如 文档 / 数据库 / github）…'
                         : '搜索推荐连接器…'
                     }
                     placeholderTextColor={palette.textFaint}
                     autoCapitalize="none"
                     autoCorrect={false}
-                    autoFocus
+                    autoFocus={searchOpen}
                   />
                   {query ? (
                     <Pressable onPress={() => setQuery('')}>
@@ -911,8 +1070,8 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
             {/* Child 1: 流内 Tab 占位（未吸顶时正常交互；吸顶时交由独立浮层接管，零触摸错位） */}
             {renderStickyTabsBar(false)}
 
-            {/* Child 2: 列表与手动接入主体区（带 minHeight 锁定，切话题/加载中绝不掉吸顶） */}
-            <View style={[styles.listSection, { minHeight: listMinHeight }]}>
+            {/* Child 2: 列表与手动接入主体区（带 minHeight 锁定 + 统一 Tab 切页过渡） */}
+            <AnimatedTabContent tabKey={marketTab} style={[styles.listSection, { minHeight: listMinHeight }]}>
 
               {marketTab === 'curated' ? (
                 <View style={styles.listWrap}>
@@ -1048,12 +1207,62 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
                 <View style={styles.card}>
                   <View style={styles.rowTop}>
                     <Text style={styles.cardTitle}>{editingId ? '编辑连接器' : '手动添加 MCP 服务'}</Text>
-                    {editingId ? (
-                      <Pressable onPress={resetForm}>
-                        <Text style={styles.clearLink}>取消编辑</Text>
-                      </Pressable>
-                    ) : null}
+                    <View style={styles.inlineRow}>
+                      {!editingId ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() => {
+                            hapticTap();
+                            setJsonImportOpen((v) => !v);
+                          }}
+                          style={styles.authGuidePill}
+                        >
+                          <Text style={styles.authGuideText}>
+                            {jsonImportOpen ? '收起 JSON 导入' : '粘贴 JSON 导入'}
+                          </Text>
+                        </Pressable>
+                      ) : null}
+                      {editingId ? (
+                        <Pressable onPress={resetForm}>
+                          <Text style={styles.clearLink}>取消编辑</Text>
+                        </Pressable>
+                      ) : null}
+                    </View>
                   </View>
+                  <SmoothCollapse open={jsonImportOpen && !editingId} defaultMaxHeight={260}>
+                    <View style={styles.jsonImportBox}>
+                      <Text style={styles.hint}>
+                        兼容 Claude Desktop / Cursor / Cherry Studio 的 mcpServers JSON 配置，粘贴后自动识别地址、鉴权与请求头：
+                      </Text>
+                      <TextInput
+                        style={[styles.input, styles.jsonImportInput]}
+                        value={jsonImportText}
+                        onChangeText={setJsonImportText}
+                        placeholder={'{\n  "mcpServers": {\n    "notion": { "url": "https://mcp.notion.com/mcp" }\n  }\n}'}
+                        placeholderTextColor={palette.textFaint}
+                        multiline
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                      />
+                      <View style={styles.inlineRow}>
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() => void handlePasteToField(setJsonImportText)}
+                          style={styles.pasteBtn}
+                        >
+                          <Text style={styles.pasteBtnText}>从剪贴板粘贴</Text>
+                        </Pressable>
+                        <View style={{ flex: 1 }}>
+                          <Btn
+                            label={busyId === 'json-batch-import' ? '正在解析导入…' : '解析并导入'}
+                            kind="primary"
+                            disabled={Boolean(busyId) || !jsonImportText.trim()}
+                            onPress={() => void handleImportJsonConfig()}
+                          />
+                        </View>
+                      </View>
+                    </View>
+                  </SmoothCollapse>
                   <Text style={styles.hint}>
                     支持任意 Streamable HTTP 或 SSE 远程 MCP 服务。保存时会自动握手校验，不通则暂置停用以免影响对话。
                   </Text>
@@ -1142,7 +1351,7 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
                       <View style={styles.rowTop}>
                         <Text style={styles.label}>鉴权令牌（Token / API Key）</Text>
                         <View style={styles.inlineRow}>
-                          {validManualUrl && isTencentDocsMcpUrl(validManualUrl) ? (
+                          {validManualUrl ? (
                             <Pressable
                               accessibilityRole="button"
                               onPress={() => {
@@ -1150,11 +1359,13 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
                                 void store
                                   .startMcpOAuth({
                                     serverId: editingId ?? undefined,
-                                    serverName: name.trim() || '腾讯文档',
+                                    serverName:
+                                      name.trim() ||
+                                      (isTencentDocsMcpUrl(validManualUrl) ? '腾讯文档' : 'MCP 服务'),
                                     serverUrl: validManualUrl,
                                     transport,
                                     enableOnSuccess: true,
-                                    preferTencentPoll: true,
+                                    preferTencentPoll: isTencentDocsMcpUrl(validManualUrl),
                                   })
                                   .then((res) => {
                                     if (!res.ok && res.error) {
@@ -1164,7 +1375,9 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
                               }}
                               style={styles.authGuidePill}
                             >
-                              <Text style={styles.authGuideText}>微信快捷授权</Text>
+                              <Text style={styles.authGuideText}>
+                                {isTencentDocsMcpUrl(validManualUrl) ? '微信快捷授权' : 'OAuth 一键授权'}
+                              </Text>
                             </Pressable>
                           ) : null}
                           {guide ? (
@@ -1206,6 +1419,61 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
                       <Text style={styles.pasteBtnText}>粘贴</Text>
                     </Pressable>
                   </View>
+
+                  {/* 自定义附加 HTTP 请求头（支持 Notion-Version / X-Workspace-Id 等） */}
+                  <View style={styles.rowTop}>
+                    <Text style={styles.label}>附加请求头（可选）</Text>
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => {
+                        hapticTap();
+                        setCustomHeaders((prev) => [...prev, { key: '', value: '' }]);
+                      }}
+                      style={styles.authGuidePill}
+                    >
+                      <Text style={styles.authGuideText}>+ 添加 Header</Text>
+                    </Pressable>
+                  </View>
+                  {customHeaders.map((pair, idx) => (
+                    <View key={`hdr-${idx}`} style={styles.headerEditRow}>
+                      <TextInput
+                        style={[styles.input, { flex: 1 }]}
+                        value={pair.key}
+                        onChangeText={(v) =>
+                          setCustomHeaders((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, key: v } : item)),
+                          )
+                        }
+                        placeholder="Header 名"
+                        placeholderTextColor={palette.textFaint}
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                      />
+                      <TextInput
+                        style={[styles.input, { flex: 1.3 }]}
+                        value={pair.value}
+                        onChangeText={(v) =>
+                          setCustomHeaders((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, value: v } : item)),
+                          )
+                        }
+                        placeholder="Header 值"
+                        placeholderTextColor={palette.textFaint}
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                      />
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={() =>
+                          setCustomHeaders((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                        style={styles.headerDelBtn}
+                      >
+                        <BrandIcon name="close" size={14} color={palette.textFaint} />
+                      </Pressable>
+                    </View>
+                  ))}
+
                   <Btn
                     label={busyId ? '正在握手连接…' : editingId ? '保存并重新同步工具' : '连接并同步工具'}
                     kind="primary"
@@ -1214,7 +1482,7 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
                   />
                 </View>
               )}
-            </View>
+            </AnimatedTabContent>
           </ScrollView>
           {isSticky ? (
             <View style={styles.stickyOverlayHost} pointerEvents="box-none">
@@ -1351,6 +1619,11 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
                                   ? 'raw'
                                   : 'bearer',
                             );
+                            setCustomHeaders(
+                              Object.entries(server.headers ?? {})
+                                .filter(([k]) => k.toLowerCase() !== 'x-api-key')
+                                .map(([key, value]) => ({ key, value })),
+                            );
                             setPageMode('market');
                             setMarketTab('manual');
                           }}
@@ -1394,50 +1667,103 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
                         })()}
                         <Pressable
                           accessibilityRole="button"
-                          onPress={() => void store.removeMcpServer(server.id)}
+                          onPress={() => void handleConfirmDeleteServer(server)}
                           style={styles.actionBtn}
                         >
                           <Text style={[styles.actionBtnText, { color: palette.danger }]}>删除</Text>
                         </Pressable>
                       </View>
 
-                      {expanded ? (
+                      <SmoothCollapse open={expanded} defaultMaxHeight={520}>
                         <View style={styles.toolsWrap}>
+                          {server.tools.length > 10 ? (
+                            <View style={styles.toolFilterBar}>
+                              <BrandIcon name="search" size={13} color={palette.textFaint} />
+                              <TextInput
+                                style={styles.toolFilterInput}
+                                value={toolSearchQuery}
+                                onChangeText={setToolSearchQuery}
+                                placeholder={`在 ${server.tools.length} 个工具中筛选…`}
+                                placeholderTextColor={palette.textFaint}
+                                autoCapitalize="none"
+                                autoCorrect={false}
+                              />
+                              {toolSearchQuery ? (
+                                <Pressable onPress={() => setToolSearchQuery('')}>
+                                  <BrandIcon name="close" size={13} color={palette.textFaint} />
+                                </Pressable>
+                              ) : null}
+                            </View>
+                          ) : null}
                           {server.tools.length === 0 ? (
                             <Text style={styles.hint}>暂无缓存工具；请先点击「同步工具」。</Text>
                           ) : (
-                            server.tools.map((tool) => {
-                              const key = `${server.id}:${tool.name}`;
-                              const readOnly = isReadOnlyMcpTool(tool.name);
-                              const testing = busyId === key;
-                              return (
-                                <View key={tool.name} style={styles.toolRow}>
-                                  <View style={{ flex: 1, gap: 2 }}>
-                                    <View style={styles.inlineRow}>
-                                      <Text style={styles.toolName}>{tool.name}</Text>
-                                      <Text style={styles.toolBadge}>
-                                        {readOnly ? '只读' : '需审批'}
-                                      </Text>
-                                    </View>
-                                    {tool.description ? (
-                                      <Text style={styles.toolDesc} numberOfLines={2}>
-                                        {tool.description}
-                                      </Text>
-                                    ) : null}
-                                  </View>
-                                  <Pressable
-                                    accessibilityRole="button"
-                                    disabled={Boolean(busyId)}
-                                    onPress={() => void handleTestTool(server, tool.name)}
-                                    style={styles.testBtn}
+                            server.tools
+                              .filter((tool) => {
+                                const q = toolSearchQuery.trim().toLowerCase();
+                                if (!q) return true;
+                                return `${tool.name} ${tool.description ?? ''}`.toLowerCase().includes(q);
+                              })
+                              .map((tool) => {
+                                const key = `${server.id}:${tool.name}`;
+                                const readOnly = isReadOnlyMcpTool(tool);
+                                const testing = busyId === key;
+                                const isDisabled = Boolean(server.disabledTools?.includes(tool.name));
+                                return (
+                                  <View
+                                    key={tool.name}
+                                    style={[styles.toolRow, isDisabled && { opacity: 0.48 }]}
                                   >
-                                    <Text style={styles.testBtnText}>
-                                      {testing ? '调用中…' : '试跑'}
-                                    </Text>
-                                  </Pressable>
-                                </View>
-                              );
-                            })
+                                    <View style={{ flex: 1, gap: 2 }}>
+                                      <View style={styles.inlineRow}>
+                                        <Text style={styles.toolName}>{tool.name}</Text>
+                                        <Text style={styles.toolBadge}>
+                                          {readOnly ? '只读' : '需审批'}
+                                        </Text>
+                                      </View>
+                                      {tool.description ? (
+                                        <Text style={styles.toolDesc} numberOfLines={2}>
+                                          {tool.description}
+                                        </Text>
+                                      ) : null}
+                                    </View>
+                                    <Pressable
+                                      accessibilityRole="switch"
+                                      accessibilityState={{ checked: !isDisabled }}
+                                      onPress={() => {
+                                        hapticTap();
+                                        void store.toggleMcpToolDisabled(server.id, tool.name);
+                                      }}
+                                      style={[
+                                        styles.toolTogglePill,
+                                        !isDisabled && {
+                                          backgroundColor: palette.blueSoft,
+                                          borderColor: palette.blue,
+                                        },
+                                      ]}
+                                    >
+                                      <Text
+                                        style={[
+                                          styles.toolToggleText,
+                                          !isDisabled && { color: palette.blue },
+                                        ]}
+                                      >
+                                        {isDisabled ? '停用' : '启用'}
+                                      </Text>
+                                    </Pressable>
+                                    <Pressable
+                                      accessibilityRole="button"
+                                      disabled={Boolean(busyId) || isDisabled}
+                                      onPress={() => openTestToolModal(server, tool)}
+                                      style={styles.testBtn}
+                                    >
+                                      <Text style={styles.testBtnText}>
+                                        {testing ? '调用中…' : '试跑'}
+                                      </Text>
+                                    </Pressable>
+                                  </View>
+                                );
+                              })
                           )}
                           {testResult && testResult.key.startsWith(`${server.id}:`) ? (
                             <View style={styles.testBox}>
@@ -1455,7 +1781,7 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
                             </View>
                           ) : null}
                         </View>
-                      ) : null}
+                      </SmoothCollapse>
                     </View>
                   );
                 })
@@ -1463,6 +1789,7 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
             </View>
           </ScrollView>
         )}
+        </ScreenStack>
       </SmoothKeyboardAvoid>
 
       {/* WorkBuddy 风格连接器详情与授权确认抽屉 */}
@@ -1584,6 +1911,8 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
             {(() => {
               const isTencentSheet =
                 selectedItem.authMode === 'tencent-docs-poll' || isTencentDocsMcpUrl(sheetUrl);
+              const supportsOAuth =
+                isTencentSheet || selectedItem.authMode === 'oauth';
               const needsEndpointInput =
                 selectedItem.mobileCompat !== 'desktop-only' &&
                 (selectedItem.mobileCompat === 'needs-config' || !selectedItem.url);
@@ -1596,23 +1925,29 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
                 <>
                   {needsEndpointInput ? (
                     <View style={{ gap: 8 }}>
-                      {isTencentSheet ? (
+                      {supportsOAuth ? (
                         <View style={styles.oauthCard}>
                           <Text style={styles.oauthCardTitle}>
-                            推荐：微信 / 浏览器快捷授权（切回自动连接）
+                            {isTencentSheet
+                              ? '推荐：微信 / 浏览器快捷授权（切回自动连接）'
+                              : '推荐：一键 OAuth 2.1 授权登录（免复制 Token）'}
                           </Text>
                           <Text style={styles.oauthCardDesc}>
-                            点击跳转微信或浏览器完成腾讯文档官方授权后直接切回本 App，自动拉取 Token 并同步全部工具，免手动复制。
+                            {isTencentSheet
+                              ? '点击跳转微信或浏览器完成腾讯文档官方授权后直接切回本 App，自动拉取 Token 并同步全部工具，免手动复制。'
+                              : `点击拉起「${selectedItem.name}」官方 OAuth 2.1 授权页，授权完成后自动加密保存并同步全部工具。`}
                           </Text>
                           <Btn
                             label={
                               sheetConnecting
                                 ? '正在准备授权…'
-                                : '去微信 / 浏览器授权（切回自动连接）'
+                                : isTencentSheet
+                                  ? '去微信 / 浏览器授权（切回自动连接）'
+                                  : `使用 ${selectedItem.name} 账号一键授权`
                             }
                             kind="primary"
                             disabled={sheetConnecting}
-                            onPress={() => void handleSheetOAuth(true)}
+                            onPress={() => void handleSheetOAuth(isTencentSheet)}
                           />
                           <Pressable
                             accessibilityRole="button"
@@ -1629,7 +1964,7 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
                         </View>
                       ) : null}
 
-                      {!isTencentSheet || sheetManualTokenOpen ? (
+                      <SmoothCollapse open={!supportsOAuth || sheetManualTokenOpen} defaultMaxHeight={240}>
                         <View style={{ gap: 8 }}>
                           <View style={styles.rowTop}>
                             <Text style={styles.label}>服务地址与手动鉴权</Text>
@@ -1676,7 +2011,7 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
                             </Pressable>
                           </View>
                         </View>
-                      ) : null}
+                      </SmoothCollapse>
                     </View>
                   ) : null}
                 </>
@@ -1748,9 +2083,9 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
                     disabled={sheetConnecting}
                     onPress={() => {
                       hapticTap();
+                      const srv = installedConnector;
                       setSelectedItem(null);
-                      void store.removeMcpServer(installedConnector.id);
-                      showToast(`已移除连接器「${installedConnector.name}」`, { tone: 'info' });
+                      void handleConfirmDeleteServer(srv);
                     }}
                     style={styles.installedSubBtn}
                   >
@@ -1788,6 +2123,76 @@ export function McpScreen({ onClose }: { onClose: () => void }): React.ReactElem
           );
         })() : null}
       </BottomSheet>
+
+      {/* 带参数 JSON 编辑器的 MCP 工具试跑弹窗 */}
+      <AnimatedModal
+        visible={Boolean(testModal)}
+        variant="dialog"
+        onRequestClose={() => setTestModal(null)}
+        contentStyle={styles.testModalCenter}
+      >
+        {testModal ? (
+          <View style={styles.testModalCard}>
+            <View style={styles.rowTop}>
+              <Text style={styles.cardTitle} numberOfLines={1}>
+                试跑：{testModal.tool.name}
+              </Text>
+              <Pressable onPress={() => setTestModal(null)}>
+                <BrandIcon name="close" size={18} color={palette.textDim} />
+              </Pressable>
+            </View>
+            {testModal.tool.description ? (
+              <Text style={styles.hint} numberOfLines={3}>
+                {testModal.tool.description}
+              </Text>
+            ) : null}
+            <Text style={styles.label}>调用参数（JSON 对象）</Text>
+            <TextInput
+              style={[styles.input, styles.jsonImportInput]}
+              value={testModal.argsText}
+              onChangeText={(txt) =>
+                setTestModal((prev) => (prev ? { ...prev, argsText: txt } : null))
+              }
+              multiline
+              autoCapitalize="none"
+              autoCorrect={false}
+              placeholder="{}"
+              placeholderTextColor={palette.textFaint}
+            />
+            <View style={styles.inlineRow}>
+              <View style={{ flex: 1 }}>
+                <Btn label="取消" kind="ghost" onPress={() => setTestModal(null)} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Btn
+                  label="执行试跑"
+                  kind="primary"
+                  onPress={() => {
+                    let parsedArgs: Record<string, unknown> = {};
+                    const raw = testModal.argsText.trim();
+                    if (raw) {
+                      try {
+                        const obj = JSON.parse(raw);
+                        if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+                          showToast('参数必须是 JSON 对象，例如 {"query":"test"}', { tone: 'warn' });
+                          return;
+                        }
+                        parsedArgs = obj as Record<string, unknown>;
+                      } catch {
+                        showToast('参数 JSON 格式有误，请检查括号与引号', { tone: 'warn' });
+                        return;
+                      }
+                    }
+                    const { server, tool } = testModal;
+                    setTestModal(null);
+                    void handleTestTool(server, tool.name, parsedArgs);
+                  }}
+                />
+              </View>
+            </View>
+          </View>
+        ) : null}
+      </AnimatedModal>
     </View>
   );
 }
@@ -2202,5 +2607,73 @@ const createStyles = (t: Theme) =>
       color: t.palette.textDim,
       fontSize: 12,
       lineHeight: 17.5,
+    },
+    jsonImportBox: {
+      backgroundColor: t.palette.glass,
+      borderRadius: radius.md,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: t.palette.border,
+      padding: 10,
+      gap: 8,
+    },
+    jsonImportInput: {
+      minHeight: 88,
+      textAlignVertical: 'top',
+      fontFamily: font.mono,
+      fontSize: 12,
+    },
+    headerEditRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+    },
+    headerDelBtn: {
+      width: 30,
+      height: 36,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    toolFilterBar: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      paddingHorizontal: 10,
+      paddingVertical: 6,
+      borderRadius: radius.md,
+      backgroundColor: t.palette.glass,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: t.palette.border,
+      marginBottom: 6,
+    },
+    toolFilterInput: {
+      flex: 1,
+      color: t.palette.text,
+      fontSize: 12.5,
+      paddingVertical: 0,
+    },
+    toolTogglePill: {
+      paddingHorizontal: 8,
+      paddingVertical: 4,
+      borderRadius: 999,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: t.palette.border,
+      backgroundColor: t.palette.glass,
+    },
+    toolToggleText: {
+      fontSize: 11,
+      fontWeight: '600',
+      color: t.palette.textFaint,
+    },
+    testModalCenter: {
+      justifyContent: 'center',
+      paddingHorizontal: space.lg,
+    },
+    testModalCard: {
+      borderRadius: radius.xl,
+      backgroundColor: t.palette.bgElevated,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: t.palette.border,
+      padding: 16,
+      gap: 10,
     },
   });

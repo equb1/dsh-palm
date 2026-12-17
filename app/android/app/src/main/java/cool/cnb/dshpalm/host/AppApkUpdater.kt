@@ -36,6 +36,59 @@ class AppApkUpdater(
     companion object {
         private const val TAG = "DshPalmApkUpdater"
         private const val MIN_FREE_BYTES = 350_000_000L
+        private const val STALE_APK_AGE_MS = 24L * 60L * 60L * 1000L
+        private const val STALE_PART_AGE_MS = 60L * 60L * 1000L
+
+        /**
+         * 启动或更新前清理 cacheDir/apk 中已完成安装或超过 24h 的旧安装包，
+         * 防止每次应用内更新在缓存里永久残留 ~180 MB APK。
+         */
+        fun pruneStaleApks(ctx: Context): Long {
+            val dir = File(ctx.cacheDir, "apk")
+            if (!dir.isDirectory) return 0L
+            val now = System.currentTimeMillis()
+            val installedVersion = runCatching {
+                val info = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
+                info.versionName ?: ""
+            }.getOrDefault("")
+            var freed = 0L
+            dir.listFiles()?.forEach { f ->
+                if (!f.isFile) return@forEach
+                val ageMs = now - f.lastModified()
+                val shouldDelete = when {
+                    f.name.endsWith(".part") -> ageMs > STALE_PART_AGE_MS
+                    f.name.endsWith(".apk") -> {
+                        val ver = f.name.removePrefix("crabstack-").removeSuffix(".apk")
+                        ageMs > STALE_APK_AGE_MS ||
+                            (installedVersion.isNotBlank() && compareSemver(ver, installedVersion) <= 0)
+                    }
+                    else -> ageMs > STALE_APK_AGE_MS
+                }
+                if (shouldDelete) {
+                    val sz = f.length()
+                    if (runCatching { f.delete() }.getOrDefault(false)) {
+                        freed += sz
+                    }
+                }
+            }
+            if (freed > 0L) {
+                Log.i(TAG, "Pruned stale APK cache: ${freed / (1024 * 1024)} MB")
+            }
+            return freed
+        }
+
+        private fun compareSemver(a: String, b: String): Int {
+            val pa = a.split('.').mapNotNull { it.takeWhile(Char::isDigit).toIntOrNull() }
+            val pb = b.split('.').mapNotNull { it.takeWhile(Char::isDigit).toIntOrNull() }
+            if (pa.isEmpty() || pb.isEmpty()) return a.compareTo(b)
+            val maxLen = maxOf(pa.size, pb.size)
+            for (i in 0 until maxLen) {
+                val va = pa.getOrElse(i) { 0 }
+                val vb = pb.getOrElse(i) { 0 }
+                if (va != vb) return va.compareTo(vb)
+            }
+            return 0
+        }
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())

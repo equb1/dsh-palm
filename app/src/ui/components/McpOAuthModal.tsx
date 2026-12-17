@@ -4,7 +4,6 @@ import {
   AppState,
   Clipboard,
   Linking,
-  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -20,6 +19,7 @@ import {
 } from '../../lib/mcpOAuthCore';
 import { hapticTap } from '../../lib/haptics';
 import { showToast } from '../../lib/uiDialog';
+import { AnimatedModal } from './AnimatedModal';
 import { Btn, IconButton } from '../parts';
 import { radius, space, topInset, useTheme, useThemedStyles, type Theme } from '../theme';
 import { store, useStore } from '../useStore';
@@ -101,12 +101,11 @@ export function McpOAuthModal(): React.ReactElement | null {
     };
   }, [pollOnce, session]);
 
-  if (!session) return null;
-
-  const isTencent = isTencentDocsMcpUrl(session.serverUrl);
-  const showWebView = session.mode === 'oauth-webview' || inlinePollWeb;
+  const isTencent = session ? isTencentDocsMcpUrl(session.serverUrl) : false;
+  const showWebView = session ? session.mode === 'oauth-webview' || inlinePollWeb : false;
 
   const handleOpenExternalBrowser = async () => {
+    if (!session) return;
     hapticTap();
     try {
       await Linking.openURL(session.authorizeUrl);
@@ -116,6 +115,7 @@ export function McpOAuthModal(): React.ReactElement | null {
   };
 
   const handleCopyAuthLinkForWeChat = () => {
+    if (!session) return;
     hapticTap();
     Clipboard.setString(session.authorizeUrl);
     showToast('已复制授权链接，发到微信点开授权后切回本 App 即可自动同步', {
@@ -125,6 +125,7 @@ export function McpOAuthModal(): React.ReactElement | null {
   };
 
   const handleSwitchToWeChatPoll = () => {
+    if (!session) return;
     hapticTap();
     void store.startMcpOAuth({
       serverId: session.serverId,
@@ -137,12 +138,12 @@ export function McpOAuthModal(): React.ReactElement | null {
   };
 
   return (
-    <Modal
-      visible
-      animationType="slide"
+    <AnimatedModal
+      visible={Boolean(session)}
+      variant="page"
       onRequestClose={() => store.cancelMcpOAuth()}
-      hardwareAccelerated
     >
+      {session ? (
       <View style={styles.root}>
         <View style={styles.header}>
           <IconButton icon="back" label="取消授权" onPress={() => store.cancelMcpOAuth()} />
@@ -306,7 +307,8 @@ export function McpOAuthModal(): React.ReactElement | null {
           </View>
         ) : null}
       </View>
-    </Modal>
+      ) : null}
+    </AnimatedModal>
   );
 }
 

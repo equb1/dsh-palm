@@ -292,6 +292,15 @@ class HostAudio(
         }
         val bufSize = maxOf(minBuf * 2, 4096)
         val outDir = File(context.cacheDir, "asr").apply { mkdirs() }
+        // 清理历史录音临时文件，避免每次语音识别在 cacheDir/asr 永久堆积
+        runCatching {
+            val now = System.currentTimeMillis()
+            outDir.listFiles()?.forEach { old ->
+                if (old.isFile && now - old.lastModified() > 2 * 60 * 1000L) {
+                    old.delete()
+                }
+            }
+        }
         val outFile = File(outDir, "rec-${System.currentTimeMillis()}.wav")
         val ar = try {
             AudioRecord(

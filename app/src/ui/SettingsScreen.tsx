@@ -22,6 +22,7 @@ import {
   clearFullRuntimeCache,
   getFloatingPetStatus,
   getRuntimeStorageStats,
+  getStorageBreakdown,
   hostAvailable,
   hostBackgroundHealth,
   hostBatteryWhitelisted,
@@ -37,6 +38,7 @@ import {
   setFloatingPetEnabled,
   systemEntryStatus,
   type RuntimeStorageStats,
+  type StorageBreakdown,
 } from '../lib/host';
 import { confirmAppDialog, showToast } from '../lib/uiDialog';
 import {
@@ -60,6 +62,7 @@ import { UpdateScreen } from './settings/UpdateScreen';
 import { MemoryScreen } from './settings/MemoryScreen';
 import { SkillsScreen } from './settings/SkillsScreen';
 import { McpScreen } from './settings/McpScreen';
+import { formatStorageBytes, StorageScreen } from './settings/StorageScreen';
 import { SettingsGroup, type SettingsRow } from './settings/SettingsTile';
 import { ScreenStack } from './components/ScreenStack';
 import { deepSeekVoiceLabel } from '../engine/light/speech';
@@ -75,6 +78,7 @@ type SettingsRoute =
   | 'engine'
   | 'light'
   | 'vault'
+  | 'storage'
   | 'memory'
   | 'skills'
   | 'mcp'
@@ -195,12 +199,17 @@ export function SettingsScreen(): React.ReactElement {
           : '未加载（按需）';
 
   const [runtimeStorage, setRuntimeStorage] = React.useState<RuntimeStorageStats | null>(null);
+  const [storageBreakdown, setStorageBreakdown] = React.useState<StorageBreakdown | null>(null);
   const [clearingCache, setClearingCache] = React.useState(false);
 
   const refreshRuntimeStorage = React.useCallback(async () => {
     if (!hostAvailable) return;
-    const stats = await getRuntimeStorageStats().catch(() => null);
+    const [stats, breakdown] = await Promise.all([
+      getRuntimeStorageStats().catch(() => null),
+      getStorageBreakdown().catch(() => null),
+    ]);
     if (stats) setRuntimeStorage(stats);
+    if (breakdown) setStorageBreakdown(breakdown);
   }, []);
 
   const handleClearRuntimeCache = React.useCallback(() => {
@@ -540,6 +549,17 @@ export function SettingsScreen(): React.ReactElement {
           onPress: () => pushRoute('vault'),
         },
         {
+          id: 'storage',
+          title: '存储空间',
+          value: storageBreakdown
+            ? formatStorageBytes(storageBreakdown.cleanableTotalBytes)
+            : '管理与清理',
+          icon: '清',
+          tone: 'blue',
+          hint: '查看各模块占用，一键清理缓存与无用数据',
+          onPress: () => pushRoute('storage'),
+        },
+        {
           id: 'remote-pc-host',
           title: '连接电脑主机',
           value: '局域网配对',
@@ -843,6 +863,15 @@ export function SettingsScreen(): React.ReactElement {
     subScreen = <LabScreen onClose={closeSub} />;
   } else if (subKey === 'vault') {
     subScreen = <VaultScreen onClose={closeSub} />;
+  } else if (subKey === 'storage') {
+    subScreen = (
+      <StorageScreen
+        onClose={() => {
+          closeSub();
+          void refreshRuntimeStorage();
+        }}
+      />
+    );
   } else if (subKey === 'memory') {
     subScreen = <MemoryScreen onClose={closeSub} />;
   } else if (subKey === 'skills') {

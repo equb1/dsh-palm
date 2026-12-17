@@ -29,9 +29,9 @@ import {
   readonlyQaToolBlockIds,
 } from '../../protocol/qa';
 import { MarkdownView } from '../MarkdownView';
-import { font, radius, useTheme, useThemedStyles, type Theme } from '../theme';
+import { font, motion, radius, useTheme, useThemedStyles, type Theme } from '../theme';
 import { BrandIcon, type BrandIconName } from '../components/BrandIcon';
-import { useStoreSelector } from '../useStore';
+import { store, useStoreSelector } from '../useStore';
 import { ApprovalCardSlot } from './ApprovalCard';
 import { CapabilityCard } from './CapabilityCard';
 import { PlanCard, WalkthroughCard } from './PlanCard';
@@ -98,11 +98,46 @@ import {
 
 function toolIconName(name: string): BrandIconName {
   const key = name.toLowerCase();
+  if (key.startsWith('mcp__') || key.startsWith('mcp_') || key.includes('mcp_market') || key.includes('mcp_server')) {
+    return 'layers';
+  }
+  if (key === 'read_skill' || key.includes('skill')) return 'sparkles';
   if (/(bash|shell|exec|command|terminal|python|node)/.test(key)) return 'terminal';
   if (/(read|write|edit|patch|file|doc|office)/.test(key)) return 'fileText';
   if (/(search|grep|glob|find|web|fetch)/.test(key)) return 'search';
   if (/(image|vision|photo)/.test(key)) return 'image';
   return 'wrench';
+}
+
+function formatFriendlyToolName(name: string): string {
+  if (name === 'mcp_search_tools') return '检索 MCP 工具';
+  if (name === 'mcp_call_readonly_tool') return '调用 MCP 查询';
+  if (name === 'mcp_call_tool') return '调用 MCP 操作';
+  if (name === 'read_skill') return '加载技能';
+  if (name === 'search_mcp_market') return '搜索 MCP 市场';
+  if (name === 'install_mcp_server') return '接入 MCP 服务';
+  if (name === 'search_skill_market') return '搜索技能市场';
+  if (name === 'install_skill') return '安装技能';
+  if (name.startsWith('mcp__')) {
+    const parts = name.slice('mcp__'.length).split('__');
+    if (parts.length >= 2) {
+      const serverPart = parts[0]!.replace(/_/g, ' ');
+      const toolPart = parts.slice(1).join('_');
+      return `MCP · ${serverPart} · ${toolPart}`;
+    }
+  }
+  return name;
+}
+
+function isMcpRecoverableError(block: ToolBlock): boolean {
+  if (block.state !== 'error') return false;
+  const nameLow = block.name.toLowerCase();
+  const isMcpTool = nameLow.startsWith('mcp__') || nameLow.startsWith('mcp_');
+  if (!isMcpTool) return false;
+  const text = `${block.summary ?? ''} ${block.detail ?? ''}`;
+  return /\b(?:401|403)\b|unauthorized|invalid_token|token|授权|认证|鉴权|mcp\s*调用失败|连接失败|握手|timeout/i.test(
+    text,
+  );
 }
 
 function ThinkingGlyph({ live }: { live: boolean }): React.ReactElement {
@@ -332,9 +367,7 @@ function useSmoothDisclosure(
         const hJob = Animated.timing(heightAnim, {
           toValue: plan.targetHeight,
           duration: plan.durationMs,
-          easing: targetOpen
-            ? Easing.bezier(0.22, 1, 0.36, 1)
-            : Easing.bezier(0.32, 0, 0.2, 1),
+          easing: targetOpen ? motion.easing.fluid : motion.easing.exit,
           useNativeDriver: false,
         });
         const oJob = Animated.timing(opacityAnim, {
@@ -1034,10 +1067,12 @@ const ToolRow = React.memo(function ToolRow({
         </View>
         {block.state === 'running' ? (
           <ThinkingCadenceLabel active style={[styles.toolName, { color: palette.blue }]}>
-            {block.name}
+            {formatFriendlyToolName(block.name)}
           </ThinkingCadenceLabel>
         ) : (
-          <Text style={styles.toolName}>{block.name}</Text>
+          <Text style={styles.toolName} numberOfLines={1}>
+            {formatFriendlyToolName(block.name)}
+          </Text>
         )}
         <Text style={styles.rowText} numberOfLines={1}>
           {block.summary}
@@ -1069,6 +1104,19 @@ const ToolRow = React.memo(function ToolRow({
           </Animated.Text>
         )}
       </Pressable>
+      {isMcpRecoverableError(block) ? (
+        <View style={styles.mcpRecoveryRow}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="去连接器检查或重新授权"
+            onPress={() => store.openSettingsPage('mcp')}
+            style={({ pressed }) => [styles.mcpRecoveryBtn, pressed && { opacity: 0.72 }]}
+          >
+            <BrandIcon name="layers" size={12} color={palette.blue} />
+            <Text style={styles.mcpRecoveryText}>去连接器检查 / 重新授权 ›</Text>
+          </Pressable>
+        </View>
+      ) : null}
       {canExpand && detailModel && detailModel.hasExpandableContent ? (
         <SmoothDisclosurePanel disclosure={disclosure} style={styles.toolDetailSlot}>
           <ToolDetailView
@@ -1697,6 +1745,16 @@ function AssistantActions({
         >
           <BrandIcon name="share" size={13} color={palette.textDim} />
           <Text style={styles.actionLabel}>分享</Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="将本段对话沉淀为技能"
+          onPress={() => void store.openSkillDistillFromCurrentAsync()}
+          hitSlop={6}
+          style={({ pressed }) => [styles.actionPill, pressed && { opacity: 0.7 }]}
+        >
+          <BrandIcon name="sparkles" size={13} color={palette.textDim} />
+          <Text style={styles.actionLabel}>存为技能</Text>
         </Pressable>
       </View>
       {shareOpen ? (
@@ -3677,6 +3735,28 @@ const createStyles = ({ palette: c }: Theme) =>
     paddingLeft: 18,
     paddingTop: 4,
     paddingBottom: 4,
+  },
+  mcpRecoveryRow: {
+    paddingLeft: 18,
+    paddingTop: 2,
+    paddingBottom: 4,
+    flexDirection: 'row',
+  },
+  mcpRecoveryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: radius.pill,
+    backgroundColor: c.blueSoft,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: c.infoBorder,
+  },
+  mcpRecoveryText: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: c.blue,
   },
   toolDetail: {
     padding: 8,

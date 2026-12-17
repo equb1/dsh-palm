@@ -115,8 +115,8 @@ export function AnchoredPopover({
     animRef.current?.stop();
     animRef.current = Animated.timing(progress, {
       toValue: 0,
-      duration: 180,
-      easing: motion.easing.fluid,
+      duration: motion.duration.exit,
+      easing: motion.easing.exit,
       useNativeDriver: true,
     });
     animRef.current.start(({ finished }) => {
@@ -149,8 +149,12 @@ export function AnchoredPopover({
 
   const content = render ? (
     <View style={overlay.hasProvider ? styles.portalFill : styles.fill} pointerEvents="box-none">
+      <Animated.View
+        pointerEvents="none"
+        style={[styles.backdrop, { opacity: progress }]}
+      />
       <Pressable
-        style={styles.backdrop}
+        style={StyleSheet.absoluteFill}
         accessibilityLabel="关闭选择菜单"
         onPress={onClose}
       />

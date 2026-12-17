@@ -369,7 +369,7 @@ describe('轻引擎 · 工具与审批', () => {
     assert.equal(toolBlock.state, 'done');
   });
 
-  it('文档工具：批准后生成 xlsx，工具结果回灌给模型', async () => {
+  it('文档工具：workspace-write 下工作区生成 xlsx 自动放行，工具结果回灌给模型', async () => {
     const harness = await makeHost([
       {
         toolCalls: [
@@ -383,15 +383,8 @@ describe('轻引擎 · 工具与审批', () => {
     ]);
     const sessionId = await createSession(harness);
 
-    const approval = nextEvent(harness, 'approval.requested');
     const finished = nextEvent(harness, 'run.finished');
     await harness.client.request('sessions.send', { sessionId, text: '做个表' });
-    const requested = await approval;
-    const card = requested.data as { approval: { id: string; title: string; command?: string } };
-    assert.equal(card.approval.title, '生成 Excel 表格');
-    assert.match(card.approval.command ?? '', /真机表\.xlsx/);
-
-    await harness.client.request('approvals.resolve', { approvalId: card.approval.id, decision: 'approve' });
     const done = await finished;
     assert.equal((done.data as { reason: string }).reason, 'done');
 
@@ -534,7 +527,7 @@ describe('轻引擎 · 停止与插话', () => {
 
   it('停止时挂着的审批会被拒绝，agent 不会卡死', async () => {
     const harness = await makeHost([
-      { toolCalls: [call('bash', { command: 'echo x' })] },
+      { toolCalls: [call('bash', { command: 'rm -f x' })] },
       { text: '好' },
     ]);
     const sessionId = await createSession(harness);

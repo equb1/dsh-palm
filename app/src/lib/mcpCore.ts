@@ -11,10 +11,19 @@ import type { AgentTool, ToolContext } from '../engine/light/types';
 
 export type McpTransport = 'streamable-http' | 'sse';
 
+export interface McpToolAnnotations {
+  readOnlyHint?: boolean;
+  destructiveHint?: boolean;
+  idempotentHint?: boolean;
+  openWorldHint?: boolean;
+}
+
 export interface McpToolDef {
   name: string;
   description?: string;
   inputSchema?: Record<string, unknown>;
+  /** MCP 2025-03-26 标准工具安全注解（优先用于只读/写入判定） */
+  annotations?: McpToolAnnotations;
 }
 
 export interface McpOAuthMetadata {
@@ -45,6 +54,8 @@ export interface McpServerConfig {
   oauth?: McpOAuthMetadata;
   /** 最近一次同步发现的远程工具列表 */
   tools: McpToolDef[];
+  /** 用户在连接器面板中手动停用的工具名列表 */
+  disabledTools?: string[];
   lastStatus?: 'idle' | 'ok' | 'error';
   lastError?: string;
   lastSyncedAt?: number;
@@ -204,12 +215,172 @@ export function mcpQualifiedToolName(
   return `mcp__${s}__${t}`.slice(0, 64);
 }
 
+/** 返回某个 MCP 服务当前未被用户手动停用的有效工具列表 */
+export function activeToolsOfServer(server: McpServerConfig): McpToolDef[] {
+  const all = Array.isArray(server.tools) ? server.tools : [];
+  if (!Array.isArray(server.disabledTools) || server.disabledTools.length === 0) return all;
+  const disabled = new Set(server.disabledTools);
+  return all.filter((t) => !disabled.has(t.name));
+}
+
 const READ_ONLY_TOOL_RE =
   /^(?:get|list|search|find|query|read|fetch|describe|inspect|show|view|check|status|lookup|count|resolve)(?:[_-]|$)/i;
 
-/** 推断远程 MCP 工具是否属于只读查询（只读工具免弹窗审批，写操作走审批保护） */
-export function isReadOnlyMcpTool(toolName: string): boolean {
-  return READ_ONLY_TOOL_RE.test(toolName.trim());
+/**
+ * 推断远程 MCP 工具是否属于只读查询（只读工具免弹窗审批，写操作走审批保护）：
+ * 优先尊重 MCP 2025-03-26 `annotations.readOnlyHint` / `destructiveHint`，其次回退名称正则。
+ */
+export function isReadOnlyMcpTool(toolOrName: string | McpToolDef): boolean {
+  if (typeof toolOrName !== 'string') {
+    if (toolOrName.annotations?.destructiveHint === true) return false;
+    if (typeof toolOrName.annotations?.readOnlyHint === 'boolean') {
+      return toolOrName.annotations.readOnlyHint;
+    }
+    return READ_ONLY_TOOL_RE.test(toolOrName.name.trim());
+  }
+  return READ_ONLY_TOOL_RE.test(toolOrName.trim());
+}
+
+export interface ParsedMcpImportEntry {
+  name: string;
+  url: string;
+  transport: McpTransport;
+  token?: string;
+  authScheme?: 'bearer' | 'raw';
+  headers?: Record<string, string>;
+}
+
+/**
+ * 解析主流 Agent（Claude Desktop / Cursor / Cherry Studio / 单服务 JSON）的 MCP 配置片段。
+ * 支持 `{ "mcpServers": { "name": { "url": "...", "headers": {...} } } }`、单对象或数组。
+ */
+export function parseMcpConfigJson(raw: string): {
+  entries: ParsedMcpImportEntry[];
+  skippedStdioCount: number;
+  error?: string;
+} {
+  const trimmed = String(raw ?? '')
+    .trim()
+    .replace(/^```(?:json|jsonc)?\s*\r?\n/i, '')
+    .replace(/\r?\n```\s*$/i, '')
+    .trim();
+  if (!trimmed) {
+    return { entries: [], skippedStdioCount: 0, error: '请先粘贴 JSON 配置内容' };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch (err) {
+    return {
+      entries: [],
+      skippedStdioCount: 0,
+      error: `JSON 格式有误：${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+
+  const rawItems: Array<{ name: string; cfg: Record<string, unknown> }> = [];
+  if (Array.isArray(parsed)) {
+    parsed.forEach((item, idx) => {
+      if (item && typeof item === 'object' && !Array.isArray(item)) {
+        const rec = item as Record<string, unknown>;
+        const name = typeof rec.name === 'string' && rec.name.trim() ? rec.name.trim() : `MCP ${idx + 1}`;
+        rawItems.push({ name, cfg: rec });
+      }
+    });
+  } else if (parsed && typeof parsed === 'object') {
+    const obj = parsed as Record<string, unknown>;
+    const serversMap =
+      (obj.mcpServers && typeof obj.mcpServers === 'object' && !Array.isArray(obj.mcpServers)
+        ? (obj.mcpServers as Record<string, unknown>)
+        : obj.servers && typeof obj.servers === 'object' && !Array.isArray(obj.servers)
+          ? (obj.servers as Record<string, unknown>)
+          : null);
+    if (serversMap) {
+      for (const [k, v] of Object.entries(serversMap)) {
+        if (v && typeof v === 'object' && !Array.isArray(v)) {
+          const rec = v as Record<string, unknown>;
+          const name = typeof rec.name === 'string' && rec.name.trim() ? rec.name.trim() : k;
+          rawItems.push({ name, cfg: rec });
+        }
+      }
+    } else if (typeof obj.url === 'string' || typeof obj.serverUrl === 'string' || typeof obj.baseUrl === 'string') {
+      const name = typeof obj.name === 'string' && obj.name.trim() ? obj.name.trim() : '自定义 MCP';
+      rawItems.push({ name, cfg: obj });
+    } else {
+      // 允许直接粘贴裸字典 `{ "notion": { "url": "..." } }`
+      for (const [k, v] of Object.entries(obj)) {
+        if (v && typeof v === 'object' && !Array.isArray(v)) {
+          rawItems.push({ name: k, cfg: v as Record<string, unknown> });
+        }
+      }
+    }
+  }
+
+  const entries: ParsedMcpImportEntry[] = [];
+  let skippedStdioCount = 0;
+
+  for (const { name, cfg } of rawItems) {
+    const rawUrl =
+      (typeof cfg.url === 'string' && cfg.url) ||
+      (typeof cfg.serverUrl === 'string' && cfg.serverUrl) ||
+      (typeof cfg.baseUrl === 'string' && cfg.baseUrl) ||
+      '';
+    const validUrl = validateMcpUrl(rawUrl);
+    if (!validUrl) {
+      if (typeof cfg.command === 'string' && cfg.command.trim()) {
+        skippedStdioCount += 1;
+      }
+      continue;
+    }
+
+    const typeHint = String(cfg.transport ?? cfg.type ?? '').toLowerCase();
+    const transport: McpTransport =
+      typeHint === 'sse' || (!typeHint && /\/sse(?:\?|$)/i.test(validUrl))
+        ? 'sse'
+        : 'streamable-http';
+
+    let token = typeof cfg.token === 'string' ? cfg.token.trim() : '';
+    let authScheme: 'bearer' | 'raw' = cfg.authScheme === 'raw' ? 'raw' : 'bearer';
+    const extraHeaders: Record<string, string> = {};
+
+    if (cfg.headers && typeof cfg.headers === 'object' && !Array.isArray(cfg.headers)) {
+      for (const [hk, hv] of Object.entries(cfg.headers as Record<string, unknown>)) {
+        if (!hk.trim() || typeof hv !== 'string' || !hv.trim()) continue;
+        if (hk.toLowerCase() === 'authorization' && !token) {
+          const val = hv.trim();
+          if (/^bearer\s+/i.test(val)) {
+            token = val.replace(/^bearer\s+/i, '').trim();
+            authScheme = 'bearer';
+          } else {
+            token = val;
+            authScheme = 'raw';
+          }
+        } else {
+          extraHeaders[hk.trim()] = hv.trim();
+        }
+      }
+    }
+
+    entries.push({
+      name: name.trim() || '自定义 MCP',
+      url: validUrl,
+      transport,
+      ...(token ? { token, authScheme } : {}),
+      ...(Object.keys(extraHeaders).length > 0 ? { headers: extraHeaders } : {}),
+    });
+  }
+
+  if (entries.length === 0) {
+    return {
+      entries,
+      skippedStdioCount,
+      error:
+        skippedStdioCount > 0
+          ? `检测到 ${skippedStdioCount} 个电脑端 stdio 命令配置（command/args），手机端仅支持含 http(s) url 的远程 MCP 服务。`
+          : '未在 JSON 中找到有效的远程 MCP 地址（需包含 http/https url 字段）',
+    };
+  }
+  return { entries, skippedStdioCount };
 }
 
 /** 校验 MCP 服务地址，仅允许 http(s) */
@@ -609,8 +780,24 @@ export async function mcpDiscoverTools(
       const out: McpToolDef[] = [];
       for (const item of rawTools) {
         if (!item || typeof item !== 'object') continue;
-        const obj = item as { name?: unknown; description?: unknown; inputSchema?: unknown };
+        const obj = item as {
+          name?: unknown;
+          description?: unknown;
+          inputSchema?: unknown;
+          annotations?: unknown;
+        };
         if (typeof obj.name !== 'string' || !obj.name.trim()) continue;
+        let annotations: McpToolAnnotations | undefined;
+        if (obj.annotations && typeof obj.annotations === 'object' && !Array.isArray(obj.annotations)) {
+          const ann = obj.annotations as Record<string, unknown>;
+          const parsedAnn: McpToolAnnotations = {
+            ...(typeof ann.readOnlyHint === 'boolean' ? { readOnlyHint: ann.readOnlyHint } : {}),
+            ...(typeof ann.destructiveHint === 'boolean' ? { destructiveHint: ann.destructiveHint } : {}),
+            ...(typeof ann.idempotentHint === 'boolean' ? { idempotentHint: ann.idempotentHint } : {}),
+            ...(typeof ann.openWorldHint === 'boolean' ? { openWorldHint: ann.openWorldHint } : {}),
+          };
+          if (Object.keys(parsedAnn).length > 0) annotations = parsedAnn;
+        }
         out.push({
           name: obj.name.trim(),
           ...(typeof obj.description === 'string' && obj.description.trim()
@@ -619,6 +806,7 @@ export async function mcpDiscoverTools(
           ...(obj.inputSchema && typeof obj.inputSchema === 'object'
             ? { inputSchema: obj.inputSchema as Record<string, unknown> }
             : {}),
+          ...(annotations ? { annotations } : {}),
         });
       }
       return out;
@@ -1125,7 +1313,7 @@ export function searchMcpCatalogTools(
 
   const scored: Array<{ server: McpServerConfig; tool: McpToolDef; score: number }> = [];
   for (const srv of scope) {
-    for (const def of srv.tools) {
+    for (const def of activeToolsOfServer(srv)) {
       if (tokens.length === 0) {
         scored.push({ server: srv, tool: def, score: 1 });
         continue;
@@ -1251,7 +1439,11 @@ export function buildMcpRouterAgentTools(
       target.tools.find((t) => mcpQualifiedToolName(target, t.name) === toolName);
     const actualToolName = matchedDef?.name ?? toolName;
 
-    if (readonlyOnly && !isReadOnlyMcpTool(actualToolName) && !/recent|info|meta|detail/i.test(actualToolName)) {
+    if (
+      readonlyOnly &&
+      !isReadOnlyMcpTool(matchedDef ?? actualToolName) &&
+      !/recent|info|meta|detail/i.test(actualToolName)
+    ) {
       throw new Error(
         `工具「${actualToolName}」属于写入/变更操作，请改用 mcp_call_tool（将弹窗请用户审批确认）`,
       );
@@ -1307,7 +1499,7 @@ export function buildMcpRouterAgentTools(
           ? JSON.stringify(h.tool.inputSchema).slice(0, 600)
           : '{"type":"object","properties":{}}';
         const roTag =
-          isReadOnlyMcpTool(h.tool.name) || /recent|info|meta|detail/i.test(h.tool.name)
+          isReadOnlyMcpTool(h.tool) || /recent|info|meta|detail/i.test(h.tool.name)
             ? '只读（可用 mcp_call_readonly_tool 免审批）'
             : '写操作（请用 mcp_call_tool）';
         return `${i + 1}. server="${h.server.name}" tool="${h.tool.name}" [${roTag}]\n   说明: ${desc}\n   arguments schema: ${schemaStr}`;
@@ -1383,8 +1575,10 @@ function buildDirectMcpTools(
 
   for (const server of servers) {
     if (tools.length >= cap) break;
-    if (!server.enabled || !server.tools || server.tools.length === 0) continue;
-    for (const def of server.tools) {
+    if (!server.enabled) continue;
+    const activeTools = activeToolsOfServer(server);
+    if (activeTools.length === 0) continue;
+    for (const def of activeTools) {
       if (tools.length >= cap) break;
       let qualified = mcpQualifiedToolName(server, def.name);
       if (usedNames.has(qualified)) {
@@ -1392,7 +1586,7 @@ function buildDirectMcpTools(
       }
       usedNames.add(qualified);
 
-      const readOnly = isReadOnlyMcpTool(def.name);
+      const readOnly = isReadOnlyMcpTool(def);
       const schema: Record<string, unknown> =
         def.inputSchema && typeof def.inputSchema === 'object' && def.inputSchema.type === 'object'
           ? def.inputSchema
@@ -1448,12 +1642,12 @@ function buildDirectMcpTools(
  * 让模型即使在用户未点名 MCP 名称时也能主动识别意图并调用对应连接器。
  */
 export function buildMcpSystemPromptCatalog(servers: McpServerConfig[]): string {
-  const enabled = servers.filter((s) => s.enabled && Array.isArray(s.tools) && s.tools.length > 0);
+  const enabled = servers.filter((s) => s.enabled && activeToolsOfServer(s).length > 0);
   if (enabled.length === 0) return '';
 
-  const totalTools = enabled.reduce((sum, s) => sum + s.tools.length, 0);
+  const totalTools = enabled.reduce((sum, s) => sum + activeToolsOfServer(s).length, 0);
   const useRouter =
-    enabled.some((s) => s.tools.length > MCP_PER_SERVER_SMART_ROUTER_THRESHOLD) ||
+    enabled.some((s) => activeToolsOfServer(s).length > MCP_PER_SERVER_SMART_ROUTER_THRESHOLD) ||
     totalTools > MCP_SOFT_TOOL_WARN_LIMIT;
 
   const lines: string[] = [
@@ -1462,7 +1656,8 @@ export function buildMcpSystemPromptCatalog(servers: McpServerConfig[]): string 
   ];
 
   for (const srv of enabled) {
-    const isLarge = srv.tools.length > MCP_PER_SERVER_SMART_ROUTER_THRESHOLD;
+    const activeTools = activeToolsOfServer(srv);
+    const isLarge = activeTools.length > MCP_PER_SERVER_SMART_ROUTER_THRESHOLD;
     const modeNote = isLarge || useRouter
       ? isLarge
         ? '走智能路由 `mcp_search_tools` → `mcp_call_readonly_tool` / `mcp_call_tool`'
@@ -1485,7 +1680,7 @@ export function buildMcpSystemPromptCatalog(servers: McpServerConfig[]): string 
       domainHint = 'GitHub 仓库代码、Issue、PR 与提交查询';
     }
 
-    const samples = srv.tools
+    const samples = activeTools
       .slice(0, 5)
       .map((t) => {
         const shortDesc = compactToolDescription(t.description, '').slice(0, 36);
@@ -1494,7 +1689,7 @@ export function buildMcpSystemPromptCatalog(servers: McpServerConfig[]): string 
       .join('、');
 
     lines.push(
-      `- **${srv.name}**（${srv.tools.length} 个工具，${modeNote}）：${domainHint ? `${domainHint}；` : ''}示例工具：${samples}`,
+      `- **${srv.name}**（${activeTools.length} 个工具，${modeNote}）：${domainHint ? `${domainHint}；` : ''}示例工具：${samples}`,
     );
   }
 
@@ -1544,18 +1739,18 @@ export function buildMcpAgentTools(
     resolveServer?: (server: McpServerConfig) => Promise<McpServerConfig>;
   } = {},
 ): AgentTool[] {
-  const enabled = servers.filter((s) => s.enabled && Array.isArray(s.tools) && s.tools.length > 0);
+  const enabled = servers.filter((s) => s.enabled && activeToolsOfServer(s).length > 0);
   if (enabled.length === 0) return [];
 
-  const totalEnabledTools = enabled.reduce((sum, s) => sum + s.tools.length, 0);
-  const hasLargeServer = enabled.some((s) => s.tools.length > MCP_PER_SERVER_SMART_ROUTER_THRESHOLD);
+  const totalEnabledTools = enabled.reduce((sum, s) => sum + activeToolsOfServer(s).length, 0);
+  const hasLargeServer = enabled.some((s) => activeToolsOfServer(s).length > MCP_PER_SERVER_SMART_ROUTER_THRESHOLD);
 
   if (
     typeof options.useSmartRouterWhenOver === 'number' &&
     (hasLargeServer || totalEnabledTools > options.useSmartRouterWhenOver)
   ) {
     const smallServers = enabled.filter(
-      (s) => s.tools.length <= MCP_PER_SERVER_SMART_ROUTER_THRESHOLD,
+      (s) => activeToolsOfServer(s).length <= MCP_PER_SERVER_SMART_ROUTER_THRESHOLD,
     );
     const directTools =
       smallServers.length > 0

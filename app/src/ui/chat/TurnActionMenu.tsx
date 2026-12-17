@@ -1,15 +1,15 @@
 import React from 'react';
 import {
-  Animated,
   Dimensions,
-  Modal,
   Pressable,
   StyleSheet,
   Text,
+  View,
 } from 'react-native';
 
 import { BrandIcon, type BrandIconName } from '../components/BrandIcon';
-import { motion, radius, space, useTheme, useThemedStyles, type Theme } from '../theme';
+import { AnimatedModal } from '../components/AnimatedModal';
+import { radius, space, useTheme, useThemedStyles, type Theme } from '../theme';
 
 export interface TurnActionAnchor {
   x: number;
@@ -29,6 +29,7 @@ export function TurnActionMenu({
   onQuote,
   onRegenerate,
   onShare,
+  onDistillSkill,
 }: {
   visible: boolean;
   anchor: TurnActionAnchor | null;
@@ -38,33 +39,19 @@ export function TurnActionMenu({
   onQuote?: () => void;
   onRegenerate?: () => void;
   onShare?: () => void;
-}): React.ReactElement {
+  onDistillSkill?: () => void;
+}): React.ReactElement | null {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
-  const progress = React.useRef(new Animated.Value(0)).current;
-
-  React.useEffect(() => {
-    if (!visible) {
-      progress.setValue(0);
-      return;
-    }
-    progress.setValue(0);
-    const frame = requestAnimationFrame(() => {
-      Animated.timing(progress, {
-        toValue: 1,
-        duration: 165,
-        easing: motion.easing.decelerate,
-        useNativeDriver: true,
-      }).start();
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [visible, progress]);
-
-  if (!visible) return <></>;
 
   const { width, height } = Dimensions.get('window');
   const menuW = 204;
-  const itemCount = 2 + (onQuote ? 1 : 0) + (onRegenerate ? 1 : 0) + (onShare ? 1 : 0);
+  const itemCount =
+    2 +
+    (onQuote ? 1 : 0) +
+    (onRegenerate ? 1 : 0) +
+    (onShare ? 1 : 0) +
+    (onDistillSkill ? 1 : 0);
   const menuH = itemCount * 46 + 12;
   const openUpward = Boolean(anchor && anchor.y > height * 0.58);
   const rawX = anchor ? anchor.x - menuW * 0.5 : (width - menuW) * 0.5;
@@ -134,56 +121,56 @@ export function TurnActionMenu({
           },
         ]
       : []),
+    ...(onDistillSkill
+      ? [
+          {
+            key: 'distill-skill',
+            icon: 'sparkles' as BrandIconName,
+            label: '沉淀为技能',
+            onPress: () => {
+              onClose();
+              onDistillSkill();
+            },
+          },
+        ]
+      : []),
   ];
 
   return (
-    <Modal visible={visible} transparent animationType="none" onRequestClose={onClose}>
-      <Animated.View style={[styles.backdrop, { opacity: progress }]}>
-        <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
-        <Animated.View
-          style={[
-            styles.menuCard,
-            {
-              width: menuW,
-              left,
-              top,
-              opacity: progress,
-              transform: [
-                {
-                  translateY: progress.interpolate({
-                    inputRange: [0, 1],
-                    outputRange: [openUpward ? 8 : -8, 0],
-                  }),
-                },
-                {
-                  scale: progress.interpolate({
-                    inputRange: [0, 1],
-                    outputRange: [0.92, 1],
-                  }),
-                },
-              ],
-            },
-          ]}
-        >
-          {items.map((item, idx) => (
-            <Pressable
-              key={item.key}
-              accessibilityRole="button"
-              accessibilityLabel={item.label}
-              onPress={item.onPress}
-              style={({ pressed }) => [
-                styles.menuRow,
-                idx > 0 && styles.menuRowDivider,
-                pressed && styles.menuRowPressed,
-              ]}
-            >
-              <BrandIcon name={item.icon} size={16} color={palette.text} strokeWidth={1.8} />
-              <Text style={styles.menuLabel}>{item.label}</Text>
-            </Pressable>
-          ))}
-        </Animated.View>
-      </Animated.View>
-    </Modal>
+    <AnimatedModal
+      visible={visible}
+      variant="dialog"
+      backdropColor="rgba(15, 17, 21, 0.14)"
+      onRequestClose={onClose}
+    >
+      <View
+        style={[
+          styles.menuCard,
+          {
+            width: menuW,
+            left,
+            top,
+          },
+        ]}
+      >
+        {items.map((item, idx) => (
+          <Pressable
+            key={item.key}
+            accessibilityRole="button"
+            accessibilityLabel={item.label}
+            onPress={item.onPress}
+            style={({ pressed }) => [
+              styles.menuRow,
+              idx > 0 && styles.menuRowDivider,
+              pressed && styles.menuRowPressed,
+            ]}
+          >
+            <BrandIcon name={item.icon} size={16} color={palette.text} strokeWidth={1.8} />
+            <Text style={styles.menuLabel}>{item.label}</Text>
+          </Pressable>
+        ))}
+      </View>
+    </AnimatedModal>
   );
 }
 

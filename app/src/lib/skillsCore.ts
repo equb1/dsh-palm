@@ -48,6 +48,8 @@ export interface PersonalSkill {
   iconUrl?: string;
   keywords?: string[];
   pinnedHome?: boolean;
+  /** 是否启用（默认 true；false 时保留本地文件但不再自动注入系统提示词或 `/` 快捷列表） */
+  enabled?: boolean;
   builtin?: boolean;
   updatedAt: number;
 }
@@ -225,6 +227,7 @@ export function serializeSkillMarkdown(skill: PersonalSkill): string {
     `mode: ${skill.mode === 'local' ? 'local' : 'auto'}`,
     ...(skill.category ? [`category: ${skill.category}`] : []),
     `pinnedHome: ${skill.pinnedHome ? 'true' : 'false'}`,
+    ...(skill.enabled === false ? ['enabled: false'] : []),
     `keywords: [${(skill.keywords ?? []).map((k) => `"${esc(k)}"`).join(', ')}]`,
     ...(skill.allowedMcpServers && skill.allowedMcpServers.length > 0
       ? [`allowedMcpServers: [${skill.allowedMcpServers.map((s) => `"${esc(s)}"`).join(', ')}]`]
@@ -304,6 +307,7 @@ export function parseSkillMarkdown(
   let mode: SkillRuntimeMode = options.script?.trim() ? 'local' : 'auto';
   let category: SkillCategory | undefined;
   let pinnedHome = false;
+  let enabled = true;
   let keywords: string[] = [];
   let allowedMcpServers: string[] = [];
   let requiresApiKey = false;
@@ -342,6 +346,7 @@ export function parseSkillMarkdown(
         const c = unquote(val) as SkillCategory;
         if (c in SKILL_CATEGORY_LABELS) category = c;
       } else if (key === 'pinnedHome') pinnedHome = unquote(val) === 'true';
+      else if (key === 'enabled') enabled = unquote(val) !== 'false';
       else if (key === 'updatedAt') {
         const n = Number(unquote(val));
         if (Number.isFinite(n) && n > 0) updatedAt = n;
@@ -434,6 +439,7 @@ export function parseSkillMarkdown(
     ...(iconUrl ? { iconUrl } : {}),
     ...(keywords.length > 0 ? { keywords } : {}),
     pinnedHome,
+    ...(enabled === false ? { enabled: false } : {}),
     ...(options.builtin ? { builtin: true } : {}),
     updatedAt,
   };
@@ -693,9 +699,9 @@ export function buildSkillMobileExecutionRules(skillTitle: string): string {
  * 让模型即使在用户未通过 `+ → 技能` 手动点选时，也能按任务意图自动识别并调用 `read_skill` 触发。
  */
 export function buildInstalledSkillsSystemCatalog(skills: PersonalSkill[]): string {
-  const custom = skills.filter((s) => !s.builtin);
-  if (custom.length === 0) return '';
-  const shown = custom.slice(0, 16);
+  const active = skills.filter((s) => s.enabled !== false);
+  if (active.length === 0) return '';
+  const shown = active.slice(0, 16);
   const lines: string[] = [
     '## 已安装的个人技能目录（按意图自动调用，无需用户每次手动点选）',
     '用户已在本机安装了以下专用技能（若本轮系统消息已直接注入某项技能规范则直接执行；否则命中下方任一技能的适用场景时，请**先调用 `read_skill({ slug })` 读取精简规范并严格按其执行**，不要直接偷懒跳过）：',
@@ -704,8 +710,8 @@ export function buildInstalledSkillsSystemCatalog(skills: PersonalSkill[]): stri
     const desc = sk.description.replace(/\s+/g, ' ').trim().slice(0, 96);
     lines.push(`- \`${sk.slug}\`（${sk.title}）：${desc}`);
   }
-  if (custom.length > shown.length) {
-    lines.push(`- 另有 ${custom.length - shown.length} 个已安装技能，可按需通过 \`read_skill\` 查询。`);
+  if (active.length > shown.length) {
+    lines.push(`- 另有 ${active.length - shown.length} 个已安装技能，可按需通过 \`read_skill\` 查询。`);
   }
   return lines.join('\n');
 }
@@ -871,18 +877,48 @@ export function stripSkillPrefixFromText(
   };
 }
 
-/** 合并内置技能与用户自定义技能（同 slug 用户版优先覆盖内置版） */
+/**
+ * 将 LLM 输出的 `SKILL.md`（可带 frontmatter 或 Markdown 围栏）解析为 `PersonalSkill` 草稿；
+ * 若输出格式异常则安全回退到 `fallbackDraft`。
+ */
+export function parseLlmGeneratedSkill(
+  rawText: string,
+  fallbackDraft: PersonalSkill,
+): PersonalSkill {
+  const cleaned = String(rawText ?? '')
+    .trim()
+    .replace(/^```(?:markdown|md|yaml)?\s*\r?\n/i, '')
+    .replace(/\r?\n```\s*$/i, '')
+    .trim();
+  if (!cleaned) return fallbackDraft;
+  const parsed = parseSkillMarkdown(fallbackDraft.slug, cleaned, {
+    ...(fallbackDraft.script ? { script: fallbackDraft.script } : {}),
+    updatedAt: Date.now(),
+  });
+  if (!parsed || parsed.instructions.trim().length < 24) {
+    return fallbackDraft;
+  }
+  return {
+    ...fallbackDraft,
+    ...parsed,
+    slug: sanitizeSkillSlug(parsed.slug || parsed.title || fallbackDraft.slug),
+    title: parsed.title.trim() || fallbackDraft.title,
+    description: parsed.description.trim() || fallbackDraft.description,
+    builtin: false,
+    enabled: true,
+    updatedAt: Date.now(),
+  };
+}
+
+/** 规范化并排序用户已安装技能目录（不再注入默认内置技能） */
 export function mergeSkillsCatalog(customSkills: PersonalSkill[]): PersonalSkill[] {
   const map = new Map<string, PersonalSkill>();
-  for (const item of BUILTIN_STARTER_SKILLS) {
-    map.set(item.slug, item);
-  }
   for (const item of customSkills) {
+    if (!item || !item.slug) continue;
     map.set(item.slug, { ...item, builtin: false });
   }
   return [...map.values()].sort((a, b) => {
     if (Boolean(a.pinnedHome) !== Boolean(b.pinnedHome)) return a.pinnedHome ? -1 : 1;
-    if (Boolean(a.builtin) !== Boolean(b.builtin)) return a.builtin ? 1 : -1;
     return b.updatedAt - a.updatedAt;
   });
 }

@@ -72,13 +72,27 @@ export const typography = {
 } as const;
 
 export const motion = {
-  duration: { micro: 160, fast: 180, base: 260, slow: 340, breathing: 520 },
+  duration: {
+    micro: 160,
+    fast: 180,
+    exit: 180,
+    sheetExit: 240,
+    base: 260,
+    slow: 340,
+    breathing: 520,
+  },
   easing: {
     fluid: Easing.bezier(0.22, 1, 0.36, 1),
     standard: Easing.bezier(0.2, 0, 0, 1),
     decelerate: Easing.bezier(0.05, 0.7, 0.1, 1),
-    accelerate: Easing.bezier(0.3, 0, 0.8, 0.15),
+    accelerate: Easing.bezier(0.3, 0, 0.8, 1),
+    exit: Easing.bezier(0.32, 0, 0.2, 1),
     emphasis: Easing.inOut(Easing.sin),
+  },
+  press: {
+    scale: 0.97,
+    inMs: 110,
+    outMs: 160,
   },
   spring: {
     /** 120Hz 舒展页面推拉：柔和初速 + 丝滑长阻尼尾韵，无急刹紧绷感 */

@@ -15,6 +15,7 @@ import type { QaView } from '../../protocol/qa';
 import { hapticConfirm, hapticTap, hapticWarn } from '../../lib/haptics';
 import { store } from '../useStore';
 import { BrandIcon } from '../components/BrandIcon';
+import { AnimatedChevron, SmoothCollapse } from '../components/MotionPrimitives';
 import { Btn } from '../parts';
 import { font, radius, riskTone, useTheme, useThemedStyles, type Theme } from '../theme';
 import { ChatCard, ChatCardCodeBox, type ChatCardTone } from './ChatCard';
@@ -94,28 +95,23 @@ function ApprovalSummarySection({
           <Text style={styles.detailToggleText}>
             {detailOpen ? '收起参数' : parsed.detail ? '查看参数详情' : '展开说明'}
           </Text>
-          <View style={detailOpen ? { transform: [{ rotate: '180deg' }] } : undefined}>
-            <BrandIcon
-              name="chevronDown"
-              size={12}
-              color={palette.blue}
-              strokeWidth={2.2}
-            />
-          </View>
+          <AnimatedChevron open={detailOpen} size={12} color={palette.blue} />
         </Pressable>
       ) : null}
 
-      {detailOpen && parsed.detail ? (
-        <ScrollView
-          style={styles.detailBox}
-          contentContainerStyle={styles.detailBoxContent}
-          nestedScrollEnabled
-          showsVerticalScrollIndicator
-        >
-          <Text style={styles.detailCode} selectable>
-            {parsed.detail}
-          </Text>
-        </ScrollView>
+      {parsed.detail ? (
+        <SmoothCollapse open={detailOpen} defaultMaxHeight={260}>
+          <ScrollView
+            style={styles.detailBox}
+            contentContainerStyle={styles.detailBoxContent}
+            nestedScrollEnabled
+            showsVerticalScrollIndicator
+          >
+            <Text style={styles.detailCode} selectable>
+              {parsed.detail}
+            </Text>
+          </ScrollView>
+        </SmoothCollapse>
       ) : null}
     </View>
   );

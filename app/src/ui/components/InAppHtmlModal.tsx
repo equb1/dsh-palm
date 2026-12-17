@@ -1,7 +1,6 @@
 import React from 'react';
 import {
   ActivityIndicator,
-  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -19,6 +18,7 @@ import {
   writeWorkspaceTextFile,
 } from '../../lib/fileActions';
 import { extractHtmlTitle, suggestHtmlSaveName } from '../../lib/htmlPreview';
+import { AnimatedModal } from './AnimatedModal';
 import { BrandIcon } from './BrandIcon';
 import { font, radius, space, topInset, useTheme, useThemedStyles, type Theme } from '../theme';
 import { store, useStoreSelector } from '../useStore';
@@ -49,10 +49,12 @@ export function InAppHtmlModal(): React.ReactElement | null {
     setStatusTip(null);
   }, [payload]);
 
-  if (!payload) return null;
+  const handleClose = (): void => {
+    store.closeHtmlPreview();
+  };
 
-  const displayTitle = extractHtmlTitle(payload.html, payload.title || 'HTML 预览');
-  const effectiveRelPath = savedRelPath ?? payload.relPath ?? null;
+  const displayTitle = payload ? extractHtmlTitle(payload.html, payload.title || 'HTML 预览') : 'HTML 预览';
+  const effectiveRelPath = savedRelPath ?? payload?.relPath ?? null;
 
   const showToast = (msg: string): void => {
     if (Platform.OS === 'android') {
@@ -61,12 +63,8 @@ export function InAppHtmlModal(): React.ReactElement | null {
     setStatusTip(msg);
   };
 
-  const handleClose = (): void => {
-    store.closeHtmlPreview();
-  };
-
   const handleSaveToWorkspace = async (): Promise<void> => {
-    if (saving) return;
+    if (saving || !payload) return;
     setSaving(true);
     try {
       const fileName = suggestHtmlSaveName(displayTitle);
@@ -84,6 +82,7 @@ export function InAppHtmlModal(): React.ReactElement | null {
   };
 
   const handleShare = async (): Promise<void> => {
+    if (!payload) return;
     if (effectiveRelPath) {
       const res = await shareWorkspaceFile(effectiveRelPath, 'text/html');
       if (!res.ok) showToast(res.message ?? '分享失败');
@@ -106,12 +105,12 @@ export function InAppHtmlModal(): React.ReactElement | null {
   };
 
   return (
-    <Modal
+    <AnimatedModal
       visible={Boolean(payload)}
-      animationType="slide"
+      variant="page"
       onRequestClose={handleClose}
-      hardwareAccelerated
     >
+      {payload ? (
       <View style={styles.container}>
         <View style={styles.header}>
           <Pressable
@@ -250,7 +249,8 @@ export function InAppHtmlModal(): React.ReactElement | null {
           )}
         </View>
       </View>
-    </Modal>
+      ) : null}
+    </AnimatedModal>
   );
 }
 

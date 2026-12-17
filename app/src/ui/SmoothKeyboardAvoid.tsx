@@ -1,7 +1,6 @@
 import React from 'react';
 import {
   Animated,
-  Easing,
   Keyboard,
   Platform,
   StyleSheet,
@@ -18,6 +17,7 @@ import {
 } from 'react-native';
 
 import { computeKeyboardAvoidPadding } from './keyboardAvoidMath';
+import { motion } from './theme';
 
 export interface KeyboardAvoidState {
   keyboardVisible: boolean;
@@ -111,7 +111,7 @@ export function SmoothKeyboardAvoid({
       const anim = Animated.timing(keyboardPadding, {
         toValue: clamped,
         duration,
-        easing: isWill ? Easing.bezier(0.22, 1, 0.36, 1) : Easing.out(Easing.cubic),
+        easing: motion.easing.fluid,
         useNativeDriver: false,
       });
       activeAnimRef.current = anim;
@@ -287,7 +287,7 @@ export function SmoothKeyboardAvoid({
         const anim = Animated.timing(keyboardPadding, {
           toValue: 0,
           duration,
-          easing: Easing.bezier(0.22, 1, 0.36, 1),
+          easing: motion.easing.fluid,
           useNativeDriver: false,
         });
         activeAnimRef.current = anim;

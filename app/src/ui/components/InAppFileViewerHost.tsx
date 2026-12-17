@@ -2,13 +2,14 @@ import React from 'react';
 import {
   ActivityIndicator,
   Clipboard,
-  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
+
+import { AnimatedModal } from './AnimatedModal';
 
 import {
   classifyFileForViewer,
@@ -197,27 +198,16 @@ export function InAppFileViewerHost(): React.ReactElement | null {
     return highlightLines(sliced, classification?.syntaxLang ?? 'plain');
   }, [classification?.kind, classification?.syntaxLang, mdMode, textContent]);
 
-  if (!req || !classification) return null;
+  const isImageKind = Boolean(req && classification?.kind === 'image');
+  const isDocPageVisible = Boolean(
+    req &&
+      classification &&
+      classification.kind !== 'image' &&
+      classification.kind !== 'html' &&
+      classification.kind !== 'external',
+  );
 
-  // 图片走全屏灯箱预览
-  if (classification.kind === 'image') {
-    return (
-      <ImageLightboxModal
-        visible={Boolean(imageUri)}
-        uri={imageUri ?? undefined}
-        title={req.title || resolvedPath.split('/').pop() || resolvedPath}
-        subtitle={resolvedPath}
-        onClose={closeInAppFileViewer}
-      />
-    );
-  }
-
-  // HTML / External 在 effect 中异步打开后立即关闭，不闪空白 Modal
-  if (classification.kind === 'html' || classification.kind === 'external') {
-    return null;
-  }
-
-  const fileName = req.title || resolvedPath.split('/').pop() || resolvedPath;
+  const fileName = req ? req.title || resolvedPath.split('/').pop() || resolvedPath : '';
 
   const handleCopy = (): void => {
     if (!textContent) return;
@@ -227,6 +217,7 @@ export function InAppFileViewerHost(): React.ReactElement | null {
   };
 
   const handleShare = (): void => {
+    if (!req) return;
     hapticTap();
     void shareWorkspaceFile(resolvedPath, req.mime).then((res) => {
       if (!res.ok) {
@@ -236,6 +227,7 @@ export function InAppFileViewerHost(): React.ReactElement | null {
   };
 
   const handleOpenExternal = (): void => {
+    if (!req) return;
     hapticTap();
     void openWorkspaceFile(resolvedPath, req.mime).then((res) => {
       if (!res.ok) {
@@ -248,12 +240,19 @@ export function InAppFileViewerHost(): React.ReactElement | null {
 
   return (
     <>
-      <Modal
-        visible
-        animationType="slide"
-        statusBarTranslucent
+      <ImageLightboxModal
+        visible={isImageKind && Boolean(imageUri)}
+        uri={imageUri ?? undefined}
+        title={fileName}
+        subtitle={resolvedPath}
+        onClose={closeInAppFileViewer}
+      />
+      <AnimatedModal
+        visible={isDocPageVisible}
+        variant="page"
         onRequestClose={closeInAppFileViewer}
       >
+        {isDocPageVisible && req && classification ? (
         <View style={styles.root}>
           <View style={styles.header}>
             <Pressable
@@ -451,7 +450,8 @@ export function InAppFileViewerHost(): React.ReactElement | null {
             </ScrollView>
           )}
         </View>
-      </Modal>
+        ) : null}
+      </AnimatedModal>
 
       {parsedCsv && parsedCsv.header.length > 0 ? (
         <TableModal

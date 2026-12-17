@@ -2,7 +2,6 @@ import React from 'react';
 import {
   Clipboard,
   findNodeHandle,
-  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -13,6 +12,7 @@ import {
 } from 'react-native';
 
 import { BrandIcon } from '../components';
+import { AnimatedModal } from '../components/AnimatedModal';
 import { captureAndShareView } from '../../lib/host';
 import {
   computeColumnOffsets,
@@ -124,12 +124,10 @@ export function TableModal({
     horizontalRef.current?.scrollTo({ x, animated: true });
   };
 
-  if (!visible) return null;
-
   const hasOverflow = viewportWidth > 0 && totalWidth > viewportWidth + 8;
 
   return (
-    <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
+    <AnimatedModal visible={visible} variant="page" onRequestClose={onClose}>
       <View style={styles.root}>
         <View style={styles.header}>
           <Pressable accessibilityRole="button" onPress={onClose} style={styles.closeBtn}>
@@ -316,7 +314,7 @@ export function TableModal({
           <Text style={styles.footerBrand}>点击任意单元格即可复制内容 · Crabstack 表格阅读</Text>
         </View>
       </View>
-    </Modal>
+    </AnimatedModal>
   );
 }
 

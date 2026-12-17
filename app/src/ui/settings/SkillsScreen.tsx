@@ -2,20 +2,27 @@ import React from 'react';
 import {
   ActivityIndicator,
   BackHandler,
+  Clipboard,
   Pressable,
   ScrollView,
+  Share,
   StyleSheet,
   Text,
   TextInput,
   View,
   useWindowDimensions,
 } from 'react-native';
+import { pickAttachments } from '../../lib/attachments/intake';
+import { readWorkspaceTextFile } from '../../lib/fileActions';
 
 import {
   draftSkillFromNaturalLanguage,
+  parseSkillMarkdown,
   sanitizeSkillSlug,
+  serializeSkillMarkdown,
   skillCapabilityBadges,
   type PersonalSkill,
+  type SkillCategory,
   type SkillRuntimeMode,
 } from '../../lib/skillsCore';
 import {
@@ -28,11 +35,14 @@ import {
   stripSkillFrontmatter,
   type SkillMarketItem,
 } from '../../lib/extensionMarketCore';
-import { showToast } from '../../lib/uiDialog';
+import { confirmAppDialog, showToast } from '../../lib/uiDialog';
 import { hapticConfirm, hapticTap } from '../../lib/haptics';
 import { isTencentDocsMcpUrl } from '../../lib/mcpOAuthCore';
 import { store, useStore } from '../useStore';
 import { BottomSheet, SkillAvatar } from '../components';
+import { AnimatedModal } from '../components/AnimatedModal';
+import { AnimatedTabContent } from '../components/MotionPrimitives';
+import { ScreenStack } from '../components/ScreenStack';
 import { BrandIcon, type BrandIconName } from '../components/BrandIcon';
 import { MarkdownView } from '../MarkdownView';
 import { Btn, IconButton } from '../parts';
@@ -104,12 +114,22 @@ export function SkillsScreen({ onClose }: { onClose: () => void }): React.ReactE
   const [urlInput, setUrlInput] = React.useState('');
   const [urlImporting, setUrlImporting] = React.useState(false);
   const [urlImportError, setUrlImportError] = React.useState<string | null>(null);
+  const [pasteImportOpen, setPasteImportOpen] = React.useState(false);
+  const [pasteImportText, setPasteImportText] = React.useState('');
+  const [generatingDraft, setGeneratingDraft] = React.useState<'nl' | 'distill' | null>(null);
   const [editor, setEditor] = React.useState<{
     slug: string;
     title: string;
     description: string;
     instructions: string;
     mode: SkillRuntimeMode;
+    category?: SkillCategory;
+    keywords?: string[];
+    requiresApiKey?: boolean;
+    requiresApiKeySource?: 'market' | 'frontmatter' | 'detected';
+    tokenUrl?: string;
+    primaryEnv?: string;
+    enabled?: boolean;
     script: string;
     allowedMcpServers: string[];
     pinnedHome: boolean;
@@ -279,6 +299,13 @@ export function SkillsScreen({ onClose }: { onClose: () => void }): React.ReactE
       description: skill.description,
       instructions: skill.instructions,
       mode: skill.mode,
+      ...(skill.category ? { category: skill.category } : {}),
+      ...(skill.keywords?.length ? { keywords: [...skill.keywords] } : {}),
+      ...(skill.requiresApiKey ? { requiresApiKey: true } : {}),
+      ...(skill.requiresApiKeySource ? { requiresApiKeySource: skill.requiresApiKeySource } : {}),
+      ...(skill.tokenUrl ? { tokenUrl: skill.tokenUrl } : {}),
+      ...(skill.primaryEnv ? { primaryEnv: skill.primaryEnv } : {}),
+      ...(skill.enabled === false ? { enabled: false } : { enabled: true }),
       script: skill.script ?? '',
       allowedMcpServers: [...(skill.allowedMcpServers ?? [])],
       pinnedHome: Boolean(skill.pinnedHome),
@@ -300,25 +327,133 @@ export function SkillsScreen({ onClose }: { onClose: () => void }): React.ReactE
     });
   };
 
-  const handleGenerateDraft = (): void => {
+  const handleGenerateDraft = async (): Promise<void> => {
     const clean = nlPrompt.trim();
-    if (!clean) return;
+    if (!clean || generatingDraft) return;
     hapticTap();
-    const draft = draftSkillFromNaturalLanguage(clean, { includePythonScript: nlPython });
-    openEditorWithSkill(draft);
-    setNlPrompt('');
-    showToast('已生成技能草稿，可微调后保存', { tone: 'info', durationMs: 2600 });
+    setGeneratingDraft('nl');
+    try {
+      const { skill, usedLlm } = await store.generateSkillDraftWithLlm(clean);
+      const nextSkill: PersonalSkill = nlPython
+        ? {
+            ...skill,
+            mode: 'local',
+            script:
+              skill.script ||
+              draftSkillFromNaturalLanguage(clean, { includePythonScript: true }).script,
+          }
+        : skill;
+      openEditorWithSkill(nextSkill);
+      setNlPrompt('');
+      showToast(
+        usedLlm
+          ? 'AI 已为你起草规范 SKILL.md，微调后点击保存即可'
+          : '已生成技能草稿，可微调后保存',
+        { tone: 'success', durationMs: 2800 },
+      );
+    } finally {
+      setGeneratingDraft(null);
+    }
   };
 
-  const handleDistillCurrent = (): void => {
-    const distilled = store.distillSkillFromCurrentSession();
-    if (!distilled) {
+  const handleDistillCurrent = async (): Promise<void> => {
+    if (generatingDraft) return;
+    if (!state.detail || state.detail.turns.length === 0) {
       showToast('当前没有可沉淀的活跃会话，请先完成一段满意对话', { tone: 'warn' });
       return;
     }
     hapticTap();
-    openEditorWithSkill(distilled);
-    showToast('已从当前对话提炼出技能草稿，确认后保存即可', { tone: 'info', durationMs: 2800 });
+    setGeneratingDraft('distill');
+    try {
+      const { skill, usedLlm } = await store.distillSkillFromCurrentSessionWithLlm();
+      if (!skill) {
+        showToast('当前没有可沉淀的活跃会话，请先完成一段满意对话', { tone: 'warn' });
+        return;
+      }
+      openEditorWithSkill(skill);
+      showToast(
+        usedLlm
+          ? 'AI 已将当前对话沉淀为通用技能草稿，确认后保存即可'
+          : '已从当前对话提炼出技能草稿，确认后保存即可',
+        { tone: 'success', durationMs: 2800 },
+      );
+    } finally {
+      setGeneratingDraft(null);
+    }
+  };
+
+  const handleImportLocalMarkdownFile = async (): Promise<void> => {
+    hapticTap();
+    try {
+      const picked = await pickAttachments('*/*');
+      const asset = picked[0];
+      if (!asset) return;
+      const readRes = await readWorkspaceTextFile(asset.path);
+      if (!readRes.ok) {
+        showToast(readRes.message || '无法读取所选文件内容', { tone: 'warn' });
+        return;
+      }
+      if (!readRes.text.trim()) {
+        showToast('所选文件内容为空', { tone: 'warn' });
+        return;
+      }
+      const baseSlug = sanitizeSkillSlug((asset.name ?? 'imported-skill').replace(/\.(?:md|markdown|txt)$/i, ''));
+      const parsed = parseSkillMarkdown(baseSlug || 'imported-skill', readRes.text, { updatedAt: Date.now() });
+      if (!parsed) {
+        showToast('未能从所选文件中解析出有效的 SKILL.md 内容', { tone: 'warn' });
+        return;
+      }
+      setPageMode('mine');
+      openEditorWithSkill(parsed);
+      hapticConfirm();
+      showToast(`已导入「${parsed.title}」，确认无误后点击保存即可`, { tone: 'success' });
+    } catch (err) {
+      showToast(`读取本地文件失败：${err instanceof Error ? err.message : String(err)}`, {
+        tone: 'warn',
+      });
+    }
+  };
+
+  const handleImportPastedMarkdown = (): void => {
+    const raw = pasteImportText.trim();
+    if (!raw) return;
+    const parsed = parseSkillMarkdown('pasted-skill', raw, { updatedAt: Date.now() });
+    if (!parsed) {
+      showToast('请粘贴包含正文的 Markdown 技能内容', { tone: 'warn' });
+      return;
+    }
+    setPasteImportOpen(false);
+    setPasteImportText('');
+    setPageMode('mine');
+    openEditorWithSkill(parsed);
+    hapticConfirm();
+    showToast(`已解析「${parsed.title}」，确认后点击保存即可`, { tone: 'success' });
+  };
+
+  const handleConfirmDeleteSkill = async (skill: PersonalSkill): Promise<void> => {
+    const ok = await confirmAppDialog({
+      title: `删除技能「${skill.title}」？`,
+      message: '将从本机工作区永久删除该技能的 SKILL.md 文件，操作不可撤销。',
+      confirmLabel: '确认删除',
+      cancelLabel: '取消',
+      destructive: true,
+    });
+    if (!ok) return;
+    await store.deletePersonalSkill(skill.slug);
+    showToast(`已删除技能「${skill.title}」`, { tone: 'info' });
+  };
+
+  const handleShareSkill = async (skill: PersonalSkill): Promise<void> => {
+    hapticTap();
+    try {
+      const md = serializeSkillMarkdown(skill);
+      await Share.share({
+        title: `${skill.title} (SKILL.md)`,
+        message: md,
+      });
+    } catch {
+      // 用户取消分享
+    }
   };
 
   const handleSaveEditor = async (): Promise<void> => {
@@ -337,6 +472,13 @@ export function SkillsScreen({ onClose }: { onClose: () => void }): React.ReactE
       description: editor.description.trim() || title,
       instructions,
       mode: script ? 'local' : editor.mode,
+      ...(editor.category ? { category: editor.category } : {}),
+      ...(editor.keywords?.length ? { keywords: editor.keywords } : {}),
+      ...(editor.requiresApiKey ? { requiresApiKey: true } : {}),
+      ...(editor.requiresApiKeySource ? { requiresApiKeySource: editor.requiresApiKeySource } : {}),
+      ...(editor.tokenUrl ? { tokenUrl: editor.tokenUrl } : {}),
+      ...(editor.primaryEnv ? { primaryEnv: editor.primaryEnv } : {}),
+      ...(editor.enabled === false ? { enabled: false } : { enabled: true }),
       ...(script ? { script } : {}),
       ...(editor.allowedMcpServers.length > 0
         ? { allowedMcpServers: editor.allowedMcpServers }
@@ -582,6 +724,7 @@ export function SkillsScreen({ onClose }: { onClose: () => void }): React.ReactE
       ) : null}
 
       <SmoothKeyboardAvoid style={styles.body}>
+        <ScreenStack screenKey={pageMode} depth={pageMode === 'mine' ? 1 : 0}>
         {pageMode === 'hub' ? (
           <View
             style={styles.hubStage}
@@ -642,7 +785,7 @@ export function SkillsScreen({ onClose }: { onClose: () => void }): React.ReactE
                 <Text style={styles.chevron}>›</Text>
               </Pressable>
 
-              {/* AI 一句话安装 & GitHub 直装快捷入口 */}
+              {/* AI 一句话安装 & GitHub / 本地导入快捷入口 */}
               <View style={styles.quickActionRow}>
                 <Pressable
                   accessibilityRole="button"
@@ -650,7 +793,7 @@ export function SkillsScreen({ onClose }: { onClose: () => void }): React.ReactE
                   style={({ pressed }) => [styles.quickActionPill, styles.quickActionPillPrimary, pressed && styles.pressed]}
                 >
                   <BrandIcon name="sparkles" size={14} color={palette.blue} />
-                  <Text style={styles.quickActionPrimaryText}>让 AI 帮我找并安装</Text>
+                  <Text style={styles.quickActionPrimaryText}>AI 帮我找并装</Text>
                 </Pressable>
                 <Pressable
                   accessibilityRole="button"
@@ -662,7 +805,15 @@ export function SkillsScreen({ onClose }: { onClose: () => void }): React.ReactE
                   style={({ pressed }) => [styles.quickActionPill, pressed && styles.pressed]}
                 >
                   <BrandIcon name="plus" size={14} color={palette.textDim} />
-                  <Text style={styles.quickActionText}>GitHub 链接直装</Text>
+                  <Text style={styles.quickActionText}>GitHub 直装</Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => void handleImportLocalMarkdownFile()}
+                  style={({ pressed }) => [styles.quickActionPill, pressed && styles.pressed]}
+                >
+                  <BrandIcon name="fileText" size={14} color={palette.textDim} />
+                  <Text style={styles.quickActionText}>导入 .md</Text>
                 </Pressable>
               </View>
             </View>
@@ -670,8 +821,8 @@ export function SkillsScreen({ onClose }: { onClose: () => void }): React.ReactE
             {/* Child 1: 流内 Tab 占位（未吸顶时正常交互；吸顶时交由独立浮层接管，零触摸错位） */}
             {renderStickyTabsBar(false)}
 
-            {/* Child 2: SkillHub 技能卡片列表区（带 minHeight 锁定，切分类/加载中绝不掉吸顶） */}
-            <View style={[styles.listSection, { minHeight: listMinHeight }]}>
+            {/* Child 2: SkillHub 技能卡片列表区（带 minHeight 锁定 + 统一分类切换过渡） */}
+            <AnimatedTabContent tabKey={skillHubCategory} style={[styles.listSection, { minHeight: listMinHeight }]}>
                 <View style={styles.listCol}>
                   {/* 引用源声明栏 */}
                   <View style={styles.sourceBar}>
@@ -823,7 +974,7 @@ export function SkillsScreen({ onClose }: { onClose: () => void }): React.ReactE
                     </>
                   )}
                 </View>
-            </View>
+            </AnimatedTabContent>
           </ScrollView>
           {isSticky ? (
             <View style={styles.stickyOverlayHost} pointerEvents="box-none">
@@ -995,16 +1146,34 @@ export function SkillsScreen({ onClose }: { onClose: () => void }): React.ReactE
                   </Pressable>
                   <View style={styles.btnRow}>
                     <Btn
-                      label="一句话生成技能"
+                      label={generatingDraft === 'nl' ? 'AI 正在生成…' : 'AI 一句话生成'}
                       kind="primary"
-                      disabled={!nlPrompt.trim()}
-                      onPress={handleGenerateDraft}
+                      disabled={!nlPrompt.trim() || generatingDraft !== null}
+                      onPress={() => void handleGenerateDraft()}
                       style={{ flex: 1 }}
                     />
                     <Btn
-                      label="沉淀当前对话"
+                      label={generatingDraft === 'distill' ? 'AI 正在沉淀…' : '沉淀当前对话'}
                       kind="ghost"
-                      onPress={handleDistillCurrent}
+                      disabled={generatingDraft !== null}
+                      onPress={() => void handleDistillCurrent()}
+                      style={{ flex: 1 }}
+                    />
+                  </View>
+                  <View style={styles.btnRow}>
+                    <Btn
+                      label="导入本地 .md 文件"
+                      kind="ghost"
+                      onPress={() => void handleImportLocalMarkdownFile()}
+                      style={{ flex: 1 }}
+                    />
+                    <Btn
+                      label="粘贴 SKILL.md"
+                      kind="ghost"
+                      onPress={() => {
+                        hapticTap();
+                        setPasteImportOpen(true);
+                      }}
                       style={{ flex: 1 }}
                     />
                   </View>
@@ -1016,11 +1185,30 @@ export function SkillsScreen({ onClose }: { onClose: () => void }): React.ReactE
                   <Text style={styles.cardTitle}>我的技能列表</Text>
                   <Text style={styles.hint}>{myFilteredSkills.length} 个</Text>
                 </View>
+                {myFilteredSkills.length === 0 ? (
+                  <View style={{ paddingVertical: 14, gap: 8 }}>
+                    <Text style={styles.hint}>
+                      还没有安装任何技能。你可以在上方用 AI 一句话生成、导入本地 SKILL.md，或返回技能市场从 SkillHub / GitHub 一键安装。
+                    </Text>
+                    <Btn
+                      label="去技能市场逛逛"
+                      kind="ghost"
+                      onPress={() => {
+                        hapticTap();
+                        setPageMode('hub');
+                      }}
+                    />
+                  </View>
+                ) : null}
                 {myFilteredSkills.map((skill) => {
                   const badges = skillCapabilityBadges(skill, state.mcpServers);
                   const spec = skillIconSpec(skill, palette);
+                  const isEnabled = skill.enabled !== false;
                   return (
-                    <View key={`mine-${skill.slug}`} style={styles.skillItem}>
+                    <View
+                      key={`mine-${skill.slug}`}
+                      style={[styles.skillItem, !isEnabled && { opacity: 0.56 }]}
+                    >
                       <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 10 }}>
                         <SkillAvatar
                           uri={skill.iconUrl}
@@ -1100,21 +1288,47 @@ export function SkillsScreen({ onClose }: { onClose: () => void }): React.ReactE
                           </Text>
                         </Pressable>
                         <Pressable
+                          accessibilityRole="switch"
+                          accessibilityState={{ checked: isEnabled }}
+                          onPress={() => {
+                            hapticTap();
+                            void store.toggleSkillEnabled(skill.slug, !isEnabled);
+                          }}
+                          style={[
+                            styles.actionBtn,
+                            isEnabled && { backgroundColor: palette.okSoft },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.actionBtnText,
+                              isEnabled && { color: palette.ok },
+                            ]}
+                          >
+                            {isEnabled ? '已启用' : '已停用'}
+                          </Text>
+                        </Pressable>
+                        <Pressable
                           accessibilityRole="button"
                           onPress={() => openEditorWithSkill(skill)}
                           style={styles.actionBtn}
                         >
                           <Text style={styles.actionBtnText}>编辑</Text>
                         </Pressable>
-                        {!skill.builtin ? (
-                          <Pressable
-                            accessibilityRole="button"
-                            onPress={() => void store.deletePersonalSkill(skill.slug)}
-                            style={styles.actionBtn}
-                          >
-                            <Text style={[styles.actionBtnText, { color: palette.danger }]}>删除</Text>
-                          </Pressable>
-                        ) : null}
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() => void handleShareSkill(skill)}
+                          style={styles.actionBtn}
+                        >
+                          <Text style={styles.actionBtnText}>导出</Text>
+                        </Pressable>
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() => void handleConfirmDeleteSkill(skill)}
+                          style={styles.actionBtn}
+                        >
+                          <Text style={[styles.actionBtnText, { color: palette.danger }]}>删除</Text>
+                        </Pressable>
                       </View>
                     </View>
                   );
@@ -1122,7 +1336,56 @@ export function SkillsScreen({ onClose }: { onClose: () => void }): React.ReactE
               </View>
           </ScrollView>
         )}
+        </ScreenStack>
       </SmoothKeyboardAvoid>
+
+      {/* 粘贴 SKILL.md 源码导入弹窗 */}
+      <AnimatedModal
+        visible={pasteImportOpen}
+        variant="dialog"
+        onRequestClose={() => setPasteImportOpen(false)}
+        contentStyle={{ justifyContent: 'center', paddingHorizontal: space.lg }}
+      >
+        <View style={styles.card}>
+          <View style={styles.rowTop}>
+            <Text style={styles.cardTitle}>粘贴 SKILL.md 源码导入</Text>
+            <Pressable onPress={() => setPasteImportOpen(false)}>
+              <BrandIcon name="close" size={18} color={palette.textDim} />
+            </Pressable>
+          </View>
+          <Text style={styles.hint}>
+            直接粘贴完整的 SKILL.md（支持 YAML frontmatter 或纯 Markdown 规范），解析后即可编辑保存。
+          </Text>
+          <TextInput
+            style={styles.multilineInput}
+            value={pasteImportText}
+            onChangeText={setPasteImportText}
+            multiline
+            textAlignVertical="top"
+            placeholder={'---\ntitle: 我的技能\ndescription: 一句话说明\n---\n\n## 执行步骤\n1. ...'}
+            placeholderTextColor={palette.textFaint}
+          />
+          <View style={styles.btnRow}>
+            <Btn
+              label="从剪贴板粘贴"
+              kind="ghost"
+              onPress={async () => {
+                const clip = await Clipboard.getString().catch(() => '');
+                if (clip.trim()) setPasteImportText(clip);
+                else showToast('剪贴板为空', { tone: 'info' });
+              }}
+              style={{ flex: 1 }}
+            />
+            <Btn
+              label="解析导入"
+              kind="primary"
+              disabled={!pasteImportText.trim()}
+              onPress={handleImportPastedMarkdown}
+              style={{ flex: 1 }}
+            />
+          </View>
+        </View>
+      </AnimatedModal>
 
       {/* SkillHub 技能详情预览与安装抽屉 */}
       <BottomSheet

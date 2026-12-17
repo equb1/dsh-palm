@@ -106,6 +106,17 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
         activeInstance = java.lang.ref.WeakReference(this)
         HostRuntime.bindContext(ctx)
         HostService.onNetworkChanged = { nativeSse.onNetworkChanged() }
+        // 后台轻量清理已完成安装的旧更新包 APK 与过期录音 WAV，防止缓存长期泄漏
+        Thread({
+            runCatching { AppApkUpdater.pruneStaleApks(ctx.applicationContext) }
+            runCatching {
+                val asrDir = File(ctx.cacheDir, "asr")
+                val now = System.currentTimeMillis()
+                asrDir.listFiles()?.forEach { f ->
+                    if (f.isFile && now - f.lastModified() > 10 * 60 * 1000L) f.delete()
+                }
+            }
+        }, "dsh-palm-cache-prune").apply { isDaemon = true }.start()
         val filter = IntentFilter(HostService.BROADCAST_STOP_RUN)
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -486,6 +497,18 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
                 promise.resolve(text)
             } catch (t: Throwable) {
                 promise.reject("offline_asr_failed", t.message ?: t.javaClass.simpleName, t)
+            } finally {
+                // 识别完成后立即删除 cacheDir/asr 内的临时录音 WAV，避免堆积
+                runCatching {
+                    val rawPath = if (fileUri.startsWith("file://")) Uri.parse(fileUri).path else fileUri
+                    if (!rawPath.isNullOrBlank()) {
+                        val f = File(rawPath)
+                        val asrDir = File(ctx.cacheDir, "asr").canonicalPath
+                        if (f.isFile && f.canonicalPath.startsWith(asrDir)) {
+                            f.delete()
+                        }
+                    }
+                }
             }
         }, "dsh-offline-asr-decode").start()
     }
@@ -2242,6 +2265,195 @@ class HostModule(private val ctx: ReactApplicationContext) : ReactContextBaseJav
                 promise.resolve(map)
             }
         }.start()
+    }
+
+    private fun dirBytesNoFollow(root: File?): Long {
+        if (root == null || !root.exists()) return 0L
+        var sum = 0L
+        val stack = ArrayDeque<File>()
+        stack.addLast(root)
+        while (stack.isNotEmpty()) {
+            val cur = stack.removeLast()
+            val isLink = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                runCatching { java.nio.file.Files.isSymbolicLink(cur.toPath()) }.getOrDefault(false)
+            } else false
+            if (isLink) continue
+            if (cur.isFile) {
+                sum += cur.length()
+            } else if (cur.isDirectory) {
+                cur.listFiles()?.forEach { stack.addLast(it) }
+            }
+        }
+        return sum
+    }
+
+    private fun clearDirContents(dir: File?): Long {
+        if (dir == null || !dir.isDirectory) return 0L
+        var freed = 0L
+        dir.listFiles()?.forEach { child ->
+            val sz = dirBytesNoFollow(child)
+            val ok = if (child.isDirectory) child.deleteRecursively() else child.delete()
+            if (ok) freed += sz
+        }
+        return freed
+    }
+
+    @ReactMethod
+    fun getStorageBreakdown(promise: Promise) {
+        Thread({
+            try {
+                val appCtx = ctx.applicationContext
+                val filesDir = appCtx.filesDir
+                val webviewCache = File(appCtx.dataDir, "app_webview/Default/Cache")
+                val tempCacheBytes =
+                    dirBytesNoFollow(appCtx.cacheDir) +
+                    dirBytesNoFollow(appCtx.externalCacheDir) +
+                    dirBytesNoFollow(File(filesDir, "logs")) +
+                    (File(filesDir, "ui-cache.json").takeIf { it.isFile }?.length() ?: 0L) +
+                    dirBytesNoFollow(webviewCache)
+
+                val (runtimeTotal, runtimeReclaimable) = RuntimeInstaller.runtimeDiskUsageBytes(appCtx)
+                val runtimeCacheBytes = runtimeReclaimable.coerceAtLeast(0L)
+                val lightBaseBytes = (runtimeTotal - runtimeCacheBytes).coerceAtLeast(0L)
+
+                val asrModelBytes = dirBytesNoFollow(File(appCtx.noBackupFilesDir, "models/sensevoice-onnx"))
+                val uploadsExportsBytes =
+                    dirBytesNoFollow(File(filesDir, "workspace/uploads")) +
+                    dirBytesNoFollow(File(filesDir, "exports"))
+                val backupsBytes = dirBytesNoFollow(File(filesDir, "backups"))
+                val localSessionsBytes =
+                    dirBytesNoFollow(File(filesDir, ".dsh-light/sessions")) +
+                    dirBytesNoFollow(File(filesDir, "home/.dsh/sessions"))
+
+                val appInfo = appCtx.applicationInfo
+                val apkBytes = runCatching { File(appInfo.sourceDir).length() }.getOrDefault(0L)
+                val nativeLibBytes = runCatching { dirBytesNoFollow(File(appInfo.nativeLibraryDir)) }.getOrDefault(0L)
+                val apkAndLibsBytes = apkBytes + nativeLibBytes
+
+                val cleanableTotalBytes =
+                    tempCacheBytes +
+                    runtimeCacheBytes +
+                    asrModelBytes +
+                    uploadsExportsBytes +
+                    backupsBytes +
+                    localSessionsBytes
+                val safeCleanableBytes = tempCacheBytes + runtimeCacheBytes
+
+                val map = Arguments.createMap().apply {
+                    putDouble("tempCacheBytes", tempCacheBytes.toDouble())
+                    putDouble("runtimeCacheBytes", runtimeCacheBytes.toDouble())
+                    putDouble("asrModelBytes", asrModelBytes.toDouble())
+                    putDouble("uploadsExportsBytes", uploadsExportsBytes.toDouble())
+                    putDouble("backupsBytes", backupsBytes.toDouble())
+                    putDouble("localSessionsBytes", localSessionsBytes.toDouble())
+                    putDouble("lightBaseBytes", lightBaseBytes.toDouble())
+                    putDouble("apkAndLibsBytes", apkAndLibsBytes.toDouble())
+                    putDouble("cleanableTotalBytes", cleanableTotalBytes.toDouble())
+                    putDouble("safeCleanableBytes", safeCleanableBytes.toDouble())
+                    putBoolean("fullRuntimeInstalled", RuntimeInstaller.installed(appCtx))
+                    putBoolean("lightBaseInstalled", RuntimeInstaller.lightBaseInstalled(appCtx))
+                }
+                promise.resolve(map)
+            } catch (t: Throwable) {
+                promise.resolve(null)
+            }
+        }, "dsh-palm-storage-scan").start()
+    }
+
+    @ReactMethod
+    fun clearStorageBucket(bucket: String, promise: Promise) {
+        Thread({
+            try {
+                val appCtx = ctx.applicationContext
+                val filesDir = appCtx.filesDir
+                var freed = 0L
+                var ok = true
+                var message = ""
+
+                fun clearTemp(): Long {
+                    var sum = 0L
+                    sum += clearDirContents(appCtx.cacheDir)
+                    sum += clearDirContents(appCtx.externalCacheDir)
+                    sum += clearDirContents(File(filesDir, "logs"))
+                    val uiCache = File(filesDir, "ui-cache.json")
+                    if (uiCache.isFile) {
+                        val sz = uiCache.length()
+                        if (runCatching { uiCache.delete() }.getOrDefault(false)) sum += sz
+                    }
+                    sum += clearDirContents(File(appCtx.dataDir, "app_webview/Default/Cache"))
+                    return sum
+                }
+
+                when (bucket) {
+                    "temp_cache" -> {
+                        freed = clearTemp()
+                        message = if (freed > 0L) "已清理临时缓存" else "临时缓存已清空"
+                    }
+                    "runtime_cache" -> {
+                        val res = RuntimeInstaller.clearFullRuntimeCache(appCtx) { line -> HostRuntime.note(line) }
+                        if (res < 0L) {
+                            ok = false
+                            message = "本地运行环境正在运行中，请先等待任务完成或停止后再清理。"
+                        } else {
+                            freed = res
+                            message = if (freed > 0L) "已释放本地运行环境缓存" else "当前没有可释放的运行环境缓存"
+                        }
+                    }
+                    "asr_model" -> {
+                        val modelDir = File(appCtx.noBackupFilesDir, "models/sensevoice-onnx")
+                        val before = dirBytesNoFollow(modelDir)
+                        offlineAsr.deleteModel()
+                        val after = dirBytesNoFollow(modelDir)
+                        freed = (before - after).coerceAtLeast(0L)
+                        message = if (freed > 0L) "已删除离线语音模型" else "未检测到离线语音模型"
+                    }
+                    "uploads_exports" -> {
+                        freed += clearDirContents(File(filesDir, "workspace/uploads"))
+                        freed += clearDirContents(File(filesDir, "exports"))
+                        message = if (freed > 0L) "已清理上传附件与导出文件" else "没有可清理的附件或导出文件"
+                    }
+                    "backups" -> {
+                        freed = clearDirContents(File(filesDir, "backups"))
+                        message = if (freed > 0L) "已清理本地备份压缩包" else "没有可清理的本地备份"
+                    }
+                    "local_sessions" -> {
+                        freed += clearDirContents(File(filesDir, ".dsh-light/sessions"))
+                        freed += clearDirContents(File(filesDir, "home/.dsh/sessions"))
+                        message = if (freed > 0L) "已清理本机对话记录" else "本机对话记录已为空"
+                    }
+                    "all_safe" -> {
+                        freed += clearTemp()
+                        val res = RuntimeInstaller.clearFullRuntimeCache(appCtx) { line -> HostRuntime.note(line) }
+                        if (res > 0L) freed += res
+                        message = if (freed > 0L) {
+                            "已安全清理全部缓存"
+                        } else if (res < 0L) {
+                            "已清理临时缓存（运行环境正在执行任务，暂未清理）"
+                        } else {
+                            "当前空间已经很整洁"
+                        }
+                    }
+                    else -> {
+                        ok = false
+                        message = "未知清理项：$bucket"
+                    }
+                }
+
+                val map = Arguments.createMap().apply {
+                    putBoolean("ok", ok)
+                    putDouble("freedBytes", freed.toDouble())
+                    putString("message", message)
+                }
+                promise.resolve(map)
+            } catch (t: Throwable) {
+                val map = Arguments.createMap().apply {
+                    putBoolean("ok", false)
+                    putDouble("freedBytes", 0.0)
+                    putString("message", t.message ?: t.toString())
+                }
+                promise.resolve(map)
+            }
+        }, "dsh-palm-storage-clear").start()
     }
 
     private fun toMap(s: HostRuntime.Status): WritableMap = Arguments.createMap().apply {

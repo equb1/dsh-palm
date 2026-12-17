@@ -25,12 +25,14 @@ import {
   TypewriterText,
 } from './components';
 import { VoiceFeedbackCard } from './components/VoiceFeedbackCard';
+import { FadeSlidePresence } from './components/MotionPrimitives';
 import { useStackPressRetentionOffset } from './components/ScreenStack';
 import { SessionDrawer } from './SessionDrawer';
 import { ModelSheet } from './ModelSheet';
 import { SkillPickerSheet } from './SkillPickerSheet';
 import { Composer } from './Composer';
 import { findMatchingSkill } from '../lib/skillsCore';
+import { mergeTypedAndVoiceDraft } from '../lib/voiceDraftMerge';
 import { shouldShowComposerPresets } from './composerPresets';
 import { SmoothKeyboardAvoid } from './SmoothKeyboardAvoid';
 import { formatDeepSeekModelDisplayName } from '../engine/light/deepseekCaps';
@@ -98,6 +100,8 @@ export function HomeScreen(): React.ReactElement {
   const styles = useThemedStyles(createStyles);
   const pressRetentionOffset = useStackPressRetentionOffset();
   const [draft, setDraft] = React.useState('');
+  const draftRef = React.useRef('');
+  draftRef.current = draft;
   const [planMode, setPlanMode] = React.useState(false);
   const [localRuntimeMode, setLocalRuntimeMode] = React.useState(false);
   const [skillSheetOpen, setSkillSheetOpen] = React.useState(false);
@@ -112,7 +116,7 @@ export function HomeScreen(): React.ReactElement {
     if (!res || res.seq <= lastVoiceSeqRef.current) return;
     lastVoiceSeqRef.current = res.seq;
     if (state.currentId) return;
-    setDraft((prev) => (prev.trim() ? `${prev.trimEnd()} ${res.text}` : res.text));
+    setDraft((prev) => mergeTypedAndVoiceDraft(prev, res.text));
   }, [state.voiceResult, state.currentId]);
   // 抽屉 0→1 进度；首页主体同步轻微右移，形成“推开”而不是一张死板的面板。
   const drawerAnim = React.useRef(new Animated.Value(0)).current;
@@ -647,20 +651,24 @@ export function HomeScreen(): React.ReactElement {
                 </View>
               )}
 
-              {state.voiceFeedback ? (
-                <View style={{ marginTop: space.md }}>
-                  <VoiceFeedbackCard
-                    feedback={state.voiceFeedback}
-                    onDismiss={() => store.dismissVoiceFeedback()}
-                  />
-                </View>
-              ) : null}
+              <FadeSlidePresence visible={Boolean(state.voiceFeedback)} direction="up" distance={8}>
+                {state.voiceFeedback ? (
+                  <View style={{ marginTop: space.md }}>
+                    <VoiceFeedbackCard
+                      feedback={state.voiceFeedback}
+                      onDismiss={() => store.dismissVoiceFeedback()}
+                    />
+                  </View>
+                ) : null}
+              </FadeSlidePresence>
 
-              {Boolean(state.error) ? (
-                <Pressable onPress={() => store.clearError()}>
-                  <Text style={styles.error}>{state.error}</Text>
-                </Pressable>
-              ) : null}
+              <FadeSlidePresence visible={Boolean(state.error)} direction="up" distance={6}>
+                {state.error ? (
+                  <Pressable onPress={() => store.clearError()}>
+                    <Text style={styles.error}>{state.error}</Text>
+                  </Pressable>
+                ) : null}
+              </FadeSlidePresence>
             </ScrollView>
           );
         })()}
@@ -709,9 +717,16 @@ export function HomeScreen(): React.ReactElement {
           onHoldVoiceCancel={() => store.cancelHoldVoiceRecording()}
           onHoldVoiceFinish={async () => {
             const recognized = await store.finishHoldVoiceRecording({ commitToDraft: false });
-            if (recognized && recognized.trim().length > 0) {
-              send(recognized);
+            const spoken = recognized?.trim() ?? '';
+            if (!spoken) return;
+            const currentDraft = draftRef.current;
+            if (currentDraft.trim().length > 0) {
+              const merged = mergeTypedAndVoiceDraft(currentDraft, spoken);
+              draftRef.current = merged;
+              setDraft(merged);
+              return;
             }
+            send(spoken);
           }}
           onDismissVoiceHint={() => store.dismissVoiceHint()}
           onOpenVoiceSettings={() => store.openVoiceApiSettings()}

@@ -1,11 +1,11 @@
 import React from 'react';
-import { Animated, Easing, Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Animated, Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import type { UnifiedUpdateOffer } from '../../lib/appRelease';
 import { formatBytesCompact } from '../../lib/dshRuntimeUpdate';
 import type { ApkDownloadProgress } from '../../lib/host';
 import { Btn, Pill } from '../parts';
-import { radius, space, useTheme, useThemedStyles, type Theme } from '../theme';
+import { motion, radius, space, useTheme, useThemedStyles, type Theme } from '../theme';
 import { BottomSheet } from './BottomSheet';
 import { BrandIcon } from './BrandIcon';
 
@@ -113,8 +113,8 @@ export function AppUpdateModal({
     }
     Animated.timing(fillAnim, {
       toValue: activePct / 100,
-      duration: 180,
-      easing: Easing.out(Easing.quad),
+      duration: motion.duration.fast,
+      easing: motion.easing.fluid,
       useNativeDriver: false,
     }).start();
   }, [activePct, fillAnim, stage]);
@@ -129,8 +129,8 @@ export function AppUpdateModal({
     const loop = Animated.loop(
       Animated.timing(shimmerAnim, {
         toValue: 1,
-        duration: 1150,
-        easing: Easing.inOut(Easing.ease),
+        duration: 1350,
+        easing: motion.easing.emphasis,
         useNativeDriver: true,
       }),
     );

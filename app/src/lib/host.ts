@@ -404,6 +404,42 @@ export async function clearFullRuntimeCache(): Promise<{
   return { ok: false, freedBytes: 0, message: '当前环境不支持清理本地运行环境缓存' };
 }
 
+export type StorageBucketId =
+  | 'temp_cache'
+  | 'runtime_cache'
+  | 'asr_model'
+  | 'uploads_exports'
+  | 'backups'
+  | 'local_sessions'
+  | 'all_safe';
+
+export interface StorageBreakdown {
+  tempCacheBytes: number;
+  runtimeCacheBytes: number;
+  asrModelBytes: number;
+  uploadsExportsBytes: number;
+  backupsBytes: number;
+  localSessionsBytes: number;
+  lightBaseBytes: number;
+  apkAndLibsBytes: number;
+  cleanableTotalBytes: number;
+  safeCleanableBytes: number;
+  fullRuntimeInstalled: boolean;
+  lightBaseInstalled: boolean;
+}
+
+export async function getStorageBreakdown(): Promise<StorageBreakdown | null> {
+  return null;
+}
+
+export async function clearStorageBucket(_bucket: StorageBucketId): Promise<{
+  ok: boolean;
+  freedBytes: number;
+  message?: string;
+}> {
+  return { ok: false, freedBytes: 0, message: '当前环境不支持清理本地存储空间' };
+}
+
 export function onDshUpdateProgress(_listener: (event: DshUpdateProgress) => void): () => void {
   return () => undefined;
 }

@@ -1,6 +1,7 @@
 import React from 'react';
-import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { requireOptionalNativeModule } from 'expo-modules-core';
+import { AnimatedModal } from '../ui/components/AnimatedModal';
 import type { QrScannerProps } from './qrScanner';
 
 export type { QrScannerProps };
@@ -54,7 +55,7 @@ export function QrScannerModal({ onScanned, onClose }: QrScannerProps): React.Re
   const { CameraView } = cam;
 
   return (
-    <Modal visible animationType="fade" onRequestClose={onClose} statusBarTranslucent>
+    <AnimatedModal visible variant="page" onRequestClose={onClose}>
       <View style={styles.root}>
         <View style={styles.topBar}>
           <Text style={styles.title}>扫描电脑配对二维码</Text>
@@ -92,7 +93,7 @@ export function QrScannerModal({ onScanned, onClose }: QrScannerProps): React.Re
           </View>
         )}
       </View>
-    </Modal>
+    </AnimatedModal>
   );
 }
 

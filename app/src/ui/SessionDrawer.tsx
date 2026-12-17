@@ -19,6 +19,7 @@ import { hapticTap } from '../lib/haptics';
 import { store, useStore } from './useStore';
 import { IconButton } from './parts';
 import { EmptyState, BrandIcon, type BrandIconName } from './components';
+import { AnimatedChevron, SmoothCollapse } from './components/MotionPrimitives';
 import { loadAccountPhone } from '../lib/accountPhone';
 import { modelReadiness } from '../lib/readiness';
 import type { ConversationLink } from '../lib/handoff';
@@ -1004,10 +1005,16 @@ export function SessionDrawer({
                   : `${visibleWorkspaces.length} 个工作区`}
             </Text>
           </View>
-          <Text style={styles.workspaceChevron}>{workspaceOpen ? '▾' : '›'}</Text>
+          <AnimatedChevron
+            open={workspaceOpen}
+            size={15}
+            color={palette.textFaint}
+            closedDeg="-90deg"
+            openDeg="0deg"
+          />
         </Pressable>
 
-        {workspaceOpen ? (
+        <SmoothCollapse open={workspaceOpen} defaultMaxHeight={320}>
           <ScrollView
             style={styles.workspacePanel}
             contentContainerStyle={styles.workspacePanelContent}
@@ -1084,7 +1091,7 @@ export function SessionDrawer({
               ) : null}
             </View>
 
-            {workspaceCreating ? (
+            <SmoothCollapse open={workspaceCreating} defaultMaxHeight={100}>
               <View style={styles.workspaceCreate}>
                 <TextInput
                   style={styles.renameInput}
@@ -1110,9 +1117,9 @@ export function SessionDrawer({
                   <Text style={styles.workspaceActionText}>创建</Text>
                 </Pressable>
               </View>
-            ) : null}
+            </SmoothCollapse>
           </ScrollView>
-        ) : null}
+        </SmoothCollapse>
 
         <ScrollView
           style={styles.listScroll}
@@ -1181,21 +1188,55 @@ export function SessionDrawer({
             </Pressable>
           </View>
         ) : (
-        <Pressable
-          onPress={() => {
-            onClose();
-            store.openSettingsPage('account');
-          }}
-          accessibilityRole="button"
-          accessibilityLabel="账号与设置"
-          style={({ pressed }) => [styles.account, pressed && styles.accountPressed]}
-        >
-          <View style={styles.accountInfo}>
-            <Text style={styles.accountName}>{accountLabel}</Text>
-            <Text style={styles.accountSub}>{accountSub}</Text>
+        <View>
+          <View style={styles.extShortcutRow}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="打开技能与市场"
+              onPress={() => {
+                hapticTap();
+                onClose();
+                store.openSettingsPage('skills');
+              }}
+              style={({ pressed }) => [styles.extShortcutBtn, pressed && { opacity: 0.72 }]}
+            >
+              <Text style={styles.extShortcutLabel}>技能</Text>
+              <Text style={styles.extShortcutCount}>
+                {state.skills.filter((s) => s.enabled !== false).length}
+              </Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="打开 MCP 连接器"
+              onPress={() => {
+                hapticTap();
+                onClose();
+                store.openSettingsPage('mcp');
+              }}
+              style={({ pressed }) => [styles.extShortcutBtn, pressed && { opacity: 0.72 }]}
+            >
+              <Text style={styles.extShortcutLabel}>MCP</Text>
+              <Text style={styles.extShortcutCount}>
+                {state.mcpServers.filter((m) => m.enabled).length} 已连
+              </Text>
+            </Pressable>
           </View>
-          <Text style={styles.accountGear}>⚙</Text>
-        </Pressable>
+          <Pressable
+            onPress={() => {
+              onClose();
+              store.openSettingsPage('account');
+            }}
+            accessibilityRole="button"
+            accessibilityLabel="账号与设置"
+            style={({ pressed }) => [styles.account, pressed && styles.accountPressed]}
+          >
+            <View style={styles.accountInfo}>
+              <Text style={styles.accountName}>{accountLabel}</Text>
+              <Text style={styles.accountSub}>{accountSub}</Text>
+            </View>
+            <Text style={styles.accountGear}>⚙</Text>
+          </Pressable>
+        </View>
         )}
         </Pressable>
       </Animated.View>
@@ -1575,4 +1616,36 @@ const createStyles = ({ palette: c, semantic: s }: Theme) =>
       backgroundColor: c.dangerSoft,
     },
     batchDeleteText: { color: c.danger, fontSize: 13, fontWeight: '700' },
+    extShortcutRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      paddingHorizontal: space.md,
+      paddingTop: 8,
+      paddingBottom: 6,
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: c.border,
+    },
+    extShortcutBtn: {
+      flex: 1,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      paddingHorizontal: 12,
+      paddingVertical: 8,
+      borderRadius: radius.md,
+      backgroundColor: c.glass,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: c.border,
+    },
+    extShortcutLabel: {
+      fontSize: 12.5,
+      fontWeight: '600',
+      color: c.text,
+    },
+    extShortcutCount: {
+      fontSize: 11.5,
+      fontWeight: '600',
+      color: c.blue,
+    },
   });

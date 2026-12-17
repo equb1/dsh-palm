@@ -17,6 +17,7 @@ const SETTING_ICONS: Record<string, BrandIconName> = {
   providers: 'layers',
   voice: 'volume',
   vault: 'box',
+  storage: 'box',
   'light-engine': 'zap',
   'full-engine': 'box',
   theme: 'moon',
@@ -96,8 +97,8 @@ export function SettingsTile({ row }: { row: SettingsRow }): React.ReactElement 
   const animate = (to: number): void => {
     Animated.timing(scale, {
       toValue: to,
-      duration: motion.duration.fast,
-      easing: motion.easing.standard,
+      duration: to < 1 ? motion.press.inMs : motion.press.outMs,
+      easing: motion.easing.fluid,
       useNativeDriver: true,
     }).start();
   };
@@ -108,7 +109,7 @@ export function SettingsTile({ row }: { row: SettingsRow }): React.ReactElement 
         accessibilityLabel={`${row.title}${row.value ? `，${row.value}` : ''}`}
         pressRetentionOffset={pressRetentionOffset}
         onPress={row.onPress}
-        onPressIn={() => animate(0.98)}
+        onPressIn={() => animate(motion.press.scale)}
         onPressOut={() => animate(1)}
         style={({ pressed }) => [styles.tile, pressed && styles.pressed]}
       >

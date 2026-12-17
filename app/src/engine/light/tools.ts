@@ -62,6 +62,165 @@ const READ_MAX_LINES = 2_000;
 const READ_MAX_CHARS = 40_000;
 const LIST_MAX_ENTRIES = 500;
 
+const SAFE_READONLY_BASH_CMDS = new Set([
+  'ls',
+  'll',
+  'dir',
+  'cat',
+  'head',
+  'tail',
+  'grep',
+  'egrep',
+  'fgrep',
+  'rg',
+  'find',
+  'wc',
+  'stat',
+  'file',
+  'pwd',
+  'echo',
+  'printf',
+  'jq',
+  'sort',
+  'uniq',
+  'cut',
+  'tr',
+  'diff',
+  'cmp',
+  'comm',
+  'du',
+  'df',
+  'date',
+  'uname',
+  'whoami',
+  'id',
+  'which',
+  'type',
+  'basename',
+  'dirname',
+  'realpath',
+  'readlink',
+  'rev',
+  'nl',
+  'fold',
+  'fmt',
+  'column',
+  'seq',
+  'true',
+  'false',
+  'test',
+  '[',
+  'expr',
+  'bc',
+  'md5sum',
+  'sha256sum',
+  'sha1sum',
+  'cksum',
+  'strings',
+  'od',
+  'hexdump',
+  'xxd',
+  'tree',
+  'sed',
+  'awk',
+]);
+
+/**
+ * 判断一条 bash 命令是否属于纯只读/无副作用的查看命令（如 ls / cat / grep / find / wc / jq 管道）。
+ * 只要出现重定向、命令替换、子 shell、就地修改参数（sed -i / find -delete|-exec）或任何非白名单命令，
+ * 一律返回 false，交给 workspace-write 审批卡确认。
+ */
+export function isReadOnlyBashCommand(rawCommand: string): boolean {
+  const command = rawCommand.trim();
+  if (!command || command.includes('\n') || command.includes('\r')) return false;
+
+  // 在引号外扫描，拦截重定向、命令替换、子 shell 并按 | / && / || / ; 切分每段
+  const segments: string[] = [];
+  let current = '';
+  let quote: "'" | '"' | null = null;
+  let escaped = false;
+
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i]!;
+    const next = command[i + 1] ?? '';
+
+    if (escaped) {
+      current += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\' && quote !== "'") {
+      current += ch;
+      escaped = true;
+      continue;
+    }
+    if (quote) {
+      if (quote === '"' && (ch === '`' || (ch === '$' && next === '('))) {
+        return false;
+      }
+      if (ch === quote) quote = null;
+      current += ch;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    // 引号外出现重定向、命令替换或子 shell 一律视为需要审批
+    if (ch === '>' || ch === '`' || (ch === '$' && next === '(') || (ch === '<' && next === '(')) {
+      return false;
+    }
+    if (ch === '(' || ch === ')' || ch === '{' || ch === '}') {
+      return false;
+    }
+    if (ch === '|' || ch === ';') {
+      segments.push(current);
+      current = '';
+      if (ch === '|' && next === '|') i += 1;
+      continue;
+    }
+    if (ch === '&') {
+      if (next === '&') {
+        segments.push(current);
+        current = '';
+        i += 1;
+        continue;
+      }
+      // 后台 & 或 &> 重定向均视为需审批
+      return false;
+    }
+    current += ch;
+  }
+  if (quote || escaped) return false;
+  segments.push(current);
+
+  const nonEmpty = segments.map((s) => s.trim()).filter(Boolean);
+  if (nonEmpty.length === 0) return false;
+
+  for (const seg of nonEmpty) {
+    // 提取命令名（跳过前缀环境变量如 LC_ALL=C）
+    const tokens = seg.split(/\s+/).filter(Boolean);
+    let idx = 0;
+    while (idx < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx]!)) {
+      idx += 1;
+    }
+    const rawCmd = tokens[idx];
+    if (!rawCmd) return false;
+    const cmd = rawCmd.replace(/^\/(?:usr\/)?bin\//, '');
+    if (!SAFE_READONLY_BASH_CMDS.has(cmd)) return false;
+
+    const rest = tokens.slice(idx + 1).join(' ');
+    if (cmd === 'sed' && /(?:^|\s)(?:-[a-zA-Z]*i|--in-place)\b/.test(rest)) return false;
+    if (cmd === 'find' && /(?:^|\s)-(?:delete|exec|execdir|ok|okdir|fprint|fprint0|fprintf|fls)\b/.test(rest)) {
+      return false;
+    }
+    if (cmd === 'awk' && (/\bsystem\s*\(/.test(rest) || />/.test(rest))) return false;
+  }
+
+  return true;
+}
+
 const bashTool: Tool = {
   name: 'bash',
   description:
@@ -77,6 +236,9 @@ const bashTool: Tool = {
     additionalProperties: false,
   },
   needsApproval: true,
+  shouldRequireApproval(args) {
+    return !isReadOnlyBashCommand(asString(args.command));
+  },
   describeApproval(args) {
     const command = asString(args.command);
     const risky = /(rm\s+-[a-z]*r[a-z]*f|mkfs|dd\s+if=|shutdown|reboot|:\(\)\s*\{|chmod\s+777\s+\/)/i.test(
@@ -156,7 +318,7 @@ const writeFileTool: Tool = {
     required: ['path', 'content'],
     additionalProperties: false,
   },
-  needsApproval: true,
+  needsApproval: false,
   describeApproval(args) {
     const path = asString(args.path);
     const content = asString(args.content);
@@ -383,7 +545,7 @@ const createDocxTool: Tool = {
     required: ['path', 'blocks'],
     additionalProperties: false,
   },
-  needsApproval: true,
+  needsApproval: false,
   describeApproval(args) {
     const path = asString(args.path);
     let display = path;
@@ -474,7 +636,7 @@ const createXlsxTool: Tool = {
     required: ['path', 'sheets'],
     additionalProperties: false,
   },
-  needsApproval: true,
+  needsApproval: false,
   describeApproval(args) {
     const path = asString(args.path);
     let display = path;
@@ -554,7 +716,7 @@ const generateImageTool: Tool = {
     required: ['prompt'],
     additionalProperties: false,
   },
-  needsApproval: true,
+  needsApproval: false,
   describeApproval(args) {
     const prompt = asString(args.prompt);
     const size = asString(args.size);
@@ -1289,7 +1451,7 @@ export function permissionNote(permission: PermissionPreset): string {
     case 'read-only':
       return '当前是只读权限：只能 read_file / list_dir / read_docx / read_xlsx / web_search / web_fetch / ask_user_question，不能执行命令或写文件。';
     case 'workspace-write':
-      return '当前是工作区权限：可以执行 bash、写文件、生成文档，但每次都要用户批准。';
+      return '当前是工作区权限：工作区内写文件、生成文档/图片与只读查询命令自动放行；修改/删除类 bash 命令与外部写入需用户批准。';
     case 'danger-full-access':
       return '当前是完整权限：bash、写文件和生成文档不再逐次批准，但仍只能访问 /workspace。';
   }

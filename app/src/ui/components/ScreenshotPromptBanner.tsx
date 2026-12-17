@@ -2,6 +2,7 @@ import React from 'react';
 import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { BrandIcon } from './BrandIcon';
+import { FadeSlidePresence } from './MotionPrimitives';
 import { store, useStore } from '../useStore';
 import { radius, space, typography, useTheme, useThemedStyles, type Theme } from '../theme';
 
@@ -13,10 +14,11 @@ export function ScreenshotPromptBanner(): React.ReactElement | null {
   const { palette } = useTheme();
   const styles = useThemedStyles(createStyles);
   const shot = state.recentScreenshot;
-  if (!shot) return null;
 
   return (
-    <View style={styles.banner}>
+    <FadeSlidePresence visible={Boolean(shot)} direction="up" distance={8}>
+      {shot ? (
+      <View style={styles.banner}>
       {shot.uri ? (
         <Image source={{ uri: shot.uri }} style={styles.thumb} resizeMode="cover" />
       ) : (
@@ -50,6 +52,8 @@ export function ScreenshotPromptBanner(): React.ReactElement | null {
         <BrandIcon name="close" size={14} color={palette.textFaint} strokeWidth={2.2} />
       </Pressable>
     </View>
+      ) : null}
+    </FadeSlidePresence>
   );
 }
 

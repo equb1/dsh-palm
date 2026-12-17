@@ -106,7 +106,7 @@ export function BottomSheet({
     animationRef.current = Animated.timing(progress, {
       toValue: 0,
       duration: Math.max(100, dismissDurationRef.current),
-      easing: Easing.bezier(0.32, 0, 0.2, 1),
+      easing: motion.easing.exit,
       useNativeDriver: true,
     });
     animationRef.current.start(({ finished }) => {

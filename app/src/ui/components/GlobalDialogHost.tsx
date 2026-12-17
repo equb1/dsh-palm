@@ -1,5 +1,5 @@
 import React from 'react';
-import { Animated, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import {
   dismissAppDialog,
@@ -12,7 +12,8 @@ import {
 } from '../../lib/uiDialog';
 import { hapticConfirm, hapticTap, hapticWarn } from '../../lib/haptics';
 import { BottomSheet } from './BottomSheet';
-import { motion, radius, space, topInset, useTheme, useThemedStyles, type Theme } from '../theme';
+import { FadeSlidePresence } from './MotionPrimitives';
+import { radius, space, topInset, useTheme, useThemedStyles, type Theme } from '../theme';
 
 function toneColor(tone: ToastTone, palette: Theme['palette']): string {
   switch (tone) {
@@ -32,25 +33,10 @@ export function GlobalDialogHost(): React.ReactElement {
   const styles = useThemedStyles(createStyles);
   const [snap, setSnap] = React.useState<UiFeedbackSnapshot>(() => getUiFeedbackSnapshot());
 
-  const toastAnim = React.useRef(new Animated.Value(0)).current;
-
   React.useEffect(() => {
     const unsub = subscribeUiFeedback((next) => setSnap(next));
     return unsub;
   }, []);
-
-  React.useEffect(() => {
-    if (!snap.toast) {
-      toastAnim.setValue(0);
-      return;
-    }
-    toastAnim.setValue(0);
-    Animated.spring(toastAnim, {
-      toValue: 1,
-      ...motion.spring.sheet,
-      useNativeDriver: true,
-    }).start();
-  }, [snap.toast?.id, toastAnim]);
 
   const handleActionPress = React.useCallback((action: AppDialogAction) => {
     if (action.style === 'destructive') hapticWarn();
@@ -83,24 +69,18 @@ export function GlobalDialogHost(): React.ReactElement {
   );
 
   const toast = snap.toast;
-  const toastTranslateY = toastAnim.interpolate({
-    inputRange: [0, 1],
-    outputRange: [-24, 0],
-  });
 
   return (
     <>
-      {toast ? (
-        <View pointerEvents="box-none" style={styles.toastOverlay}>
-          <Animated.View
-            style={[
-              styles.toastPill,
-              {
-                opacity: toastAnim,
-                transform: [{ translateY: toastTranslateY }],
-              },
-            ]}
-          >
+      <View pointerEvents="box-none" style={styles.toastOverlay}>
+        <FadeSlidePresence
+          visible={Boolean(toast)}
+          direction="down"
+          distance={20}
+          scaleFrom={0.96}
+          style={styles.toastPill}
+        >
+          {toast ? (
             <Pressable
               accessibilityRole="alert"
               onPress={dismissToast}
@@ -120,9 +100,9 @@ export function GlobalDialogHost(): React.ReactElement {
                 </Text>
               </View>
             </Pressable>
-          </Animated.View>
-        </View>
-      ) : null}
+          ) : null}
+        </FadeSlidePresence>
+      </View>
 
       <BottomSheet
         visible={Boolean(dialog)}

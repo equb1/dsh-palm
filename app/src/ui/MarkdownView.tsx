@@ -2,11 +2,9 @@ import React from 'react';
 import {
   Animated,
   Clipboard,
-  Easing,
   findNodeHandle,
   Image,
   Linking,
-  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -22,6 +20,7 @@ import {
 
 import {
   font,
+  motion,
   radius,
   space,
   topInset,
@@ -33,6 +32,7 @@ import {
 import { highlight, highlightLines, type SyntaxKind } from './syntax';
 import { TableModal } from './chat/TableModal';
 import { BrandIcon } from './components';
+import { AnimatedModal } from './components/AnimatedModal';
 import { showToast } from '../lib/uiDialog';
 import { classifyFileForViewer, openInAppFileViewer } from '../lib/fileViewerCore';
 import { openWorkspaceFile } from '../lib/fileActions';
@@ -1027,9 +1027,8 @@ function CodeBlockView({ lang, code }: { lang: string; code: string }): React.Re
         </View>
       )}
 
-      {fullscreen ? (
-        <Modal visible={fullscreen} animationType="slide" onRequestClose={() => setFullscreen(false)}>
-          <View style={styles.codeModalRoot}>
+      <AnimatedModal visible={fullscreen} variant="page" onRequestClose={() => setFullscreen(false)}>
+        <View style={styles.codeModalRoot}>
             <View style={styles.codeModalHeader}>
               <Pressable
                 accessibilityRole="button"
@@ -1088,8 +1087,7 @@ function CodeBlockView({ lang, code }: { lang: string; code: string }): React.Re
               )}
             </ScrollView>
           </View>
-        </Modal>
-      ) : null}
+      </AnimatedModal>
     </View>
   );
 }
@@ -1802,8 +1800,8 @@ const StreamBlockFloatIn = React.memo(function StreamBlockFloatIn({
     if (!shouldPlay) return;
     const anim = Animated.timing(progress, {
       toValue: 1,
-      duration: 210,
-      easing: Easing.out(Easing.cubic),
+      duration: motion.duration.fast,
+      easing: motion.easing.fluid,
       useNativeDriver: true,
     });
     anim.start();

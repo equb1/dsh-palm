@@ -4,7 +4,6 @@ import {
   Animated,
   Clipboard,
   Easing,
-  Modal,
   Pressable,
   Share,
   StyleSheet,
@@ -16,6 +15,7 @@ import { WebView } from 'react-native-webview';
 
 import { getBottomInsetDp } from '../../lib/host';
 import { hapticTap } from '../../lib/haptics';
+import { AnimatedModal } from './AnimatedModal';
 import { BrandIcon } from './BrandIcon';
 import { radius, topInset, useTheme, useThemedStyles, type Theme } from '../theme';
 import { store, useStore } from '../useStore';
@@ -84,9 +84,8 @@ export function InAppBrowserModal(): React.ReactElement | null {
     };
   }, [loading, spinAnim]);
 
-  if (!url || !/^https?:\/\//i.test(url)) return null;
-
-  const activeUrl = currentUrl || url;
+  const hasValidUrl = Boolean(url && /^https?:\/\//i.test(url));
+  const activeUrl = currentUrl || url || '';
 
   // 提取域名用于安全显示
   let domain = '';
@@ -131,12 +130,12 @@ export function InAppBrowserModal(): React.ReactElement | null {
   };
 
   return (
-    <Modal
-      visible={Boolean(url)}
-      animationType="slide"
+    <AnimatedModal
+      visible={hasValidUrl}
+      variant="page"
       onRequestClose={handleClose}
-      hardwareAccelerated
     >
+      {hasValidUrl && url ? (
       <View style={styles.container}>
         {/* 顶栏：关闭 + 宽敞胶囊地址栏 + 动态旋转刷新 */}
         <View style={styles.header}>
@@ -314,7 +313,8 @@ export function InAppBrowserModal(): React.ReactElement | null {
           </Pressable>
         </View>
       </View>
-    </Modal>
+      ) : null}
+    </AnimatedModal>
   );
 }
 

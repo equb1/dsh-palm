@@ -16,6 +16,14 @@ export const MAX_VISION_IMAGES = 4;
 
 const VISION_MIME = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 
+const EXT_TO_VISION_MIME: Record<string, string> = {
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  webp: 'image/webp',
+  gif: 'image/gif',
+};
+
 /** 常见视觉模型名；未知模型按不支持处理，走路径降级 */
 const VISION_MODEL_RE =
   /(gpt-4o|gpt-4\.1|gpt-5|o3|o4|claude-(3|4)|gemini|qwen.*vl|llava|pixtral|vision|multimodal|deepseek-flash|deepseek-v4)/i;
@@ -24,10 +32,30 @@ export function supportsVisionModel(model: string): boolean {
   return VISION_MODEL_RE.test(model.trim());
 }
 
-export function normalizeVisionMime(mime: string | undefined): string | undefined {
-  const value = (mime ?? '').trim().toLowerCase();
+/** 归一化视觉 MIME；当相册/系统返回空或 application/octet-stream 时按常见图片扩展名兜底 */
+export function normalizeVisionMime(mime: string | undefined, fileName?: string): string | undefined {
+  const value = (mime ?? '').trim().toLowerCase().split(';')[0]?.trim() ?? '';
   if (value === 'image/jpg') return 'image/jpeg';
-  return VISION_MIME.has(value) ? value : undefined;
+  if (VISION_MIME.has(value)) return value;
+  if (value && value !== 'application/octet-stream' && value !== 'image/*') {
+    return undefined;
+  }
+  const cleanName = (fileName ?? '').trim();
+  const dot = cleanName.lastIndexOf('.');
+  if (dot > 0 && dot < cleanName.length - 1) {
+    const ext = cleanName.slice(dot + 1).toLowerCase();
+    return EXT_TO_VISION_MIME[ext];
+  }
+  return undefined;
+}
+
+/** 对应 Android 原生 Intake 为大图生成的轻量视觉预览路径（/uploads/.vision/<文件名>.jpg） */
+export function visionPreviewPath(virtualPath: string): string | null {
+  const normalized = virtualPath.trim().replace(/^\/+/, '');
+  if (!normalized.startsWith('uploads/')) return null;
+  const leaf = normalized.slice('uploads/'.length);
+  if (!leaf || leaf.includes('/') || leaf.startsWith('.')) return null;
+  return `/uploads/.vision/${leaf}.jpg`;
 }
 
 export interface VisionFileRef {
@@ -52,7 +80,9 @@ export function selectVisionFiles(
   supportsVision: boolean,
 ): VisionSelection {
   const list = files ?? [];
-  const imageFiles = list.filter((file) => Boolean(normalizeVisionMime(file.mime)));
+  const imageFiles = list.filter((file) =>
+    Boolean(normalizeVisionMime(file.mime, file.name || file.relPath)),
+  );
   if (imageFiles.length === 0) return { accepted: [], rejected: 0, hasImages: false };
 
   if (!supportsVision) {
@@ -93,7 +123,7 @@ export function selectVisionFiles(
 
 /** FileRef → 历史里持久化的轻量引用（不存 base64） */
 export function visionFileRef(file: FileRef): VisionFileRef {
-  const mime = normalizeVisionMime(file.mime) ?? 'image/png';
+  const mime = normalizeVisionMime(file.mime, file.name || file.relPath) ?? 'image/png';
   const rel = file.relPath.replace(/^\/+/, '');
   return { path: `/${rel}`, mime };
 }

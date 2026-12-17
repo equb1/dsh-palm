@@ -30,7 +30,7 @@ import {
 } from './errors';
 import { basename, dirname, joinPath, normalizePath, splitPath } from './path';
 
-const DEFAULT_MAX_READ = 10 * 1024 * 1024;
+const DEFAULT_MAX_READ = 24 * 1024 * 1024;
 const DEFAULT_INDEX_LIMIT = 20_000;
 const INDEX_TTL_MS = 1_000;
 
@@ -38,7 +38,7 @@ export interface SandboxFsOptions {
   backend: FsBackend;
   /** 只读沙箱：所有写操作抛 EACCES（给 read-only 挂载用） */
   readOnly?: boolean;
-  /** 单次读取上限，默认 10MB */
+  /** 单次读取上限，默认 24MB（高于视觉图片 16MB 单张上限，避免大图读盘触发 EFBIG） */
   maxFileReadSize?: number;
   /** getAllPaths 的扫描上限，默认 20000 个条目 */
   maxIndexEntries?: number;
